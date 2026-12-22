@@ -2,10 +2,11 @@
 //! also when the writer is killed. `docs/storage.md` lists the guarantees.
 
 mod dir;
+mod packages;
 
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
-use std::io::Read;
+use std::io::{self, Read};
 use std::os::fd::OwnedFd;
 use std::path::{Path, PathBuf};
 
@@ -14,6 +15,8 @@ use rustix::io::{Errno, retry_on_intr};
 
 use crate::contract::MAX_MESSAGE_BYTES;
 use crate::error::{Error, ErrorCode};
+
+pub use packages::{Difference, DifferenceKind};
 
 /// Where Fleet keeps its state. `env` looks up an environment variable.
 pub fn state_root(env: impl Fn(&str) -> Option<OsString>) -> Result<PathBuf, Error> {
@@ -35,6 +38,10 @@ pub fn state_root(env: impl Fn(&str) -> Option<OsString>) -> Result<PathBuf, Err
         _ => Ok(home()?.join(".local/state/fleet")),
     }
 }
+
+/// The lock for everything that takes more than one step: building in a staging
+/// folder, and what a run does. Whoever holds it is alone in both.
+pub const STORE_LOCK: &str = "store";
 
 /// An open state folder. Paths are relative to it, like `runs/x/000001.json`.
 pub struct Store {
@@ -105,7 +112,7 @@ impl Store {
         File::from(file)
             .take(MAX_MESSAGE_BYTES as u64 + 1)
             .read_to_end(&mut bytes)
-            .map_err(|e| failed(Errno::from_io_error(&e).unwrap_or(Errno::IO)))?;
+            .map_err(|e| io_failed(path, e))?;
         check_size(path, &bytes)?;
         Ok(Some(bytes))
     }
@@ -168,6 +175,21 @@ impl Store {
         self.take_lock(name, FlockOperation::NonBlockingLockExclusive)
     }
 
+    /// Refuses a lock with another name or of another state folder.
+    fn require(&self, lock: &Lock) -> Result<(), Error> {
+        let failed = |e| failed("the lock", e);
+        let held = fs::fstat(&lock.file).map_err(failed)?;
+        let name = format!(".lock-{STORE_LOCK}");
+        match fs::statat(&self.root, name, AtFlags::SYMLINK_NOFOLLOW) {
+            Ok(ours) if (ours.st_dev, ours.st_ino) == (held.st_dev, held.st_ino) => Ok(()),
+            Ok(_) | Err(Errno::NOENT) => {
+                let message = format!("this needs the lock {STORE_LOCK} of the same state folder");
+                Err(Error::new(ErrorCode::Internal, message))
+            }
+            Err(e) => Err(failed(e)),
+        }
+    }
+
     fn take_lock(&self, name: &str, operation: FlockOperation) -> Result<Lock, Error> {
         if !is_name(name) {
             return Err(invalid_path(name));
@@ -202,10 +224,7 @@ impl Store {
         let failed = |e| failed(path, e);
         let (folders, name) = split(path)?;
         check_size(path, bytes)?;
-        let mut dir = dir::open(&self.root, ".", OFlags::DIRECTORY).map_err(failed)?;
-        for folder in folders {
-            dir = dir::make_dir(&dir, folder).map_err(failed)?;
-        }
+        let dir = self.make_dirs(&folders).map_err(failed)?;
         if flags.is_empty() {
             // Renaming never follows a link, but it would silently remove one.
             match fs::statat(&dir, name, AtFlags::SYMLINK_NOFOLLOW) {
@@ -216,23 +235,25 @@ impl Store {
         }
         match dir::publish(&dir, name, bytes, flags) {
             Ok(true) => Ok(()),
-            Ok(false) => {
-                let message = format!("{path} was written but may not survive a loss of power");
-                Err(Error::new(ErrorCode::NotDurable, message))
-            }
-            Err(e) => Err(failed(e)),
+            Ok(false) => Err(not_durable(path)),
+            Err(e) => Err(io_failed(path, e)),
         }
     }
 
-    fn find(&self, folders: &[&str]) -> Result<Option<OwnedFd>, Errno> {
-        let mut dir = dir::open(&self.root, ".", OFlags::DIRECTORY)?;
+    /// Opens a folder below the root and makes what is missing.
+    fn make_dirs(&self, folders: &[&str]) -> Result<OwnedFd, Errno> {
+        let mut dir = dir::descend(&self.root, [])?;
         for folder in folders {
-            dir = match dir::open(&dir, *folder, OFlags::DIRECTORY) {
-                Err(Errno::NOENT) => return Ok(None),
-                result => result?,
-            };
+            dir = dir::make_dir(&dir, *folder)?;
         }
-        Ok(Some(dir))
+        Ok(dir)
+    }
+
+    fn find(&self, folders: &[&str]) -> Result<Option<OwnedFd>, Errno> {
+        match dir::descend(&self.root, folders.iter().copied()) {
+            Err(Errno::NOENT) => Ok(None),
+            dir => dir.map(Some),
+        }
     }
 }
 
@@ -297,6 +318,20 @@ fn invalid_path(path: &str) -> Error {
 fn not_a_file(path: &str) -> Error {
     let message = format!("{path} is not a regular file");
     Error::new(ErrorCode::UnsafeStorage, message)
+}
+
+fn not_durable(what: &str) -> Error {
+    let message = format!("{what} was written but may not survive a loss of power");
+    Error::new(ErrorCode::NotDurable, message)
+}
+
+/// A reader can only fail with an `io::Error`, which may carry one of ours.
+fn io_failed(what: &str, e: io::Error) -> Error {
+    match (Errno::from_io_error(&e), e.downcast::<Error>()) {
+        (Some(errno), _) => failed(what, errno),
+        (None, Ok(error)) => error,
+        (None, Err(e)) => Error::new(ErrorCode::Internal, format!("{what}: {e}")),
+    }
 }
 
 fn failed(what: &str, e: Errno) -> Error {

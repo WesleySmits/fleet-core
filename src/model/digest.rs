@@ -25,10 +25,15 @@ text_type!(
 
 impl Digest {
     pub fn of(bytes: &[u8]) -> Self {
+        Self::finish(Sha256::new_with_prefix(bytes))
+    }
+
+    /// For contents that are read in parts.
+    pub fn finish(hash: Sha256) -> Self {
         use std::fmt::Write as _;
         let mut text = String::with_capacity(PREFIX.len() + 64);
         text.push_str(PREFIX);
-        for byte in Sha256::digest(bytes) {
+        for byte in hash.finalize() {
             let _ = write!(text, "{byte:02x}");
         }
         Self(text)

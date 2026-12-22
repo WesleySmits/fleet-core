@@ -40,6 +40,15 @@ pub enum ErrorCode {
     /// It exists, but the operating system does not let Fleet read it.
     Unreadable,
     PackageTooLarge,
+    /// The bytes are not the ones that the digest and size promise.
+    ContentMismatch,
+    /// Contents that Fleet should have stored are not there.
+    MissingObject,
+    /// Stored contents changed after Fleet checked them.
+    DamagedObject,
+    MissingRelease,
+    /// An installed package folder is not as Fleet built it.
+    ModifiedRelease,
     /// A run cannot move between these two states.
     InvalidTransition,
     /// The resource belongs to another owner.
@@ -79,9 +88,16 @@ impl ErrorCode {
             | Self::DependencyCycle
             | Self::MissingFile
             | Self::Unreadable
-            | Self::PackageTooLarge => 3,
+            | Self::PackageTooLarge
+            | Self::ContentMismatch => 3,
             Self::ForeignOwner | Self::NotPermitted | Self::GrantExpired => 4,
-            Self::Busy | Self::AlreadyExists | Self::UnsafeStorage => 5,
+            Self::Busy
+            | Self::AlreadyExists
+            | Self::UnsafeStorage
+            | Self::MissingObject
+            | Self::DamagedObject
+            | Self::MissingRelease
+            | Self::ModifiedRelease => 5,
         }
     }
 }
@@ -219,6 +235,7 @@ mod tests {
             (MissingFile, "missing-file", 3),
             (Unreadable, "unreadable", 3),
             (PackageTooLarge, "package-too-large", 3),
+            (ContentMismatch, "content-mismatch", 3),
             (ForeignOwner, "foreign-owner", 4),
             (NotPermitted, "not-permitted", 4),
             (GrantExpired, "grant-expired", 4),
@@ -226,6 +243,10 @@ mod tests {
             (AlreadyExists, "already-exists", 5),
             (NotDurable, "not-durable", 1),
             (UnsafeStorage, "unsafe-storage", 5),
+            (MissingObject, "missing-object", 5),
+            (DamagedObject, "damaged-object", 5),
+            (MissingRelease, "missing-release", 5),
+            (ModifiedRelease, "modified-release", 5),
         ] {
             assert_eq!(serde_json::to_value(code).unwrap(), name);
             assert_eq!(code.exit_code(), exit, "{name}");

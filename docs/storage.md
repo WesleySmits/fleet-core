@@ -16,10 +16,13 @@ Fleet makes the folder and any missing folder above it. Folders get mode 0700 an
 | Name | Purpose |
 |---|---|
 | `runs/a/000001.json` and the like | Data. Names use `a-z`, `0-9`, `-`, `_` and `.`, and do not start with a dot |
+| `objects/<2 digits>/<62 digits>` | The contents of one file, under its SHA-256 |
+| `releases/<tree digest>/` | A complete package folder, read-only |
+| `staging/<run>/` | Work in progress of one run |
 | `.lock-<name>` | Locks. Never delete them while Fleet runs: two processes could then hold the same lock |
 | `.tmp-<process>-<number>` | A write that was interrupted. Never read as data. Safe to delete while Fleet does not run |
 
-There are no capital letters, because macOS usually treats `A` and `a` as the same file. A file holds at most 1 MiB.
+There are no capital letters, because macOS usually treats `A` and `a` as the same file. A file holds at most 1 MiB. Objects and releases differ: a package holds at most 64 MiB, and its files keep the names from the lock file.
 
 Commands that only read do not make the folder.
 
@@ -32,6 +35,19 @@ Commands that only read do not make the folder.
 - **A lock ends with its process.** `try_lock` answers `busy` while another process holds it; `lock` waits.
 - **Symbolic links inside the state folder are not followed.**
 
+## Packages
+
+`import_package` or `store_object` stores contents, `build_release` makes a package folder from them, and `verify_release` checks it. Building and `remove_staging` need the lock `store`.
+
+- **Only verified contents are stored.** Digest and size are checked while the contents are written to a temporary file. A source file that changes while it is read is refused, unless what was read is exactly what was pinned.
+- **What is stored is checked again at every use.** An object with other contents, or a link in its place, is reported as damaged and replaced when the right contents are stored again. `read_object` gives out bytes before the check is finished: discard them unless it returns `Ok`.
+- **A release is complete or not there.** It is built and flushed in `staging` and then moved in one step. Its files are copies with mode 0444, or 0555 if executable, and its folders have mode 0555.
+- **A release is never repaired or overwritten.** Any other file, type, content or mode is reported as `modified-release`.
+- **What Fleet cannot read is left alone.** A folder or object without read permission gives `internal` each time, and so does storing an object where a folder is. Somebody has to look at it.
+- **An interrupted build can simply run again.** The system refuses to move a read-only folder, so the release folder itself becomes read-only just after the move. If Fleet is killed in between, its mode is still 0700. `verify_release` reports that, and the next `build_release` finishes it.
+
+Read-only prevents accidents, such as a program that writes a cache next to a skill. The user can still change a release, so check it before relying on it. Whether a source file is executable is not compared; the lock file decides.
+
 ## What you cannot rely on
 
 - **Loss of power is not tested.** The tests kill the process at every step. That proves that a killed process leaves the old or the new value. A test on Linux also checks the order of all flushes. What a disk keeps when the power goes is up to the disk.
@@ -43,7 +59,7 @@ Commands that only read do not make the folder.
 
 ## Test an interruption
 
-Call `crash::point("...")` before and after each step that changes something durable. With the feature `crash-test`, `FLEET_CRASH_AT=3` kills the process at the third point it reaches. The tests count up until the work finishes, so they include a new point by themselves. A release build refuses the feature.
+Call `crash::point("...")` before and after each step that changes something durable. With the feature `crash-test`, `FLEET_CRASH_AT=3` kills the process at the third point it reaches. `FLEET_FAIL_AT=3` lets the third flush fail instead, and `3-` also all later ones. The tests count up until the work finishes, so they include a new point by themselves. A release build refuses the feature.
 
 ```sh
 cargo test --features crash-test
