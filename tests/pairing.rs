@@ -852,7 +852,7 @@ fn status_of_a_target_needs_a_configuration_that_knows_it() {
     ];
     assert_eq!(error(&twice), ErrorCode::Usage);
     assert_eq!(error(&["pair", "revoke", "laptop"]), ErrorCode::Usage);
-    // Work for this computer cannot be done for the other one yet.
+    // Nothing can be asked of a computer that is not paired.
     let plan = [
         "plan",
         "--target",
@@ -860,7 +860,7 @@ fn status_of_a_target_needs_a_configuration_that_knows_it() {
         "--select",
         "skill:example/other",
     ];
-    assert_eq!(error(&plan), ErrorCode::WrongTarget);
+    assert_eq!(error(&plan), ErrorCode::NotPaired);
     assert!(!desk.root().exists());
 
     // A target that is this computer: the same as without its name.

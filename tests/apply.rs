@@ -1763,8 +1763,8 @@ fn the_text_says_what_happened_and_what_is_there() {
     let plan = world.planned();
     let run = plan.run.to_string();
     let text = stdout(&world.fleet(&["inspect", &run]));
-    let none = "Outcome: there is no journal of this run here. So there is no evidence here that \
-                the plan was carried out\n";
+    let none = "Outcome: there is no journal of this run on the computer that it is for. So there \
+                is no evidence that the plan was carried out\n";
     assert!(text.contains(none), "{text}");
     fs::write(world.skill("other"), "mine").unwrap();
     symlink("mine", world.skill(&format!(".fleet-{run}-2"))).unwrap();

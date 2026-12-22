@@ -3,23 +3,32 @@ use std::fmt::Write as _;
 use fleet::error::{Error, ErrorCode, quoted};
 use fleet::inspect::{Now, RunReport, inspect};
 use fleet::measure::clock;
-use fleet::model::{ChangeState, Plan, RunState};
+use fleet::model::{ChangeState, PLAN_MS, Plan, Route, RunState};
+use fleet::remote::{self, LIMIT};
 
 use super::{Reply, find, plan, status};
 
 /// `fleet inspect`. Reads only, and makes nothing.
 pub fn run(args: lexopt::Parser) -> Result<Reply, Error> {
     let (_, store, run) = find(args, "fleet inspect RUN")?;
-    let (plan, report) = inspect(&store, &run)?;
-    let mut reply = Reply::new(&report, text(&plan, &report))?;
+    let sent = remote::sent(&store, &run)?;
+    let (plan, report) = match &sent {
+        None => inspect(&store, &run)?,
+        Some(sent) => (sent.plan.clone(), remote::inspect(&store, sent, LIMIT)?),
+    };
+    let route = sent.as_ref().map(|sent| &sent.route);
+    let mut reply = Reply::new(&report, text(&plan, &report, route))?;
     if report.state.is_some_and(|state| !state.is_final()) {
         reply.exit = ErrorCode::OutcomeUnknown.exit_code();
     }
     Ok(reply)
 }
 
-pub fn text(plan: &Plan, report: &RunReport) -> String {
-    let mut text = format!(
+/// `route` leads to the computer that the run is about, if that is another one.
+pub fn text(plan: &Plan, report: &RunReport, route: Option<&Route>) -> String {
+    let mut text = plan::there(&report.target.id, route);
+    let _ = write!(
+        text,
         "Run {}, to {}\nOutcome: {}\n",
         report.run,
         plan::purpose(&plan.body),
@@ -71,6 +80,15 @@ pub fn text(plan: &Plan, report: &RunReport) -> String {
             }
         }
     }
+    if report.state.is_none() && route.is_some() {
+        let _ = writeln!(
+            text,
+            "\nIf you approved it, it can still begin until the plan expires, {} minutes after it \
+             was made.\nTo take the plan back: fleet reconcile {}",
+            PLAN_MS / 60_000,
+            report.run
+        );
+    }
     if report.state.is_some_and(|state| !state.is_final()) {
         let _ = writeln!(text, "\nTo finish this run: fleet reconcile {}", report.run);
     }
@@ -81,8 +99,8 @@ pub fn text(plan: &Plan, report: &RunReport) -> String {
 fn outcome(state: Option<RunState>) -> &'static str {
     match state {
         None => {
-            "there is no journal of this run here. So there is no evidence here that the plan was \
-             carried out"
+            "there is no journal of this run on the computer that it is for. So there is no \
+             evidence that the plan was carried out"
         }
         Some(RunState::Committed) => "committed. Every link was changed and read back",
         Some(RunState::Abandoned) => "abandoned. This run changed no link",

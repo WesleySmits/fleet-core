@@ -1,0 +1,456 @@
+//! Plans and runs on another computer, each in one conversation. That computer
+//! decides and does everything itself. This one checks what it says, before a
+//! person sees it and again before it counts as an outcome.
+
+use std::collections::BTreeSet;
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+use super::{advise, known, paired, route, unknown};
+use crate::apply::Applied;
+use crate::contract::{decode, encode};
+use crate::error::{Error, ErrorCode};
+use crate::inspect::{RunReport, untold};
+use crate::model::{
+    Desired, Digest, Enrolment, Grant, Millis, Package, Paired, Plan, PlanAction, PlanBody, Route,
+    RunId, Sent, Wanted,
+};
+use crate::plan::{Answer, Ask, Outcome, asked};
+use crate::ssh::{Connection, talk};
+use crate::store::{ADVICE, Store};
+use crate::worker::Client;
+
+/// What a run on another computer did.
+#[derive(Clone, Debug)]
+pub struct Done {
+    pub applied: Applied,
+    pub plan: Plan,
+    pub report: RunReport,
+}
+
+/// How it went when a plan was made and carried out at once.
+#[derive(Clone, Debug)]
+pub enum Finished {
+    /// There was nothing to do, or it cannot be done.
+    Not(Answer),
+    Run(Box<Done>),
+}
+
+/// Asks a person for approval. It gets the clock of the other computer, because
+/// that one judges how long the grant lasts.
+pub trait Approve: FnOnce(&Plan, &dyn Fn() -> Millis) -> Result<Grant, Error> {}
+impl<F: FnOnce(&Plan, &dyn Fn() -> Millis) -> Result<Grant, Error>> Approve for F {}
+
+fn path(run: &RunId) -> String {
+    format!("sent/{run}.json")
+}
+
+/// The plan of this run, if it is about another computer.
+pub fn sent(store: &Store, run: &RunId) -> Result<Option<Sent>, Error> {
+    let Some(bytes) = store.read(&path(run))? else {
+        return Ok(None);
+    };
+    let sent = decode(&bytes).and_then(|sent: Sent| match sent.plan.run == *run {
+        true => Ok(Some(sent)),
+        false => {
+            let message = format!("it is about another run, {}", sent.plan.run);
+            Err(Error::new(ErrorCode::DamagedPlan, message))
+        }
+    });
+    sent.map_err(|e| {
+        let message = format!("cannot use {}: {e}{ADVICE}", store.at(&path(run)));
+        Error::new(ErrorCode::DamagedPlan, message)
+    })
+}
+
+/// Makes a plan there, and keeps it there and here. `sources` is the folder of
+/// the lock file.
+pub fn plan(
+    root: &Path,
+    desired: &Desired,
+    sources: &str,
+    ask: Ask,
+    limit: Duration,
+) -> Result<Answer, Error> {
+    install_with(root, desired, ask, limit, |talk, ask| {
+        let answer = talk.propose(desired, sources, ask)?;
+        if let Outcome::Planned(plan) = &answer.outcome {
+            talk.keep(plan)?;
+        }
+        Ok(answer)
+    })
+}
+
+/// Makes a plan there, asks for approval and carries it out.
+pub fn install(
+    root: &Path,
+    desired: &Desired,
+    sources: &str,
+    ask: Ask,
+    limit: Duration,
+    approve: impl Approve,
+) -> Result<Finished, Error> {
+    install_with(root, desired, ask, limit, |talk, ask| {
+        let answer = talk.propose(desired, sources, ask)?;
+        talk.finish(answer, approve)
+    })
+}
+
+fn install_with<T>(
+    root: &Path,
+    desired: &Desired,
+    ask: Ask,
+    limit: Duration,
+    work: impl FnOnce(&mut Talk, &Ask) -> Result<T, Error>,
+) -> Result<T, Error> {
+    let route = route(desired, &ask.target)?;
+    asked(desired, &ask)?;
+    let store = Store::open_existing(root)?.ok_or_else(|| unknown(&ask.target))?;
+    let (paired, _) = known(&store, desired, &ask.target)?;
+    with(&store, route, &paired, limit, None, |talk| work(talk, &ask))
+}
+
+/// Carries out a plan that was made there before, after approval.
+pub fn apply(
+    store: &Store,
+    sent: &Sent,
+    limit: Duration,
+    approve: impl Approve,
+) -> Result<Done, Error> {
+    let plan = &sent.plan;
+    about(store, sent, limit, |talk| {
+        // Nobody is asked about a run that was carried out already.
+        let report = talk.inspect(plan)?;
+        let (applied, report) = match report.state {
+            Some(state) if state.is_final() => (Applied::Before, report),
+            // If it was started and is not finished, the target says so before
+            // anybody is asked.
+            _ => {
+                // A crash can have come between storing it and making that last.
+                store.flush("sent")?;
+                talk.carry_out(plan, approve, |_| Ok(()))?
+            }
+        };
+        Ok(done(applied, plan, report))
+    })
+}
+
+/// Undoes a run there, after approval.
+pub fn rollback(
+    store: &Store,
+    sent: &Sent,
+    limit: Duration,
+    approve: impl Approve,
+) -> Result<Finished, Error> {
+    about(store, sent, limit, |talk| {
+        let answer = talk.propose_rollback(&sent.plan)?;
+        talk.finish(answer, approve)
+    })
+}
+
+/// What the run did, and what is there now.
+pub fn inspect(store: &Store, sent: &Sent, limit: Duration) -> Result<RunReport, Error> {
+    about(store, sent, limit, |talk| talk.inspect(&sent.plan))
+}
+
+/// Finishes the run there, or puts everything back.
+pub fn reconcile(store: &Store, sent: &Sent, limit: Duration) -> Result<Done, Error> {
+    let plan = &sent.plan;
+    about(store, sent, limit, |talk| {
+        talk.connection.more_time();
+        let ended = talk.client.reconcile(&plan.run)?;
+        let (applied, report) = certain(plan, ended)?;
+        Ok(done(applied, plan, report))
+    })
+}
+
+fn done(applied: Applied, plan: &Plan, report: RunReport) -> Done {
+    let plan = plan.clone();
+    Done {
+        applied,
+        plan,
+        report,
+    }
+}
+
+/// The outcome, if it really is the one of this plan.
+fn certain(plan: &Plan, ended: (Applied, RunReport)) -> Result<(Applied, RunReport), Error> {
+    let (_, report) = &ended;
+    let checked = report.check(plan).and_then(|()| match report.state {
+        Some(_) => Ok(()),
+        None => {
+            let message = "the computer there says that it did nothing and that it did";
+            Err(Error::new(ErrorCode::InvalidMessage, message))
+        }
+    });
+    checked.map(|()| ended).map_err(|e| untold(&plan.run, &e))
+}
+
+/// For a run that is known here. It has to be about the installation that this
+/// computer is paired with now.
+fn about<T>(
+    store: &Store,
+    sent: &Sent,
+    limit: Duration,
+    work: impl FnOnce(&mut Talk) -> Result<T, Error>,
+) -> Result<T, Error> {
+    let plan = &sent.plan;
+    let (paired, _) = paired(store, &plan.body.target.id)?;
+    plan.check(&plan.run, &paired.enrolment.identity(), Millis::MAX)
+        .map_err(|e| store.name_file(&path(&plan.run), e))?;
+    with(store, &sent.route, &paired, limit, Some(&plan.run), work)
+}
+
+/// One conversation. An error other than `OutcomeUnknown` means that it changed
+/// nothing there. The run that it is about can have done so before.
+fn with<T>(
+    store: &Store,
+    route: &Route,
+    paired: &Paired,
+    limit: Duration,
+    run: Option<&RunId>,
+    work: impl FnOnce(&mut Talk) -> Result<T, Error>,
+) -> Result<T, Error> {
+    let id = &paired.enrolment.target.id;
+    let result = talk(route, limit, |connection| {
+        let started = Instant::now();
+        let (client, welcome) = Client::open(connection, connection, paired)?;
+        work(&mut Talk {
+            client,
+            connection,
+            store,
+            route,
+            there: &paired.enrolment,
+            said_ms: welcome.now_ms,
+            started,
+        })
+    });
+    result.map_err(|e| match e.code {
+        ErrorCode::OutcomeUnknown | ErrorCode::NotApproved => e,
+        code => {
+            let mut message = format!("{}; this command changed nothing on {id}", advise(id, e));
+            if let Some(run) = run {
+                message += &format!(", and does not tell what run {run} did before");
+            }
+            Error::new(code, message)
+        }
+    })
+}
+
+struct Talk<'a> {
+    client: Client<&'a Connection, &'a Connection>,
+    connection: &'a Connection,
+    store: &'a Store,
+    route: &'a Route,
+    there: &'a Enrolment,
+    /// What its clock said.
+    said_ms: Millis,
+    /// Before it said that, so that a plan it made since is never from the future.
+    started: Instant,
+}
+
+impl Talk<'_> {
+    /// Its clock, so that two clocks that differ do no harm.
+    fn now(&self) -> Millis {
+        let passed = self.started.elapsed().as_millis() as Millis;
+        self.said_ms.saturating_add(passed)
+    }
+
+    fn propose(&mut self, desired: &Desired, sources: &str, ask: &Ask) -> Result<Answer, Error> {
+        let (product, _) = asked(desired, ask)?;
+        let wanted = Wanted::new(desired, &ask.skill)?;
+        self.connection.more_time();
+        let mut answer = self.client.propose(ask.clone(), wanted)?;
+        check(
+            &answer,
+            (&ask.target, product, &ask.skill) == (&answer.target, &answer.product, &answer.skill),
+        )?;
+        match &mut answer.outcome {
+            Outcome::Planned(plan) => {
+                let now = self.now();
+                self.there
+                    .check_install(plan, desired, product, &ask.skill, now)?;
+                self.is_new(plan)?;
+                plan.sources = Some(sources.into());
+            }
+            Outcome::Unchanged(packages) => {
+                desired.check_unchanged(&ask.skill, packages)?;
+            }
+            Outcome::Refused(_) => {}
+        }
+        Ok(answer)
+    }
+
+    fn propose_rollback(&mut self, undone: &Plan) -> Result<Answer, Error> {
+        self.connection.more_time();
+        let answer = self.client.propose_rollback(&undone.run)?;
+        let body = &undone.body;
+        check(
+            &answer,
+            (&body.target.id, &body.product, &body.skill)
+                == (&answer.target, &answer.product, &answer.skill),
+        )?;
+        if let Outcome::Planned(plan) = &answer.outcome {
+            self.there.check_rollback(plan, undone, self.now())?;
+            self.is_new(plan)?;
+        }
+        Ok(answer)
+    }
+
+    /// Otherwise a command about one run could do something to another one.
+    fn is_new(&self, plan: &Plan) -> Result<(), Error> {
+        match self.store.find_run(plan.run.as_str()) {
+            Err(e) if e.code == ErrorCode::UnknownRun => Ok(()),
+            Err(e) => Err(e),
+            Ok(run) => {
+                let message = format!("the plan from there has the ID of another run, {run}");
+                Err(Error::new(ErrorCode::InvalidMessage, message))
+            }
+        }
+    }
+
+    fn keep(&self, plan: &Plan) -> Result<(), Error> {
+        let sent = Sent {
+            route: self.route.clone(),
+            plan: plan.clone(),
+        };
+        self.store.create(&path(&plan.run), &encode(&sent)?)
+    }
+
+    fn finish(&mut self, answer: Answer, approve: impl Approve) -> Result<Finished, Error> {
+        let Outcome::Planned(plan) = &answer.outcome else {
+            return Ok(Finished::Not(answer));
+        };
+        let (applied, report) = self.carry_out(plan, approve, |talk| talk.keep(plan))?;
+        Ok(Finished::Run(Box::new(done(applied, plan, report))))
+    }
+
+    fn inspect(&mut self, plan: &Plan) -> Result<RunReport, Error> {
+        self.connection.more_time();
+        let report = self.client.inspect(&plan.run)?;
+        report.check(plan)?;
+        Ok(report)
+    }
+
+    /// `approved` is called before anything more is said. When it returns, this
+    /// computer must be able to ask about the run, whatever happens then.
+    fn carry_out(
+        &mut self,
+        plan: &Plan,
+        approve: impl Approve,
+        approved: impl FnOnce(&Self) -> Result<(), Error>,
+    ) -> Result<(Applied, RunReport), Error> {
+        // Nobody should approve what cannot be sent.
+        let missing = self.missing(plan)?;
+        for package in plan.body.arriving() {
+            self.collect(plan, package, &missing)?;
+        }
+        let grant = approve(plan, &|| self.now())?;
+        approved(self)?;
+        // Somebody may have taken minutes to answer.
+        let missing = self.missing(plan)?;
+        if !missing.is_empty() {
+            self.send(plan, missing)?;
+        }
+        self.connection.more_time();
+        let ended = self.client.apply(&plan.run, &grant)?;
+        certain(plan, ended)
+    }
+
+    /// What the target lacks. It can only ask for files of this plan. In a
+    /// rollback they are what was there before, and only the target says what that
+    /// was. So then they also have to be files that came from here.
+    fn missing(&mut self, plan: &Plan) -> Result<BTreeSet<Digest>, Error> {
+        self.connection.more_time();
+        let missing = self.client.missing(&plan.run)?;
+        if missing.is_empty() {
+            return Ok(BTreeSet::new());
+        }
+        let brought = match plan.body.action {
+            PlanAction::Install => None,
+            PlanAction::Rollback { .. } => Some(self.brought()?),
+        };
+        let (mut planned, mut ours) = (BTreeSet::new(), BTreeSet::new());
+        for package in plan.body.arriving() {
+            let files = package.files.iter().map(|file| &file.sha256);
+            planned.extend(files.clone());
+            if brought.as_ref().is_none_or(|b| b.contains(&package.tree)) {
+                ours.extend(files);
+            }
+        }
+        for digest in &missing {
+            let (code, why) = match (planned.contains(digest), ours.contains(digest)) {
+                (true, true) => continue,
+                (true, false) => (ErrorCode::MissingObject, "did not come from this one"),
+                (false, _) => (ErrorCode::NotPermitted, "is not in the plan"),
+            };
+            let message = format!("the computer there asks for the file {digest}, which {why}");
+            return Err(Error::new(code, message));
+        }
+        Ok(missing.into_iter().collect())
+    }
+
+    /// The trees that this computer planned to bring there. Each was compared with
+    /// the lock file.
+    fn brought(&self) -> Result<BTreeSet<Digest>, Error> {
+        let names = self.store.list("sent")?;
+        let runs = names.iter().filter_map(|name| name.strip_suffix(".json"));
+        // A damaged one is no evidence of anything.
+        let sent = runs.filter_map(|run| sent(self.store, &run.parse().ok()?).ok()?);
+        let bodies = sent
+            .map(|sent| sent.plan.body)
+            .filter(|body| body.action == PlanAction::Install && body.target == self.there.target);
+        let trees = |body: PlanBody| {
+            let trees = body.arriving().map(|package| package.tree.clone());
+            trees.collect::<Vec<_>>()
+        };
+        Ok(bodies.flat_map(trees).collect())
+    }
+
+    /// Copies what is needed of this package to the state folder, where it cannot
+    /// change any more without being noticed.
+    fn collect(
+        &self,
+        plan: &Plan,
+        package: &Package,
+        missing: &BTreeSet<Digest>,
+    ) -> Result<(), Error> {
+        let digests = package.files.iter().map(|file| file.sha256.clone());
+        let digests: Vec<_> = digests.filter(|digest| missing.contains(digest)).collect();
+        let lacking = self.store.missing_objects(&digests)?;
+        match (lacking.first(), &plan.sources) {
+            (None, _) => Ok(()),
+            (Some(_), Some(sources)) => self.store.import_package(Path::new(sources), package),
+            (Some(digest), None) => {
+                let message = format!(
+                    "a file of {} is on neither of the two computers any more: {digest}",
+                    package.name
+                );
+                Err(Error::new(ErrorCode::MissingObject, message))
+            }
+        }
+    }
+
+    fn send(&mut self, plan: &Plan, missing: BTreeSet<Digest>) -> Result<(), Error> {
+        let (store, connection) = (self.store, self.connection);
+        let read = |digest: &Digest| {
+            let mut contents = Vec::new();
+            store.read_object(digest, &mut contents)?;
+            Ok(contents)
+        };
+        connection.more_time();
+        let list = missing.into_iter().collect();
+        self.client
+            .send(&plan.run, list, read, || connection.time_to_arrive())
+    }
+}
+
+/// Refuses an answer to another question, and a refusal without a reason.
+fn check(answer: &Answer, is_right: bool) -> Result<(), Error> {
+    let is_empty = matches!(&answer.outcome, Outcome::Refused(refusals) if refusals.is_empty());
+    if is_right && !is_empty {
+        return Ok(());
+    }
+    let message = "the computer there answered another question than it was asked";
+    Err(Error::new(ErrorCode::InvalidMessage, message))
+}

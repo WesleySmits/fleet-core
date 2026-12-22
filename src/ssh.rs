@@ -123,7 +123,8 @@ pub struct Connection {
     answers: File,
     errors: File,
     limit: Duration,
-    deadline: Cell<Instant>,
+    /// How long it may take now, and until when.
+    patience: Cell<(Duration, Instant)>,
     end: RefCell<End>,
 }
 
@@ -153,23 +154,34 @@ impl Connection {
             answers: stream(child.stdout.take())?,
             errors: stream(child.stderr.take())?,
             limit,
-            deadline: Cell::new(Instant::now() + limit),
+            patience: Cell::new((limit, Instant::now() + limit)),
             end: RefCell::default(),
         })
     }
 
     /// Starts the time again, for a next part of the work.
     pub fn more_time(&self) {
-        self.deadline.set(Instant::now() + self.limit);
+        self.wait_for(self.limit);
+    }
+
+    /// The same after a part of something large. `ssh` still holds megabytes when
+    /// it has taken the last part, and a slow line needs long for those.
+    pub fn time_to_arrive(&self) {
+        self.wait_for(4 * self.limit);
+    }
+
+    fn wait_for(&self, most: Duration) {
+        self.patience.set((most, Instant::now() + most));
     }
 
     /// Waits until this stream can be used. In the meantime it takes what `ssh`
     /// says, so that `ssh` never has to wait for that.
     fn wait(&self, stream: &File, flags: PollFlags) -> io::Result<()> {
         loop {
-            let left = self.deadline.get() - Instant::now();
+            let (most, deadline) = self.patience.get();
+            let left = deadline - Instant::now();
             if left.is_zero() {
-                self.end.borrow_mut().late = Some(self.limit);
+                self.end.borrow_mut().late = Some(most);
                 return Err(ErrorKind::TimedOut.into());
             }
             let mut streams = vec![PollFd::new(stream, flags)];
@@ -295,8 +307,10 @@ impl End {
 
     /// Says what went wrong on the way, if that is why there was no answer.
     fn explain(&self, e: Error, host: &str) -> Error {
-        // `ssh` gives the exit code of the program there, or 255 for itself.
-        let failed = self.closed && self.status.and_then(|status| status.code()) == Some(255);
+        // `ssh` gives the exit code of the program there, or 255 for itself. It has
+        // none if somebody killed it.
+        let is_own = |status: ExitStatus| matches!(status.code(), None | Some(255));
+        let failed = self.closed && self.status.is_some_and(is_own);
         let (code, mut message) = match (self.late, failed) {
             // This matters more than why.
             _ if e.code == ErrorCode::OutcomeUnknown => (e.code, e.to_string()),
@@ -417,7 +431,7 @@ mod tests {
         assert_eq!(good.unwrap(), "hello\ngood\n");
         // What it says next to a good answer is nobody's business.
         assert!(
-            talk("cat >/dev/null & echo warning >&2; echo good", LONG)
+            talk("read line; echo warning >&2; echo good", LONG)
                 .0
                 .is_ok()
         );
@@ -426,12 +440,17 @@ mod tests {
         for (script, code, says) in [
             ("exit 255", NotReachable, "no connection with desk"),
             (
-                "echo x; exit 255",
+                "read line; echo x; exit 255",
                 NotReachable,
                 "the connection with desk was lost",
             ),
-            ("exit 127", InvalidMessage, "nothing good"),
-            ("kill -9 $$", InvalidMessage, "nothing good"),
+            ("read line; exit 127", InvalidMessage, "nothing good"),
+            ("kill -9 $$", NotReachable, "no connection with desk"),
+            (
+                "read line; echo x; kill -9 $$",
+                NotReachable,
+                "the connection with desk was lost",
+            ),
             (
                 "printf 'one\\r\\n\\n  two \\033[2J\\r\\n' >&2; exit 255",
                 NotReachable,

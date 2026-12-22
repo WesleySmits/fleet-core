@@ -71,19 +71,8 @@ pub fn propose(
     clock: impl FnOnce() -> Millis,
 ) -> Result<Answer, Error> {
     let target = target(desired, &ask.target)?;
-    let [(product, folder)] = products(target, &ask)?[..] else {
-        let message = format!(
-            "the target {} does not have exactly one product; use --product",
-            ask.target
-        );
-        return Err(Error::new(ErrorCode::InvalidValue, message));
-    };
+    let (product, folder) = asked(desired, &ask)?;
     let skill = &ask.skill;
-    if !target.skills.contains_key(skill) && desired.required_by(target, skill).is_empty() {
-        let message = format!("no profile of {} asks for {skill}", ask.target);
-        return Err(Error::new(ErrorCode::InvalidValue, message));
-    }
-
     let store = Store::open_existing(root)?;
     let known = match &store {
         None => None,
@@ -211,6 +200,28 @@ pub fn target<'a>(desired: &'a Desired, id: &TargetId) -> Result<&'a DesiredTarg
         Error::new(ErrorCode::InvalidValue, message)
     };
     desired.targets.get(id).ok_or_else(missing)
+}
+
+/// The one product that a plan is for, with its skills folder. An error if the
+/// configuration does not ask for this skill there.
+pub(crate) fn asked<'a>(
+    desired: &'a Desired,
+    ask: &Ask,
+) -> Result<(&'a ProductId, &'a String), Error> {
+    let target = target(desired, &ask.target)?;
+    let [product] = products(target, ask)?[..] else {
+        let message = format!(
+            "the target {} does not have exactly one product; use --product",
+            ask.target
+        );
+        return Err(Error::new(ErrorCode::InvalidValue, message));
+    };
+    let skill = &ask.skill;
+    if !target.skills.contains_key(skill) && desired.required_by(target, skill).is_empty() {
+        let message = format!("no profile of {} asks for {skill}", ask.target);
+        return Err(Error::new(ErrorCode::InvalidValue, message));
+    }
+    Ok(product)
 }
 
 /// The products of the target with their skills folders, or only the one that

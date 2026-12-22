@@ -10,7 +10,7 @@ use super::{
 use crate::apply::Applied;
 use crate::contract::{self, MAX_MESSAGE_BYTES};
 use crate::error::{Error, ErrorCode};
-use crate::inspect::RunReport;
+use crate::inspect::{RunReport, untold};
 use crate::model::{
     Agreement, Code, Digest, Exchange, Grant, Nonce, Paired, Purpose, RunId, TargetId, Wanted,
 };
@@ -228,25 +228,27 @@ impl<R: Read, W: Write> Client<R, W> {
     /// Lets the worker carry out a run. `OutcomeUnknown` means that nobody here
     /// knows what it did, and after any other error the run was not started.
     pub fn apply(&mut self, run: &RunId, grant: &Grant) -> Result<(Applied, RunReport), Error> {
-        let grant = Box::new(grant.clone());
-        let run = run.clone();
-        self.end(&Request::Apply { run, grant })
+        let request = Request::Apply {
+            run: run.clone(),
+            grant: Box::new(grant.clone()),
+        };
+        self.end(run, &request)
     }
 
     /// Lets the worker finish this run or put everything back. The errors mean the
     /// same as those of `apply`.
     pub fn reconcile(&mut self, run: &RunId) -> Result<(Applied, RunReport), Error> {
-        self.end(&Request::Reconcile { run: run.clone() })
+        self.end(run, &Request::Reconcile { run: run.clone() })
     }
 
-    fn end(&mut self, request: &Request) -> Result<(Applied, RunReport), Error> {
+    fn end(&mut self, run: &RunId, request: &Request) -> Result<(Applied, RunReport), Error> {
         // The worker does nothing with a part of a request.
         self.request(request)?;
         let answer = self.answer(|reply| match reply {
             Reply::Ended { applied, report } => Some((applied, *report)),
             _ => None,
         });
-        answer.map_err(|e| Error::new(ErrorCode::OutcomeUnknown, e.to_string()))?
+        answer.map_err(|e| untold(run, &e))?
     }
 
     /// The outer error means that nobody knows what the worker did, and the inner

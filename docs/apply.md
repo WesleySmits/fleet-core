@@ -2,16 +2,21 @@
 
 ```sh
 fleet apply RUN [--json]
+fleet apply --target desk --select skill:example/format-note [--product codex] [--config PATH] [--json]
 fleet inspect RUN [--json]
 ```
 
 `RUN` is the ID that [`fleet plan`](plan.md) gave, or at least the first four characters of it.
 
+The second form makes the plan and carries it out in one go. A run for [another computer](remote.md) is carried out there. The commands find that computer by the ID of the run, and everything on this page holds for it too.
+
 `apply` shows the plan, asks, and changes the links in the skills folder. `inspect` says what a run did according to its journal and what is there now. It only reads, and works for every stored plan, also one that has expired or was never carried out.
 
 ## Approval
 
-A person has to type `yes` after the question. Any other answer, the end of the input and Ctrl-C change nothing and write nothing. What was typed before the question does not count.
+A person has to type `yes` after the question. Any other answer, the end of the input and Ctrl-C at the question change nothing in a skills folder and carry nothing out. For a run on [another computer](remote.md), copies of the files can stay in the state folder here, under `objects/`, and the plan stays there. What was typed before the question does not count.
+
+Ctrl-C after the `yes` stops Fleet without a word. A run on this computer can be left unfinished then, and one on another computer goes on. `fleet inspect RUN` tells, with the ID at the end of the plan.
 
 Standard input and standard error both have to be a terminal. Otherwise the answer is `approval-required`. With `--json` the question goes to standard error too, so that standard output stays one document. There is no option to skip the question.
 
@@ -48,7 +53,7 @@ If you save something in the place of a link at the very moment that it changes,
 | 3 | There is no such run (`unknown-run`) |
 | 4 | Not approved, no terminal, an expired plan, another owner or computer, or a folder that you may not change |
 | 5 | The run ended without success, or another Fleet process is busy (`busy`) |
-| 6 | The run stopped before it was finished, or it was carried out but the answer could not be printed (both `outcome-unknown`). Or it or another run was unfinished already (`unsettled-run`) |
+| 6 | The run stopped before it was finished, or it was carried out but the answer could not be printed, or [the connection was lost](remote.md#when-the-connection-is-lost) after the approval (all `outcome-unknown`). Or it or another run was unfinished already (`unsettled-run`) |
 
 If the answer cannot be printed, for example because the disk is full, standard error says so and names the run. `fleet inspect RUN` then tells how it ended.
 

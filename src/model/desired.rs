@@ -23,7 +23,8 @@ impl Platform {
 }
 
 /// How to reach another computer: with the SSH settings that the user has.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Route {
     /// A host that `ssh` knows. Letters, digits, `.`, `_` and `-`.
     pub host: String,

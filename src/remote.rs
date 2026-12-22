@@ -1,5 +1,8 @@
-//! What a controller does with another computer: pairing with it, and asking how
-//! it is. `docs/pairing.md` explains it for people.
+//! What a controller does with another computer: pairing with it, asking how it
+//! is, and changing its skills. `docs/pairing.md` and `docs/remote.md` explain it
+//! for people.
+
+mod run;
 
 use std::path::Path;
 use std::time::Duration;
@@ -16,6 +19,8 @@ use crate::ssh::talk;
 use crate::status::{self, Status};
 use crate::store::Store;
 use crate::worker::Client;
+
+pub use run::{Done, Finished, apply, inspect, install, plan, reconcile, rollback, sent};
 
 /// The most time to connect and prove who both are, and then again for each
 /// question. A measurement takes about a second.
@@ -121,26 +126,8 @@ pub fn refresh(
     clock: impl Fn() -> Millis,
 ) -> Result<Status, Error> {
     let route = route(desired, id)?;
-    let again = |e: Error| {
-        let message = format!(
-            "{e}; to pair again, run 'fleet pair offer' there and 'fleet pair accept {id}' here"
-        );
-        Error::new(e.code, message)
-    };
-    let unknown = || {
-        let message = format!("this computer is not paired with {id}");
-        again(Error::new(ErrorCode::NotPaired, message))
-    };
-    let store = Store::open_existing(root)?.ok_or_else(unknown)?;
-    let bytes = store.read(&path(id))?.ok_or_else(unknown)?;
-    let paired: Paired = decode(&bytes).map_err(|e| {
-        let message = format!("cannot use the stored {}: {e}", store.at(&path(id)));
-        again(Error::new(e.code, message))
-    })?;
-    let checked = paired
-        .enrolment
-        .check(id, &desired.owner, target(desired, id)?);
-    checked.map_err(again)?;
+    let store = Store::open_existing(root)?.ok_or_else(|| unknown(id))?;
+    let (paired, bytes) = known(&store, desired, id)?;
 
     let ask = || {
         // The moment before the question, on the clock of this computer. So a
@@ -151,11 +138,7 @@ pub fn refresh(
             connection.more_time();
             client.observe()
         });
-        let answer = answer.map_err(|e| match e.code {
-            ErrorCode::NotPaired | ErrorCode::WrongTarget => again(e),
-            _ => e,
-        });
-        attempt(answer, at)
+        attempt(answer.map_err(|e| advise(id, e)), at)
     };
     let still_paired = || {
         if store.read(&path(id))?.as_ref() == Some(&bytes) {
@@ -168,6 +151,46 @@ pub fn refresh(
         Err(Error::new(ErrorCode::Busy, message))
     };
     status::refresh_if(&store, Some(id), ask, still_paired, &clock)
+}
+
+/// The pairing with this target, which has to be what the configuration is about
+/// still, and how it is stored.
+fn known(store: &Store, desired: &Desired, id: &TargetId) -> Result<(Paired, Vec<u8>), Error> {
+    let (paired, bytes) = paired(store, id)?;
+    let checked = paired
+        .enrolment
+        .check(id, &desired.owner, target(desired, id)?);
+    checked.map_err(|e| again(id, e))?;
+    Ok((paired, bytes))
+}
+
+fn paired(store: &Store, id: &TargetId) -> Result<(Paired, Vec<u8>), Error> {
+    let bytes = store.read(&path(id))?.ok_or_else(|| unknown(id))?;
+    let paired = decode(&bytes).map_err(|e| {
+        let message = format!("cannot use the stored {}: {e}", store.at(&path(id)));
+        again(id, Error::new(e.code, message))
+    })?;
+    Ok((paired, bytes))
+}
+
+fn unknown(id: &TargetId) -> Error {
+    let message = format!("this computer is not paired with {id}");
+    again(id, Error::new(ErrorCode::NotPaired, message))
+}
+
+fn again(id: &TargetId, e: Error) -> Error {
+    let message = format!(
+        "{e}; to pair again, run 'fleet pair offer' there and 'fleet pair accept {id}' here"
+    );
+    Error::new(e.code, message)
+}
+
+/// For an error of a conversation.
+fn advise(id: &TargetId, e: Error) -> Error {
+    match e.code {
+        ErrorCode::NotPaired | ErrorCode::WrongTarget => again(id, e),
+        _ => e,
+    }
 }
 
 /// The values that another computer measured just now.

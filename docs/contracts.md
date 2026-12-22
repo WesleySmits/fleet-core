@@ -30,7 +30,7 @@ A check that ran and found problems did not fail. It prints its own document, wh
 | 3 | The input is invalid and was not used |
 | 4 | Not allowed: another owner or computer, no grant or an expired one, or no [pairing](pairing.md) |
 | 5 | Conflict: something is in use, not as expected or not reachable, and was left alone |
-| 6 | Nobody can tell how something ended. A run stopped before it was finished, or its outcome could not be printed: `fleet inspect` says how it went, and [`fleet reconcile`](recovery.md) finishes it. Or the answer to a pairing was lost: the message says what to do |
+| 6 | Nobody can tell how something ended. A run stopped before it was finished, or its outcome could not be printed: `fleet inspect` says how it went, and [`fleet reconcile`](recovery.md) finishes it. Or [the connection was lost](remote.md#when-the-connection-is-lost) after an approval or a code was sent: the message says what to do |
 
 ## Who may change what
 

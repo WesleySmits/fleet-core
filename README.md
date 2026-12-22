@@ -41,7 +41,15 @@ target/release/fleet rollback 65e814b7
 target/release/fleet status --refresh
 ```
 
-[Pair a second computer](docs/pairing.md) once, and `fleet status --target laptop --refresh` measures that one over your own SSH connection. [`fleet worker`](docs/worker.md) is what answers there: a fixed list of questions, only for the computer that it is paired with.
+## Use a second computer
+
+[Pair it](docs/pairing.md) once, and `fleet status --target laptop --refresh` measures that one over your own SSH connection. [`fleet worker`](docs/worker.md) is what answers there: a fixed list of questions, only for the computer that it is paired with.
+
+[Bring a skill to it](docs/remote.md) with one command. It shows the plan of the other computer, asks for a `yes`, sends what is lacking and says how it ended. After that, `fleet inspect` and `fleet rollback` find the right computer by themselves. The page also says what to do if the connection is lost halfway.
+
+```sh
+target/release/fleet apply --target laptop --select skill:example/format-note
+```
 
 ## Contribute
 

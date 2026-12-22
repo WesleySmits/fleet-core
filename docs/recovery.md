@@ -5,7 +5,7 @@ fleet reconcile RUN [--json]
 fleet rollback RUN [--json]
 ```
 
-`reconcile` settles a run that [`fleet apply`](apply.md) could not finish. `rollback` puts back what a finished run changed. `RUN` is the ID of the run, or at least the first four characters of it.
+`reconcile` settles a run that [`fleet apply`](apply.md) could not finish. `rollback` puts back what a finished run changed. `RUN` is the ID of the run, or at least the first four characters of it. If the run was for [another computer](remote.md), the work is done there.
 
 ## After an interruption
 
@@ -43,7 +43,7 @@ You can run it as often as you like, also after it was killed itself. A run that
 fleet rollback 65e814b7
 ```
 
-This makes a new plan that puts back every link as it was before that run, shows it and asks for a `yes`, [like `apply`](apply.md#approval). Any other answer leaves nothing behind. The rollback is a run of its own: `inspect` and `reconcile` work for it, and it can be rolled back too.
+This makes a new plan that puts back every link as it was before that run, shows it and asks for a `yes`, [like `apply`](apply.md#approval). Any other answer leaves nothing behind, apart from the plan on [another computer](remote.md). The rollback is a run of its own: `inspect` and `reconcile` work for it, and it can be rolled back too.
 
 Fleet refuses all of it, with every reason, if one thing is not as the run left it:
 
@@ -76,6 +76,7 @@ Without a backup:
 | `open.json` | The error names the runs that are not finished. Move the file out of the state folder and run `fleet reconcile` for that run. If no run is named, moving it away is enough |
 | `runs/<run>/<number>.json` | Follow the steps below |
 | `plans/<run>.json` | Also if it is gone. For a run that is not finished, follow the steps below. For a finished run, `inspect` and `rollback` are not possible any more |
+| `sent/<run>.json` | The run is on the other computer, with its plan and journal. Use `fleet inspect`, `reconcile` and `rollback` there, and move this file away |
 | `owners/<digest>.json` | Move it away. Fleet then no longer knows that it made that link, and leaves it alone. To let Fleet manage it again, look at the link, remove it and install the skill again. A run that commits writes the records of its links anew, also over a damaged one |
 | `identity.json` | There is no way without a backup to keep what is installed under Fleet's control. See [Plans](plan.md#what-is-stored) |
 

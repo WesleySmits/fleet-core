@@ -1,6 +1,6 @@
 # Plans
 
-A plan says exactly what would change to install one skill for one product on this computer. Making a plan changes nothing outside [Fleet's own state folder](storage.md). [`fleet apply`](apply.md) carries it out.
+A plan says exactly what would change to install one skill for one product on one computer. Making a plan changes nothing outside [Fleet's own state folder](storage.md). [`fleet apply`](apply.md) carries it out.
 
 ```sh
 fleet plan --target desk --select skill:example/format-note [--product codex] [--config PATH] [--json]
@@ -15,7 +15,7 @@ fleet explain desk skill:example/format-note [--product codex] [--config PATH] [
 | 1 | Fleet or the operating system failed, for example because the disk is full |
 | 2 | The command line is wrong |
 | 3 | [The configuration](configuration.md) has problems, or it does not ask for this skill here. Also if the plan would be larger than 1 MiB (`message-too-large`) or `identity.json` is damaged |
-| 4 | The configuration is for another computer or owner than this one. Fleet cannot make a plan for a target over SSH yet |
+| 4 | The configuration is for another computer or owner than this one, or the target is not [paired](pairing.md) with this computer |
 | 5 | Something is in the way, or the journal of a run is damaged (`damaged-journal`) |
 | 6 | A run is unfinished (`unsettled-run`) |
 
@@ -24,6 +24,8 @@ Only a stored plan has a run ID. If one part cannot be done, Fleet gives every r
 The text shows what a person has to know before approving. Its last line names what only `--json` shows. Versions, licenses, profiles and paths come from files, so they are always in quotes, with special characters escaped. What Fleet says itself is never in quotes.
 
 If the right files are there but were installed under another name, version or license, there is nothing to change. `plan` then says as what they were installed.
+
+For [another computer](remote.md), that one makes the plan and this one checks it. The text then begins with the name of the computer and how it is reached. The exit codes are the same, with those of [the connection](pairing.md#when-it-does-not-work) as well.
 
 ## What Fleet may change
 
@@ -42,6 +44,7 @@ The skills folder has to exist, belong to you and be writable. It may not be a s
 | Name | Contents |
 |---|---|
 | `plans/<run>.json` | One plan |
+| `sent/<run>.json` | A plan for [another computer](remote.md), and how to reach it. That computer has the same plan in `plans/` |
 | `identity.json` | The target and owner that this state folder is for, and a random ID for this installation |
 | `owners/<digest>.json` | Who manages one link. The name is the SHA-256 of the full path of the link. Only a run writes it |
 

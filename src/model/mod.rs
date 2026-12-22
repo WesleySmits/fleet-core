@@ -12,6 +12,7 @@ mod plan;
 mod recovery;
 mod rollback;
 mod run;
+mod sent;
 mod status;
 
 pub use desired::{Desired, DesiredTarget, Platform, Route, Wanted};
@@ -42,6 +43,7 @@ pub use recovery::{Cleanup, Held, Proof, settle};
 pub(crate) use rollback::recorded_in;
 pub use rollback::{Maker, reverse};
 pub use run::{Run, RunState};
+pub use sent::Sent;
 pub use status::{Attempt, BasisPoints, Failure, Measured, Observation, Reading, Ticks, Usage};
 
 /// Milliseconds since the Unix epoch, UTC. Field names end in `_ms`.

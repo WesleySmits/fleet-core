@@ -47,6 +47,34 @@ impl Message for RunReport {
     const SCHEMA: &'static str = "fleet.run-report";
 }
 
+impl RunReport {
+    /// Refuses a report from another computer that is about something else than
+    /// this plan, or that calls it a success while a link was not changed.
+    pub(crate) fn check(&self, plan: &Plan) -> Result<(), Error> {
+        let told = tell(plan, None);
+        let bare = Self {
+            state: None,
+            started_at_ms: None,
+            changed_at_ms: None,
+            reason: None,
+            left_alone: LeftAlone::default(),
+            temporary: None,
+            links: self.links.iter().map(LinkReport::planned).collect(),
+            ..self.clone()
+        };
+        let mut links = self.links.iter();
+        let is_success = self.state == Some(RunState::Committed);
+        if bare == told && (!is_success || links.all(|link| link.change == ChangeState::Done)) {
+            return Ok(());
+        }
+        let message = format!(
+            "the computer there did not say what happened to run {}",
+            plan.run
+        );
+        Err(Error::new(ErrorCode::InvalidMessage, message))
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LinkReport {
@@ -58,6 +86,16 @@ pub struct LinkReport {
     pub change: ChangeState,
     /// Only `inspect` and `reconcile` look.
     pub now: Option<Now>,
+}
+
+impl LinkReport {
+    fn planned(&self) -> Self {
+        Self {
+            change: ChangeState::NotStarted,
+            now: None,
+            ..self.clone()
+        }
+    }
 }
 
 /// What has the name now.

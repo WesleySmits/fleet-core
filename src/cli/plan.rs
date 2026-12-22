@@ -2,8 +2,11 @@ use std::fmt::Write as _;
 
 use fleet::error::{Error, ErrorCode, quoted};
 use fleet::measure;
-use fleet::model::{Digest, LinkName, PLAN_MS, Package, Plan, PlanAction, PlanBody, Refusal};
-use fleet::plan::{Answer, Outcome, propose};
+use fleet::model::{
+    Digest, LinkName, PLAN_MS, Package, Plan, PlanAction, PlanBody, Refusal, Route, TargetId,
+};
+use fleet::plan::{Answer, Outcome, propose, target};
+use fleet::remote::{self, LIMIT};
 
 use super::{Reply, ask};
 
@@ -16,19 +19,35 @@ pub fn run(args: lexopt::Parser) -> Result<Reply, Error> {
     let expected = "fleet plan --target ID --select skill:NAME";
     ask::run(args, false, expected, |root, checked, desired, ask| {
         let sources = checked.folder.to_string_lossy();
-        let answer = propose(root, desired, Some(&sources), ask, measure::clock)?;
-        let mut reply = Reply::new(&answer, text(&answer))?;
-        if let Outcome::Refused(_) = answer.outcome {
-            reply.exit = ErrorCode::NotManaged.exit_code();
-        }
-        Ok(reply)
+        let route = target(desired, &ask.target)?.route.as_ref();
+        let answer = match route {
+            None => propose(root, desired, Some(&sources), ask, measure::clock)?,
+            Some(_) => remote::plan(root, desired, &sources, ask, LIMIT)?,
+        };
+        reply(&answer, route)
+    })
+}
+
+pub fn reply(answer: &Answer, route: Option<&Route>) -> Result<Reply, Error> {
+    let text = there(&answer.target, route) + &text(answer);
+    let mut reply = Reply::new(answer, text)?;
+    if let Outcome::Refused(_) = answer.outcome {
+        reply.exit = ErrorCode::NotManaged.exit_code();
+    }
+    Ok(reply)
+}
+
+/// The line above everything that is about another computer.
+pub fn there(target: &TargetId, route: Option<&Route>) -> String {
+    route.map_or(String::new(), |route| {
+        format!("Computer: {target}, reached with 'ssh {}'\n", route.host)
     })
 }
 
 fn text(answer: &Answer) -> String {
     let (skill, product, target) = (&answer.skill, &answer.product, &answer.target);
     match &answer.outcome {
-        Outcome::Planned(plan) => describe(plan),
+        Outcome::Planned(plan) => describe(plan, true),
         Outcome::Unchanged(installed_as) => {
             let mut text = format!(
                 "Nothing to change: {skill} and everything it requires is there for {product} on \
@@ -66,8 +85,8 @@ pub fn refused(what: &str, refusals: &[Refusal]) -> String {
 }
 
 /// What a person approves. It uses only what is in the plan, and says what it
-/// leaves out.
-pub fn describe(plan: &Plan) -> String {
+/// leaves out. A plan that is not stored cannot be carried out with its ID.
+pub fn describe(plan: &Plan, is_stored: bool) -> String {
     let body = &plan.body;
     let mut text = format!(
         "Plan to {}\n\nSkills folder: {}\n",
@@ -85,17 +104,17 @@ pub fn describe(plan: &Plan) -> String {
     for link in &body.relies_on {
         let _ = writeln!(text, "  {}, tree {}", link.name, &link.tree.hex()[..12]);
     }
-    let (heading, how) = match &body.action {
+    let heading = match &body.action {
         PlanAction::Install => {
             let sources = plan.sources.as_deref().map(quoted);
             let sources = sources.unwrap_or_else(|| "on the computer that asked for this".into());
-            (
-                format!("Folder with the sources: {sources}\nNew packages"),
-                format!(", with 'fleet apply {}'", &plan.run.as_str()[..8]),
-            )
+            format!("Folder with the sources: {sources}\nNew packages")
         }
-        // It is only stored once it is approved.
-        PlanAction::Rollback { .. } => ("Packages that come back".into(), String::new()),
+        PlanAction::Rollback { .. } => "Packages that come back".into(),
+    };
+    let how = match is_stored {
+        true => format!(", with 'fleet apply {}'", &plan.run.as_str()[..8]),
+        false => String::new(),
     };
     let after = body.changes.iter().filter_map(|change| {
         let tree = change.after.as_ref()?;

@@ -1,6 +1,6 @@
 # Pairing
 
-Pairing lets one computer, the **controller**, ask another one, the **target**, how it is. You do it once. After that `fleet status --target laptop --refresh` works from the controller, over the SSH connection that you already have.
+Pairing lets one computer, the **controller**, ask another one, the **target**, how it is, and [bring skills to it](remote.md). You do it once. After that it works from the controller, over the SSH connection that you already have.
 
 ## Before you start
 
@@ -54,7 +54,7 @@ Without asking on the target again, the controller may:
 
 - measure processor, memory and disk use
 - read what earlier runs did, see [`fleet inspect`](apply.md)
-- carry out plans that the owner approves on the controller, only in the folders of the offer. **No command uses this yet**, but the computer that you pair already [allows it](worker.md#what-a-controller-can-change). Leave out `--product` if you do not want that; the configuration then has no products for this target either
+- carry out plans that the owner approves on the controller, only in the folders of the offer. See [what a controller can change](worker.md#what-a-controller-can-change). Leave out `--product` if you do not want that; the configuration then has no products for this target either
 
 A target has one controller. A new pairing replaces the old one. A pairing belongs to one user on the target.
 

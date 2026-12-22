@@ -18,6 +18,7 @@ Fleet makes the folder and any missing folder above it. Folders get mode 0700 an
 | `runs/<run>/000001.json` and up | The journal of one run |
 | `open.json` | Names the only run that may be unfinished |
 | `identity.json`, `plans/<run>.json`, `owners/<digest>.json` | [Plans](plan.md), who they are for, and who manages each link |
+| `sent/<run>.json` | A plan that [another computer](remote.md) keeps too, and how to reach it. Stored before that computer may carry it out |
 | `status/this-computer.json`, `status/targets/<target>.json` | The last [measurements](status.md) |
 | `offer.json`, `pairing.json` | An open offer and the controller of this computer. Both hold a secret, see [Pairing](pairing.md) |
 | `paired/<target>.json` | A computer that this one is paired with, and the secret that they share |

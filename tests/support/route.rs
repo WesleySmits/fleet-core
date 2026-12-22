@@ -2,6 +2,7 @@
 //! talks over its input, so nothing listens on the network. Every key, setting
 //! and known host is made for one test and lies in its own folder.
 
+use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
@@ -270,12 +271,13 @@ impl Two {
     /// What `ssh` and `sshd` use. No command may change it.
     pub fn settings(&self) -> Vec<String> {
         let all = snapshot(&self.ssh(""));
-        // Only `sshd` writes this one.
-        let log = format!("{:?}", self.ssh("log"));
+        // Only `sshd` and this route write these.
+        let logs = ["log", "wire", "pid"].map(|name| format!("{:?}", self.ssh(name)));
+        let is_log = |line: &str| logs.iter().any(|log| line.starts_with(log));
         let folder = format!("{:?}", self.ssh(""));
         let folder = folder.trim_end_matches("/\"");
         all.into_iter()
-            .filter(|line| !line.starts_with(&log) && !line.starts_with(&format!("{folder}/\" ")))
+            .filter(|line| !is_log(line) && !line.starts_with(&format!("{folder}/\" ")))
             .collect()
     }
 
@@ -292,6 +294,21 @@ impl Two {
         let own = self.desk.state().into_iter();
         all.extend(own.filter(|line| !status(line) && !line.starts_with(&root)));
         all
+    }
+
+    /// The bytes that each connection sent and got, with all that `ssh` adds.
+    pub fn wire(&self) -> Vec<[u64; 2]> {
+        self.is_quiet();
+        let text = fs::read_to_string(self.ssh("wire")).unwrap_or_default();
+        let mut all = BTreeMap::new();
+        for line in text.lines() {
+            let words: Vec<u64> = line.split(' ').map(|word| word.parse().unwrap()).collect();
+            let [process, side, bytes] = words[..] else {
+                panic!("{line}")
+            };
+            all.entry(process).or_insert([0, 0])[side as usize] += bytes;
+        }
+        all.into_values().collect()
     }
 
     /// The processes of this route at this moment.
@@ -370,12 +387,20 @@ pub fn connect(folder: &Path) {
     assert_eq!(from, client.local_addr().unwrap());
     drop(listener);
     let mut child = sshd(folder, server);
+    fs::write(folder.join("pid"), std::process::id().to_string()).unwrap();
+    let mut wire = File::options();
+    let wire = wire.create(true).append(true).open(folder.join("wire"));
+    let wire = wire.unwrap();
     let mut up = client.try_clone().unwrap();
+    let log = wire.try_clone().unwrap();
+    // In bytes per second, for what goes to the target.
+    let slow = fs::read_to_string(folder.join("slow")).ok();
+    let slow: Option<u32> = slow.map(|slow| slow.parse().unwrap());
     thread::spawn(move || {
-        let _ = copy(&mut io::stdin(), &mut up);
+        let _ = copy(&mut io::stdin(), &mut up, &log, 0, slow);
         let _ = up.shutdown(Shutdown::Write);
     });
-    let _ = copy(&mut { client }, &mut third());
+    let _ = copy(&mut { client }, &mut third(), &wire, 1, None);
     // A closed connection ends `sshd`. This process has nothing more to wait for
     // than that.
     let _ = child.wait();
@@ -407,12 +432,27 @@ pub fn own_terminal(command: &mut Command) {
     unsafe { command.pre_exec(take) };
 }
 
-fn copy(from: &mut impl Read, to: &mut impl Write) -> io::Result<()> {
+/// Notes the bytes before it hands them on, because `ssh` can end this process at
+/// any moment after that.
+fn copy(
+    from: &mut impl Read,
+    to: &mut impl Write,
+    mut wire: &File,
+    side: u8,
+    slow: Option<u32>,
+) -> io::Result<()> {
     let mut part = [0; 64 * 1024];
     loop {
         match from.read(&mut part)? {
             0 => return Ok(()),
-            count => to.write_all(&part[..count])?,
+            count => {
+                let line = format!("{} {side} {count}\n", std::process::id());
+                wire.write_all(line.as_bytes())?;
+                to.write_all(&part[..count])?;
+                if let Some(slow) = slow {
+                    thread::sleep(Duration::from_secs(1) * count as u32 / slow);
+                }
+            }
         }
         to.flush()?;
     }
