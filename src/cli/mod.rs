@@ -6,10 +6,12 @@ mod ask;
 mod config;
 mod explain;
 mod inspect;
+mod pair;
 mod plan;
 mod reconcile;
 mod rollback;
 mod status;
+mod terminal;
 mod version;
 mod worker;
 
@@ -34,11 +36,15 @@ Commands:
   explain TARGET skill:NAME [--product ID] [--config PATH]
                                   Say why a skill is or is not there
   inspect RUN                     Say what a run did and what is there now
+  pair offer --target ID --owner ID [--product NAME=FOLDER]...
+                                  Let another computer manage this one, and show the code for it
+  pair revoke                     End what 'pair offer' on this computer began
   plan --target ID --select skill:NAME [--product ID] [--config PATH]
                                   Show and store what installing a skill would change
   reconcile RUN                   Finish a run that stopped halfway, or put everything back
   rollback RUN                    Put back what a run changed, after approval
-  status [--refresh]              Show processor, memory and disk use; --refresh measures first
+  status [--target ID [--config PATH]] [--refresh]
+                                  Show processor, memory and disk use; --refresh measures first
   version                         Show the program version, protocol version and platform
   worker                          Answer another Fleet program over standard input and output.
                                   It has no --json: every answer is a document already
@@ -130,6 +136,7 @@ fn run(mut args: Vec<OsString>) -> Result<Reply, Error> {
         Some("config") => config::run(args),
         Some("explain") => explain::run(args),
         Some("inspect") => inspect::run(args),
+        Some("pair") => pair::run(args),
         Some("plan") => plan::run(args),
         Some("reconcile") => reconcile::run(args),
         Some("rollback") => rollback::run(args),

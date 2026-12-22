@@ -6,6 +6,9 @@ mod counted;
 #[allow(dead_code)]
 mod support;
 #[allow(dead_code)]
+#[path = "support/talk.rs"]
+mod talk;
+#[allow(dead_code)]
 #[path = "support/terminal.rs"]
 mod terminal;
 #[allow(dead_code)]
@@ -28,34 +31,9 @@ use fleet::model::*;
 use fleet::status::Status;
 use fleet::version::platform;
 use fleet::worker::{Client, Reply, Request, Welcome, serve};
+use talk::*;
 use terminal::answered;
 use world::*;
-
-const PROGRAM: &str = env!("CARGO_PKG_VERSION");
-
-/// Written out here, so that a change of the format in Fleet is noticed.
-fn frame(kind: u8, payload: &[u8]) -> Vec<u8> {
-    let length = (payload.len() as u32).to_be_bytes();
-    [&[kind], &length[..], payload].concat()
-}
-
-fn request(request: &Request) -> Vec<u8> {
-    frame(b'J', &encode(request).unwrap())
-}
-
-fn reply(reply: &Reply) -> Vec<u8> {
-    frame(b'J', &encode(reply).unwrap())
-}
-
-fn hello() -> Vec<u8> {
-    speaking(1, 0, PROGRAM)
-}
-
-fn speaking(major: u32, minor: u32, program: &str) -> Vec<u8> {
-    let protocol = Version { major, minor };
-    let program = program.into();
-    request(&Request::Hello { protocol, program })
-}
 
 fn inspecting(run: &RunId) -> Vec<u8> {
     request(&Request::Inspect { run: run.clone() })
@@ -65,31 +43,11 @@ fn numbered(number: usize) -> RunId {
     RunId::from_random((number as u128).to_be_bytes())
 }
 
-/// Every answer in this output. Nothing else may be in it.
-fn answers(mut output: &[u8]) -> Vec<Reply> {
-    let mut all = Vec::new();
-    while !output.is_empty() {
-        assert_eq!(output[0], b'J', "{output:?}");
-        let length = u32::from_be_bytes(output[1..5].try_into().unwrap()) as usize;
-        assert!(length <= MAX_MESSAGE_BYTES);
-        all.push(decode(&output[5..5 + length]).unwrap());
-        output = &output[5 + length..];
-    }
-    all
-}
-
 fn code_of(reply: &Reply) -> ErrorCode {
     match reply {
         Reply::Error(e) => e.code,
         other => panic!("{other:?}"),
     }
-}
-
-fn worker(world: &World) -> Command {
-    let mut command = world.command(&["worker"]);
-    command.stdin(Stdio::piped()).stdout(Stdio::piped());
-    command.stderr(Stdio::piped());
-    command
 }
 
 /// macOS kills the program at once if it tries to start another one, to write a
@@ -113,19 +71,24 @@ fn confined(world: &World, program: &str) -> Command {
     command
 }
 
-fn talk(mut command: Command, input: &[u8]) -> Output {
+/// As this controller, if there is one. The answers then begin with those to
+/// `hello` and its proof.
+fn talk(mut command: Command, known: Option<&Paired>, input: &[u8]) -> Output {
     let mut child = command.spawn().unwrap();
     let mut stdin = child.stdin.take().unwrap();
-    thread::scope(|threads| {
+    let begin = known.map(|known| opened(&mut stdin, child.stdout.as_mut().unwrap(), known));
+    let mut out = thread::scope(|threads| {
         // It fails if the worker ends the conversation before it has read all.
         threads.spawn(move || stdin.write_all(input));
         child.wait_with_output().unwrap()
-    })
+    });
+    out.stdout.splice(..0, begin.unwrap_or_default());
+    out
 }
 
 /// Also checks that the worker changed nothing and, on macOS, that it did not
 /// even try.
-fn talk_and_compare(world: &World, input: &[u8]) -> Output {
+fn talk_and_compare(world: &World, known: Option<&Paired>, input: &[u8]) -> Output {
     let before = snapshot(&world.path(""));
     #[cfg(target_os = "macos")]
     let command = {
@@ -135,7 +98,7 @@ fn talk_and_compare(world: &World, input: &[u8]) -> Output {
     };
     #[cfg(not(target_os = "macos"))]
     let command = worker(world);
-    let out = talk(command, input);
+    let out = talk(command, known, input);
     assert_eq!(snapshot(&world.path("")), before);
     out
 }
@@ -157,9 +120,16 @@ fn served(input: impl Read, root: &Path) -> (Vec<u8>, Result<(), Error>) {
     (output, result)
 }
 
-fn connected(child: &mut Child) -> Client<impl Read, impl Write> {
+/// The same for a controller that is paired and has proved it.
+fn served_to(known: &Paired, input: impl Read, root: &Path) -> (Vec<u8>, Result<(), Error>) {
+    let (input, output, given) = scripted(known, input);
+    let result = serve(input, output, root, quick);
+    (given.take(), result)
+}
+
+fn connected(child: &mut Child, known: &Paired) -> Client<impl Read, impl Write> {
     let (output, input) = (child.stdout.take().unwrap(), child.stdin.take().unwrap());
-    let (client, welcome) = Client::connect(output, input).unwrap();
+    let (client, welcome) = Client::open(output, input, known).unwrap();
     assert_eq!(welcome.program, PROGRAM);
     assert_eq!(welcome.platform, platform());
     assert!(clock() - welcome.now_ms < 10_000);
@@ -178,10 +148,11 @@ fn it_measures_and_tells_about_a_run_like_the_commands_do() {
     let run = world.planned().run;
     let done = answered(world.command(&["apply", run.as_str(), "--json"]), "yes\n");
     assert_eq!(done.exit, Some(0));
+    let known = paired(&world);
     let before = snapshot(&world.path(""));
 
     let mut child = worker(&world).spawn().unwrap();
-    let mut client = connected(&mut child);
+    let mut client = connected(&mut child, &known);
     let report = client.inspect(&run).unwrap();
     assert_eq!(report.state, Some(RunState::Committed));
     let printed = world.fleet(&["inspect", run.as_str(), "--json"]).stdout;
@@ -211,15 +182,15 @@ fn asking_makes_no_state_folder() {
     let world = World::new();
     let observe = request(&Request::Observe);
     let input = [hello(), inspecting(&numbered(1)), observe].concat();
-    let out = talk_and_compare(&world, &input);
+    let out = talk_and_compare(&world, None, &input);
     assert_eq!(out.status.code(), Some(0), "{out:?}");
     let answers = answers(&out.stdout);
     assert_eq!(answers.len(), 3);
-    assert_eq!(code_of(&answers[1]), ErrorCode::UnknownRun);
-    assert!(matches!(&answers[2], Reply::Status(status) if !status.has_failure()));
+    assert_eq!(code_of(&answers[1]), ErrorCode::NotPaired);
+    assert_eq!(code_of(&answers[2]), ErrorCode::NotPaired);
     assert!(!world.root().exists());
 
-    let out = talk_and_compare(&world, b"");
+    let out = talk_and_compare(&world, None, b"");
     assert_eq!((out.status.code(), out.stdout.len()), (Some(0), 0));
 }
 
@@ -227,33 +198,41 @@ fn asking_makes_no_state_folder() {
 #[test]
 fn the_first_two_messages_have_exactly_these_bytes() {
     let text = format!(
-        r#"{{"data":{{"hello":{{"program":"{PROGRAM}","protocol":{{"major":1,"minor":0}}}}}},"schema":"fleet.request","version":{{"major":1,"minor":0}}}}"#
+        r#"{{"data":{{"hello":{{"program":"{PROGRAM}","protocol":{{"major":1,"minor":0}},"session":null}}}},"schema":"fleet.request","version":{{"major":1,"minor":0}}}}"#
     );
     let hello = [&b"J\0\0\0"[..], &[text.len() as u8], text.as_bytes()].concat();
     let mut sent = Vec::new();
     assert!(Client::connect(io::empty(), &mut sent).is_err());
     assert_eq!(sent, hello);
 
-    let welcome = |now: &str| {
+    let welcome = |now: &str, nonce: &Nonce| {
         let text = format!(
-            r#"{{"data":{{"welcome":{{"now_ms":{now},"platform":"{}","program":"{PROGRAM}","protocol":{{"major":1,"minor":0}}}}}},"schema":"fleet.reply","version":{{"major":1,"minor":0}}}}"#,
+            r#"{{"data":{{"welcome":{{"nonce":"{nonce}","now_ms":{now},"paired":null,"platform":"{}","program":"{PROGRAM}","protocol":{{"major":1,"minor":0}}}}}},"schema":"fleet.reply","version":{{"major":1,"minor":0}}}}"#,
             platform()
         );
-        [&b"J\0\0\0"[..], &[text.len() as u8], text.as_bytes()].concat()
+        [
+            &b"J\0\0\x01"[..],
+            &[(text.len() - 256) as u8],
+            text.as_bytes(),
+        ]
+        .concat()
     };
     let (output, result) = served(&hello[..], Path::new("/nowhere"));
     assert_eq!(result, Ok(()));
     let [Reply::Welcome(answer)] = &answers(&output)[..] else {
         panic!("{output:?}")
     };
-    assert_eq!(output, welcome(&answer.now_ms.to_string()));
+    assert_eq!(output, welcome(&answer.now_ms.to_string(), &answer.nonce));
 
-    let (_, understood) = Client::connect(&welcome("1000")[..], io::sink()).unwrap();
+    let nonce = Nonce::from_random([5; 32]);
+    let (_, understood) = Client::connect(&welcome("1000", &nonce)[..], io::sink()).unwrap();
     let expected = Welcome {
         protocol: Version { major: 1, minor: 0 },
         program: PROGRAM.into(),
         platform: platform().into(),
         now_ms: 1000,
+        nonce,
+        paired: None,
     };
     assert_eq!(understood, expected);
 }
@@ -268,11 +247,14 @@ fn the_other_messages_have_these_names() {
     assert!(inspect.starts_with(&format!(r#"{{"data":{{"inspect":{{"run":"{run}"}}}}"#)));
     let world = World::new();
     let run = world.planned().run;
-    let input = [hello(), inspecting(&run), request(&Request::Observe)].concat();
-    let (output, _) = served(&input[..], &world.root());
+    let known = paired(&world);
+    let input = [inspecting(&run), request(&Request::Observe)].concat();
+    let (output, _) = served_to(&known, &input[..], &world.root());
     let output = String::from_utf8_lossy(&output).into_owned();
     assert!(output.contains(r#"{"data":{"run-report":{"#), "{output}");
     assert!(output.contains(r#"{"data":{"status":{"#), "{output}");
+    assert!(output.contains(r#"{"data":"authenticated","schema":"#));
+    assert!(output.contains(r#""paired":{"proof":""#), "{output}");
 }
 
 /// Each of these arrives whole, so the conversation goes on after it.
@@ -351,18 +333,19 @@ fn a_request_that_is_not_on_the_list_is_refused_and_changes_nothing() {
         ),
         (hello()[5..].to_vec(), InvalidMessage),
     ];
-    let mut input = hello();
+    let known = paired(&world);
+    let mut input = Vec::new();
     for (payload, _) in &cases {
         input.extend(frame(b'J', payload));
         input.extend(inspecting(&run));
     }
-    let out = talk_and_compare(&world, &input);
+    let out = talk_and_compare(&world, Some(&known), &input);
     assert_eq!(out.status.code(), Some(0), "{:?}", out.stderr);
     assert!(out.stderr.is_empty());
     assert!(!mark.exists());
     let answers = answers(&out.stdout);
-    assert_eq!(answers.len(), 1 + 2 * cases.len());
-    for ((payload, code), pair) in cases.iter().zip(answers[1..].chunks(2)) {
+    assert_eq!(answers.len(), 2 + 2 * cases.len());
+    for ((payload, code), pair) in cases.iter().zip(answers[2..].chunks(2)) {
         let shown = String::from_utf8_lossy(&payload[..payload.len().min(200)]);
         assert_eq!(code_of(&pair[0]), *code, "{shown}");
         let Reply::RunReport(report) = &pair[1] else {
@@ -399,7 +382,7 @@ fn a_broken_stream_gets_one_error_and_ends() {
         let more = if cut_off { &[][..] } else { &after };
         for greeting in [hello(), Vec::new()] {
             let input = [&greeting[..], &broken, more].concat();
-            let out = talk_and_compare(&world, &input);
+            let out = talk_and_compare(&world, None, &input);
             assert_eq!(out.status.code(), Some(3), "{broken:?}");
             let answers = answers(&out.stdout);
             assert_eq!(answers.len(), 1 + usize::from(!greeting.is_empty()));
@@ -437,24 +420,26 @@ fn nothing_is_answered_before_hello_and_hello_only_once() {
     let world = World::new();
     let run = world.planned().run;
     let (observe, inspect) = (request(&Request::Observe), inspecting(&run));
-    let input = [
-        observe,
-        inspect.clone(),
-        hello(),
-        inspect.clone(),
-        hello(),
-        inspect,
-    ];
-    let (output, result) = served(&input.concat()[..], &world.root());
+    let input = [observe, inspect.clone(), hello(), hello()].concat();
+    let (output, result) = served(&input[..], &world.root());
     assert_eq!(result, Ok(()));
-    let answers = answers(&output);
-    for refused in [0, 1, 4] {
-        assert_eq!(code_of(&answers[refused]), ErrorCode::InvalidMessage);
+    let before = answers(&output);
+    for refused in [0, 1, 3] {
+        assert_eq!(code_of(&before[refused]), ErrorCode::InvalidMessage);
     }
-    assert!(matches!(answers[2], Reply::Welcome(_)));
-    assert!(matches!(answers[3], Reply::RunReport(_)));
-    assert!(matches!(answers[5], Reply::RunReport(_)));
-    assert_eq!(answers.len(), 6);
+    assert!(matches!(before[2], Reply::Welcome(_)));
+    assert_eq!(before.len(), 4);
+
+    // A second hello does not end a conversation that was proved.
+    let known = paired(&world);
+    let input = [inspect.clone(), hello(), inspect].concat();
+    let (output, result) = served_to(&known, &input[..], &world.root());
+    assert_eq!(result, Ok(()));
+    let after = answers(&output);
+    assert!(matches!(after[2], Reply::RunReport(_)));
+    assert_eq!(code_of(&after[3]), ErrorCode::InvalidMessage);
+    assert!(matches!(after[4], Reply::RunReport(_)));
+    assert_eq!(after.len(), 5);
 }
 
 #[test]
@@ -463,7 +448,7 @@ fn another_major_protocol_ends_the_conversation_on_both_sides() {
     for major in [0, 2] {
         let hello = speaking(major, 5, "9.9\u{1b}[2J\nfleet: done");
         let input = [hello, inspecting(&numbered(1))].concat();
-        let out = talk_and_compare(&world, &input);
+        let out = talk_and_compare(&world, None, &input);
         assert_eq!(out.status.code(), Some(3));
         let answers = answers(&out.stdout);
         assert_eq!(answers.len(), 1);
@@ -494,6 +479,8 @@ fn welcome(major: u32, minor: u32) -> Reply {
         program: "1.0.0".into(),
         platform: "linux-x86_64".into(),
         now_ms: 5,
+        nonce: Nonce::from_random([6; 32]),
+        paired: None,
     })
 }
 
@@ -530,11 +517,12 @@ fn the_size_of_the_pieces_makes_no_difference() {
     let world = World::new();
     let run = world.planned().run;
     let refused = frame(b'J', b"nonsense");
-    let input = [hello(), inspecting(&run), refused, inspecting(&run)].concat();
-    let whole = answers(&served(&input[..], &world.root()).0);
-    assert_eq!(whole.len(), 4);
+    let known = paired(&world);
+    let input = [inspecting(&run), refused, inspecting(&run)].concat();
+    let whole = answers(&served_to(&known, &input[..], &world.root()).0);
+    assert_eq!(whole.len(), 5);
     for size in [1, 2, 3, 5, 7] {
-        let (output, result) = served(Slow::new(&input, size), &world.root());
+        let (output, result) = served_to(&known, Slow::new(&input, size), &world.root());
         assert_eq!(result, Ok(()));
         assert_eq!(answers(&output)[1..], whole[1..]);
         // And on the other side.
@@ -545,23 +533,25 @@ fn the_size_of_the_pieces_makes_no_difference() {
     // The same through a real pipe.
     let mut child = worker(&world).spawn().unwrap();
     let mut stdin = child.stdin.take().unwrap();
+    opened(&mut stdin, child.stdout.as_mut().unwrap(), &known);
     for byte in &input {
         stdin.write_all(&[*byte]).unwrap();
     }
     drop(stdin);
     let out = child.wait_with_output().unwrap();
-    assert_eq!(answers(&out.stdout)[1..], whole[1..]);
+    assert_eq!(answers(&out.stdout), whole[2..]);
 }
 
 #[test]
 fn a_client_that_reads_late_gets_every_answer_in_order() {
     let world = World::new();
-    world.store();
+    let known = paired(&world);
     let count = 3000;
-    let mut input = hello();
+    let mut input = Vec::new();
     (0..count).for_each(|number| input.extend(inspecting(&numbered(number))));
     let mut child = worker(&world).spawn().unwrap();
     let mut stdin = child.stdin.take().unwrap();
+    opened(&mut stdin, child.stdout.as_mut().unwrap(), &known);
     let sending = thread::spawn(move || stdin.write_all(&input).unwrap());
     // Far more answers than a pipe can hold, so the worker has to wait.
     thread::sleep(Duration::from_millis(300));
@@ -570,8 +560,8 @@ fn a_client_that_reads_late_gets_every_answer_in_order() {
     sending.join().unwrap();
     assert_eq!(out.status.code(), Some(0));
     let answers = answers(&out.stdout);
-    assert_eq!(answers.len(), 1 + count);
-    for (number, answer) in answers[1..].iter().enumerate() {
+    assert_eq!(answers.len(), count);
+    for (number, answer) in answers.iter().enumerate() {
         let Reply::Error(e) = answer else {
             panic!("{answer:?}")
         };
@@ -669,8 +659,9 @@ fn a_client_believes_no_worker_that_breaks_the_rules() {
     // The right kind of answer about another run.
     let world = World::new();
     let run = world.planned().run;
-    let (output, _) = served(&[hello(), inspecting(&run)].concat()[..], &world.root());
-    let report = reply(&answers(&output)[1]);
+    let known = paired(&world);
+    let (output, _) = served_to(&known, &inspecting(&run)[..], &world.root());
+    let report = reply(&answers(&output)[2]);
     assert_eq!(after(&report).inspect(&run).unwrap().run, run);
     let error = after(&report).inspect(&numbered(1)).unwrap_err();
     assert!(error.to_string().contains("something else"), "{error}");
@@ -823,10 +814,17 @@ const MOST: usize = MAX_MESSAGE_BYTES + 128 * 1024;
 /// Every conversation ends without a panic, and with an answer that can be read.
 #[test]
 fn random_input_does_a_worker_no_harm() {
+    let seal: Seal = "0".repeat(64).parse().unwrap();
     let ask = [
         hello(),
         inspecting(&numbered(1)),
         request(&Request::Observe),
+        request(&Request::Pair {
+            controller: "lab".parse().unwrap(),
+            nonce: Nonce::from_random([1; 32]),
+            proof: seal.clone(),
+        }),
+        request(&Request::Authenticate { proof: seal }),
     ];
     let scratch = tempfile::tempdir().unwrap();
     let root = scratch.path().join("fleet");
@@ -852,9 +850,12 @@ fn random_input_does_a_worker_no_harm() {
 fn random_answers_do_a_client_no_harm() {
     let world = World::new();
     let run = world.planned().run;
-    let ask = [hello(), inspecting(&run), request(&Request::Observe)];
-    let (output, _) = served(&ask.concat()[..], &world.root());
-    let given: Vec<_> = answers(&output).iter().map(reply).collect();
+    let known = paired(&world);
+    let ask = [inspecting(&run), request(&Request::Observe)].concat();
+    let (output, _) = served_to(&known, &ask[..], &world.root());
+    let mut given: Vec<_> = answers(&output).iter().map(reply).collect();
+    // This client did not ask for a proof.
+    given.remove(1);
     let [welcomed, told] = many(40_000, |random| {
         let stream = damaged(random, &given);
         let input = Slow::new(&stream, 1 + random.below(64));
@@ -945,6 +946,7 @@ fn the_confinement_works() {
 fn it_starts_nothing_opens_no_connection_and_writes_no_file() {
     let world = World::new();
     let run = world.planned().run;
+    let known = paired(&world);
     let folder = tempfile::tempdir().unwrap();
     let log = folder.path().join("log");
     let plain = world.command(&[]);
@@ -962,10 +964,10 @@ fn it_starts_nothing_opens_no_connection_and_writes_no_file() {
         .stderr(Stdio::piped());
     let shell = frame(b'J', b"touch mark");
     let observe = request(&Request::Observe);
-    let input = [hello(), inspecting(&run), observe, shell, b"exit\n".into()].concat();
-    let out = talk(command, &input);
+    let input = [inspecting(&run), observe, shell, b"exit\n".into()].concat();
+    let out = talk(command, Some(&known), &input);
     assert_eq!(out.status.code(), Some(3), "{out:?}");
-    assert_eq!(answers(&out.stdout).len(), 5);
+    assert_eq!(answers(&out.stdout).len(), 6);
     let log = fs::read_to_string(&log).unwrap();
     assert_eq!(log.matches("execve(").count(), 1, "{log}");
     assert!(log.contains("openat("), "{log}");

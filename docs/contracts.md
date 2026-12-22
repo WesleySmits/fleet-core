@@ -13,7 +13,7 @@ With `--json` a command prints exactly one document on one line to standard outp
 - **`major`** changes when an existing reader would misunderstand the document. Fleet refuses every major version it does not know.
 - **`minor`** changes when a field is added. Readers of Fleet's output should ignore fields they do not know.
 - **Fleet itself reads strictly.** It refuses documents over 1 MiB or 50,000 values, repeated keys, unknown fields, fractions, and anything it would have written differently. A misread field in a change request is worse than a refused one. A document with a newer minor version is read if it has nothing unknown in it, and is otherwise `unsupported-version`.
-- **The same value gives the same bytes.** Keys are sorted and an absent value is `null`. A SHA-256 over schema, major version and data identifies a value.
+- **The same value gives the same bytes.** Keys are sorted and an absent value is `null`. A SHA-256 identifies a value. It is taken over schema, major version and data, written in the same way: `{"data":…,"major":1,"schema":"fleet.version"}`. It is written as `sha256:` and 64 lowercase hexadecimal digits, also where it is part of [a proof](pairing.md#the-conversation).
 - **Times** are whole milliseconds since 1970 in fields that end in `_ms`.
 
 ## Errors
@@ -28,9 +28,9 @@ A check that ran and found problems did not fail. It prints its own document, wh
 | 1 | Fleet or the operating system failed |
 | 2 | The command line is wrong |
 | 3 | The input is invalid and was not used |
-| 4 | Not allowed: another owner or computer, no grant, or an expired one |
+| 4 | Not allowed: another owner or computer, no grant or an expired one, or no [pairing](pairing.md) |
 | 5 | Conflict: something is in use or not as expected, and was left alone |
-| 6 | A run stopped before it was finished, or its outcome could not be printed. `fleet inspect` says how it went, and [`fleet reconcile`](recovery.md) finishes it |
+| 6 | Nobody can tell how something ended. A run stopped before it was finished, or its outcome could not be printed: `fleet inspect` says how it went, and [`fleet reconcile`](recovery.md) finishes it. Or the answer to a pairing was lost: the message says what to do |
 
 ## Who may change what
 

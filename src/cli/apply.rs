@@ -1,5 +1,4 @@
 use std::collections::BTreeSet;
-use std::io::{self, IsTerminal as _, Write as _};
 
 use fleet::apply::{Applied, action, apply, ready};
 use fleet::error::{Error, ErrorCode};
@@ -7,9 +6,8 @@ use fleet::inspect::report;
 use fleet::measure::clock;
 use fleet::model::{Actor, ActorKind, Grant, OwnerId, Plan, RunId, RunState};
 use fleet::store::Store;
-use rustix::termios::{QueueSelector, tcflush};
 
-use super::{Reply, find, inspect, plan, untold};
+use super::{Reply, find, inspect, plan, terminal, untold};
 
 pub const BEFORE: &str = "This run was finished before. Nothing was changed now.\n";
 
@@ -46,27 +44,9 @@ fn show(store: &Store, run: &RunId, applied: Applied) -> Result<Reply, Error> {
     Ok(reply)
 }
 
-/// Shows the plan and waits for a `yes` in a terminal. Everything goes to
-/// standard error, so that `--json` stays one document on standard output.
+/// Shows the plan and waits for a `yes` in a terminal.
 pub fn ask(plan: &Plan, owner: &OwnerId) -> Result<Grant, Error> {
-    let (stdin, mut stderr) = (io::stdin(), io::stderr());
-    if !stdin.is_terminal() || !stderr.is_terminal() {
-        let message = "a person has to approve this: run it in a terminal, without redirecting \
-                       its input or errors";
-        return Err(Error::new(ErrorCode::ApprovalRequired, message));
-    }
-    let failed = |e: io::Error| Error::new(ErrorCode::Internal, format!("the terminal: {e}"));
-    writeln!(stderr, "{}", plan::describe(plan)).map_err(failed)?;
-    // What was typed or pasted before the question is not an answer to it.
-    tcflush(&stdin, QueueSelector::IFlush).map_err(|e| failed(e.into()))?;
-    let question = "Type yes to carry out this plan. Anything else changes nothing: ";
-    write!(stderr, "{question}").map_err(failed)?;
-    let mut answer = String::new();
-    stdin.read_line(&mut answer).map_err(failed)?;
-    if answer != "yes\n" {
-        let message = "the answer was not yes, so nothing was changed";
-        return Err(Error::new(ErrorCode::NotApproved, message));
-    }
+    terminal::approve(&plan::describe(plan), "carry out this plan")?;
     let now = clock();
     let person = Actor {
         kind: ActorKind::Human,

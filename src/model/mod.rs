@@ -7,6 +7,7 @@ mod grant;
 mod id;
 mod journal;
 mod package;
+mod pairing;
 mod plan;
 mod recovery;
 mod rollback;
@@ -20,8 +21,8 @@ pub use grant::{
     Action, Grant, MAX_CLOCK_SKEW_MS, MAX_GRANT_MS, Request, Resource, ResourceKind, authorize,
 };
 pub use id::{
-    Actor, ActorId, ActorKind, InstanceId, LinkName, OwnerId, PackageName, ProductId, RunId,
-    Target, TargetId,
+    Actor, ActorId, ActorKind, InstanceId, LinkName, OwnerId, PackageName, PairingId, ProductId,
+    RunId, Target, TargetId,
 };
 pub use journal::{
     ChangeState, Direction, Event, History, LeftAlone, MAX_RECORDS, Prepared, Record, StateChange,
@@ -29,6 +30,10 @@ pub use journal::{
 };
 pub(crate) use package::path_clashes;
 pub use package::{MAX_PACKAGE_BYTES, Package, PackageFile, RelativePath, tree_digest};
+pub use pairing::{
+    Agreement, Code, Enrolment, Exchange, MAX_TRIES, Nonce, OFFER_MS, Offer, Paired, Pairing,
+    Purpose, Seal, Secret, Session,
+};
 pub use plan::{
     Decision, Folder, Identity, IntactLink, LinkChange, Observed, ObservedLink, OwnerRecord,
     PLAN_MS, Place, Plan, PlanAction, PlanBody, Recorded, Refusal, decide, release_path,

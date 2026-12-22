@@ -95,6 +95,10 @@ pub enum ErrorCode {
     NothingToRollBack,
     /// Going back would take away what another skill needs.
     StillRequired,
+    /// The two computers do not know each other, or not any more.
+    NotPaired,
+    /// Nobody offers a pairing here, or the offer cannot be used any more.
+    NoOffer,
     /// Something in or around the state folder is not as Fleet leaves it, such
     /// as a symbolic link or permissions for others.
     UnsafeStorage,
@@ -133,7 +137,9 @@ impl ErrorCode {
             | Self::GrantExpired
             | Self::ExpiredPlan
             | Self::ApprovalRequired
-            | Self::NotApproved => 4,
+            | Self::NotApproved
+            | Self::NotPaired
+            | Self::NoOffer => 4,
             Self::Busy
             | Self::AlreadyExists
             | Self::UnsafeStorage
@@ -324,6 +330,8 @@ mod tests {
             (Withdrawn, "withdrawn", 5),
             (NothingToRollBack, "nothing-to-roll-back", 5),
             (StillRequired, "still-required", 5),
+            (NotPaired, "not-paired", 4),
+            (NoOffer, "no-offer", 4),
         ] {
             assert_eq!(serde_json::to_value(code).unwrap(), name);
             assert_eq!(code.exit_code(), exit, "{name}");

@@ -118,6 +118,11 @@ text_type!(
     InstanceId, is_hex_id, "an instance ID of 32 lowercase hexadecimal digits"
 );
 
+text_type!(
+    /// One pairing of two computers. Pairing them again gives another one.
+    PairingId, is_hex_id, "a pairing ID of 32 lowercase hexadecimal digits"
+);
+
 impl PackageName {
     /// The name without its publisher, under which a skill is linked.
     pub fn link_name(&self) -> &str {
@@ -137,6 +142,12 @@ impl RunId {
 }
 
 impl InstanceId {
+    pub fn from_random(bytes: [u8; 16]) -> Self {
+        Self(hex(bytes))
+    }
+}
+
+impl PairingId {
     pub fn from_random(bytes: [u8; 16]) -> Self {
         Self(hex(bytes))
     }

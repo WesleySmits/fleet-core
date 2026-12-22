@@ -1,14 +1,17 @@
 bitflags
 block-buffer
 cfg-if
+cmov
 const-oid
 cpufeatures
 crypto-common
+ctutils
 digest
 equivalent
 errno
 fastrand
 hashbrown
+hmac
 hybrid-array
 indexmap
 itoa

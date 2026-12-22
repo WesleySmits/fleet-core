@@ -39,7 +39,9 @@ pub fn point(name: &str) {
     static PASSED: AtomicU32 = AtomicU32::new(0);
     if is_wanted(&PASSED, "FLEET_PAUSE_AT") {
         eprintln!("paused at: {name}");
-        let _ = std::io::stdin().read_line(&mut String::new());
+        // Not through the standard library: a worker holds its input all the time.
+        let (input, mut key) = (std::io::stdin(), [0]);
+        while rustix::io::read(&input, &mut key) == Ok(1) && key[0] != b'\n' {}
     }
     if is_wanted(&REACHED, "FLEET_CRASH_AT") {
         eprintln!("killed at: {name}");

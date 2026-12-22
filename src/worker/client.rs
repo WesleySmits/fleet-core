@@ -3,11 +3,15 @@
 
 use std::io::{Read, Write};
 
-use super::{Reply, Request, SPOKEN, Welcome, agree, failed, read_frame, refused, write_frame};
+use super::{
+    Opening, Reply, Request, SPOKEN, Welcome, disagree, exchange, failed, no_agreement, read_frame,
+    refused, write_frame,
+};
 use crate::contract;
 use crate::error::{Error, ErrorCode};
 use crate::inspect::RunReport;
-use crate::model::RunId;
+use crate::model::{Agreement, Code, Exchange, Nonce, Paired, Purpose, RunId, TargetId};
+use crate::plan::random;
 use crate::status::Status;
 
 /// A conversation in which the worker has said welcome. If an answer is missing
@@ -19,7 +23,46 @@ pub struct Client<R, W> {
 }
 
 impl<R: Read, W: Write> Client<R, W> {
+    /// Says hello to a worker that this computer is not paired with (yet).
     pub fn connect(input: R, output: W) -> Result<(Self, Welcome), Error> {
+        Self::hello(input, output, None)
+    }
+
+    /// Says hello to the worker of a pairing. Returns only if both sides proved
+    /// that they are the ones that were paired.
+    pub fn open(input: R, output: W, known: &Paired) -> Result<(Self, Welcome), Error> {
+        let nonce = Nonce::from_random(random()?);
+        let session = Opening {
+            pairing: known.enrolment.pairing.clone(),
+            nonce: nonce.clone(),
+        };
+        let (mut client, welcome) = Self::hello(input, output, Some(session))?;
+        let refuse = |code, message| Err(Error::new(code, message));
+        let Some(theirs) = &welcome.paired else {
+            let message = "the computer there does not know this pairing (any more)";
+            return refuse(ErrorCode::NotPaired, message);
+        };
+        // What it says about itself is only worth something after its proof.
+        let pairing = known.enrolment.pairing.clone();
+        let exchange = exchange(nonce, &welcome, pairing, theirs.target.clone())?;
+        if !exchange.proves(&known.secret, Purpose::Welcome, &theirs.proof) {
+            let message = "the computer there cannot prove that it is the one that was paired";
+            return refuse(ErrorCode::NotPaired, message);
+        }
+        if theirs.target != known.enrolment.target || welcome.platform != known.enrolment.platform {
+            let message = "the computer there is another installation of Fleet than the one that \
+                           was paired";
+            return refuse(ErrorCode::WrongTarget, message);
+        }
+        let proof = exchange.seal(&known.secret, Purpose::Authenticate);
+        let request = Request::Authenticate { proof };
+        client.ask(&request, |reply| {
+            matches!(reply, Reply::Authenticated).then_some(())
+        })??;
+        Ok((client, welcome))
+    }
+
+    fn hello(input: R, output: W, session: Option<Opening>) -> Result<(Self, Welcome), Error> {
         let mut client = Self {
             input,
             output,
@@ -28,11 +71,13 @@ impl<R: Read, W: Write> Client<R, W> {
         let hello = Request::Hello {
             protocol: SPOKEN,
             program: env!("CARGO_PKG_VERSION").into(),
+            session,
         };
         let answer = client.ask(&hello, |reply| match reply {
             Reply::Welcome(welcome) => Some(welcome),
             _ => None,
         });
+        // The outer error, because the inner one is something that a worker said.
         let welcome = answer.map_err(|e| {
             let message = match e.code {
                 ErrorCode::UnsupportedVersion => {
@@ -45,12 +90,57 @@ impl<R: Read, W: Write> Client<R, W> {
             };
             Error::new(e.code, message)
         })??;
-        agree(
-            ["this program", "the worker"],
-            welcome.protocol,
-            &welcome.program,
-        )?;
+        if disagree(welcome.protocol) {
+            let sides = ["this program", "the worker"];
+            return Err(no_agreement(sides, welcome.protocol, &welcome.program));
+        }
         Ok((client, welcome))
+    }
+
+    /// Accepts the offer that this code belongs to. `welcome` is the answer to
+    /// the hello of this conversation. The code itself is not sent.
+    pub fn pair(
+        &mut self,
+        welcome: &Welcome,
+        controller: &TargetId,
+        code: &Code,
+    ) -> Result<Paired, Error> {
+        let nonce = Nonce::from_random(random()?);
+        let exchange = |enrolment| {
+            let agreement = Agreement {
+                controller: controller.clone(),
+                enrolment,
+            };
+            Ok::<_, Error>(Exchange {
+                controller: nonce.clone(),
+                target: welcome.nonce.clone(),
+                agreed: contract::digest(&agreement)?,
+            })
+        };
+        let request = Request::Pair {
+            controller: controller.clone(),
+            nonce: nonce.clone(),
+            proof: exchange(None)?.seal(code, Purpose::Accept),
+        };
+        let answer = self.ask(&request, |reply| match reply {
+            Reply::Paired { enrolment, proof } => Some((enrolment, proof)),
+            _ => None,
+        });
+        let (enrolment, proof) = answer.map_err(|e| {
+            let message = format!(
+                "nobody can tell whether the other computer took the code: {e}. Nothing was \
+                 stored here; make a new offer there, which replaces whatever it did"
+            );
+            Error::new(ErrorCode::OutcomeUnknown, message)
+        })??;
+        let exchange = exchange(Some(enrolment.clone()))?;
+        if !exchange.proves(code, Purpose::Enrol, &proof) {
+            let message = "the computer there cannot prove that it knows the code, so nothing \
+                           that it says about itself was stored";
+            return Err(Error::new(ErrorCode::NotPaired, message));
+        }
+        let secret = exchange.secret(code);
+        Ok(Paired { enrolment, secret })
     }
 
     /// Measures the computer of the worker, which takes about a second. Nothing

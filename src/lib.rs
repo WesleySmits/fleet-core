@@ -13,6 +13,7 @@ pub mod inspect;
 pub mod link;
 pub mod measure;
 pub mod model;
+pub mod pair;
 pub mod plan;
 pub mod rollback;
 pub mod status;

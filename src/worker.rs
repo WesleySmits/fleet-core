@@ -4,6 +4,7 @@
 mod client;
 
 use std::io::{self, ErrorKind, Read, Write};
+use std::mem;
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
@@ -14,7 +15,12 @@ use crate::contract::{self, MAX_MESSAGE_BYTES, Message, Version};
 use crate::error::{Error, ErrorCode, quoted};
 use crate::inspect::{RunReport, inspect};
 use crate::measure::clock;
-use crate::model::{Attempt, Millis, RunId};
+use crate::model::{
+    Attempt, Enrolment, Exchange, Millis, Nonce, PairingId, Purpose, RunId, Seal, Secret, Session,
+    Target, TargetId,
+};
+use crate::pair;
+use crate::plan::random;
 use crate::status::{Status, measured};
 use crate::store::Store;
 use crate::version::{PROTOCOL, ProgramVersion};
@@ -34,11 +40,33 @@ pub enum Request {
         protocol: Version,
         /// The version of the program, only to tell people about.
         program: String,
+        /// `None` from a controller that is not paired yet.
+        session: Option<Opening>,
+    },
+    /// Shows that the controller knows the code of an offer.
+    Pair {
+        /// How the controller calls itself, for people.
+        controller: TargetId,
+        nonce: Nonce,
+        proof: Seal,
+    },
+    /// Shows that the controller is the one that was paired. The requests below
+    /// need this.
+    Authenticate {
+        proof: Seal,
     },
     Observe,
     Inspect {
         run: RunId,
     },
+}
+
+/// Which pairing a conversation is about, and what makes it a new one.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Opening {
+    pub pairing: PairingId,
+    pub nonce: Nonce,
 }
 
 impl Message for Request {
@@ -49,6 +77,11 @@ impl Message for Request {
 #[serde(rename_all = "kebab-case")]
 pub enum Reply {
     Welcome(Welcome),
+    Paired {
+        enrolment: Enrolment,
+        proof: Seal,
+    },
+    Authenticated,
     Status(Box<Status>),
     RunReport(Box<RunReport>),
     /// The request was refused, or it failed.
@@ -68,6 +101,30 @@ pub struct Welcome {
     pub platform: String,
     /// The clock of the worker.
     pub now_ms: Millis,
+    /// Never used before, and only in this conversation.
+    pub nonce: Nonce,
+    /// `None` without a pairing that both know.
+    pub paired: Option<Known>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Known {
+    pub target: Target,
+    pub proof: Seal,
+}
+
+/// How far a conversation has come. Only the worker knows its own nonce and what
+/// was agreed with it, and forgets both at the first attempt to use them.
+enum Stage {
+    New,
+    /// The controller can only pair.
+    Met(Nonce),
+    /// The controller said who it is, and has to prove it.
+    Named(PairingId, Secret, Box<Exchange>),
+    Paired(PairingId),
+    /// The attempt was wrong.
+    Over,
 }
 
 /// Answers until the input ends. After an error the conversation is over: the
@@ -79,7 +136,7 @@ pub fn serve(
     root: &Path,
     measure: impl Fn() -> Attempt,
 ) -> Result<(), Error> {
-    let mut greeted = false;
+    let mut stage = Stage::New;
     loop {
         let mut end = None;
         let reply = match read_frame(&mut input) {
@@ -90,22 +147,14 @@ pub fn serve(
                 Err(e)
             }
             Ok(Some(payload)) => match contract::decode(&payload) {
-                Ok(Request::Hello { .. }) if greeted => Err(refused("hello was said before")),
-                Ok(Request::Hello { protocol, program }) => {
-                    match agree(["the worker", "the side that asks"], protocol, &program) {
-                        Ok(()) => {
-                            greeted = true;
-                            Ok(welcome())
-                        }
-                        Err(e) => {
-                            end = Some(e.clone());
-                            Err(e)
-                        }
-                    }
+                Ok(Request::Hello {
+                    protocol, program, ..
+                }) if disagree(protocol) => {
+                    let e = no_agreement(["the worker", "the side that asks"], protocol, &program);
+                    end = Some(e.clone());
+                    Err(e)
                 }
-                Ok(_) if !greeted => Err(refused("the first request has to be hello")),
-                Ok(Request::Observe) => Ok(Reply::Status(Box::new(measured(&measure, clock)))),
-                Ok(Request::Inspect { run }) => report(root, &run),
+                Ok(request) => answer(request, &mut stage, root, &measure),
                 Err(e) => Err(e),
             },
         };
@@ -120,13 +169,118 @@ pub fn serve(
     }
 }
 
-fn welcome() -> Reply {
+fn answer(
+    request: Request,
+    stage: &mut Stage,
+    root: &Path,
+    measure: impl Fn() -> Attempt,
+) -> Result<Reply, Error> {
+    match (request, &*stage) {
+        (Request::Hello { session, .. }, Stage::New) => {
+            let (welcome, next) = welcome(root, session)?;
+            *stage = next;
+            Ok(Reply::Welcome(welcome))
+        }
+        (Request::Hello { .. }, _) => Err(refused("hello was said before")),
+        (_, Stage::New) => Err(refused("the first request has to be hello")),
+        (
+            Request::Pair {
+                controller,
+                nonce,
+                proof,
+            },
+            _,
+        ) => {
+            let Stage::Met(ours) = mem::replace(stage, Stage::Over) else {
+                return Err(refused("this conversation cannot be used to pair"));
+            };
+            let attempt = pair::Attempt {
+                controller: &controller,
+                theirs: &nonce,
+                ours: &ours,
+                proof: &proof,
+            };
+            let (enrolment, proof) = pair::enrol(root, &attempt, clock)?;
+            Ok(Reply::Paired { enrolment, proof })
+        }
+        (Request::Authenticate { proof }, _) => {
+            let Stage::Named(id, secret, exchange) = mem::replace(stage, Stage::Over) else {
+                return Err(refused("there is nothing to prove in this conversation"));
+            };
+            if !exchange.proves(&secret, Purpose::Authenticate, &proof) {
+                let message = "the side that asks is not the controller that was paired";
+                return Err(Error::new(ErrorCode::NotPaired, message));
+            }
+            *stage = Stage::Paired(id);
+            Ok(Reply::Authenticated)
+        }
+        (request, Stage::Paired(id)) => {
+            // Looked up each time, so that taking a pairing back also ends the
+            // conversations that are going on.
+            let is_paired = || pair::find(root, id)?.ok_or_else(not_paired);
+            is_paired()?;
+            let reply = match request {
+                Request::Inspect { run } => report(root, &run),
+                _ => Ok(Reply::Status(Box::new(measured(measure, clock)))),
+            };
+            // And it can have been taken back during the work.
+            is_paired()?;
+            reply
+        }
+        _ => Err(not_paired()),
+    }
+}
+
+fn not_paired() -> Error {
+    let message = "this is only for a controller that is paired with this computer";
+    Error::new(ErrorCode::NotPaired, message)
+}
+
+fn welcome(root: &Path, session: Option<Opening>) -> Result<(Welcome, Stage), Error> {
     let this = ProgramVersion::current();
-    Reply::Welcome(Welcome {
+    let nonce = Nonce::from_random(random()?);
+    let mut welcome = Welcome {
         protocol: SPOKEN,
         program: this.program,
         platform: this.platform,
         now_ms: clock(),
+        nonce: nonce.clone(),
+        paired: None,
+    };
+    let Some(Opening {
+        pairing,
+        nonce: theirs,
+    }) = session
+    else {
+        return Ok((welcome, Stage::Met(nonce)));
+    };
+    let Some((known, target)) = pair::find(root, &pairing)? else {
+        return Ok((welcome, Stage::Over));
+    };
+    let exchange = exchange(theirs, &welcome, known.id.clone(), target.clone())?;
+    let proof = exchange.seal(&known.secret, Purpose::Welcome);
+    welcome.paired = Some(Known { target, proof });
+    let stage = Stage::Named(known.id, known.secret, Box::new(exchange));
+    Ok((welcome, stage))
+}
+
+/// What both sides of a paired conversation prove something about.
+fn exchange(
+    controller: Nonce,
+    welcome: &Welcome,
+    pairing: PairingId,
+    target: Target,
+) -> Result<Exchange, Error> {
+    let session = Session {
+        pairing,
+        target,
+        platform: welcome.platform.clone(),
+        now_ms: welcome.now_ms,
+    };
+    Ok(Exchange {
+        controller,
+        target: welcome.nonce.clone(),
+        agreed: contract::digest(&session)?,
     })
 }
 
@@ -145,11 +299,12 @@ fn encoded(reply: &Reply) -> Result<Vec<u8>, Error> {
     contract::encode(reply).or_else(|e| contract::encode(&Reply::Error(e)))
 }
 
+fn disagree(theirs: Version) -> bool {
+    theirs.major != SPOKEN.major
+}
+
 /// `sides` are the names of this side and the other one.
-fn agree(sides: [&str; 2], theirs: Version, program: &str) -> Result<(), Error> {
-    if theirs.major == SPOKEN.major {
-        return Ok(());
-    }
+fn no_agreement(sides: [&str; 2], theirs: Version, program: &str) -> Error {
     let message = format!(
         "these two versions of Fleet do not understand each other: {} speaks protocol {}.{} and \
          is version {:?}, {} speaks protocol {}.{} and is version {}",
@@ -162,7 +317,7 @@ fn agree(sides: [&str; 2], theirs: Version, program: &str) -> Result<(), Error> 
         theirs.minor,
         quoted(program)
     );
-    Err(Error::new(ErrorCode::UnsupportedVersion, message))
+    Error::new(ErrorCode::UnsupportedVersion, message)
 }
 
 /// The first byte of a message that holds one document.
@@ -244,9 +399,7 @@ mod tests {
         let reply = Reply::Error(fitting);
         assert_eq!(encoded(&reply), contract::encode(&reply));
 
-        let Reply::Welcome(mut large) = welcome() else {
-            panic!()
-        };
+        let (mut large, _) = welcome(Path::new("/nowhere"), None).unwrap();
         large.program = "x".repeat(MAX_MESSAGE_BYTES);
         let bytes = encoded(&Reply::Welcome(large)).unwrap();
         assert!(bytes.len() < 1000);

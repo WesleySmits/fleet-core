@@ -41,7 +41,7 @@ target/release/fleet rollback 65e814b7
 target/release/fleet status --refresh
 ```
 
-[`fleet worker`](docs/worker.md) lets another Fleet program ask for this and for what a run did. It answers a fixed list of questions over standard input and output, and changes nothing.
+[`fleet worker`](docs/worker.md) lets another Fleet program ask for this and for what a run did, once it is [paired](docs/pairing.md) with this computer. It answers a fixed list of questions over standard input and output.
 
 ## Contribute
 

@@ -1,0 +1,120 @@
+use std::collections::BTreeMap;
+use std::env::var_os;
+use std::fmt::Write as _;
+
+use fleet::error::{Error, quoted};
+use fleet::measure::clock;
+use fleet::model::{Enrolment, OFFER_MS, ProductId};
+use fleet::pair::{self, Offered};
+use fleet::store::state_root;
+use lexopt::{Arg, Parser, ValueExt as _};
+
+use super::{Reply, no_more, once, terminal, usage};
+
+/// `fleet pair`, on the computer that is managed.
+pub fn run(mut args: Parser) -> Result<Reply, Error> {
+    let command = match args.next().map_err(usage)? {
+        Some(Arg::Value(command)) => command,
+        _ => "".into(),
+    };
+    match command.to_str() {
+        Some("offer") => offer(args),
+        Some("revoke") => revoke(args),
+        _ => Err(usage("expected 'fleet pair offer' or 'fleet pair revoke'")),
+    }
+}
+
+fn offer(mut args: Parser) -> Result<Reply, Error> {
+    let (mut target, mut owner, mut folders) = (None, None, BTreeMap::new());
+    while let Some(arg) = args.next().map_err(usage)? {
+        match arg {
+            Arg::Long("target") => {
+                let value = args.value().map_err(usage)?;
+                once(&mut target, "--target", value.parse().map_err(usage)?)?;
+            }
+            Arg::Long("owner") => {
+                let value = args.value().map_err(usage)?;
+                once(&mut owner, "--owner", value.parse().map_err(usage)?)?;
+            }
+            Arg::Long("product") => {
+                let value = args.value().map_err(usage)?;
+                let (name, folder) = value.parse_with(product).map_err(usage)?;
+                if folders.insert(name.clone(), folder).is_some() {
+                    return Err(usage(format!("--product {name} was given twice")));
+                }
+            }
+            other => return Err(usage(other.unexpected())),
+        }
+    }
+    let (Some(target), Some(owner)) = (target, owner) else {
+        let expected = "fleet pair offer --target ID --owner ID [--product NAME=FOLDER]";
+        return Err(usage(format!("expected '{expected}'")));
+    };
+    let root = state_root(|name| var_os(name))?;
+    let enrolment = pair::prepare(&root, &target, &owner, &folders)?;
+    let plans = match folders.is_empty() {
+        true => String::new(),
+        false => format!(
+            "  - carry out plans that {owner} approves over there, in exactly these folders:\n{}",
+            listed(&enrolment)
+        ),
+    };
+    let mut text = format!(
+        "This computer is {target}, a {} computer that belongs to {owner}.\n\n\
+         Whoever types the code on another computer, and can log in here over SSH, may do this \
+         from then on without asking here again:\n\
+         \x20 - read how much of the processor, memory and disk is in use, and what runs did\n\
+         {plans}\n'fleet pair revoke' on this computer ends it.\n",
+        enrolment.platform
+    );
+    if let Some(controller) = pair::controller(&root)? {
+        let _ = writeln!(
+            text,
+            "It is paired with {controller} now. The new pairing replaces that one."
+        );
+    }
+    terminal::approve(&text, "offer this")?;
+
+    let offer = pair::offer(&root, enrolment, clock)?;
+    let minutes = OFFER_MS / 60_000;
+    // Only here: standard output can be a file.
+    terminal::show(&format!(
+        "\nCode: {}\n\nIt works once, in the next {minutes} minutes. Run 'fleet pair accept \
+         {target}' on the other computer and type it there. Give it to nobody else.\n",
+        offer.code.shown()
+    ))?;
+    let offered = Offered {
+        enrolment: offer.enrolment,
+        expires_at_ms: offer.expires_at_ms,
+    };
+    let text = "The offer is stored. 'fleet pair revoke' takes it back.\n";
+    Reply::new(&offered, text.into())
+}
+
+/// Reads `NAME=FOLDER`.
+fn product(text: &str) -> Result<(ProductId, String), Error> {
+    let (name, folder) = text
+        .split_once('=')
+        .ok_or_else(|| usage("expected a product and its skills folder like codex=/path"))?;
+    Ok((name.parse()?, folder.to_owned()))
+}
+
+fn listed(enrolment: &Enrolment) -> String {
+    let line =
+        |(name, folder): (&ProductId, &String)| format!("      {name}: {}\n", quoted(folder));
+    enrolment.products.iter().map(line).collect()
+}
+
+fn revoke(args: Parser) -> Result<Reply, Error> {
+    no_more(args)?;
+    let revoked = pair::revoke(&state_root(|name| var_os(name))?)?;
+    let mut text = match (&revoked.controller, revoked.pairing) {
+        (Some(name), _) => format!("{name} cannot use this computer any more.\n"),
+        (None, true) => "The pairing is gone. It was damaged.\n".into(),
+        (None, false) => "This computer was not paired.\n".into(),
+    };
+    if revoked.offer {
+        text += "The offer is gone too.\n";
+    }
+    Reply::new(&revoked, text)
+}

@@ -193,7 +193,7 @@ pub fn read_identity(store: &Store) -> Result<Option<Identity>, Error> {
 /// target and owner: another process may have been first. A later loss of
 /// power cannot take it away from a stored plan: making the plan flushes the
 /// folder that both are in.
-fn claim_identity(store: &Store, new: Identity) -> Result<Identity, Error> {
+pub(crate) fn claim_identity(store: &Store, new: Identity) -> Result<Identity, Error> {
     let _lock = store.lock(STORE_LOCK)?;
     if let Some(known) = read_identity(store)? {
         known.check(&new.target, &new.owner)?;
@@ -240,6 +240,15 @@ pub(crate) fn here(
         let message = format!("{id} is a {theirs} computer, but this one is {ours}");
         return Err(Error::new(ErrorCode::WrongTarget, message));
     }
+    identity(id, owner, known)
+}
+
+/// The known identity if it is this one, or a new one if there is none.
+pub(crate) fn identity(
+    id: &TargetId,
+    owner: &OwnerId,
+    known: Option<Identity>,
+) -> Result<Identity, Error> {
     if let Some(known) = known {
         known.check(id, owner)?;
         return Ok(known);
@@ -424,8 +433,8 @@ fn text(path: PathBuf) -> Result<String, Error> {
     text.map_err(|path| Error::new(ErrorCode::InvalidValue, format!("{path:?} is not UTF-8")))
 }
 
-pub(crate) fn random() -> Result<[u8; 16], Error> {
-    let mut bytes = [0; 16];
+pub(crate) fn random<const N: usize>() -> Result<[u8; N], Error> {
+    let mut bytes = [0; N];
     File::open("/dev/urandom")
         .and_then(|mut source| source.read_exact(&mut bytes))
         .map_err(|e| failed("random numbers", e))?;
