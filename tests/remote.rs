@@ -1246,35 +1246,6 @@ fn one_skill_costs_one_connection_and_few_bytes() {
     assert!(up + down <= 128 * 1024, "{wire:?}");
 }
 
-/// Prints how long it takes. Only means something in a release build on a
-/// computer that does nothing else.
-#[test]
-#[ignore = "measures, and needs a release build"]
-fn how_long_one_skill_takes() {
-    let two = paired_two();
-    five_kib(&two);
-    let args = [&apply_args()[..], &["--json"]].concat();
-    let mut took: Vec<_> = (0..30)
-        .map(|_| {
-            let started = std::time::Instant::now();
-            let done = two.typed(&two.desk, &args, "yes\n");
-            let took = started.elapsed().as_millis();
-            assert_eq!(done.report().state, Some(RunState::Committed), "{done:?}");
-            // Away again, for the next time.
-            let run = done.report().run;
-            two.typed(&two.desk, &["rollback", run.as_str(), "--json"], "yes\n");
-            assert_eq!(version(&two, "format-note"), None);
-            took
-        })
-        .collect();
-    took.sort();
-    println!(
-        "ms: median {}, p95 {}, most {}",
-        took[15], took[28], took[29]
-    );
-    assert!(took[28] <= 2000, "{took:?}");
-}
-
 /// `ssh` takes the last of a file long before the target has it.
 #[test]
 fn a_slow_line_gets_the_time_that_a_large_file_needs() {

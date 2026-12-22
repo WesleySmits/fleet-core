@@ -19,6 +19,7 @@ use fleet::measure::clock;
 use fleet::model::*;
 use fleet::plan::{Outcome, keep, read_owner};
 use fleet::rollback::propose;
+use rustix::io::{FdFlags, fcntl_setfd};
 use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
 use rustix::termios::{Termios, tcgetattr};
 
@@ -70,6 +71,8 @@ pub struct Terminal {
 fn new_terminal() -> OwnedFd {
     for _ in 0..300 {
         if let Ok(terminal) = openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY) {
+            // Otherwise the program holds its own terminal open.
+            fcntl_setfd(&terminal, FdFlags::CLOEXEC).unwrap();
             return terminal;
         }
         thread::sleep(Duration::from_millis(100));

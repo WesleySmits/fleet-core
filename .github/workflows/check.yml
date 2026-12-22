@@ -36,14 +36,8 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets
       - run: cargo clippy --locked --all-targets --features crash-test
-      - name: The tests can start sshd themselves, and its service stays off
-        run: |
-          if [ -x /usr/sbin/sshd ]; then echo "sshd is on this image"; exit; fi
-          printf '#!/bin/sh\nexit 101\n' | sudo tee /usr/sbin/policy-rc.d >/dev/null
-          sudo chmod +x /usr/sbin/policy-rc.d
-          sudo apt-get install -qq -y openssh-server >/dev/null
+      - run: ci/sshd.sh
       - run: cargo test --locked
-      - run: cargo test --locked --features crash-test
       - name: Data is flushed in the right order
         run: |
           sudo apt-get install -qq -y strace >/dev/null
@@ -57,12 +51,28 @@ jobs:
         run: |
           cargo check --locked --release --features crash-test 2>&1 | grep 'must not be in a release'
           ! grep -aE 'FLEET_(CRASH_AT|FAIL_AT|PAUSE_AT|NO_FLUSH)' target/release/fleet
+      # With the harness as a test build, the program stays the one from above.
+      - name: Fleet stays within its limits
+        run: FLEET_PROGRAM=target/release/fleet cargo bench --locked --profile dev --bench limits
       - name: Run in an empty root with only its own libraries, without network
         run: |
           mkdir root
           cp target/release/fleet root/
           ldd root/fleet | grep -o '/[^ ]*' | xargs -I{} cp --parents -L {} root/
           sudo unshare --net env -i /usr/sbin/chroot root /fleet version
+
+  # Beside the rest, because stopping at every step takes the longest.
+  linux-crash:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: ci/sshd.sh
+      - run: cargo test --locked --features crash-test
 
   # macOS minutes cost ten times as much, so only a ready PR runs this.
   macos:
