@@ -702,7 +702,9 @@ fn a_skills_folder_that_another_process_changes_is_busy() {
     assert_eq!(apply(&world, &plan.run).error(), ErrorCode::Busy);
     // Nothing was started, so it can be tried again.
     assert_eq!((world.state(), world.untouched()), before);
-    drop(folder);
+    // Not by closing it: a process that another test starts at this very moment
+    // can hold it for a while.
+    folder.unlock().unwrap();
     assert_eq!(apply(&world, &plan.run).exit, Some(0));
 }
 

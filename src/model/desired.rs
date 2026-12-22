@@ -1,5 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+use serde::{Deserialize, Serialize};
+
 use super::{Digest, OwnerId, Package, PackageName, ProductId, TargetId};
 use crate::error::{Error, ErrorCode};
 
@@ -10,6 +12,8 @@ pub enum Platform {
 }
 
 impl Platform {
+    pub const ALL: [Self; 2] = [Self::MacosArm64, Self::LinuxX86_64];
+
     pub fn name(self) -> &'static str {
         match self {
             Self::MacosArm64 => "macos-arm64",
@@ -85,6 +89,69 @@ impl Desired {
         names.retain(|name| package(name).is_some_and(|p| p.requires.contains(skill)));
         names.sort();
         names.into_iter().cloned().collect()
+    }
+}
+
+/// What a controller asks of another computer. It does not say where anything
+/// goes there.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Wanted {
+    pub owner: OwnerId,
+    /// Of the configuration and lock file of the controller.
+    pub config: Digest,
+    pub lock: Digest,
+    /// One skill and everything it requires, and nothing else.
+    pub packages: Vec<Package>,
+}
+
+impl Wanted {
+    pub fn new(desired: &Desired, skill: &PackageName) -> Result<Self, Error> {
+        Ok(Self {
+            owner: desired.owner.clone(),
+            config: desired.config.clone(),
+            lock: desired.lock.clone(),
+            packages: desired.closure(skill)?.into_iter().cloned().collect(),
+        })
+    }
+
+    /// The same as a configuration would say it, for this computer with these
+    /// folders. Checks everything that reading a lock file checks.
+    pub fn accept(
+        self,
+        id: &TargetId,
+        skill: &PackageName,
+        platform: Platform,
+        products: BTreeMap<ProductId, String>,
+    ) -> Result<Desired, Error> {
+        let count = self.packages.len();
+        for package in &self.packages {
+            package.check()?;
+        }
+        let packages = self.packages.into_iter().map(|p| (p.name.clone(), p));
+        let target = DesiredTarget {
+            platform,
+            route: None,
+            products,
+            skills: [(skill.clone(), BTreeSet::new())].into(),
+        };
+        let desired = Desired {
+            config: self.config,
+            lock: self.lock,
+            owner: self.owner,
+            targets: [(id.clone(), target)].into(),
+            packages: packages.collect(),
+        };
+        let closure = desired.closure(skill)?;
+        if closure.len() != count {
+            let message = format!("there are other packages than {skill} and what it requires");
+            return Err(Error::new(ErrorCode::InvalidValue, message));
+        }
+        if let Some((name, first)) = link_clashes(closure.iter().map(|p| &p.name)).first() {
+            let message = format!("{name} and {first} would have the same link");
+            return Err(Error::new(ErrorCode::NameConflict, message));
+        }
+        Ok(desired)
     }
 }
 

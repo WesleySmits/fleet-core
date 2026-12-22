@@ -134,6 +134,12 @@ impl PlanBody {
         let mut packages = self.packages.iter();
         packages.find(|p| p.name.link_name() == name.as_str() && p.tree == *tree)
     }
+
+    /// The packages that the new links lead to.
+    pub fn arriving(&self) -> impl Iterator<Item = &Package> {
+        let after = |change: &LinkChange| self.package(&change.name, change.after.as_ref()?);
+        self.changes.iter().filter_map(after)
+    }
 }
 
 /// A plan as it is stored: the body, and what may differ between two plans for
@@ -149,7 +155,8 @@ pub struct Plan {
     /// Of the body.
     pub digest: Digest,
     /// The absolute folder of the lock file. Package sources are relative to it.
-    pub sources: String,
+    /// `None` if the files have to come from a controller.
+    pub sources: Option<String>,
     pub body: PlanBody,
 }
 
@@ -158,7 +165,12 @@ impl Message for Plan {
 }
 
 impl Plan {
-    pub fn new(run: RunId, now: Millis, sources: String, body: PlanBody) -> Result<Self, Error> {
+    pub fn new(
+        run: RunId,
+        now: Millis,
+        sources: Option<String>,
+        body: PlanBody,
+    ) -> Result<Self, Error> {
         Ok(Self {
             run,
             created_at_ms: now,
@@ -384,18 +396,14 @@ pub fn decide(
             before: before.map(|before| before.tree.clone()),
             after: Some(package.tree.clone()),
         });
-        packages.extend(before.cloned());
-        packages.push(package.clone());
+        packages.extend(before.cloned().map(Package::sorted));
+        packages.push(package.clone().sorted());
     }
     if !refused.is_empty() {
         return Ok(Decision::Refused(refused));
     }
     if changes.is_empty() {
         return Ok(Decision::Unchanged(installed_as));
-    }
-    // The order in the lock file says nothing about what is installed.
-    for package in &mut packages {
-        package.files.sort_by(|a, b| a.path.cmp(&b.path));
     }
     Ok(Decision::Change(Box::new(PlanBody {
         action: PlanAction::Install,

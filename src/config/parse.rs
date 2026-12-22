@@ -8,12 +8,9 @@ use super::{File, Problem};
 use crate::error::{Error, ErrorCode, printable};
 use crate::model::{
     Desired, DesiredTarget, Digest, MAX_PACKAGE_BYTES, OwnerId, Package, PackageFile, PackageName,
-    Platform, ProductId, RelativePath, ResourceKind, Route, TargetId, link_clashes, path_clashes,
-    tree_digest, walk,
+    Platform, ProductId, RelativePath, ResourceKind, Route, SKILL_FILE, TargetId, is_label,
+    link_clashes, path_clashes, tree_digest, walk,
 };
-
-/// Without this file a folder is not a skill.
-const SKILL_FILE: &str = "SKILL.md";
 
 /// `fleet.toml` as far as it could be read. Whatever is missing was reported.
 pub struct Config {
@@ -400,10 +397,8 @@ fn sha256(text: &str) -> Result<Digest, Error> {
         .map_err(|_| invalid("expected 64 lowercase hexadecimal digits"))
 }
 
-/// A version or license: shown to people, never interpreted.
 fn label(text: &str) -> Result<String, Error> {
-    let printable = text.bytes().all(|b| b == b' ' || b.is_ascii_graphic());
-    if printable && !text.trim().is_empty() && text.len() <= 128 {
+    if is_label(text) {
         Ok(text.to_owned())
     } else {
         Err(invalid("expected 1 to 128 printable ASCII characters"))

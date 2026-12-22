@@ -179,6 +179,16 @@ pub struct Actor {
     pub id: ActorId,
 }
 
+impl Actor {
+    /// This owner in person.
+    pub fn person(owner: &OwnerId) -> Result<Self, Error> {
+        Ok(Self {
+            kind: ActorKind::Human,
+            id: owner.as_str().parse()?,
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

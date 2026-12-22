@@ -6,7 +6,7 @@ fleet worker
 
 `fleet worker` answers requests from another Fleet program. It reads them from standard input and writes one answer for each to standard output, until the input ends. You do not start it by hand: another program does, usually over SSH, and speaks the format below.
 
-There are five requests. None of them holds a command, an option or a path:
+These are all the requests. None of them holds a command or an option, or says where something goes on this computer:
 
 | Request | Answer |
 |---|---|
@@ -15,16 +15,37 @@ There are five requests. None of them holds a command, an option or a path:
 | `authenticate` | `authenticated`: the other side proved that it is the paired controller |
 | `observe` | `status`: measures processor, memory and disk use, [like `fleet status --refresh`](status.md), but stores nothing. This takes about a second |
 | `inspect` | `run-report`: what [`fleet inspect`](apply.md) says about one run. It needs the whole ID |
+| `propose` | `plan-answer`: the answer of [`fleet plan`](plan.md) for one skill. The request holds what a configuration and lock file would say about it. The plan is stored here |
+| `propose-rollback` | `plan-answer`: the same for a plan that puts back what one run changed. Also stored here |
+| `missing` | `missing`: the digests of the file contents that this computer lacks for one plan. Nothing for a run that is finished |
+| `objects` | `stored`: takes those contents, which follow the request |
+| `apply` | `ended`: carries out a stored plan for which the request brings the approval, like [`fleet apply`](apply.md). Says how the run ended, and whether that was `now` or `before` |
+| `reconcile` | `ended`: finishes one run or puts everything back, like [`fleet reconcile`](recovery.md) |
 
-`observe` and `inspect` work only after `authenticate`, and only while [the pairing](pairing.md) is there. Without them the worker tells its version, platform and clock, and nothing else. A `hello` with a known pairing also gets the name and random ID of this computer.
+Everything after `authenticate` works only with it, and only while [the pairing](pairing.md) is there. Without that the worker tells its version, platform and clock, and nothing else. A `hello` with a known pairing also gets the name and random ID of this computer.
 
-The worker starts no other program, opens no port and uses no network. Only `pair` changes something: it uses up an offer and stores the pairing, or counts a wrong code. Without an offer it changes nothing. The other requests change no file and hold no lock, and none makes the state folder. When it ends, nothing else stays behind.
+The worker starts no other program, opens no port and uses no network. `observe` and `inspect` change no file and hold no lock. `pair` uses up an offer and stores the pairing, or counts a wrong code; without an offer it changes nothing. No request makes the state folder. When the worker ends, nothing else stays behind.
+
+## What a controller can change
+
+The last six requests are for changes. The worker trusts nothing in them:
+
+- **Where something goes** is only in the pairing. A request names a product, and the worker takes the folder that you offered for it. A run about another folder, for example one that you made on this computer yourself, is refused with `not-permitted`.
+- **What is wanted** has to be one skill with everything it requires and nothing else. It is checked like a lock file: paths, sizes, digests and names.
+- **Contents** are taken only if the plan of that run names them and they are not here yet. The plan says how large they are, at most 64 MiB for one package. They are stored only if their digest is right. Fleet starts nothing that is in a package.
+- **An approval** has to be for exactly this run, plan, action, computer and owner, and may not have expired. Then the worker checks everything again that `fleet apply` checks, so a file of yours stays where it is.
+
+A request for a change and [`fleet pair revoke`](pairing.md#take-it-back) wait for each other. So a run that was going on is finished when `revoke` returns, and nothing starts after it. The worker never makes `revoke` wait for the other computer.
+
+**If the connection breaks during a run, the worker still finishes that run**, and then ends.
 
 **This is not a wall around the computer.** Whoever can start the worker is logged in as you, and can read the same without it.
 
 ## Messages
 
-A message is one byte `J`, the length of the document as four bytes with the highest first, and then the document. It has at most 1 MiB (1,048,576 bytes). A length above that is refused before anything is read or set aside for it. The byte `B` is meant for the contents of files. No request uses it yet, so it is refused.
+A message is one byte `J`, the length of the document as four bytes with the highest first, and then the document. It has at most 1 MiB (1,048,576 bytes). A length above that is refused before anything is read or set aside for it.
+
+Only `objects` is followed by something else: the contents of the files in its `list`, in that order. They come in parts, each with the byte `B`, the length in the same way, and the bytes. A part has at least one byte and at most 1 MiB, and belongs to one file. An empty file has no part. A `B` in any other place is refused.
 
 The documents follow [the contracts](contracts.md#json-documents). Requests are `fleet.request` and answers `fleet.reply`. This is a whole conversation, without the first five bytes of each message:
 
@@ -42,6 +63,8 @@ The documents follow [the contracts](contracts.md#json-documents). Requests are 
 - All these digits are lowercase hexadecimal. [How the proofs are made](pairing.md#the-conversation).
 - `session` is `null` if the controller is not paired yet, and `paired` is `null` if the worker does not know the pairing.
 - `pair` has `controller`, `nonce` and `proof`. `paired` has `enrolment`, the fields of a `fleet.enrolment`, and `proof`.
+- `propose` has `ask`, with `target`, `product` and `skill`, and `desired`, with `owner`, the digests `config` and `lock`, and `packages`, each like in a plan. `apply` has `run` and `grant`. `objects` has `run` and `list`. The other requests for changes only have `run`.
+- `plan-answer` holds the fields of a `fleet.plan-answer`, `missing` is a list of digests, and `ended` has `applied` and `report`. In a plan that a controller asked for, `sources` is `null`.
 - `status` holds the fields of a `fleet.status` document and `run-report` those of a `fleet.run-report`.
 - `program` is the version of the program that speaks. It is only shown to people.
 - Any request can get `{"error":{"code":"...","message":"..."}}` instead, with the fields of a `fleet.error`.
@@ -53,13 +76,15 @@ The documents follow [the contracts](contracts.md#json-documents). Requests are 
 
 **The conversation goes on** after a message that arrived whole but is not a valid request: an unknown request, an unknown or repeated field, a wrong value, text that is not JSON, or an empty message. The same is true for anything before `hello`, for a second `hello`, for a request that needs a pairing, and for an answer that would not fit in one message. Each gets an `error`.
 
+**The conversation ends, with exit code 0,** after an `error` on a request for a change. After that nobody can be sure what comes next, or what is on the disk. Ask in a new conversation.
+
 `pair` and `authenticate` can each be tried once in a conversation, right or wrong. After that only a new conversation helps.
 
 **The conversation ends** with one `error` and exit code 3 if nobody can tell where the next message begins: a wrong first byte, a length above the limit, or an input that stops in the middle of a message. It also ends if `hello` has another `major`.
 
 | Exit code | Meaning |
 |---|---|
-| 0 | The input ended between two messages, or nobody reads the answers any more |
+| 0 | The input ended between two messages, a request for a change was refused or failed, or nobody reads the answers any more |
 | 1 | Reading or writing failed in another way |
 | 2 | There were arguments. The worker takes none, also not `--json` |
 | 3 | The conversation was broken off, see above. Or neither `HOME` nor `FLEET_HOME` is set |
@@ -68,10 +93,12 @@ Only messages go to standard output. The reason for exit codes 1 to 3 is on stan
 
 ## The side that asks
 
-`fleet::worker::Client` holds the same conversation from the other side, over any two streams. It has the same limits and trusts the worker as little. `connect` says hello to a worker that is not paired yet, and `open` returns only after both sides have proved who they are. It stops with an error if something else than a worker answers, such as the text of a login script, or if the answer is about another run. After an answer that is missing or wrong, it refuses to go on.
+`fleet::worker::Client` holds the same conversation from the other side, over any two streams. It has the same limits and trusts the worker as little. `connect` says hello to a worker that is not paired yet, and `open` returns only after both sides have proved who they are. It stops with an error if something else than a worker answers, such as the text of a login script, or if the answer is about another run. After an answer that is missing or wrong, it refuses to go on. If that was the answer to `apply` or `reconcile`, the error is `outcome-unknown`. With any other error from these two, the run was not started.
+
+It does not judge a plan. Whoever shows one for approval has to check first that it is what was asked for.
 
 ## What you cannot rely on
 
 - **How long it takes.** Neither side has a time limit of its own. The client waits as long as the stream stays open and nothing comes. Whoever makes the connection has to end it, as Fleet does [over SSH](pairing.md#when-it-does-not-work).
 - **Secrecy and origin.** The messages are not encrypted, and the proofs do not cover the answers that follow them. That is up to the connection.
-- **An answer that did not come.** If the connection breaks, ask again. That is safe, because no request except `pair` changes anything. After a lost answer to `pair`, make a new offer.
+- **An answer that did not come.** If the connection breaks, ask again in a new conversation. `inspect` tells what a run did. It is also safe to repeat `apply` or `reconcile` for the same run: a run that is finished is not carried out twice, and you get its outcome. After a lost answer to `pair`, make a new offer.

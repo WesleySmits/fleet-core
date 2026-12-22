@@ -12,6 +12,9 @@ use crate::error::{Error, ErrorCode};
 /// The most that all files of one package may hold together.
 pub const MAX_PACKAGE_BYTES: u64 = 64 * 1024 * 1024;
 
+/// What makes a folder a skill.
+pub(crate) const SKILL_FILE: &str = "SKILL.md";
+
 /// ASCII only: other text can have two spellings that look equal, and file
 /// systems disagree about which of those are the same file.
 fn is_relative_path(text: &str) -> bool {
@@ -54,6 +57,61 @@ pub struct Package {
     /// In the order of the lock file, or sorted by path in a plan.
     pub files: Vec<PackageFile>,
     pub tree: Digest,
+}
+
+impl Package {
+    /// Refuses what no lock file can say. A package that another computer sent was
+    /// not read from one.
+    pub fn check(&self) -> Result<(), Error> {
+        let refuse = |code, why: &str| Err(Error::new(code, format!("{}: {why}", self.name)));
+        let sizes = self.files.iter().map(|file| file.size);
+        let total = sizes.fold(0, u64::saturating_add);
+        if total > MAX_PACKAGE_BYTES {
+            let why = format!("the files hold {total} bytes; at most {MAX_PACKAGE_BYTES} fit");
+            return refuse(ErrorCode::PackageTooLarge, &why);
+        }
+        if ![&self.version, &self.license]
+            .into_iter()
+            .all(|text| is_label(text))
+        {
+            return refuse(
+                ErrorCode::InvalidValue,
+                "the version or license is not a short text",
+            );
+        }
+        if !self
+            .files
+            .iter()
+            .any(|file| file.path.as_str() == SKILL_FILE)
+        {
+            let why = format!("the skill has no {SKILL_FILE}");
+            return refuse(ErrorCode::MissingFile, &why);
+        }
+        if !path_clashes(self.files.iter().map(|file| &file.path)).is_empty() {
+            let why = "some files cannot exist side by side on every file system";
+            return refuse(ErrorCode::NameConflict, why);
+        }
+        if tree_digest(&self.files)? != self.tree {
+            return refuse(
+                ErrorCode::ContentMismatch,
+                "the tree is not that of its files",
+            );
+        }
+        Ok(())
+    }
+
+    /// The order of the files in the lock file says nothing about what is
+    /// installed, so a plan has them sorted.
+    pub fn sorted(mut self) -> Self {
+        self.files.sort_by(|a, b| a.path.cmp(&b.path));
+        self
+    }
+}
+
+/// A version or license: shown to people, never interpreted.
+pub(crate) fn is_label(text: &str) -> bool {
+    let printable = text.bytes().all(|b| b == b' ' || b.is_ascii_graphic());
+    printable && !text.trim().is_empty() && text.len() <= 128
 }
 
 /// The complete contents of a package folder.

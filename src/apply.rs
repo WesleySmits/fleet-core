@@ -8,6 +8,7 @@ use std::path::Path;
 
 use rustix::fs::{FlockOperation, flock};
 use rustix::io::Errno;
+use serde::{Deserialize, Serialize};
 
 use crate::contract::encode;
 use crate::error::{Error, ErrorCode};
@@ -28,7 +29,8 @@ use crate::store::{ADVICE, Journal, Lock, STORE_LOCK, Store, sync};
 pub use recover::reconcile;
 
 /// Whether this call did something. The journal says how it ended.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum Applied {
     Now,
     /// The run was finished before. This wrote nothing.
@@ -282,14 +284,13 @@ impl<'a> Work<'a> {
     }
 
     fn build(&self, tree: &Digest, package: &Package) -> Result<(), Error> {
-        let found = self.store.verify_release(tree, &package.files);
-        if found.is_err_and(|e| e.code == ErrorCode::MissingRelease) {
-            let objects: Vec<_> = package.files.iter().map(|f| f.sha256.clone()).collect();
-            // Going back must also work when the sources are gone.
-            if !self.store.missing_objects(&objects)?.is_empty() {
-                let sources = Path::new(&self.plan.sources);
-                self.store.import_package(sources, package)?;
-            }
+        // Going back must also work when the sources are gone.
+        if !self.store.missing_for(package)?.is_empty() {
+            let Some(sources) = &self.plan.sources else {
+                let message = "some of its files were not sent to this computer";
+                return Err(Error::new(ErrorCode::MissingObject, message));
+            };
+            self.store.import_package(Path::new(sources), package)?;
         }
         // This also finishes or refuses a release that is there.
         let run = &self.plan.run;

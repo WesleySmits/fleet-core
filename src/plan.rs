@@ -26,6 +26,8 @@ use crate::version::platform;
 pub(crate) const IDENTITY: &str = "identity.json";
 
 /// What somebody asks a plan for.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Ask {
     pub target: TargetId,
     /// Only this product. A plan needs exactly one.
@@ -59,12 +61,12 @@ pub enum Outcome {
     Planned(Box<Plan>),
 }
 
-/// Makes and stores a plan. `sources` is the folder of the lock file. Nothing
-/// is stored unless every change can be made.
+/// Makes and stores a plan. `sources` is the folder of the lock file, `None` if
+/// that is on another computer. Nothing is stored unless every change can be made.
 pub fn propose(
     root: &Path,
     desired: &Desired,
-    sources: &str,
+    sources: Option<&str>,
     ask: Ask,
     clock: impl FnOnce() -> Millis,
 ) -> Result<Answer, Error> {
@@ -108,7 +110,7 @@ pub fn propose(
     };
     let (run, now) = (RunId::from_random(random()?), clock());
     let plan = |body| {
-        let plan = Plan::new(run.clone(), now, sources.to_owned(), body)?;
+        let plan = Plan::new(run.clone(), now, sources.map(Into::into), body)?;
         Ok::<_, Error>(answer(Outcome::Planned(Box::new(plan))))
     };
     // Tried before anything is stored. The answer is larger than the plan in it,

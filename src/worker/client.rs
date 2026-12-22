@@ -4,14 +4,17 @@
 use std::io::{Read, Write};
 
 use super::{
-    Opening, Reply, Request, SPOKEN, Welcome, disagree, exchange, failed, no_agreement, read_frame,
-    refused, write_frame,
+    BYTES, DOCUMENT, Opening, Reply, Request, SPOKEN, Welcome, disagree, exchange, failed,
+    no_agreement, read_frame, refused, write_frame,
 };
-use crate::contract;
+use crate::apply::Applied;
+use crate::contract::{self, MAX_MESSAGE_BYTES};
 use crate::error::{Error, ErrorCode};
 use crate::inspect::RunReport;
-use crate::model::{Agreement, Code, Exchange, Nonce, Paired, Purpose, RunId, TargetId};
-use crate::plan::random;
+use crate::model::{
+    Agreement, Code, Digest, Exchange, Grant, Nonce, Paired, Purpose, RunId, TargetId, Wanted,
+};
+use crate::plan::{Answer, Ask, random};
 use crate::status::Status;
 
 /// A conversation in which the worker has said welcome. If an answer is missing
@@ -162,6 +165,90 @@ impl<R: Read, W: Write> Client<R, W> {
         )?
     }
 
+    /// Lets the worker make and store a plan. The caller has to check the answer.
+    pub fn propose(&mut self, ask: Ask, desired: Wanted) -> Result<Answer, Error> {
+        let desired = Box::new(desired);
+        self.planned(&Request::Propose { ask, desired })
+    }
+
+    /// The same for a plan that undoes this run.
+    pub fn propose_rollback(&mut self, run: &RunId) -> Result<Answer, Error> {
+        self.planned(&Request::ProposeRollback { run: run.clone() })
+    }
+
+    fn planned(&mut self, request: &Request) -> Result<Answer, Error> {
+        self.ask(request, |reply| match reply {
+            Reply::PlanAnswer(answer) => Some(*answer),
+            _ => None,
+        })?
+    }
+
+    /// Which contents the worker needs before it can carry out this run.
+    pub fn missing(&mut self, run: &RunId) -> Result<Vec<Digest>, Error> {
+        self.ask(
+            &Request::Missing { run: run.clone() },
+            |reply| match reply {
+                Reply::Missing(missing) => Some(missing),
+                _ => None,
+            },
+        )?
+    }
+
+    /// Sends the contents behind these digests. `read` gives the ones of one of
+    /// them, and `sent` is called after each part.
+    pub fn send(
+        &mut self,
+        run: &RunId,
+        list: Vec<Digest>,
+        mut read: impl FnMut(&Digest) -> Result<Vec<u8>, Error>,
+        mut sent: impl FnMut(),
+    ) -> Result<(), Error> {
+        let request = Request::Objects {
+            run: run.clone(),
+            list: list.clone(),
+        };
+        self.request(&request)?;
+        for digest in &list {
+            for part in read(digest)?.chunks(MAX_MESSAGE_BYTES) {
+                // A worker that refused something has stopped reading, and its
+                // answer says why.
+                if let Err(e) = write_frame(&mut self.output, BYTES, part) {
+                    let lost = failed("cannot send a file", e);
+                    match self.answer(|_| None::<()>) {
+                        Ok(refusal) => return refusal,
+                        Err(_) => return Err(lost),
+                    }
+                }
+                sent();
+            }
+        }
+        self.answer(|reply| matches!(reply, Reply::Stored).then_some(()))?
+    }
+
+    /// Lets the worker carry out a run. `OutcomeUnknown` means that nobody here
+    /// knows what it did, and after any other error the run was not started.
+    pub fn apply(&mut self, run: &RunId, grant: &Grant) -> Result<(Applied, RunReport), Error> {
+        let grant = Box::new(grant.clone());
+        let run = run.clone();
+        self.end(&Request::Apply { run, grant })
+    }
+
+    /// Lets the worker finish this run or put everything back. The errors mean the
+    /// same as those of `apply`.
+    pub fn reconcile(&mut self, run: &RunId) -> Result<(Applied, RunReport), Error> {
+        self.end(&Request::Reconcile { run: run.clone() })
+    }
+
+    fn end(&mut self, request: &Request) -> Result<(Applied, RunReport), Error> {
+        // The worker does nothing with a part of a request.
+        self.request(request)?;
+        let answer = self.answer(|reply| match reply {
+            Reply::Ended { applied, report } => Some((applied, *report)),
+            _ => None,
+        });
+        answer.map_err(|e| Error::new(ErrorCode::OutcomeUnknown, e.to_string()))?
+    }
+
     /// The outer error means that nobody knows what the worker did, and the inner
     /// one is what it said. `wanted` picks the answer that belongs to the request.
     fn ask<T>(
@@ -169,12 +256,25 @@ impl<R: Read, W: Write> Client<R, W> {
         request: &Request,
         wanted: impl FnOnce(Reply) -> Option<T>,
     ) -> Result<Result<T, Error>, Error> {
+        self.request(request)?;
+        self.answer(wanted)
+    }
+
+    /// An error means that the worker did not get the whole request.
+    fn request(&mut self, request: &Request) -> Result<(), Error> {
         let request = contract::encode(request)?;
         if self.is_over {
             return Err(refused("this conversation is over, start a new one"));
         }
         self.is_over = true;
-        write_frame(&mut self.output, &request).map_err(|e| failed("cannot send a request", e))?;
+        write_frame(&mut self.output, DOCUMENT, &request)
+            .map_err(|e| failed("cannot send a request", e))
+    }
+
+    fn answer<T>(
+        &mut self,
+        wanted: impl FnOnce(Reply) -> Option<T>,
+    ) -> Result<Result<T, Error>, Error> {
         let answer = read_frame(&mut self.input)?;
         let answer = answer.ok_or_else(|| refused("the other side ended without an answer"))?;
         let answer = match contract::decode(&answer)? {

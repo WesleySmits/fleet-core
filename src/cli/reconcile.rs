@@ -1,11 +1,11 @@
 use fleet::apply::{Applied, reconcile};
 use fleet::error::{Error, ErrorCode};
-use fleet::inspect::inspect;
+use fleet::inspect::{inspect, untold};
 use fleet::measure::clock;
 use fleet::model::{RunId, RunState};
 use fleet::store::Store;
 
-use super::{Reply, apply::BEFORE, find, inspect::text, untold};
+use super::{Reply, apply::BEFORE, find, inspect::text};
 
 /// `fleet reconcile`. Needs no terminal: it only finishes or puts back what was
 /// approved before.

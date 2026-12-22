@@ -2,6 +2,7 @@
 //! a closed list and starts nothing. `docs/worker.md` describes the format.
 
 mod client;
+mod work;
 
 use std::io::{self, ErrorKind, Read, Write};
 use std::mem;
@@ -11,27 +12,30 @@ use serde::{Deserialize, Serialize};
 
 pub use client::Client;
 
+use crate::apply::Applied;
 use crate::contract::{self, MAX_MESSAGE_BYTES, Message, Version};
 use crate::error::{Error, ErrorCode, quoted};
 use crate::inspect::{RunReport, inspect};
 use crate::measure::clock;
 use crate::model::{
-    Attempt, Enrolment, Exchange, Millis, Nonce, PairingId, Purpose, RunId, Seal, Secret, Session,
-    Target, TargetId,
+    Attempt, Digest, Enrolment, Exchange, Grant, Millis, Nonce, PairingId, Purpose, RunId, Seal,
+    Secret, Session, Target, TargetId, Wanted,
 };
 use crate::pair;
-use crate::plan::random;
+use crate::plan::{Answer, Ask, random};
 use crate::status::{Status, measured};
 use crate::store::Store;
 use crate::version::{PROTOCOL, ProgramVersion};
+use work::Work;
 
 const SPOKEN: Version = Version {
     major: PROTOCOL,
     minor: 0,
 };
 
-/// Everything that can be asked. None of it names a program, an option or a
-/// path, so there is nothing to smuggle one in.
+/// Everything that can be asked. None of it names a program or an option, or says
+/// where something goes on this computer: the pairing knows that. A package has
+/// paths, but only of what is inside it, and where it was on the other computer.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
 pub enum Request {
@@ -59,6 +63,48 @@ pub enum Request {
     Inspect {
         run: RunId,
     },
+    /// Makes and stores a plan for one skill.
+    Propose {
+        ask: Ask,
+        desired: Box<Wanted>,
+    },
+    /// Makes and stores a plan that puts back what this run changed.
+    ProposeRollback {
+        run: RunId,
+    },
+    /// Which contents this computer needs before it can carry out this run.
+    Missing {
+        run: RunId,
+    },
+    /// The contents themselves follow, in this order. The only request that is
+    /// followed by something else than a request.
+    Objects {
+        run: RunId,
+        list: Vec<Digest>,
+    },
+    /// Carries out a stored plan. A run that was finished before stays as it is.
+    Apply {
+        run: RunId,
+        grant: Box<Grant>,
+    },
+    Reconcile {
+        run: RunId,
+    },
+}
+
+impl Request {
+    /// After an error on one of these, nobody can be sure what is on disk or what
+    /// comes next, so it is the last answer.
+    fn is_last_after_error(&self) -> bool {
+        !matches!(
+            self,
+            Self::Hello { .. }
+                | Self::Pair { .. }
+                | Self::Authenticate { .. }
+                | Self::Observe
+                | Self::Inspect { .. }
+        )
+    }
 }
 
 /// Which pairing a conversation is about, and what makes it a new one.
@@ -84,6 +130,15 @@ pub enum Reply {
     Authenticated,
     Status(Box<Status>),
     RunReport(Box<RunReport>),
+    PlanAnswer(Box<Answer>),
+    Missing(Vec<Digest>),
+    /// Every object of the list.
+    Stored,
+    /// What `apply` and `reconcile` did.
+    Ended {
+        applied: Applied,
+        report: Box<RunReport>,
+    },
     /// The request was refused, or it failed.
     Error(Error),
 }
@@ -138,7 +193,7 @@ pub fn serve(
 ) -> Result<(), Error> {
     let mut stage = Stage::New;
     loop {
-        let mut end = None;
+        let (mut end, mut is_last) = (None, false);
         let reply = match read_frame(&mut input) {
             Ok(None) => return Ok(()),
             // Nobody can tell any more where the next message begins.
@@ -154,13 +209,23 @@ pub fn serve(
                     end = Some(e.clone());
                     Err(e)
                 }
-                Ok(request) => answer(request, &mut stage, root, &measure),
+                Ok(request) => {
+                    is_last = request.is_last_after_error();
+                    let reply = answer(request, &mut stage, root, &measure, &mut input);
+                    is_last &= reply.is_err();
+                    reply
+                }
                 Err(e) => Err(e),
             },
         };
-        let sent = write_frame(&mut output, &encoded(&reply.unwrap_or_else(Reply::Error))?);
+        let sent = write_frame(
+            &mut output,
+            DOCUMENT,
+            &encoded(&reply.unwrap_or_else(Reply::Error))?,
+        );
         match (end, sent) {
             (Some(e), _) => return Err(e),
+            (None, Ok(())) if is_last => return Ok(()),
             (None, Ok(())) => {}
             // The other side has gone. That is its right.
             (None, Err(e)) if e.kind() == ErrorKind::BrokenPipe => return Ok(()),
@@ -174,6 +239,7 @@ fn answer(
     stage: &mut Stage,
     root: &Path,
     measure: impl Fn() -> Attempt,
+    input: &mut impl Read,
 ) -> Result<Reply, Error> {
     match (request, &*stage) {
         (Request::Hello { session, .. }, Stage::New) => {
@@ -214,21 +280,39 @@ fn answer(
             *stage = Stage::Paired(id);
             Ok(Reply::Authenticated)
         }
-        (request, Stage::Paired(id)) => {
-            // Looked up each time, so that taking a pairing back also ends the
-            // conversations that are going on.
-            let is_paired = || pair::find(root, id)?.ok_or_else(not_paired);
-            is_paired()?;
-            let reply = match request {
-                Request::Inspect { run } => report(root, &run),
-                _ => Ok(Reply::Status(Box::new(measured(measure, clock)))),
-            };
-            // And it can have been taken back during the work.
-            is_paired()?;
-            reply
+        (request, Stage::Paired(pairing)) => {
+            let work = Work { root, pairing };
+            match request {
+                Request::Inspect { run } => look(root, pairing, || report(root, &run)),
+                Request::Propose { ask, desired } => work.propose(ask, *desired),
+                Request::ProposeRollback { run } => work.propose_rollback(&run),
+                Request::Missing { run } => work.missing(&run),
+                Request::Objects { run, list } => work.receive(&run, list, input),
+                Request::Apply { run, grant } => work.apply(&run, &grant),
+                Request::Reconcile { run } => work.reconcile(&run),
+                // The others were handled above.
+                _ => look(root, pairing, || {
+                    Ok(Reply::Status(Box::new(measured(measure, clock))))
+                }),
+            }
         }
         _ => Err(not_paired()),
     }
+}
+
+/// For what only reads. The pairing is looked up each time, so that taking it back
+/// also ends the conversations that are going on.
+fn look(
+    root: &Path,
+    pairing: &PairingId,
+    work: impl FnOnce() -> Result<Reply, Error>,
+) -> Result<Reply, Error> {
+    let is_paired = || pair::find(root, pairing)?.ok_or_else(not_paired);
+    is_paired()?;
+    let reply = work();
+    // And it can have been taken back during the work.
+    is_paired()?;
+    reply
 }
 
 fn not_paired() -> Error {
@@ -322,13 +406,15 @@ fn no_agreement(sides: [&str; 2], theirs: Version, program: &str) -> Error {
 
 /// The first byte of a message that holds one document.
 const DOCUMENT: u8 = b'J';
+/// And of one that holds a part of a file.
+const BYTES: u8 = b'B';
 
 /// One write, so that nothing can come between the parts.
-fn write_frame(output: &mut impl Write, document: &[u8]) -> io::Result<()> {
-    let mut frame = vec![DOCUMENT];
-    // `contract::encode` gives at most 1 MiB.
-    frame.extend((document.len() as u32).to_be_bytes());
-    frame.extend(document);
+fn write_frame(output: &mut impl Write, kind: u8, payload: &[u8]) -> io::Result<()> {
+    let mut frame = vec![kind];
+    // `contract::encode` gives at most 1 MiB, and so do the parts of a file.
+    frame.extend((payload.len() as u32).to_be_bytes());
+    frame.extend(payload);
     output.write_all(&frame)?;
     output.flush()
 }
@@ -337,14 +423,26 @@ fn write_frame(output: &mut impl Write, document: &[u8]) -> io::Result<()> {
 /// at each part before it waits for the next one: the other side may send
 /// nothing more.
 fn read_frame(input: &mut impl Read) -> Result<Option<Vec<u8>>, Error> {
-    let mut kind = [0];
-    if fill(input, &mut kind)? == 0 {
+    let Some(length) = read_length(input, DOCUMENT, MAX_MESSAGE_BYTES)? else {
+        return Ok(None);
+    };
+    let mut document = vec![0; length];
+    if fill(input, &mut document)? < length {
+        return Err(cut_off());
+    }
+    Ok(Some(document))
+}
+
+/// How long the next message is, which has to be of this kind.
+fn read_length(input: &mut impl Read, kind: u8, most: usize) -> Result<Option<usize>, Error> {
+    let mut found = [0];
+    if fill(input, &mut found)? == 0 {
         return Ok(None);
     }
-    if kind[0] != DOCUMENT {
-        let found = kind[0].escape_ascii();
+    if found[0] != kind {
+        let (kind, found) = (kind.escape_ascii(), found[0].escape_ascii());
         return Err(refused(&format!(
-            "a message begins with J, and this one with {found}"
+            "a message begins with {kind}, and this one with {found}"
         )));
     }
     let mut length = [0; 4];
@@ -352,15 +450,31 @@ fn read_frame(input: &mut impl Read) -> Result<Option<Vec<u8>>, Error> {
         return Err(cut_off());
     }
     let length = u32::from_be_bytes(length) as usize;
-    if length > MAX_MESSAGE_BYTES {
-        let message = format!("a message of {length} bytes, and {MAX_MESSAGE_BYTES} is the most");
+    if length > most {
+        let message = format!("a message of {length} bytes, and {most} is the most");
         return Err(Error::new(ErrorCode::MessageTooLarge, message));
     }
-    let mut document = vec![0; length];
-    if fill(input, &mut document)? < length {
-        return Err(cut_off());
+    Ok(Some(length))
+}
+
+/// One file, in as many parts as the other side likes. `size` is what the plan
+/// says, and nothing is kept free for bytes that did not come yet.
+fn read_contents(input: &mut impl Read, size: u64) -> Result<Vec<u8>, Error> {
+    let mut contents = Vec::new();
+    while (contents.len() as u64) < size {
+        let left = size - contents.len() as u64;
+        let most = left.min(MAX_MESSAGE_BYTES as u64) as usize;
+        let length = read_length(input, BYTES, most)?.ok_or_else(cut_off)?;
+        if length == 0 {
+            return Err(refused("a part of a file is never empty"));
+        }
+        let start = contents.len();
+        contents.resize(start + length, 0);
+        if fill(input, &mut contents[start..])? < length {
+            return Err(cut_off());
+        }
     }
-    Ok(Some(document))
+    Ok(contents)
 }
 
 /// Reads until the buffer is full or the input ends, and says how far it came.

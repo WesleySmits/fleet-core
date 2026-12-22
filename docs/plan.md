@@ -52,7 +52,7 @@ If `identity.json` is damaged, `plan` and `explain` fail with exit code 3 and ch
 A plan has two parts:
 
 - **The body** is what somebody approves: action (`install`, or [`rollback`](recovery.md#undo-a-run) with the run that it undoes), owner, target, product, skill, the digests of both configuration files, the skills folder with its device and inode, each link and package before and after, and the links that are right already and have to stay so. The same situation gives the same body and digest. A comment or another order in `fleet.toml` or `fleet.lock` changes the digest of that file, and so the plan.
-- **Around it** are the run ID, the times, the folder with the package sources and the digest of the body.
+- **Around it** are the run ID, the times, the folder with the package sources (`null` if they are on another computer) and the digest of the body.
 
 A plan is valid for 15 minutes. Fleet refuses a stored plan whose body does not match its digest, that says it is valid for longer, that was made later than it is now, or that is for another owner, target or installation. An expired plan can still be read, but not carried out.
 

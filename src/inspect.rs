@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::apply::{probe_names, stored, temporary_name};
 use crate::contract::Message;
-use crate::error::Error;
+use crate::error::{Error, ErrorCode};
 use crate::model::{
     ChangeState, Digest, History, LeftAlone, LinkChange, LinkName, Millis, Plan, PlanAction, RunId,
     RunState, Target, release_path,
@@ -101,6 +101,12 @@ pub fn inspect(store: &Store, run: &RunId) -> Result<(Plan, RunReport), Error> {
     });
     report.temporary = there.collect::<Result<_, _>>().ok();
     Ok((plan, report))
+}
+
+/// For a run that was carried out while its outcome cannot be shown.
+pub fn untold(run: &RunId, e: &Error) -> Error {
+    let message = format!("{e}; 'fleet inspect {run}' tells how run {run} ended");
+    Error::new(ErrorCode::OutcomeUnknown, message)
 }
 
 fn tell(plan: &Plan, history: Option<&History>) -> RunReport {

@@ -355,7 +355,7 @@ fn the_plan_says_exactly_what_would_change() {
     assert_eq!(body.owner.as_str(), "alice");
     let desired = world.checked().desired.unwrap();
     assert_eq!((&body.config, &body.lock), (&desired.config, &desired.lock));
-    assert_eq!(Path::new(&plan.sources), world.path(""));
+    assert_eq!(Path::new(plan.sources.as_ref().unwrap()), world.path(""));
     let end = plan.created_at_ms + 15 * 60_000;
     assert_eq!(plan.valid_until(end - 1), Ok(end));
     let expired = plan.valid_until(end).unwrap_err();
@@ -375,7 +375,7 @@ fn the_plan_says_exactly_what_would_change() {
     for change in &body.changes {
         let package = body.package(&change.name, change.after.as_ref().unwrap());
         let package = package.unwrap();
-        let sources = Path::new(&plan.sources);
+        let sources = Path::new(plan.sources.as_ref().unwrap());
         let store = world.store();
         store.import_package(sources, package).unwrap();
         let lock = store.lock(STORE_LOCK).unwrap();

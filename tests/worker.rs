@@ -28,6 +28,7 @@ use fleet::error::{Error, ErrorCode};
 use fleet::inspect::RunReport;
 use fleet::measure::clock;
 use fleet::model::*;
+use fleet::plan::Ask;
 use fleet::status::Status;
 use fleet::version::platform;
 use fleet::worker::{Client, Reply, Request, Welcome, serve};
@@ -245,16 +246,94 @@ fn the_other_messages_have_these_names() {
     let run = numbered(7);
     let inspect = text(encode(&Request::Inspect { run: run.clone() }).unwrap());
     assert!(inspect.starts_with(&format!(r#"{{"data":{{"inspect":{{"run":"{run}"}}}}"#)));
+    let digest = Digest::of(b"x");
+    let (ask, desired) = (ask(), wanted());
+    let (id, grant) = (run.clone(), Box::new(grant()));
+    for (message, start) in [
+        (
+            Request::Propose { ask, desired },
+            r#"{"propose":{"ask":{"product":null,"skill":"example/other","target":"desk"},"desired":{"config":""#
+                .to_owned(),
+        ),
+        (
+            Request::ProposeRollback { run: id.clone() },
+            format!(r#"{{"propose-rollback":{{"run":"{run}"}}}}"#),
+        ),
+        (
+            Request::Missing { run: id.clone() },
+            format!(r#"{{"missing":{{"run":"{run}"}}}}"#),
+        ),
+        (
+            Request::Objects {
+                run: id.clone(),
+                list: vec![digest.clone()],
+            },
+            format!(r#"{{"objects":{{"list":["{digest}"],"run":"{run}"}}}}"#),
+        ),
+        (
+            Request::Apply {
+                run: id.clone(),
+                grant,
+            },
+            r#"{"apply":{"grant":{"actions":["apply"],"#.to_owned(),
+        ),
+        (
+            Request::Reconcile { run: id },
+            format!(r#"{{"reconcile":{{"run":"{run}"}}}}"#),
+        ),
+    ] {
+        let message = text(encode(&message).unwrap());
+        assert!(message.starts_with(&format!(r#"{{"data":{start}"#)), "{message}");
+    }
+    let stored = text(encode(&Reply::Stored).unwrap());
+    assert!(stored.starts_with(r#"{"data":"stored","schema":"#));
+    let missing = text(encode(&Reply::Missing(vec![digest.clone()])).unwrap());
+    assert!(missing.starts_with(&format!(r#"{{"data":{{"missing":["{digest}"]}}"#)));
+
     let world = World::new();
     let run = world.planned().run;
     let known = paired(&world);
-    let input = [inspecting(&run), request(&Request::Observe)].concat();
+    let change = request(&Request::Reconcile { run: run.clone() });
+    let input = [inspecting(&run), request(&Request::Observe), change].concat();
     let (output, _) = served_to(&known, &input[..], &world.root());
     let output = String::from_utf8_lossy(&output).into_owned();
     assert!(output.contains(r#"{"data":{"run-report":{"#), "{output}");
     assert!(output.contains(r#"{"data":{"status":{"#), "{output}");
     assert!(output.contains(r#"{"data":"authenticated","schema":"#));
+    assert!(output.contains(r#"{"data":{"ended":{"applied":"now","report":{"#));
     assert!(output.contains(r#""paired":{"proof":""#), "{output}");
+}
+
+fn ask() -> Ask {
+    Ask {
+        target: "desk".parse().unwrap(),
+        product: None,
+        skill: "example/other".parse().unwrap(),
+    }
+}
+
+fn wanted() -> Box<Wanted> {
+    Box::new(Wanted {
+        owner: "alice".parse().unwrap(),
+        config: Digest::of(b"config"),
+        lock: Digest::of(b"lock"),
+        packages: Vec::new(),
+    })
+}
+
+fn grant() -> Grant {
+    let person = Actor::person(&"alice".parse().unwrap()).unwrap();
+    Grant {
+        run: numbered(7),
+        plan: Digest::of(b"plan"),
+        owner: "alice".parse().unwrap(),
+        target: identity().target(),
+        actions: [Action::Apply].into(),
+        granted_to: person.clone(),
+        granted_by: person,
+        granted_at_ms: 1,
+        expires_at_ms: 2,
+    }
 }
 
 /// Each of these arrives whole, so the conversation goes on after it.
@@ -366,7 +445,7 @@ fn a_broken_stream_gets_one_error_and_ends() {
     use ErrorCode::*;
     for (broken, code) in [
         (b"touch mark; exit\n".to_vec(), InvalidMessage),
-        // No request of this version is followed by bytes.
+        // Only the request `objects` is followed by bytes.
         (frame(b'B', b"contents"), InvalidMessage),
         (frame(b'j', &after[5..]), InvalidMessage),
         (vec![0; 64], InvalidMessage),
@@ -825,6 +904,19 @@ fn random_input_does_a_worker_no_harm() {
             proof: seal.clone(),
         }),
         request(&Request::Authenticate { proof: seal }),
+        request(&Request::Propose {
+            ask: ask(),
+            desired: wanted(),
+        }),
+        request(&Request::Objects {
+            run: numbered(7),
+            list: vec![Digest::of(b"x")],
+        }),
+        frame(b'B', b"x"),
+        request(&Request::Apply {
+            run: numbered(7),
+            grant: Box::new(grant()),
+        }),
     ];
     let scratch = tempfile::tempdir().unwrap();
     let root = scratch.path().join("fleet");

@@ -22,6 +22,7 @@ use std::process::ExitCode;
 
 use fleet::contract::{self, Message};
 use fleet::error::{Error, ErrorCode};
+use fleet::inspect::untold;
 use fleet::model::RunId;
 use fleet::store::{Store, state_root};
 use lexopt::Arg;
@@ -111,12 +112,6 @@ pub fn main(mut args: Vec<OsString>) -> ExitCode {
         // Standard output does not work, so this cannot go there either.
         Err(e) => fail(&reply.run.map_or(e.clone(), |run| untold(&run, &e)), false),
     }
-}
-
-/// For a run that was carried out while its outcome cannot be shown.
-fn untold(run: &RunId, e: &Error) -> Error {
-    let message = format!("{e}; 'fleet inspect {run}' tells how run {run} ended");
-    Error::new(ErrorCode::OutcomeUnknown, message)
 }
 
 fn run(mut args: Vec<OsString>) -> Result<Reply, Error> {

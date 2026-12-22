@@ -2,12 +2,12 @@ use std::collections::BTreeSet;
 
 use fleet::apply::{Applied, action, apply, ready};
 use fleet::error::{Error, ErrorCode};
-use fleet::inspect::report;
+use fleet::inspect::{report, untold};
 use fleet::measure::clock;
-use fleet::model::{Actor, ActorKind, Grant, OwnerId, Plan, RunId, RunState};
+use fleet::model::{Actor, Grant, OwnerId, Plan, RunId, RunState};
 use fleet::store::Store;
 
-use super::{Reply, find, inspect, plan, terminal, untold};
+use super::{Reply, find, inspect, plan, terminal};
 
 pub const BEFORE: &str = "This run was finished before. Nothing was changed now.\n";
 
@@ -48,10 +48,7 @@ fn show(store: &Store, run: &RunId, applied: Applied) -> Result<Reply, Error> {
 pub fn ask(plan: &Plan, owner: &OwnerId) -> Result<Grant, Error> {
     terminal::approve(&plan::describe(plan), "carry out this plan")?;
     let now = clock();
-    let person = Actor {
-        kind: ActorKind::Human,
-        id: owner.as_str().parse()?,
-    };
+    let person = Actor::person(owner)?;
     Ok(Grant {
         run: plan.run.clone(),
         plan: plan.digest.clone(),

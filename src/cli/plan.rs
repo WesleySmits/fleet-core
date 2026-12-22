@@ -16,7 +16,7 @@ pub fn run(args: lexopt::Parser) -> Result<Reply, Error> {
     let expected = "fleet plan --target ID --select skill:NAME";
     ask::run(args, false, expected, |root, checked, desired, ask| {
         let sources = checked.folder.to_string_lossy();
-        let answer = propose(root, desired, &sources, ask, measure::clock)?;
+        let answer = propose(root, desired, Some(&sources), ask, measure::clock)?;
         let mut reply = Reply::new(&answer, text(&answer))?;
         if let Outcome::Refused(_) = answer.outcome {
             reply.exit = ErrorCode::NotManaged.exit_code();
@@ -86,13 +86,14 @@ pub fn describe(plan: &Plan) -> String {
         let _ = writeln!(text, "  {}, tree {}", link.name, &link.tree.hex()[..12]);
     }
     let (heading, how) = match &body.action {
-        PlanAction::Install => (
-            format!(
-                "Folder with the sources: {}\nNew packages",
-                quoted(&plan.sources)
-            ),
-            format!(", with 'fleet apply {}'", &plan.run.as_str()[..8]),
-        ),
+        PlanAction::Install => {
+            let sources = plan.sources.as_deref().map(quoted);
+            let sources = sources.unwrap_or_else(|| "on the computer that asked for this".into());
+            (
+                format!("Folder with the sources: {sources}\nNew packages"),
+                format!(", with 'fleet apply {}'", &plan.run.as_str()[..8]),
+            )
+        }
         // It is only stored once it is approved.
         PlanAction::Rollback { .. } => ("Packages that come back".into(), String::new()),
     };

@@ -10,7 +10,9 @@ use serde::{Deserialize, Serialize};
 use sha2::Sha256;
 
 use super::id::text_type;
-use super::{DesiredTarget, Digest, Millis, OwnerId, PairingId, ProductId, Target, TargetId};
+use super::{
+    DesiredTarget, Digest, Millis, OwnerId, PairingId, PlanBody, ProductId, Target, TargetId,
+};
 use crate::contract::Message;
 use crate::error::{Error, ErrorCode, quoted};
 
@@ -340,6 +342,22 @@ pub struct Pairing {
 
 impl Message for Pairing {
     const SCHEMA: &'static str = "fleet.pairing";
+}
+
+impl Pairing {
+    /// Refuses a plan for another folder than the controller was let in for. One
+    /// that was made on the target itself can be about any.
+    pub fn check(&self, plan: &PlanBody) -> Result<(), Error> {
+        if self.products.get(&plan.product) == Some(&plan.folder.path) {
+            return Ok(());
+        }
+        let message = format!(
+            "the pairing does not let the controller change the skills of {} in {}",
+            plan.product,
+            quoted(&plan.folder.path)
+        );
+        Err(Error::new(ErrorCode::NotPermitted, message))
+    }
 }
 
 /// What the controller keeps about a target.

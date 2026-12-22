@@ -112,6 +112,18 @@ impl Store {
         Ok(missing)
     }
 
+    /// Which contents have to be stored before this package can be built. None if
+    /// it is there already, also if somebody edited it: building it says that.
+    pub(crate) fn missing_for(&self, package: &Package) -> Result<Vec<Digest>, Error> {
+        match self.verify_release(&package.tree, &package.files) {
+            Err(e) if e.code == ErrorCode::MissingRelease => {
+                let objects = package.files.iter().map(|file| file.sha256.clone());
+                self.missing_objects(&objects.collect::<Vec<_>>())
+            }
+            _ => Ok(Vec::new()),
+        }
+    }
+
     /// Stores every pinned file of a package that lies below the folder of the
     /// lock file. A symbolic link at or below the source is refused. So is a
     /// file that changes while it is read, unless what was read is exactly what

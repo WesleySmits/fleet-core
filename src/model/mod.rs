@@ -14,7 +14,7 @@ mod rollback;
 mod run;
 mod status;
 
-pub use desired::{Desired, DesiredTarget, Platform, Route};
+pub use desired::{Desired, DesiredTarget, Platform, Route, Wanted};
 pub(crate) use desired::{link_clashes, walk};
 pub use digest::Digest;
 pub use grant::{
@@ -28,8 +28,8 @@ pub use journal::{
     ChangeState, Direction, Event, History, LeftAlone, MAX_RECORDS, Prepared, Record, StateChange,
     Step,
 };
-pub(crate) use package::path_clashes;
 pub use package::{MAX_PACKAGE_BYTES, Package, PackageFile, RelativePath, tree_digest};
+pub(crate) use package::{SKILL_FILE, is_label, path_clashes};
 pub use pairing::{
     Agreement, Code, Enrolment, Exchange, MAX_TRIES, Nonce, OFFER_MS, Offer, Paired, Pairing,
     Purpose, Seal, Secret, Session,

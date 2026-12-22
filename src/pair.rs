@@ -19,7 +19,8 @@ use crate::version::platform;
 const OFFER: &str = "offer.json";
 const PAIRING: &str = "pairing.json";
 
-/// Held while one of the two files changes, and never while somebody is asked.
+/// Held while one of the two files changes, and while the controller changes
+/// something. Take it before `STORE_LOCK`, and never while somebody is asked.
 const LOCK: &str = "pairing";
 
 /// The answer to `fleet pair offer`. It has no code: that is only for the person
@@ -198,6 +199,25 @@ pub(crate) fn find(root: &Path, id: &PairingId) -> Result<Option<(Pairing, Targe
     }
     let identity = read_identity(&store)?;
     Ok(identity.map(|identity| (pairing, identity.target())))
+}
+
+/// Does something for the controller of this pairing that changes this computer.
+/// `None` if there is no such pairing (any more). [`revoke`] waits until it is
+/// done, and nothing can start after that. So `work` must not wait for the
+/// controller.
+pub(crate) fn act<T>(
+    root: &Path,
+    id: &PairingId,
+    work: impl FnOnce(&Store, &Pairing) -> Result<T, Error>,
+) -> Result<Option<T>, Error> {
+    let Some(store) = Store::open_existing(root)? else {
+        return Ok(None);
+    };
+    let _lock = store.lock(LOCK)?;
+    let Some((pairing, _)) = find(root, id)? else {
+        return Ok(None);
+    };
+    work(&store, &pairing).map(Some)
 }
 
 /// The name of the controller, for people. A damaged pairing has none.

@@ -54,7 +54,7 @@ Without asking on the target again, the controller may:
 
 - measure processor, memory and disk use
 - read what earlier runs did, see [`fleet inspect`](apply.md)
-- carry out plans that the owner approves on the controller, only in the folders of the offer. **Fleet cannot do this yet.** The question already names it, because a pairing that you make now will cover it. Leave out `--product` if you do not want that; the configuration then has no products for this target either
+- carry out plans that the owner approves on the controller, only in the folders of the offer. **No command uses this yet**, but the computer that you pair already [allows it](worker.md#what-a-controller-can-change). Leave out `--product` if you do not want that; the configuration then has no products for this target either
 
 A target has one controller. A new pairing replaces the old one. A pairing belongs to one user on the target.
 

@@ -11,8 +11,8 @@ use crate::crash;
 use crate::error::{Error, ErrorCode};
 use crate::link::{self, Failed};
 use crate::model::{
-    Actor, ActorKind, ChangeState, Cleanup, Direction, Event, Held, LinkChange, Millis, Proof, Run,
-    RunId, RunState, StateChange, Step, settle,
+    Actor, ChangeState, Cleanup, Direction, Event, Held, LinkChange, Millis, Proof, Run, RunId,
+    RunState, StateChange, Step, settle,
 };
 use crate::store::{Journal, Lock, STORE_LOCK, Store};
 
@@ -100,10 +100,7 @@ pub fn reconcile(
                 plan: plan.digest,
                 owner: identity.owner.clone(),
                 target: identity.target(),
-                actor: Actor {
-                    kind: ActorKind::Human,
-                    id: identity.owner.as_str().parse()?,
-                },
+                actor: Actor::person(&identity.owner)?,
                 state: RunState::Authorized,
                 changed_at_ms: now,
             };
