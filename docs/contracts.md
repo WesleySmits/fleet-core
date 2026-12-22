@@ -28,7 +28,7 @@ A check that ran and found problems did not fail. It prints its own document, wh
 | 1 | Fleet or the operating system failed |
 | 2 | The command line is wrong |
 | 3 | The input is invalid and was not used |
-| 4 | Not allowed: another owner, no grant, or an expired one |
+| 4 | Not allowed: another owner or computer, no grant, or an expired one |
 | 5 | Conflict: something is in use or not as expected, and was left alone |
 
 ## Who may change what

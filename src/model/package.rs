@@ -41,7 +41,8 @@ pub struct PackageFile {
 }
 
 /// One exact pin.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Package {
     pub name: PackageName,
     pub kind: ResourceKind,
@@ -50,7 +51,7 @@ pub struct Package {
     /// Relative to the folder of the lock file.
     pub source: RelativePath,
     pub requires: BTreeSet<PackageName>,
-    /// In the order of the lock file.
+    /// In the order of the lock file, or sorted by path in a plan.
     pub files: Vec<PackageFile>,
     pub tree: Digest,
 }

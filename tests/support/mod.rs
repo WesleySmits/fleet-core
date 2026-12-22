@@ -11,7 +11,7 @@ use fleet::store::Store;
 use tempfile::TempDir;
 
 /// A folder that is removed afterwards, with the read-only folders in it.
-pub struct Scratch(TempDir);
+pub struct Scratch(pub TempDir);
 
 impl Scratch {
     pub fn path(&self) -> &Path {

@@ -102,6 +102,10 @@ text_type!(
     PackageName, is_package_name, "a package name like publisher/name"
 );
 text_type!(
+    /// The name of a link in a skills folder.
+    LinkName, is_name, "a link name of lowercase letters, digits and hyphens"
+);
+text_type!(
     /// One planned change. The plan, its execution, its evidence and its
     /// restore instructions all share this identifier, so asking twice for the
     /// same run can never become two changes.
@@ -118,6 +122,10 @@ impl PackageName {
     /// The name without its publisher, under which a skill is linked.
     pub fn link_name(&self) -> &str {
         self.0.split_once('/').map_or(&self.0, |(_, name)| name)
+    }
+
+    pub fn link(&self) -> LinkName {
+        LinkName(self.link_name().to_owned())
     }
 }
 

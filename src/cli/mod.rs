@@ -1,7 +1,10 @@
 //! The command line. One file per command; each returns one `Reply`, which is
 //! printed as text for people or as one JSON document for programs.
 
+mod ask;
 mod config;
+mod explain;
+mod plan;
 mod status;
 mod version;
 
@@ -18,6 +21,10 @@ Usage: fleet <command> [--json]
 
 Commands:
   config check [--config PATH]    Check the configuration and its lock file
+  explain TARGET skill:NAME [--product ID] [--config PATH]
+                                  Say why a skill is or is not there
+  plan --target ID --select skill:NAME [--product ID] [--config PATH]
+                                  Show and store what installing a skill would change
   status [--refresh]              Show processor, memory and disk use; --refresh measures first
   version                         Show the program version, protocol version and platform
 ";
@@ -84,6 +91,8 @@ fn run(mut args: Vec<OsString>) -> Result<Reply, Error> {
             Reply::new(&help, USAGE.into())
         }
         Some("config") => config::run(args),
+        Some("explain") => explain::run(args),
+        Some("plan") => plan::run(args),
         Some("status") => status::run(args),
         Some("version") => version::run(args),
         _ => Err(usage(format!(
@@ -98,6 +107,14 @@ fn no_more(mut args: lexopt::Parser) -> Result<(), Error> {
     match args.next().map_err(usage)? {
         None => Ok(()),
         Some(arg) => Err(usage(arg.unexpected())),
+    }
+}
+
+/// Keeps the value of an option and refuses a second one.
+fn once<T>(kept: &mut Option<T>, option: &str, value: T) -> Result<(), Error> {
+    match kept.replace(value) {
+        None => Ok(()),
+        Some(_) => Err(usage(format!("{option} was given twice"))),
     }
 }
 

@@ -1,11 +1,12 @@
 use std::env::var_os;
+use std::ffi::OsString;
 use std::fmt::Write as _;
 
-use fleet::config::{self, ChosenBy, File, Location};
+use fleet::config::{self, Checked, ChosenBy, File, Location};
 use fleet::error::{Error, ErrorCode, printable};
 use lexopt::Arg;
 
-use super::{Reply, usage};
+use super::{Reply, once, usage};
 
 /// `fleet config check`. Reads only; the exit code tells whether the files can
 /// be used.
@@ -14,10 +15,7 @@ pub fn run(mut args: lexopt::Parser) -> Result<Reply, Error> {
     let mut option = None;
     while let Some(arg) = args.next().map_err(usage)? {
         match arg {
-            Arg::Long("config") if option.is_some() => {
-                return Err(usage("--config was given twice"));
-            }
-            Arg::Long("config") => option = Some(args.value().map_err(usage)?),
+            Arg::Long("config") => once(&mut option, "--config", args.value().map_err(usage)?)?,
             Arg::Value(value) if !check && value == "check" => check = true,
             other => return Err(usage(other.unexpected())),
         }
@@ -25,8 +23,18 @@ pub fn run(mut args: lexopt::Parser) -> Result<Reply, Error> {
     if !check {
         return Err(usage("expected 'fleet config check'"));
     }
+    reply(&load(option)?)
+}
+
+/// `option` is the value of `--config`.
+pub fn load(option: Option<OsString>) -> Result<Checked, Error> {
     let location = Location::choose(option, var_os("FLEET_CONFIG"), var_os("HOME"))?;
-    let checked = config::load(&location);
+    Ok(config::load(&location))
+}
+
+/// The report about both files. Other commands also give it when there are
+/// problems.
+pub fn reply(checked: &Checked) -> Result<Reply, Error> {
     let report = &checked.report;
 
     let reason = match report.chosen_by {

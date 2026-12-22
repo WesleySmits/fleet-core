@@ -233,13 +233,23 @@ impl Store {
     /// Fails with `ModifiedRelease` and names what changed, unless
     /// [`Store::compare_release`] finds no difference.
     pub fn verify_release(&self, tree: &Digest, files: &[PackageFile]) -> Result<(), Error> {
-        let differences = self.compare_release(tree, files)?;
-        if differences.is_empty() {
-            return Ok(());
+        intact(tree, &self.compare_release(tree, files)?)
+    }
+
+    /// Whether [`Store::build_release`] could use what is there now: nothing, an
+    /// intact release, or one that only misses the last step of its builder.
+    pub fn check_buildable(&self, tree: &Digest, files: &[PackageFile]) -> Result<(), Error> {
+        let mut differences = match self.compare_release(tree, files) {
+            Err(e) if e.code == ErrorCode::MissingRelease => return Ok(()),
+            differences => differences?,
+        };
+        let release = self.find(&["releases", tree.hex()]);
+        let stat = release.and_then(|release| release.map(fs::fstat).transpose());
+        let stat = stat.map_err(|e| failed(&format!("the release {tree}"), e))?;
+        if stat.is_some_and(|stat| permissions(&stat) == UNFINISHED) {
+            differences.retain(|difference| difference.path != ".");
         }
-        let list: Vec<String> = differences.iter().map(Difference::to_string).collect();
-        let message = format!("the release {tree} was changed: {}", list.join(", "));
-        Err(Error::new(ErrorCode::ModifiedRelease, message))
+        intact(tree, &differences)
     }
 
     /// Reads a whole release and gives the first differences. Empty means that
@@ -417,6 +427,15 @@ impl Comparison<'_> {
             kind,
         });
     }
+}
+
+fn intact(tree: &Digest, differences: &[Difference]) -> Result<(), Error> {
+    if differences.is_empty() {
+        return Ok(());
+    }
+    let list: Vec<String> = differences.iter().map(Difference::to_string).collect();
+    let message = format!("the release {tree} was changed: {}", list.join(", "));
+    Err(Error::new(ErrorCode::ModifiedRelease, message))
 }
 
 fn compare_file(

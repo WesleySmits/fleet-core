@@ -1,6 +1,6 @@
 //! From the text of both files to typed values. Reads no files.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::str::FromStr;
 
 use super::reader::{At, Reader, Table, flag, number, quote, text};
@@ -80,11 +80,8 @@ fn target(
     known: &BTreeMap<String, BTreeMap<PackageName, u32>>,
 ) -> TargetDraft {
     let id = reader.accept(&quote(name), table.line, name.parse());
-    let platform = one_of(&[
-        ("macos-arm64", Platform::MacosArm64),
-        ("linux-x86_64", Platform::LinuxX86_64),
-    ]);
-    let platform = reader.field(&mut table, "platform", text(platform));
+    let platforms = [Platform::MacosArm64, Platform::LinuxX86_64].map(|p| (p.name(), p));
+    let platform = reader.field(&mut table, "platform", text(one_of(&platforms)));
     reader.field(&mut table, "transport", text(one_of(&[("local", ())])));
 
     let profiles = reader.names(&mut table, "profiles", text(|name| Ok(name.to_owned())));
@@ -291,10 +288,17 @@ pub fn combine(config: Config, lock: Lock, problems: &mut Vec<Problem>) -> Optio
     }
     let mut targets = BTreeMap::new();
     for target in &config.targets {
+        let mut skills = BTreeMap::<_, BTreeSet<_>>::new();
+        for profile in target.profiles.keys() {
+            for name in config.profiles.get(profile)?.keys() {
+                let profiles = skills.entry(name.clone()).or_default();
+                profiles.insert(profile.clone());
+            }
+        }
         let value = DesiredTarget {
             platform: target.platform.as_ref()?.value,
             products: target.products.clone(),
-            skills: selection(target).into_keys().cloned().collect(),
+            skills,
         };
         targets.insert(target.id.as_ref()?.value.clone(), value);
     }

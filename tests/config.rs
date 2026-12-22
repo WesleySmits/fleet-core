@@ -129,7 +129,8 @@ fn a_valid_configuration_gives_everything_that_planning_needs() {
         "/Users/example/.codex/skills"
     );
 
-    let skill = target.skills.first().unwrap();
+    let (skill, profiles) = target.skills.first_key_value().unwrap();
+    assert_eq!(profiles.iter().collect::<Vec<_>>(), ["work"]);
     let closure = desired.closure(skill).unwrap();
     let names: Vec<_> = closure.iter().map(|p| p.name.as_str()).collect();
     assert_eq!(names, ["example/other", "example/format-note"]);

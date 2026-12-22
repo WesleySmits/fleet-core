@@ -58,15 +58,23 @@ pub enum ErrorCode {
     AmbiguousRun,
     /// A record of a run is missing, damaged or impossible.
     DamagedJournal,
+    /// A stored plan is not as Fleet made it.
+    DamagedPlan,
     /// A run cannot move between these two states.
     InvalidTransition,
     /// The resource belongs to another owner.
     ForeignOwner,
+    /// The work is meant for another computer than this one.
+    WrongTarget,
     NotPermitted,
     GrantExpired,
+    /// A plan can only be carried out for a short time.
+    ExpiredPlan,
     /// Another process is using it. Trying again later can work.
     Busy,
     AlreadyExists,
+    /// Something that Fleet did not make is in the way.
+    NotManaged,
     /// It was written, but a loss of power can undo it.
     NotDurable,
     /// Something in or around the state folder is not as Fleet leaves it, such
@@ -101,7 +109,11 @@ impl ErrorCode {
             | Self::ContentMismatch
             | Self::UnknownRun
             | Self::AmbiguousRun => 3,
-            Self::ForeignOwner | Self::NotPermitted | Self::GrantExpired => 4,
+            Self::ForeignOwner
+            | Self::WrongTarget
+            | Self::NotPermitted
+            | Self::GrantExpired
+            | Self::ExpiredPlan => 4,
             Self::Busy
             | Self::AlreadyExists
             | Self::UnsafeStorage
@@ -111,7 +123,9 @@ impl ErrorCode {
             | Self::ModifiedRelease
             | Self::UnsettledRun
             | Self::RunExists
-            | Self::DamagedJournal => 5,
+            | Self::DamagedJournal
+            | Self::DamagedPlan
+            | Self::NotManaged => 5,
         }
     }
 }
@@ -169,6 +183,13 @@ pub fn printable(text: &str) -> String {
         out += &piece;
     }
     out
+}
+
+/// For free text next to what Fleet says itself: without the quotes, a license
+/// could contain what looks like a fact about the package. Put it at the end of
+/// its line, because some scripts change the order of what follows them.
+pub fn quoted(text: &str) -> String {
+    printable(&format!("{text:?}"))
 }
 
 impl Error {
@@ -253,8 +274,10 @@ mod tests {
             (UnknownRun, "unknown-run", 3),
             (AmbiguousRun, "ambiguous-run", 3),
             (ForeignOwner, "foreign-owner", 4),
+            (WrongTarget, "wrong-target", 4),
             (NotPermitted, "not-permitted", 4),
             (GrantExpired, "grant-expired", 4),
+            (ExpiredPlan, "expired-plan", 4),
             (Busy, "busy", 5),
             (AlreadyExists, "already-exists", 5),
             (NotDurable, "not-durable", 1),
@@ -266,6 +289,8 @@ mod tests {
             (UnsettledRun, "unsettled-run", 5),
             (RunExists, "run-exists", 5),
             (DamagedJournal, "damaged-journal", 5),
+            (DamagedPlan, "damaged-plan", 5),
+            (NotManaged, "not-managed", 5),
         ] {
             assert_eq!(serde_json::to_value(code).unwrap(), name);
             assert_eq!(code.exit_code(), exit, "{name}");

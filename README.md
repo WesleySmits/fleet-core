@@ -21,6 +21,15 @@ target/release/fleet version
 target/release/fleet config check --config examples/local/fleet.toml
 ```
 
+## Plan a skill
+
+`fleet plan` shows what would change to install a skill, and `fleet explain` says why a skill is or is not there. Neither changes a skills folder, and [a plan](docs/plan.md) cannot be carried out yet.
+
+```sh
+target/release/fleet plan --target desk --select skill:example/format-note
+target/release/fleet explain desk skill:example/format-note
+```
+
 ## Look at this computer
 
 `fleet status --refresh` measures processor, memory and disk use. `fleet status` shows [the last measurement](docs/status.md) and how old it is.

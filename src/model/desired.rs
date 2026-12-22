@@ -9,14 +9,23 @@ pub enum Platform {
     LinuxX86_64,
 }
 
+impl Platform {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::MacosArm64 => "macos-arm64",
+            Self::LinuxX86_64 => "linux-x86_64",
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DesiredTarget {
     pub platform: Platform,
     /// For each product the absolute folder where its skill links are placed.
     pub products: BTreeMap<ProductId, String>,
-    /// What the profiles of this target select. See [`Desired::closure`] for
-    /// what these require in turn.
-    pub skills: BTreeSet<PackageName>,
+    /// What this target selects, each with the profiles that ask for it. See
+    /// [`Desired::closure`] for what these require in turn.
+    pub skills: BTreeMap<PackageName, BTreeSet<String>>,
 }
 
 /// What the owner wants: a configuration and lock that were checked together.
@@ -52,6 +61,16 @@ impl Desired {
             self.packages.get(name).ok_or_else(missing)
         };
         walk.order.into_iter().map(pinned).collect()
+    }
+
+    /// Everything on this target that directly requires the skill.
+    pub fn required_by(&self, target: &DesiredTarget, skill: &PackageName) -> Vec<PackageName> {
+        let package = |name| self.packages.get(name);
+        let requires = |name| package(name).into_iter().flat_map(|p| &p.requires);
+        let mut names = walk(target.skills.keys(), requires).order;
+        names.retain(|name| package(name).is_some_and(|p| p.requires.contains(skill)));
+        names.sort();
+        names.into_iter().cloned().collect()
     }
 }
 

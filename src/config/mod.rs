@@ -182,7 +182,7 @@ fn read(file: File, path: &Path, problems: &mut Vec<Problem>) -> Option<String> 
 }
 
 /// What is wrong, to be put after the name of the file or folder.
-type Reason = (ErrorCode, String);
+pub(crate) type Reason = (ErrorCode, String);
 
 fn read_text(path: &Path) -> Result<String, (Option<u32>, Reason)> {
     let whole_file = |code, reason: &str| (None, (code, reason.to_owned()));
@@ -270,7 +270,7 @@ fn look(folder: &Path, path: &RelativePath, want_folder: bool) -> Result<(), Rea
     Err((code, format!("{path} {reason}")))
 }
 
-fn unreadable(error: &io::Error) -> Reason {
+pub(crate) fn unreadable(error: &io::Error) -> Reason {
     match error.kind() {
         io::ErrorKind::NotFound | io::ErrorKind::NotADirectory => {
             (ErrorCode::MissingFile, "does not exist".to_owned())

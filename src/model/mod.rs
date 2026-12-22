@@ -7,6 +7,7 @@ mod grant;
 mod id;
 mod journal;
 mod package;
+mod plan;
 mod run;
 mod status;
 
@@ -17,13 +18,18 @@ pub use grant::{
     Action, Grant, MAX_CLOCK_SKEW_MS, MAX_GRANT_MS, Request, Resource, ResourceKind, authorize,
 };
 pub use id::{
-    Actor, ActorId, ActorKind, InstanceId, OwnerId, PackageName, ProductId, RunId, Target, TargetId,
+    Actor, ActorId, ActorKind, InstanceId, LinkName, OwnerId, PackageName, ProductId, RunId,
+    Target, TargetId,
 };
 pub use journal::{
     ChangeState, Direction, Event, History, LeftAlone, MAX_RECORDS, Record, StateChange, Step,
 };
 pub(crate) use package::path_clashes;
 pub use package::{MAX_PACKAGE_BYTES, Package, PackageFile, RelativePath, tree_digest};
+pub use plan::{
+    Decision, Folder, Identity, IntactLink, LinkChange, Observed, ObservedLink, OwnerRecord,
+    PLAN_MS, Place, Plan, PlanAction, PlanBody, Recorded, Refusal, decide, release_path,
+};
 pub use run::{Run, RunState};
 pub use status::{Attempt, BasisPoints, Failure, Measured, Observation, Reading, Ticks, Usage};
 

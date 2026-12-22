@@ -1,0 +1,425 @@
+//! Makes a plan for this computer: looks at what is there, lets `model` decide,
+//! and stores the result. Nothing here writes outside the state folder.
+
+use std::collections::BTreeMap;
+use std::fs::File;
+use std::io::{self, Read as _};
+use std::os::fd::OwnedFd;
+use std::os::unix::fs::MetadataExt as _;
+use std::path::{Path, PathBuf};
+
+use rustix::fs::{self, Access, AtFlags, CWD, FileType, Mode, OFlags};
+use rustix::io::Errno;
+use serde::{Deserialize, Serialize};
+
+use crate::config;
+use crate::contract::{Message, decode, encode};
+use crate::error::{Error, ErrorCode};
+use crate::model::{
+    Decision, Desired, DesiredTarget, Digest, Folder, Identity, InstanceId, LinkName, Millis,
+    Observed, ObservedLink, OwnerId, OwnerRecord, Package, PackageName, Place, Plan, PlanBody,
+    ProductId, Recorded, Refusal, RunId, TargetId, decide,
+};
+use crate::store::{STORE_LOCK, Store};
+use crate::version::platform;
+
+const IDENTITY: &str = "identity.json";
+
+/// What somebody asks a plan for.
+pub struct Ask {
+    pub target: TargetId,
+    /// Only this product. A plan needs exactly one.
+    pub product: Option<ProductId>,
+    pub skill: PackageName,
+}
+
+/// The answer to `fleet plan`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Answer {
+    pub target: TargetId,
+    pub product: ProductId,
+    pub skill: PackageName,
+    pub outcome: Outcome,
+}
+
+impl Message for Answer {
+    const SCHEMA: &'static str = "fleet.plan-answer";
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+pub enum Outcome {
+    /// Everything is there already. Nothing was stored. Holds what was installed
+    /// under another name, version or license, but with the same files.
+    Unchanged(Vec<Package>),
+    /// Nothing was stored.
+    Refused(Vec<Refusal>),
+    /// This was stored.
+    Planned(Box<Plan>),
+}
+
+/// Makes and stores a plan. `sources` is the folder of the lock file. Nothing
+/// is stored unless every change can be made.
+pub fn propose(
+    root: &Path,
+    desired: &Desired,
+    sources: &str,
+    ask: Ask,
+    clock: impl FnOnce() -> Millis,
+) -> Result<Answer, Error> {
+    let target = target(desired, &ask.target)?;
+    let [(product, folder)] = products(target, &ask)?[..] else {
+        let message = format!(
+            "the target {} does not have exactly one product; use --product",
+            ask.target
+        );
+        return Err(Error::new(ErrorCode::InvalidValue, message));
+    };
+    let skill = &ask.skill;
+    if !target.skills.contains_key(skill) && desired.required_by(target, skill).is_empty() {
+        let message = format!("no profile of {} asks for {skill}", ask.target);
+        return Err(Error::new(ErrorCode::InvalidValue, message));
+    }
+
+    let store = Store::open_existing(root)?;
+    let known = match &store {
+        None => None,
+        Some(store) => {
+            settled(store)?;
+            read_identity(store)?
+        }
+    };
+    let identity = here(target, &ask.target, &desired.owner, known)?;
+
+    let packages = desired.closure(skill)?;
+    let links: Vec<_> = packages.iter().map(|p| (p.name.link(), Some(*p))).collect();
+    let observed = observe(store.as_ref(), root, folder, &links)?;
+    let answer = |outcome| Answer {
+        product: product.clone(),
+        target: ask.target.clone(),
+        skill: skill.clone(),
+        outcome,
+    };
+    let body = match decide(desired, &identity, product, skill, &observed)? {
+        Decision::Unchanged(installed_as) => return Ok(answer(Outcome::Unchanged(installed_as))),
+        Decision::Refused(refusals) => return Ok(answer(Outcome::Refused(refusals))),
+        Decision::Install(body) => body,
+    };
+    let (run, now) = (RunId::from_random(random()?), clock());
+    let plan = |body| {
+        let plan = Plan::new(run.clone(), now, sources.to_owned(), body)?;
+        Ok::<_, Error>(answer(Outcome::Planned(Box::new(plan))))
+    };
+    // Tried before anything is stored. The answer is larger than the plan in it,
+    // and another instance does not change its size.
+    encode(&plan(PlanBody::clone(&body))?).map_err(|e| {
+        let message = format!("the plan is too large: {e}; install what {skill} requires first");
+        Error::new(ErrorCode::MessageTooLarge, message)
+    })?;
+    let store = store.map_or_else(|| Store::open(root), Ok)?;
+    let target = claim_identity(&store, identity)?.target();
+    let answer = plan(PlanBody { target, ..*body })?;
+    if let Outcome::Planned(plan) = &answer.outcome {
+        store.create(&plan_path(&plan.run), &encode(plan.as_ref())?)?;
+    }
+    Ok(answer)
+}
+
+/// An error if an earlier run has to be finished before there can be a plan.
+pub(crate) fn settled(store: &Store) -> Result<(), Error> {
+    let Some(run) = store.unsettled_run()? else {
+        return Ok(());
+    };
+    store.read_run(&run).map_err(|broken| {
+        let message = format!(
+            "the journal of run {run} is damaged or cannot be read: {}",
+            broken.error
+        );
+        Error::new(broken.error.code, message)
+    })?;
+    let message = format!("run {run} is not finished; reconcile it first");
+    Err(Error::new(ErrorCode::UnsettledRun, message))
+}
+
+/// A stored plan, or `None` if there is none for this run. One that was altered
+/// or that this installation did not make is an error. An expired one is not:
+/// ask [`Plan::valid_until`] before carrying it out.
+pub fn read_plan(
+    store: &Store,
+    run: &RunId,
+    identity: &Identity,
+    now: Millis,
+) -> Result<Option<Plan>, Error> {
+    let Some(bytes) = store.read(&plan_path(run))? else {
+        return Ok(None);
+    };
+    let plan: Plan = decode(&bytes).map_err(|e| {
+        let code = match e.code {
+            ErrorCode::UnsupportedVersion => e.code,
+            _ => ErrorCode::DamagedPlan,
+        };
+        Error::new(code, format!("the plan of run {run} cannot be used: {e}"))
+    })?;
+    plan.check(run, identity, now)?;
+    Ok(Some(plan))
+}
+
+fn plan_path(run: &RunId) -> String {
+    format!("plans/{run}.json")
+}
+
+/// Where the record of who manages a link is. `path` is absolute.
+pub fn owner_path(path: &str) -> String {
+    format!("owners/{}.json", Digest::of(path.as_bytes()).hex())
+}
+
+/// Which target this is, or `None` if no plan was ever stored here.
+pub fn read_identity(store: &Store) -> Result<Option<Identity>, Error> {
+    let bytes = store.read(IDENTITY)?;
+    let identity = bytes.map(|bytes| decode(&bytes)).transpose();
+    identity.map_err(|e| Error::new(e.code, format!("cannot use the stored {IDENTITY}: {e}")))
+}
+
+/// Stores this identity, unless there is one. That one has to be for the same
+/// target and owner: another process may have been first. A later loss of
+/// power cannot take it away from a stored plan: making the plan flushes the
+/// folder that both are in.
+fn claim_identity(store: &Store, new: Identity) -> Result<Identity, Error> {
+    let _lock = store.lock(STORE_LOCK)?;
+    if let Some(known) = read_identity(store)? {
+        known.check(&new.target, &new.owner)?;
+        return Ok(known);
+    }
+    store.create(IDENTITY, &encode(&new)?)?;
+    Ok(new)
+}
+
+pub(crate) fn target<'a>(desired: &'a Desired, id: &TargetId) -> Result<&'a DesiredTarget, Error> {
+    let missing = || {
+        let message = format!("the configuration has no target {id}");
+        Error::new(ErrorCode::InvalidValue, message)
+    };
+    desired.targets.get(id).ok_or_else(missing)
+}
+
+/// The products of the target with their skills folders, or only the one that
+/// was asked for.
+pub(crate) fn products<'a>(
+    target: &'a DesiredTarget,
+    ask: &Ask,
+) -> Result<Vec<(&'a ProductId, &'a String)>, Error> {
+    let Some(id) = &ask.product else {
+        return Ok(target.products.iter().collect());
+    };
+    let product = target.products.get_key_value(id).ok_or_else(|| {
+        let message = format!("the target {} has no product {id}", ask.target);
+        Error::new(ErrorCode::InvalidValue, message)
+    })?;
+    Ok(vec![product])
+}
+
+/// The identity that this computer has or would get. Refuses work that is
+/// meant for another one.
+pub(crate) fn here(
+    target: &DesiredTarget,
+    id: &TargetId,
+    owner: &OwnerId,
+    known: Option<Identity>,
+) -> Result<Identity, Error> {
+    if target.platform.name() != platform() {
+        let (theirs, ours) = (target.platform.name(), platform());
+        let message = format!("{id} is a {theirs} computer, but this one is {ours}");
+        return Err(Error::new(ErrorCode::WrongTarget, message));
+    }
+    if let Some(known) = known {
+        known.check(id, owner)?;
+        return Ok(known);
+    }
+    Ok(Identity {
+        target: id.clone(),
+        owner: owner.clone(),
+        instance: InstanceId::from_random(random()?),
+    })
+}
+
+/// Looks at these names in the skills folder and at what Fleet knows about
+/// them. Each comes with the package that would go there, if there is one.
+pub fn observe(
+    store: Option<&Store>,
+    root: &Path,
+    folder: &str,
+    names: &[(LinkName, Option<&Package>)],
+) -> Result<Observed, Error> {
+    let root = real_path(root).map_err(|e| failed("the state folder", e))?;
+    let releases = text(root.join("releases"))?;
+    let mut links = BTreeMap::new();
+    let folder = match open_folder(folder, &root) {
+        Err(reason) => Err(Refusal {
+            path: folder.to_owned(),
+            reason,
+        }),
+        Ok((folder, dir)) => {
+            for (name, package) in names {
+                let place = look(&dir, name).map_err(|e| failed(&folder.at(name), e.into()))?;
+                let link = observe_link(store, &folder.at(name), place, *package);
+                links.insert(name.clone(), link);
+            }
+            Ok(folder)
+        }
+    };
+    Ok(Observed {
+        folder,
+        releases,
+        links,
+    })
+}
+
+fn observe_link(
+    store: Option<&Store>,
+    path: &str,
+    place: Place,
+    package: Option<&Package>,
+) -> ObservedLink {
+    let Some(store) = store else {
+        return ObservedLink {
+            place,
+            recorded: Ok(None),
+            blocked: None,
+        };
+    };
+    let recorded = |record: OwnerRecord| Recorded {
+        release: store.verify_release(&record.package.tree, &record.package.files),
+        record,
+    };
+    ObservedLink {
+        place,
+        recorded: read_owner(store, path).map(|record| record.map(recorded)),
+        blocked: package.and_then(|p| store.check_buildable(&p.tree, &p.files).err()),
+    }
+}
+
+/// Who manages the link at this absolute path, as far as Fleet knows.
+pub fn read_owner(store: &Store, path: &str) -> Result<Option<OwnerRecord>, Error> {
+    let bytes = store.read(&owner_path(path))?;
+    let record = bytes.map(|bytes| decode(&bytes)).transpose();
+    record.map_err(|e| {
+        let message = format!("the record of who manages this cannot be used: {e}");
+        Error::new(e.code, message)
+    })
+}
+
+/// Opens the skills folder itself. Folders above it may be links; its real path
+/// goes into the plan.
+fn open_folder(path: &str, root: &Path) -> Result<(Folder, OwnedFd), Error> {
+    let refuse = |code, reason: &str| Err(Error::new(code, format!("the skills folder {reason}")));
+    let unusable = |e: io::Error| {
+        let (code, reason) = config::unreadable(&e);
+        Error::new(code, format!("the skills folder {reason}"))
+    };
+    let found = std::fs::symlink_metadata(path).map_err(unusable)?;
+    if found.is_symlink() {
+        let reason = "is a symbolic link; use the path of the folder that it leads to";
+        return refuse(ErrorCode::UnsafePath, reason);
+    }
+    if !found.is_dir() {
+        return refuse(ErrorCode::InvalidValue, "is not a folder");
+    }
+    let real = std::fs::canonicalize(path).map_err(unusable)?;
+    if lies_in(&real, root).map_err(unusable)? || lies_in(root, &real).map_err(unusable)? {
+        return refuse(
+            ErrorCode::UnsafePath,
+            "lies in or above Fleet's own state folder",
+        );
+    }
+    let flags = OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let dir = fs::openat(CWD, &real, flags, Mode::empty()).map_err(|e| unusable(e.into()))?;
+    let dir = File::from(dir);
+    let found = dir.metadata().map_err(unusable)?;
+    if found.uid() != rustix::process::geteuid().as_raw() {
+        return refuse(ErrorCode::NotPermitted, "belongs to another user");
+    }
+    if fs::accessat(
+        &dir,
+        ".",
+        Access::WRITE_OK | Access::EXEC_OK,
+        AtFlags::empty(),
+    )
+    .is_err()
+    {
+        return refuse(ErrorCode::NotPermitted, "cannot be changed by you");
+    }
+    let folder = Folder {
+        path: text(real)?,
+        device: found.dev(),
+        inode: found.ino(),
+    };
+    Ok((folder, dir.into()))
+}
+
+/// Whether the path is this folder or below it. Compares the folders themselves:
+/// on macOS one folder can have several paths without any symbolic link.
+fn lies_in(path: &Path, folder: &Path) -> io::Result<bool> {
+    let id = |path: &Path| match std::fs::metadata(path) {
+        Ok(found) => Ok(Some((found.dev(), found.ino()))),
+        // The state folder and those above it may not exist yet.
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    };
+    let Some(folder) = id(folder)? else {
+        return Ok(false);
+    };
+    for above in path.ancestors() {
+        if id(above)? == Some(folder) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// What has this name in the folder. It does not follow a link.
+fn look(dir: &OwnedFd, name: &LinkName) -> Result<Place, Errno> {
+    let stat = match fs::statat(dir, name.as_str(), AtFlags::SYMLINK_NOFOLLOW) {
+        Err(Errno::NOENT) => return Ok(Place::Absent),
+        stat => stat?,
+    };
+    Ok(match FileType::from_raw_mode(stat.st_mode) {
+        FileType::RegularFile => Place::File,
+        FileType::Directory => Place::Folder,
+        FileType::Symlink => {
+            // A link of ours is UTF-8, so a replaced character never matches.
+            let to = fs::readlinkat(dir, name.as_str(), Vec::new())?;
+            Place::Link(to.to_string_lossy().into_owned())
+        }
+        _ => Place::Other,
+    })
+}
+
+/// The path without symbolic links, also of a folder that does not exist yet:
+/// links to releases must have the same text before and after it is made.
+fn real_path(path: &Path) -> io::Result<PathBuf> {
+    match (std::fs::canonicalize(path), path.parent(), path.file_name()) {
+        (Err(e), Some(parent), Some(name)) if e.kind() == io::ErrorKind::NotFound => {
+            Ok(real_path(parent)?.join(name))
+        }
+        (result, ..) => result,
+    }
+}
+
+/// Anything else could only be put in a plan as another path.
+fn text(path: PathBuf) -> Result<String, Error> {
+    let text = path.into_os_string().into_string();
+    text.map_err(|path| Error::new(ErrorCode::InvalidValue, format!("{path:?} is not UTF-8")))
+}
+
+fn random() -> Result<[u8; 16], Error> {
+    let mut bytes = [0; 16];
+    File::open("/dev/urandom")
+        .and_then(|mut source| source.read_exact(&mut bytes))
+        .map_err(|e| failed("random numbers", e))?;
+    Ok(bytes)
+}
+
+fn failed(what: &str, e: io::Error) -> Error {
+    Error::new(ErrorCode::Internal, format!("{what}: {e}"))
+}
