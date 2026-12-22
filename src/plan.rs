@@ -203,7 +203,7 @@ pub(crate) fn claim_identity(store: &Store, new: Identity) -> Result<Identity, E
     Ok(new)
 }
 
-pub(crate) fn target<'a>(desired: &'a Desired, id: &TargetId) -> Result<&'a DesiredTarget, Error> {
+pub fn target<'a>(desired: &'a Desired, id: &TargetId) -> Result<&'a DesiredTarget, Error> {
     let missing = || {
         let message = format!("the configuration has no target {id}");
         Error::new(ErrorCode::InvalidValue, message)
@@ -227,6 +227,18 @@ pub(crate) fn products<'a>(
     Ok(vec![product])
 }
 
+/// Refuses if this target is another computer than this one.
+pub fn is_here(root: &Path, desired: &Desired, id: &TargetId) -> Result<(), Error> {
+    let known = Store::open_existing(root)?.map(|store| read_identity(&store));
+    here(
+        target(desired, id)?,
+        id,
+        &desired.owner,
+        known.transpose()?.flatten(),
+    )
+    .map(|_| ())
+}
+
 /// The identity that this computer has or would get. Refuses work that is
 /// meant for another one.
 pub(crate) fn here(
@@ -235,6 +247,10 @@ pub(crate) fn here(
     owner: &OwnerId,
     known: Option<Identity>,
 ) -> Result<Identity, Error> {
+    if target.route.is_some() {
+        let message = format!("{id} is another computer, so this cannot be done here");
+        return Err(Error::new(ErrorCode::WrongTarget, message));
+    }
     if target.platform.name() != platform() {
         let (theirs, ours) = (target.platform.name(), platform());
         let message = format!("{id} is a {theirs} computer, but this one is {ours}");

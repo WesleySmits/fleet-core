@@ -41,7 +41,7 @@ target/release/fleet rollback 65e814b7
 target/release/fleet status --refresh
 ```
 
-[`fleet worker`](docs/worker.md) lets another Fleet program ask for this and for what a run did, once it is [paired](docs/pairing.md) with this computer. It answers a fixed list of questions over standard input and output.
+[Pair a second computer](docs/pairing.md) once, and `fleet status --target laptop --refresh` measures that one over your own SSH connection. [`fleet worker`](docs/worker.md) is what answers there: a fixed list of questions, only for the computer that it is paired with.
 
 ## Contribute
 

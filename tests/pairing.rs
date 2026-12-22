@@ -1,0 +1,1071 @@
+//! Two computers that get to know each other and then talk, over the real `ssh`
+//! and `sshd`.
+
+#[allow(dead_code)]
+#[path = "support/route.rs"]
+mod route;
+#[allow(dead_code)]
+mod support;
+#[allow(dead_code)]
+#[path = "support/talk.rs"]
+mod talk;
+#[allow(dead_code)]
+#[path = "support/terminal.rs"]
+mod terminal;
+#[allow(dead_code)]
+#[path = "support/world.rs"]
+mod world;
+
+use std::cell::Cell;
+use std::fs;
+use std::io::{self, Write};
+use std::os::unix::fs::PermissionsExt;
+use std::os::unix::process::CommandExt;
+use std::path::Path;
+use std::process::{Command, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use fleet::contract::{decode, encode};
+use fleet::error::{Error, ErrorCode};
+use fleet::measure::clock;
+use fleet::model::*;
+use fleet::pair::Revoked;
+use fleet::remote;
+use fleet::status::Status;
+use route::*;
+use talk::*;
+use terminal::{Done, Terminal, contains};
+use world::*;
+
+/// What a script of the route starts. A normal run of the tests has no job.
+#[test]
+fn other_process() {
+    if let Some(folder) = std::env::var_os("TEST_SSHD") {
+        connect(Path::new(&folder));
+    }
+    if let Ok(job) = std::env::var("TEST_WORKER") {
+        only_first(&job);
+    }
+}
+
+/// A worker that says as many things as asked, and then stays silent until the
+/// other side goes away. Or `slow`: it says all, but takes its time before it
+/// answers a proof and a question. Or `deaf`: it stays a while after the other
+/// side has gone, and so keeps a connection that nobody ended.
+fn only_first(job: &str) {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_fleet"))
+        .arg("worker")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    let mut output = child.stdout.take().unwrap();
+    // Open until the end: the other side must not see that nothing more comes.
+    let mut answers = third();
+    let waits = match job {
+        "slow" => vec![Duration::ZERO, SLOW_PROOF, SLOW_ANSWER],
+        "deaf" => vec![Duration::ZERO; 2],
+        count => vec![Duration::ZERO; count.parse().unwrap()],
+    };
+    for wait in waits {
+        input.write_all(&next(&mut io::stdin())).unwrap();
+        thread::sleep(wait);
+        answers.write_all(&next(&mut output)).unwrap();
+    }
+    let _ = io::copy(&mut io::stdin(), &mut io::sink());
+    if job == "deaf" {
+        thread::sleep(Duration::from_secs(3));
+    }
+    drop(input);
+    child.wait().unwrap();
+    std::process::exit(0);
+}
+
+fn offer_in_terminal(two: &Two, answer: &str) -> Done {
+    let args = offer_args(&two.laptop);
+    let args: Vec<_> = args.iter().map(String::as_str).collect();
+    two.typed(&two.laptop, &args, answer)
+}
+
+const ACCEPT: [&str; 4] = ["pair", "accept", "laptop", "--json"];
+const STATUS: [&str; 3] = ["status", "--target", "laptop"];
+const REFRESH: [&str; 5] = ["status", "--target", "laptop", "--refresh", "--json"];
+
+fn mode(path: &Path) -> u32 {
+    fs::metadata(path).unwrap().permissions().mode() & 0o777
+}
+
+fn measured_at(status: &Status) -> Option<Millis> {
+    Some(status.cpu.reading.last_good.as_ref()?.measured_at_ms)
+}
+
+#[test]
+fn two_computers_pair_once_and_then_one_tells_the_other_how_it_is() {
+    let two = Two::new();
+    let untouched = (two.laptop.untouched(), two.desk.untouched(), two.settings());
+
+    let done = offer_in_terminal(&two, "yes\n");
+    assert_eq!(done.exit, Some(0), "{done:?}");
+    for part in [
+        "alice",
+        "in exactly these folders",
+        two.laptop.path("skills").to_str().unwrap(),
+        "fleet pair revoke",
+        "fleet pair accept laptop",
+        "10 minutes",
+    ] {
+        assert!(done.screen.contains(part), "{part}: {}", done.screen);
+    }
+    let [code] = codes(&done)[..] else {
+        panic!("{done:?}")
+    };
+    two.hide(code.into());
+    let offer = two.laptop.root().join("offer.json");
+    assert_eq!(mode(&offer), 0o600);
+
+    // As somebody types it: in lowercase, and with a mistake that is put right.
+    let typed = format!("{}x\u{7f}\n", code.to_lowercase());
+    let asked = clock();
+    let done = two.typed(&two.desk, &ACCEPT, &typed);
+    assert_eq!(done.exit, Some(0), "{done:?}");
+    assert!(!done.screen.contains(&code.to_lowercase()), "{done:?}");
+    let enrolment: Enrolment = decode(&done.stdout).unwrap();
+    assert_eq!(enrolment.target.id, id());
+
+    // Both keep the same, and only for their own user.
+    let (known, pairing) = (two.paired().unwrap(), two.pairing().unwrap());
+    assert_eq!(known.enrolment, enrolment);
+    assert_eq!(known.secret.as_ref(), pairing.secret.as_ref());
+    assert_eq!(pairing.id, enrolment.pairing);
+    assert_eq!(pairing.products, enrolment.products);
+    assert_eq!(mode(&two.laptop.root().join("pairing.json")), 0o600);
+    assert_eq!(mode(&two.desk.root().join("paired/laptop.json")), 0o600);
+    assert!(!offer.exists());
+
+    let out = two.fleet(&two.desk, &STATUS);
+    assert!(stdout(&out).contains("fleet status --target laptop --refresh"));
+    let out = two.fleet(&two.desk, &REFRESH);
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    let first: Status = decode(&out.stdout).unwrap();
+    assert!(!first.has_failure() && !first.is_empty());
+    let at = measured_at(&first).unwrap();
+    assert!(asked < at && at <= first.now_ms);
+
+    // Without a connection: there is no way to get one.
+    fs::rename(two.ssh("proxy"), two.ssh("away")).unwrap();
+    let before = two.desk.state();
+    let out = two.fleet(&two.desk, &[&STATUS[..], &["--json"]].concat());
+    assert_eq!(out.status.code(), Some(0));
+    let stored: Status = decode(&out.stdout).unwrap();
+    assert_eq!(stored.cpu.reading, first.cpu.reading);
+    assert_eq!(stored.disk.reading, first.disk.reading);
+    let text = stdout(&two.fleet(&two.desk, &STATUS));
+    assert!(text.starts_with("Target: laptop\nCPU: "), "{text}");
+    assert_eq!(two.desk.state(), before);
+    // The controller itself was never measured.
+    assert!(stdout(&two.fleet(&two.desk, &["status"])).contains("Nothing was measured"));
+
+    // The last answer stays, with its own time, and it says that it is old.
+    let out = two.fleet(&two.desk, &REFRESH);
+    assert_eq!(out.status.code(), Some(1));
+    let old: Status = decode(&out.stdout).unwrap();
+    assert_eq!(measured_at(&old), Some(at));
+    let failure = old.cpu.reading.failure.unwrap().error;
+    assert_eq!(failure.code, ErrorCode::NotReachable);
+    assert!(
+        failure.to_string().contains("no connection with desk"),
+        "{failure}"
+    );
+    let text = stdout(&two.fleet(&two.desk, &STATUS));
+    assert!(text.contains("This value is old."), "{text}");
+    fs::rename(two.ssh("away"), two.ssh("proxy")).unwrap();
+
+    let out = two.fleet(&two.laptop, &["pair", "revoke", "--json"]);
+    let revoked: Revoked = decode(&out.stdout).unwrap();
+    assert!(revoked.pairing && !revoked.offer);
+    assert_eq!(revoked.controller, Some(pairing.controller));
+    let failure = two.failure();
+    assert_eq!(failure.code, ErrorCode::NotPaired);
+    assert!(
+        failure.to_string().contains("pair accept laptop"),
+        "{failure}"
+    );
+    assert_eq!(measured_at(&two.refresh().unwrap()), Some(at));
+    let text = stdout(&two.fleet(&two.laptop, &["pair", "revoke"]));
+    assert_eq!(text, "This computer was not paired.\n");
+
+    let now = (two.laptop.untouched(), two.desk.untouched(), two.settings());
+    assert_eq!(now, untouched);
+}
+
+/// Neither pairing nor asking changes anything then, on either side.
+#[test]
+fn ssh_decides_who_is_there_and_who_may_come_in() {
+    let two = Two::new();
+    let known = two.pair();
+    let config = fs::read_to_string(two.ssh("config")).unwrap();
+    let own = "/user\n";
+    let as_other = config.replace(own, "/other-user\n");
+    let as_nobody = config.lines().map(|line| match line.starts_with("User ") {
+        true => "User nobody\n".into(),
+        false => format!("{line}\n"),
+    });
+    let as_nobody: String = as_nobody.collect();
+    // It depends on the system how `sshd` turns away a user it cannot become.
+    let nobody = "closed by remote host";
+    for (known, config, says) in [
+        (None, &config, "Host key verification failed"),
+        (Some("other-host"), &config, "Host key verification failed"),
+        (Some("host"), &as_other, "Permission denied"),
+        (Some("host"), &as_nobody, nobody),
+    ] {
+        match known {
+            None => fs::write(two.ssh("known"), "").unwrap(),
+            Some(key) => two.know(key),
+        }
+        fs::write(two.ssh("config"), config).unwrap();
+        let offer = two.offer();
+        let before = two.both();
+        let error = two.accept(&offer.code).unwrap_err();
+        for error in [error, two.failure()] {
+            assert_eq!(error.code, ErrorCode::NotReachable, "{says}: {error}");
+            let text = error.to_string();
+            let denied = says == nobody && text.contains("Permission denied");
+            assert!(text.contains(says) || denied, "{text}");
+            assert!(text.contains("no connection with desk"), "{text}");
+        }
+        assert_eq!(two.both(), before, "{says}");
+    }
+    // The pairing from before still works, and so does the offer.
+    two.know("host");
+    fs::write(two.ssh("config"), config).unwrap();
+    assert!(!two.refresh().unwrap().has_failure());
+    assert_eq!(two.paired().unwrap().enrolment, known.enrolment);
+}
+
+#[test]
+fn only_the_two_that_were_paired_talk() {
+    let two = Two::new();
+    // This controller was never paired.
+    let error = two.refresh().unwrap_err();
+    assert_eq!(error.code, ErrorCode::NotPaired);
+    assert!(!two.desk.root().exists() && !two.laptop.root().exists());
+
+    let known = two.pair();
+    let pairing = two.laptop.root().join("pairing.json");
+    let identity = two.laptop.root().join("identity.json");
+    let paired = two.desk.root().join("paired/laptop.json");
+    let refused = |code: ErrorCode, hint: &str| {
+        let before = two.both();
+        let error = two.failure();
+        assert_eq!(error.code, code, "{error}");
+        assert!(error.to_string().contains(hint), "{error}");
+        assert_eq!(two.both(), before);
+    };
+    let (good, own) = (fs::read(&pairing).unwrap(), fs::read(&identity).unwrap());
+
+    edit::<Pairing>(&pairing, |pairing| pairing.uid += 1);
+    refused(ErrorCode::NotPermitted, "another user");
+
+    // It knows the ID of the pairing, but not the secret.
+    edit::<Pairing>(&pairing, |pairing| {
+        pairing.uid -= 1;
+        pairing.secret = "1".repeat(64).try_into().unwrap();
+    });
+    refused(ErrorCode::NotPaired, "cannot prove");
+
+    edit::<Pairing>(&pairing, |p| p.id = PairingId::from_random([1; 16]));
+    refused(ErrorCode::NotPaired, "does not know this pairing");
+
+    fs::write(&pairing, "{").unwrap();
+    refused(ErrorCode::InvalidMessage, "fleet pair revoke");
+    fs::remove_file(&pairing).unwrap();
+    refused(ErrorCode::NotPaired, "does not know this pairing");
+    fs::write(&pairing, &good).unwrap();
+
+    // The same secret on another installation, such as a copy of the disk.
+    edit::<Identity>(&identity, |i| i.instance = InstanceId::from_random([1; 16]));
+    refused(ErrorCode::WrongTarget, "another installation");
+    edit::<Identity>(&identity, |i| i.target = "tablet".parse().unwrap());
+    refused(ErrorCode::WrongTarget, "another installation");
+    fs::remove_file(&identity).unwrap();
+    refused(ErrorCode::NotPaired, "does not know this pairing");
+    fs::write(&identity, own).unwrap();
+
+    // Another controller that got to know everything but the secret.
+    edit::<Paired>(&paired, |p| p.secret = "2".repeat(64).try_into().unwrap());
+    refused(ErrorCode::NotPaired, "cannot prove");
+    fs::write(&paired, "{").unwrap();
+    let error = two.refresh().unwrap_err();
+    assert_eq!(error.code, ErrorCode::InvalidMessage);
+    assert!(error.to_string().contains("pair accept laptop"), "{error}");
+    fs::write(&paired, encode(&known).unwrap()).unwrap();
+    assert!(!two.refresh().unwrap().has_failure());
+}
+
+#[test]
+fn the_other_computer_has_to_be_what_the_configuration_says() {
+    let two = Two::new();
+    let skills = two.laptop.path("skills").to_str().unwrap().to_owned();
+    let other = match fleet::version::platform() {
+        "macos-arm64" => "linux-x86_64",
+        _ => "macos-arm64",
+    };
+    let platform = (fleet::version::platform(), other);
+    use ErrorCode::*;
+    for (n, ((from, to), code, says)) in [
+        (
+            ("owner = \"alice\"", "owner = \"bob\""),
+            ForeignOwner,
+            "bob",
+        ),
+        (platform, WrongTarget, other),
+        ((".codex]", ".claude]"), NotPermitted, "codex is nothing"),
+        ((&*skills, "/elsewhere"), NotPermitted, "/elsewhere"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        two.configure(&[]);
+        let offer = two.offer();
+        two.configure(&[(from, to)]);
+        let before = two.desk.state();
+        let error = two.accept(&offer.code).unwrap_err();
+        assert_eq!(error.code, code, "{error}");
+        let text = error.to_string();
+        assert!(
+            text.contains(says) && text.contains("Nothing was stored here"),
+            "{text}"
+        );
+        assert!(text.contains("Make a new offer there"), "{text}");
+        assert_eq!(two.desk.state(), before);
+        // What the message says about the other side is true.
+        assert!(two.pairing().is_some(), "{n}");
+        assert!(!two.laptop.root().join("offer.json").exists());
+    }
+
+    // Another name than the target has.
+    two.configure(&[("targets.laptop", "targets.tablet")]);
+    let offer = two.offer();
+    let tablet = "tablet".parse().unwrap();
+    let (root, desired) = (two.desk.root(), two.desired());
+    let error = remote::accept(&root, &desired, &tablet, &offer.code, LIMIT).unwrap_err();
+    assert_eq!(error.code, WrongTarget);
+    assert!(!two.desk.root().exists());
+    let error = remote::accept(&root, &desired, &id(), &offer.code, LIMIT).unwrap_err();
+    assert_eq!(error.code, InvalidValue);
+
+    // The configuration can also change afterwards. Then nothing is asked.
+    two.configure(&[]);
+    two.pair();
+    two.configure(&[(&skills, "/elsewhere")]);
+    let before = (two.laptop.state(), two.desk.state());
+    let error = two.refresh().unwrap_err();
+    assert_eq!(error.code, NotPermitted);
+    assert!(error.to_string().contains("pair accept laptop"), "{error}");
+    assert_eq!((two.laptop.state(), two.desk.state()), before);
+}
+
+/// The worker decides about codes. This is what becomes of that on the way.
+#[test]
+fn a_code_that_is_refused_changes_nothing_on_the_controller() {
+    let two = Two::new();
+    let offer = two.offer();
+    let error = two.accept(&Code::from_random([9; 16])).unwrap_err();
+    assert_eq!(error.code, ErrorCode::NotPermitted);
+    assert!(error.to_string().contains("that are left: 4"), "{error}");
+    assert!(!two.desk.root().exists() && two.pairing().is_none());
+    assert_eq!(stored_offer(&two.laptop).unwrap().tries_left, 4);
+    // A mistake is no reason to begin again.
+    two.accept(&offer.code).unwrap();
+    let before = two.both();
+    let error = two.accept(&offer.code).unwrap_err();
+    assert_eq!(error.code, ErrorCode::NoOffer);
+    assert_eq!(two.both(), before);
+}
+
+#[test]
+fn two_that_come_with_the_same_code_do_not_both_get_in() {
+    let two = Two::new();
+    let offer = two.offer();
+    let results = thread::scope(|threads| {
+        let all = [0; 2].map(|_| threads.spawn(|| two.accept(&offer.code)));
+        all.map(|one| one.join().unwrap())
+    });
+    assert_eq!(results.iter().filter(|r| r.is_ok()).count(), 1);
+    assert!(!two.refresh().unwrap().has_failure());
+}
+
+#[test]
+fn a_new_pairing_forgets_what_was_known_under_that_name() {
+    let two = Two::new();
+    two.pair();
+    assert!(!two.refresh().unwrap().is_empty());
+    two.pair();
+    let (root, desired) = (two.desk.root(), two.desired());
+    let status = remote::stored(&root, &desired, &id(), clock).unwrap();
+    assert!(status.is_empty());
+}
+
+#[test]
+fn a_login_script_that_prints_something_is_in_the_way_and_nothing_more() {
+    let two = Two::new();
+    two.pair();
+    let offer = two.offer();
+    let before = two.both();
+    // A shell that `sshd` starts reads one of these, whichever shell it is.
+    let greet = |line: &str| {
+        for name in ["private/.zshenv", "private/.bashrc"] {
+            fs::write(two.laptop.path(name), line).unwrap();
+        }
+    };
+    greet("echo Welcome to desk\n");
+    let error = two.accept(&offer.code).unwrap_err();
+    for error in [error, two.failure()] {
+        assert_eq!(error.code.exit_code(), 3, "{error}");
+        assert!(error.to_string().contains("login script"), "{error}");
+    }
+    assert_eq!(two.both(), before);
+    // On the other stream it is in nobody's way.
+    greet("echo Welcome to desk >&2\n");
+    assert!(!two.refresh().unwrap().has_failure());
+
+    // No Fleet at that path. The shell says so.
+    let missing = two.ssh("missing");
+    let fleet = two.ssh("fleet");
+    two.configure(&[(fleet.to_str().unwrap(), missing.to_str().unwrap())]);
+    let error = two.failure();
+    assert!(error.to_string().contains("ssh says"), "{error}");
+    assert!(error.to_string().contains("missing"), "{error}");
+}
+
+/// Puts a helper where the controller expects Fleet on the target.
+fn replace_fleet(two: &Two, line: &str) {
+    two.script("helper", line);
+    let (from, to) = (two.ssh("fleet"), two.ssh("helper"));
+    two.configure(&[(from.to_str().unwrap(), to.to_str().unwrap())]);
+}
+
+fn silent_after(two: &Two, count: usize) {
+    with_worker(two, &count.to_string());
+}
+
+/// What `only_first` does on the target from now on.
+fn with_worker(two: &Two, job: &str) {
+    let folder = two.ssh("");
+    let folder = folder.display();
+    let line = format!("TEST_WORKER={job} exec {} --skip {folder}", test_program());
+    replace_fleet(two, &line);
+}
+
+const SHORT: Duration = Duration::from_millis(1500);
+const SLOW_PROOF: Duration = Duration::from_millis(2500);
+const SLOW_ANSWER: Duration = Duration::from_millis(1500);
+
+/// The question has its own time, and does not have to do with what is left.
+#[test]
+fn a_slow_proof_takes_no_time_from_the_answer() {
+    let two = Two::new();
+    two.pair();
+    with_worker(&two, "slow");
+    // The measurement itself takes another second.
+    let limit = Duration::from_secs(4);
+    let started = Instant::now();
+    let status = two.refresh_within(limit).unwrap();
+    assert!(!status.has_failure(), "{status:?}");
+    assert!(started.elapsed() > limit);
+}
+
+/// Otherwise a value could be older than it seems.
+#[test]
+fn a_value_has_the_time_from_before_the_question() {
+    let two = Two::new();
+    two.pair();
+    let (proxy, away) = (two.ssh("proxy"), two.ssh("away"));
+    fs::rename(&proxy, &away).unwrap();
+    // Only after the first look at the clock there is a way to ask.
+    let looks = Cell::new(0);
+    let clock = || {
+        if looks.replace(looks.get() + 1) == 0 {
+            fs::rename(&away, &proxy).unwrap();
+        }
+        1000 * looks.get()
+    };
+    let (root, desired) = (two.desk.root(), two.desired());
+    let status = remote::refresh(&root, &desired, &id(), LIMIT, clock).unwrap();
+    assert!(!status.has_failure(), "{status:?}");
+    assert_eq!(measured_at(&status), Some(1000));
+    assert_eq!((status.now_ms, status.cpu.age_ms), (2000, Some(1000)));
+}
+
+#[test]
+fn an_answer_from_before_a_new_pairing_is_not_stored() {
+    let two = Two::new();
+    two.pair();
+    let looks = Cell::new(0);
+    // After it read the pairing, and before it asks.
+    let clock = || {
+        if looks.replace(looks.get() + 1) == 0 {
+            two.pair();
+        }
+        clock()
+    };
+    let (root, desired) = (two.desk.root(), two.desired());
+    let error = remote::refresh(&root, &desired, &id(), LIMIT, clock).unwrap_err();
+    assert_eq!(error.code, ErrorCode::Busy, "{error}");
+    let status = remote::stored(&root, &desired, &id(), clock).unwrap();
+    assert!(status.is_empty(), "{status:?}");
+    assert!(!two.refresh().unwrap().has_failure());
+}
+
+/// The options that Fleet gives to `ssh` do not reach a jump host.
+#[test]
+fn an_unknown_jump_host_is_refused_without_a_question() {
+    let two = Two::new();
+    two.pair();
+    let refresh = || {
+        let mut command = two.desk.command(&REFRESH);
+        own_terminal(&mut command);
+        let started = Instant::now();
+        let terminal = Terminal::start(command);
+        // Whoever gets asked has the answer already.
+        terminal.answer("yes\n");
+        let done = terminal.end();
+        two.print(done.text());
+        assert!(!done.screen.contains("authenticity"), "{done:?}");
+        assert!(started.elapsed() < Duration::from_secs(10), "{done:?}");
+        (done.exit, decode::<Status>(&done.stdout).unwrap())
+    };
+    let before = two.both();
+    let (exit, status) = two.behind_jump(refresh);
+    assert_eq!(exit, Some(1));
+    let error = status.cpu.reading.failure.unwrap().error;
+    assert_eq!(error.code, ErrorCode::NotReachable);
+    assert!(
+        error.to_string().contains("Host key verification failed"),
+        "{error}"
+    );
+    two.is_quiet();
+    let not_config = |all: Vec<String>| -> Vec<String> {
+        let config = format!("{:?}", two.ssh("config"));
+        all.into_iter()
+            .filter(|l| !l.starts_with(&config))
+            .collect()
+    };
+    assert_eq!(not_config(two.both()), not_config(before));
+
+    // One that is known is no problem.
+    let known = fs::read_to_string(two.ssh("known")).unwrap();
+    let jump = known.replace("desk.example", "jump.example");
+    fs::write(two.ssh("known"), known + &jump).unwrap();
+    let (exit, status) = two.behind_jump(refresh);
+    assert_eq!((exit, status.has_failure()), (Some(0), false), "{status:?}");
+}
+
+/// Each of these would take the conversation away from Fleet, or leave `ssh`
+/// behind in the background.
+#[test]
+fn settings_for_other_uses_of_ssh_do_no_harm() {
+    let two = Two::new();
+    let config = fs::read_to_string(two.ssh("config")).unwrap();
+    let bad = "ForkAfterAuthentication yes\nStdinNull yes\nSessionType none\n\
+               RemoteCommand echo hello\n";
+    fs::write(two.ssh("config"), format!("{bad}{config}")).unwrap();
+    two.pair();
+    let status = two.refresh().unwrap();
+    assert!(!status.has_failure(), "{status:?}");
+    // Such an `ssh` goes to the background, and its time limit with it.
+    with_worker(&two, "deaf");
+    assert!(two.refresh_within(SHORT).unwrap().has_failure());
+    let left = two.processes();
+    let is_ssh = |line: &&String| line.contains("/usr/bin/ssh ");
+    assert_eq!(left.iter().find(is_ssh), None);
+}
+
+/// Nobody types a code for nothing. And if it goes wrong later, the message says
+/// what to do.
+#[test]
+fn a_pairing_that_cannot_be_stored_is_told() {
+    let two = Two::new();
+    let folder = two.desk.path("private");
+    chmod(&folder, 0o500);
+    // Not in a terminal, so it stops before the question.
+    let out = two.fleet(&two.desk, &ACCEPT);
+    chmod(&folder, 0o700);
+    let error: Error = decode(&out.stdout).unwrap();
+    assert_eq!(error.code, ErrorCode::Internal, "{error}");
+    assert!(error.to_string().contains("cannot be stored"), "{error}");
+
+    let offer = two.offer();
+    drop(two.desk.store());
+    fs::write(two.desk.root().join("paired"), "in the way").unwrap();
+    let error = two.accept(&offer.code).unwrap_err();
+    assert!(
+        error.to_string().contains("Make a new offer there"),
+        "{error}"
+    );
+    assert!(two.pairing().is_some());
+    fs::remove_file(two.desk.root().join("paired")).unwrap();
+    two.pair();
+    assert!(!two.refresh().unwrap().has_failure());
+}
+
+#[test]
+fn a_computer_that_stays_silent_is_left_alone_after_a_while() {
+    let two = Two::new();
+    two.pair();
+    let good = two.refresh().unwrap();
+    let within = |result: Result<Error, Error>, started: Instant| {
+        let error = result.unwrap_or_else(|e| e);
+        assert_eq!(error.code, ErrorCode::NotReachable, "{error}");
+        assert!(error.to_string().contains("no answer within"), "{error}");
+        assert!(started.elapsed() < Duration::from_secs(8), "{error}");
+        two.is_quiet();
+    };
+    let failure = |status: Status| {
+        assert_eq!(measured_at(&status), measured_at(&good));
+        status.cpu.reading.failure.unwrap().error
+    };
+    // The worker says nothing, then only welcome, then all but the answer.
+    let offer = two.offer();
+    let before = two.both();
+    for count in [0, 1, 2] {
+        silent_after(&two, count);
+        let started = Instant::now();
+        let status = two.refresh_within(SHORT).unwrap();
+        within(Ok(failure(status)), started);
+    }
+    silent_after(&two, 0);
+    let started = Instant::now();
+    within(
+        Err(two.accept_within(&offer.code, SHORT).unwrap_err()),
+        started,
+    );
+    two.configure(&[]);
+    let same = |all: Vec<String>| -> Vec<String> {
+        let ours = |line: &String| !line.contains("fleet.toml") && !line.contains("/helper");
+        all.into_iter().filter(ours).collect()
+    };
+    assert_eq!(same(two.both()), same(before));
+
+    // A computer that answers, but not with SSH.
+    let proxy = fs::read(two.ssh("proxy")).unwrap();
+    two.script("proxy", &format!(": {}\nexec cat", two.ssh("").display()));
+    let started = Instant::now();
+    let status = two.refresh_within(SHORT).unwrap();
+    within(Ok(failure(status)), started);
+    fs::write(two.ssh("proxy"), proxy).unwrap();
+    assert!(!two.refresh().unwrap().has_failure());
+}
+
+/// After the proof was sent, nobody here knows what became of it.
+#[test]
+fn an_answer_that_never_comes_leaves_the_outcome_open() {
+    let two = Two::new();
+    let offer = two.offer();
+    silent_after(&two, 1);
+    let error = two.accept_within(&offer.code, SHORT).unwrap_err();
+    assert_eq!(error.code, ErrorCode::OutcomeUnknown);
+    assert_eq!(error.code.exit_code(), 6);
+    assert!(error.to_string().contains("make a new offer"), "{error}");
+    assert!(!two.desk.root().exists());
+    // What it says to do works.
+    two.configure(&[]);
+    two.pair();
+    assert!(!two.refresh().unwrap().has_failure());
+}
+
+/// The program itself, with the limit that users get.
+#[test]
+#[ignore = "takes 30 seconds"]
+fn the_program_waits_half_a_minute_and_no_longer() {
+    let two = Two::new();
+    two.pair();
+    silent_after(&two, 2);
+    let started = Instant::now();
+    let out = two.fleet(&two.desk, &REFRESH);
+    let took = started.elapsed().as_secs();
+    assert_eq!(out.status.code(), Some(1));
+    let status: Status = decode(&out.stdout).unwrap();
+    let error = status.cpu.reading.failure.unwrap().error;
+    assert!(error.to_string().contains("within 30 s"), "{error}");
+    assert!((29..35).contains(&took), "{took}");
+}
+
+/// Every program, with its variables where the system shows them. Other people's
+/// secrets can be in it, so no test prints it.
+fn processes() -> String {
+    String::from_utf8_lossy(&run("/bin/ps", &["axeww"])).into_owned()
+}
+
+#[test]
+fn a_code_is_in_no_command_line_and_a_stop_leaves_nothing_behind() {
+    let two = Two::new();
+    let offer = two.offer();
+    silent_after(&two, 1);
+    let helper = format!("--skip {}", two.ssh("").display());
+    let config = two.ssh("config").display().to_string();
+    for signal in ["INT", "TERM", "KILL"] {
+        let before = two.both();
+        let mut command = two.desk.command(&ACCEPT);
+        command.process_group(0);
+        let mut terminal = Terminal::start(command);
+        assert!(terminal.wait());
+        terminal.answer(&format!("{}\n", offer.code.shown()));
+        // Until the helper on the target runs, which is after the code was used.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let seen = loop {
+            let all = processes();
+            // Other tests run at the same time and have a helper too.
+            if all.contains(&helper) {
+                break all;
+            }
+            assert!(Instant::now() < deadline, "the helper did not start");
+        };
+        assert!(seen.contains(&config), "ssh is not in the list");
+        for form in [offer.code.shown(), offer.code.shown().replace('-', "")] {
+            assert!(!seen.contains(&form), "the code is in the list");
+        }
+        assert!(terminal.child.try_wait().unwrap().is_none());
+        // Ctrl-C goes to every program of the terminal, and the others to one.
+        let to = match signal {
+            "INT" => format!("-{}", terminal.child.id()),
+            _ => terminal.child.id().to_string(),
+        };
+        run("/bin/kill", &[&format!("-{signal}"), "--", &to]);
+        let done = terminal.end();
+        assert!(done.signal.is_some(), "{done:?}");
+        two.print(done.text());
+        two.is_quiet();
+        assert_eq!(two.both(), before);
+    }
+}
+
+/// The settings of the terminal, as text.
+fn settings(terminal: &Terminal) -> String {
+    let now = rustix::termios::tcgetattr(&terminal.keyboard).unwrap();
+    format!("{:?}", now)
+}
+
+#[test]
+fn typing_a_code_shows_nothing_and_the_terminal_comes_back() {
+    let two = Two::new();
+    let code = Code::from_random([7; 16]).shown();
+    two.hide(code.clone());
+    let half = &code[..11];
+    for (keys, exit, signal, says) in [
+        ("\u{3}".to_owned(), None, Some(2), ""),
+        (format!("{half}\u{3}"), None, Some(2), ""),
+        (format!("{half}\u{1c}"), None, Some(2), ""),
+        (format!("{half}\u{4}"), Some(4), None, "nothing was typed"),
+        ("\n".into(), Some(4), None, "nothing was typed"),
+        (format!("{half}\n"), Some(3), None, "20 letters and digits"),
+        (
+            format!("{code}{code}\n"),
+            Some(3),
+            None,
+            "20 letters and digits",
+        ),
+        // The line was cleared, so only the second one counts, and is right.
+        (
+            format!("{half}\u{15}{code}\n"),
+            Some(4),
+            None,
+            "nobody offers",
+        ),
+        (
+            format!("\u{1b}[A{code}\n"),
+            Some(3),
+            None,
+            "20 letters and digits",
+        ),
+    ] {
+        let mut command = two.desk.command(&ACCEPT[..3]);
+        // It ends with this test program otherwise.
+        command.process_group(0);
+        let terminal = Terminal::start(command);
+        // Another program can hold the terminal open, so its settings stay.
+        let before = format!("{:?}", terminal.before);
+        assert!(terminal.wait());
+        let quiet = settings(&terminal);
+        assert_ne!(quiet, before);
+        assert!(
+            !quiet.contains("ECHO |") && !quiet.contains("ISIG"),
+            "{quiet}"
+        );
+        terminal.answer(&keys);
+        let keyboard = terminal.keyboard.try_clone().unwrap();
+        let done = terminal.end();
+        let after = rustix::termios::tcgetattr(&keyboard);
+        if let Ok(after) = after {
+            assert_eq!(format!("{after:?}"), before, "{keys:?}");
+        }
+        assert_eq!(
+            (done.exit, done.signal),
+            (exit, signal),
+            "{keys:?} {done:?}"
+        );
+        let text = done.text();
+        assert!(text.contains(says), "{text}");
+        assert!(!contains(text.as_bytes(), half), "{text}");
+        assert!(!two.desk.root().exists() && !two.laptop.root().exists());
+        two.print(text);
+    }
+}
+
+#[test]
+fn status_of_a_target_needs_a_configuration_that_knows_it() {
+    let two = Two::new();
+    let desk = &two.desk;
+    let error = |args: &[&str]| {
+        let out = two.fleet(desk, &[args, &["--json"]].concat());
+        decode::<Error>(&out.stdout).unwrap().code
+    };
+    assert_eq!(
+        error(&["status", "--target", "tablet"]),
+        ErrorCode::InvalidValue
+    );
+    let config = desk.path("fleet.toml");
+    let config = config.to_str().unwrap();
+    assert_eq!(error(&["status", "--config", config]), ErrorCode::Usage);
+    assert_eq!(
+        error(&["status", "--target", "x", "--target", "y"]),
+        ErrorCode::Usage
+    );
+    assert_eq!(error(&["status", "--target", "../x"]), ErrorCode::Usage);
+    for args in [&["pair"][..], &["pair", "x"], &["pair", "accept"]] {
+        assert_eq!(error(args), ErrorCode::Usage);
+    }
+    let twice = [
+        "pair",
+        "offer",
+        "--target",
+        "x",
+        "--owner",
+        "y",
+        "--product",
+        "a=/b",
+        "--product",
+        "a=/c",
+    ];
+    assert_eq!(error(&twice), ErrorCode::Usage);
+    assert_eq!(error(&["pair", "revoke", "laptop"]), ErrorCode::Usage);
+    // Work for this computer cannot be done for the other one yet.
+    let plan = [
+        "plan",
+        "--target",
+        "laptop",
+        "--select",
+        "skill:example/other",
+    ];
+    assert_eq!(error(&plan), ErrorCode::WrongTarget);
+    assert!(!desk.root().exists());
+
+    // A target that is this computer: the same as without its name.
+    let local = &two.laptop;
+    let status = ["status", "--target", "desk"];
+    let out = two.fleet(local, &[&status[..], &["--refresh", "--json"]].concat());
+    let named: Status = decode(&out.stdout).unwrap();
+    let out = two.fleet(local, &["status", "--json"]);
+    let plain: Status = decode(&out.stdout).unwrap();
+    assert_eq!(plain.cpu.reading, named.cpu.reading);
+    assert!(!plain.is_empty());
+    let accept = ["pair", "accept", "desk"];
+    let out = local.error(&accept);
+    assert_eq!(out, (ErrorCode::WrongTarget, Some(4)));
+    // And if this computer turns out to be another one, it says so.
+    fs::remove_dir_all(local.root()).unwrap();
+    two.offer();
+    let out = two.fleet(local, &[&status[..], &["--json"]].concat());
+    assert_eq!(
+        decode::<Error>(&out.stdout).unwrap().code,
+        ErrorCode::WrongTarget
+    );
+
+    fs::write(desk.path("fleet.toml"), "schema = 1\n").unwrap();
+    let out = two.fleet(desk, &STATUS);
+    assert_eq!(out.status.code(), Some(3), "{out:?}");
+    assert!(stdout(&out).contains("fleet.toml"), "{out:?}");
+}
+
+/// What was typed or pasted before the question is not a code. Now and then the
+/// program starts so fast that it sees all of it only later, but not each time.
+#[test]
+fn what_was_typed_before_the_question_does_not_count() {
+    let two = Two::new();
+    let exits = (0..5).map(|_| {
+        let terminal = Terminal::start(two.desk.command(&ACCEPT[..3]));
+        terminal.answer("early\n");
+        assert!(terminal.wait());
+        // Ctrl-D: nothing was typed. With the line from before, a wrong code, and
+        // then the program and its terminal can be gone already.
+        let _ = (&terminal.keyboard).write_all(b"\x04");
+        terminal.end().exit
+    });
+    let exits: Vec<_> = exits.collect();
+    assert!(exits.contains(&Some(4)), "{exits:?}");
+}
+
+#[cfg(feature = "crash-test")]
+mod crash {
+    use super::*;
+
+    /// A route that is used for many attempts, each with empty state folders.
+    /// Works on four of them at the same time. `attempt` gets the number of the
+    /// step at which to stop, and says whether it came that far.
+    fn at_every_step(least: usize, attempt: impl Fn(&Two, usize) -> bool + Sync) {
+        fleet::crash::NO_FLUSH.store(true, std::sync::atomic::Ordering::Relaxed);
+        let stops = |first: usize| {
+            let two = Two::new();
+            let steps = (first..).step_by(4);
+            let stopped = |step: &usize| {
+                for world in [&two.desk, &two.laptop] {
+                    let _ = fs::remove_dir_all(world.root());
+                }
+                two.serve(&[]);
+                attempt(&two, *step)
+            };
+            steps.take_while(stopped).count()
+        };
+        let stops = &stops;
+        let count: usize = thread::scope(|threads| {
+            let all = [1, 2, 3, 4].map(|first| threads.spawn(move || stops(first)));
+            all.map(|one| one.join().unwrap()).iter().sum()
+        });
+        assert!(count >= least, "stopped only {count} times");
+    }
+
+    fn ids(two: &Two) -> (Option<PairingId>, Option<PairingId>) {
+        let offered = stored_offer(&two.laptop).map(|offer| offer.enrolment.pairing);
+        (offered, two.pairing().map(|pairing| pairing.id))
+    }
+
+    /// Whatever happened before: a new offer, and then it works.
+    fn recovers(two: &Two) {
+        two.serve(&[]);
+        two.pair();
+        assert!(!two.refresh().unwrap().has_failure());
+        assert_eq!(ids(two).0, None);
+    }
+
+    #[test]
+    fn a_target_that_is_killed_never_takes_a_code_twice() {
+        for variable in ["FLEET_CRASH_AT", "FLEET_FAIL_AT"] {
+            let least = if variable == "FLEET_CRASH_AT" { 9 } else { 3 };
+            at_every_step(least, |two, step| {
+                let old = two.pair();
+                let (offer, desk) = (two.offer(), two.desk.state());
+                let new = offer.enrolment.pairing.clone();
+                two.serve(&[(variable, step.to_string())]);
+                let Err(error) = two.accept(&offer.code) else {
+                    return false;
+                };
+                let expected = match variable {
+                    "FLEET_CRASH_AT" => ErrorCode::OutcomeUnknown,
+                    _ if error.code == ErrorCode::Internal => ErrorCode::Internal,
+                    _ => ErrorCode::NotDurable,
+                };
+                assert_eq!(error.code, expected, "{error}");
+                assert_eq!(two.desk.state(), desk);
+                let old = old.enrolment.pairing;
+                let now = ids(two);
+                let possible = [
+                    (Some(new.clone()), Some(old.clone())),
+                    (None, Some(old)),
+                    (None, Some(new.clone())),
+                ];
+                assert!(possible.contains(&now), "{now:?}");
+                two.serve(&[]);
+                assert_eq!(two.accept(&offer.code).is_ok(), now.0.is_some());
+                recovers(two);
+                true
+            });
+        }
+    }
+
+    /// Something is known about the target, without waiting a second for it.
+    fn measured_before(two: &Two) {
+        let broken = || Err(Error::new(ErrorCode::Internal, "no sensor"));
+        let attempt = || Attempt {
+            at_ms: 1,
+            cpu: BasisPoints::try_from(1),
+            memory: broken(),
+            disk: broken(),
+        };
+        fleet::status::refresh(&two.desk.store(), Some(&id()), attempt, clock).unwrap();
+    }
+
+    /// Somebody asks while `accept` stores a new pairing. The answer is about the
+    /// old one, and is never there next to the new one.
+    #[test]
+    fn a_question_during_a_new_pairing_leaves_nothing_wrong() {
+        at_every_step(8, |two, step| {
+            two.pair();
+            measured_before(two);
+            let offer = two.offer();
+            let mut command = two.desk.command(&ACCEPT);
+            command.env("FLEET_PAUSE_AT", step.to_string());
+            let terminal = Terminal::start(command);
+            assert!(terminal.wait());
+            terminal.answer(&format!("{}\n", offer.code.shown()));
+            let paused = terminal.pauses();
+            if paused {
+                thread::scope(|threads| {
+                    let asks = threads.spawn(|| two.refresh());
+                    let started = Instant::now();
+                    let most = Duration::from_millis(500);
+                    while !asks.is_finished() && started.elapsed() < most {
+                        thread::sleep(Duration::from_millis(2));
+                    }
+                    terminal.answer("\n");
+                    let _ = asks.join().unwrap();
+                });
+            }
+            let done = terminal.end();
+            two.hide_stored();
+            two.print(done.text());
+            assert_eq!(done.exit, Some(0), "{done:?}");
+            let (root, desired) = (two.desk.root(), two.desired());
+            let status = remote::stored(&root, &desired, &id(), clock).unwrap();
+            assert!(!status.has_failure(), "{step}: {status:?}");
+            paused
+        });
+    }
+
+    #[test]
+    fn a_controller_that_is_killed_has_all_of_the_pairing_or_nothing() {
+        for (again, least) in [(false, 10), (true, 9)] {
+            at_every_step(least, |two, step| {
+                if again {
+                    two.pair();
+                    measured_before(two);
+                }
+                let offer = two.offer();
+                let new = offer.enrolment.pairing.clone();
+                let mut command = two.desk.command(&ACCEPT);
+                command.env("FLEET_CRASH_AT", step.to_string());
+                let terminal = Terminal::start(command);
+                assert!(terminal.wait());
+                terminal.answer(&format!("{}\n", offer.code.shown()));
+                let done = terminal.end();
+                two.hide_stored();
+                two.print(done.text());
+                assert_eq!(ids(two), (None, Some(new.clone())));
+                let status = two.desk.root().join("status/targets/laptop.json");
+                let known = two.paired().map(|paired| paired.enrolment.pairing);
+                // Never the values of another computer next to a new pairing.
+                assert!(known.as_ref() != Some(&new) || !status.exists());
+                if done.signal != Some(9) {
+                    assert_eq!((done.exit, known), (Some(0), Some(new)), "{done:?}");
+                    return false;
+                }
+                let works = two.refresh().is_ok_and(|status| !status.has_failure());
+                assert_eq!(works, known == Some(new));
+                recovers(two);
+                true
+            });
+        }
+    }
+}

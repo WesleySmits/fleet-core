@@ -14,7 +14,7 @@ mod rollback;
 mod run;
 mod status;
 
-pub use desired::{Desired, DesiredTarget, Platform};
+pub use desired::{Desired, DesiredTarget, Platform, Route};
 pub(crate) use desired::{link_clashes, walk};
 pub use digest::Digest;
 pub use grant::{

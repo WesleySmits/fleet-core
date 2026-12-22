@@ -4,14 +4,16 @@ use std::fmt::Write as _;
 
 use fleet::error::{Error, quoted};
 use fleet::measure::clock;
-use fleet::model::{Enrolment, OFFER_MS, ProductId};
+use fleet::model::{Code, Enrolment, OFFER_MS, ProductId};
 use fleet::pair::{self, Offered};
+use fleet::remote::{self, LIMIT};
 use fleet::store::state_root;
 use lexopt::{Arg, Parser, ValueExt as _};
 
-use super::{Reply, no_more, once, terminal, usage};
+use super::{Reply, config, no_more, once, terminal, usage};
 
-/// `fleet pair`, on the computer that is managed.
+/// `fleet pair`. Offering and revoking happen on the computer that is managed,
+/// accepting on the one that manages it.
 pub fn run(mut args: Parser) -> Result<Reply, Error> {
     let command = match args.next().map_err(usage)? {
         Some(Arg::Value(command)) => command,
@@ -19,8 +21,11 @@ pub fn run(mut args: Parser) -> Result<Reply, Error> {
     };
     match command.to_str() {
         Some("offer") => offer(args),
+        Some("accept") => accept(args),
         Some("revoke") => revoke(args),
-        _ => Err(usage("expected 'fleet pair offer' or 'fleet pair revoke'")),
+        _ => Err(usage(
+            "expected 'fleet pair offer', 'fleet pair accept' or 'fleet pair revoke'",
+        )),
     }
 }
 
@@ -103,6 +108,35 @@ fn listed(enrolment: &Enrolment) -> String {
     let line =
         |(name, folder): (&ProductId, &String)| format!("      {name}: {}\n", quoted(folder));
     enrolment.products.iter().map(line).collect()
+}
+
+fn accept(mut args: Parser) -> Result<Reply, Error> {
+    let (mut target, mut option) = (None, None);
+    while let Some(arg) = args.next().map_err(usage)? {
+        match arg {
+            Arg::Long("config") => once(&mut option, "--config", args.value().map_err(usage)?)?,
+            Arg::Value(id) if target.is_none() => target = Some(id.parse().map_err(usage)?),
+            other => return Err(usage(other.unexpected())),
+        }
+    }
+    let target = target.ok_or_else(|| usage("expected 'fleet pair accept TARGET'"))?;
+    let checked = config::load(option)?;
+    let Some(desired) = &checked.desired else {
+        return config::reply(&checked);
+    };
+    let root = state_root(|name| var_os(name))?;
+    remote::can_accept(&root, desired, &target)?;
+    let question = format!("The code that 'fleet pair offer' shows on {target} (stays hidden): ");
+    let code: Code = terminal::hidden(&question)?.parse()?;
+    let enrolment = remote::accept(&root, desired, &target, &code, LIMIT)?;
+    let text = format!(
+        "Paired with {target}, a {} computer that belongs to {}. Its skills folders:\n{}\
+         'fleet status --target {target} --refresh' measures it.\n",
+        quoted(&enrolment.platform),
+        enrolment.owner,
+        listed(&enrolment)
+    );
+    Reply::new(&enrolment, text)
 }
 
 fn revoke(args: Parser) -> Result<Reply, Error> {

@@ -15,7 +15,7 @@ fleet explain desk skill:example/format-note [--product codex] [--config PATH] [
 | 1 | Fleet or the operating system failed, for example because the disk is full |
 | 2 | The command line is wrong |
 | 3 | [The configuration](configuration.md) has problems, or it does not ask for this skill here. Also if the plan would be larger than 1 MiB (`message-too-large`) or `identity.json` is damaged |
-| 4 | The configuration is for another computer or owner than this one |
+| 4 | The configuration is for another computer or owner than this one. Fleet cannot make a plan for a target over SSH yet |
 | 5 | Something is in the way, or the journal of a run is damaged (`damaged-journal`) |
 | 6 | A run is unfinished (`unsettled-run`) |
 

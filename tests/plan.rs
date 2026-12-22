@@ -1425,6 +1425,7 @@ fn only_what_is_on_the_target_requires_something_there() {
     let desired = desired();
     let target = |skill: &str| DesiredTarget {
         platform: Platform::MacosArm64,
+        route: None,
         products: BTreeMap::new(),
         skills: [(skill.parse().unwrap(), Default::default())].into(),
     };

@@ -4,44 +4,80 @@ use std::path::Path;
 
 use fleet::error::Error;
 use fleet::measure;
-use fleet::model::{Millis, Observation, Usage};
+use fleet::model::{Millis, Observation, TargetId, Usage};
+use fleet::plan;
+use fleet::remote::{self, LIMIT};
 use fleet::status::{self, Shown, Status};
 use fleet::store::{Store, state_root};
-use lexopt::Arg;
+use lexopt::{Arg, ValueExt as _};
 
-use super::{Reply, usage};
+use super::{Reply, config, once, usage};
 
 /// `fleet status` only reads what is stored. With `--refresh` it measures and
 /// stores first, and the exit code tells whether every value was measured.
 pub fn run(mut args: lexopt::Parser) -> Result<Reply, Error> {
-    let mut refresh = false;
+    let (mut refresh, mut target, mut option) = (false, None, None);
     while let Some(arg) = args.next().map_err(usage)? {
         match arg {
             Arg::Long("refresh") if !refresh => refresh = true,
+            Arg::Long("target") => {
+                let value = args.value().map_err(usage)?;
+                once(&mut target, "--target", value.parse().map_err(usage)?)?;
+            }
+            Arg::Long("config") => once(&mut option, "--config", args.value().map_err(usage)?)?,
             other => return Err(usage(other.unexpected())),
         }
     }
     let root = state_root(|name| var_os(name))?;
-    let status = if refresh {
+    let Some(target) = target else {
+        if option.is_some() {
+            return Err(usage("--config is only for --target"));
+        }
+        return reply(&here(&root, refresh)?, refresh, None);
+    };
+    let checked = config::load(option)?;
+    let Some(desired) = &checked.desired else {
+        return config::reply(&checked);
+    };
+    let status = if plan::target(desired, &target)?.route.is_none() {
+        plan::is_here(&root, desired, &target)?;
+        here(&root, refresh)?
+    } else if refresh {
+        remote::refresh(&root, desired, &target, LIMIT, measure::clock)?
+    } else {
+        remote::stored(&root, desired, &target, measure::clock)?
+    };
+    reply(&status, refresh, Some(&target))
+}
+
+fn here(root: &Path, refresh: bool) -> Result<Status, Error> {
+    if refresh {
         let home = var_os("HOME");
         let measure = || measure::this_computer(home.as_deref().map(Path::new));
-        status::refresh(&Store::open(&root)?, measure, measure::clock)?
-    } else {
-        match Store::open_existing(&root)? {
-            Some(store) => status::stored(&store, measure::clock)?,
-            None => Status::new(Observation::NEVER, None, measure::clock()),
-        }
-    };
-    let mut reply = Reply::new(&status, text(&status))?;
+        return status::refresh(&Store::open(root)?, None, measure, measure::clock);
+    }
+    match Store::open_existing(root)? {
+        Some(store) => status::stored(&store, None, measure::clock),
+        None => Ok(Status::new(Observation::NEVER, None, measure::clock())),
+    }
+}
+
+fn reply(status: &Status, refresh: bool, target: Option<&TargetId>) -> Result<Reply, Error> {
+    let mut reply = Reply::new(status, text(status, target))?;
     reply.exit = u8::from(refresh && status.has_failure());
     Ok(reply)
 }
 
-fn text(status: &Status) -> String {
-    if status.is_empty() {
-        return "Nothing was measured yet. Run 'fleet status --refresh' to do that.\n".into();
+fn text(status: &Status, target: Option<&TargetId>) -> String {
+    let (mut text, mut command) = (String::new(), "fleet status".to_owned());
+    if let Some(target) = target {
+        let _ = writeln!(text, "Target: {target}");
+        let _ = write!(command, " --target {target}");
     }
-    let mut text = String::new();
+    if status.is_empty() {
+        text += &format!("Nothing was measured yet. Run '{command} --refresh' to do that.\n");
+        return text;
+    }
     if let Some(error) = &status.lost {
         let _ = writeln!(text, "The values from before are gone: {error}");
     }

@@ -10,9 +10,9 @@ use serde::{Deserialize, Serialize};
 use sha2::Sha256;
 
 use super::id::text_type;
-use super::{Digest, Millis, OwnerId, PairingId, ProductId, Target, TargetId};
+use super::{DesiredTarget, Digest, Millis, OwnerId, PairingId, ProductId, Target, TargetId};
 use crate::contract::Message;
-use crate::error::{Error, ErrorCode};
+use crate::error::{Error, ErrorCode, quoted};
 
 /// How long the code of an offer works.
 pub const OFFER_MS: Millis = 10 * 60_000;
@@ -221,6 +221,46 @@ impl Message for Enrolment {
     const SCHEMA: &'static str = "fleet.enrolment";
 }
 
+impl Enrolment {
+    /// Refuses another computer or other folders than the configuration of the
+    /// controller is about.
+    pub fn check(
+        &self,
+        id: &TargetId,
+        owner: &OwnerId,
+        desired: &DesiredTarget,
+    ) -> Result<(), Error> {
+        let refuse = |code, message: String| Err(Error::new(code, message));
+        let (theirs, ours) = (&self.target.id, id);
+        if theirs != ours {
+            let message = format!("the computer there is {theirs}, not {ours}");
+            return refuse(ErrorCode::WrongTarget, message);
+        }
+        if self.owner != *owner {
+            let message = format!("the computer there belongs to {}, not {owner}", self.owner);
+            return refuse(ErrorCode::ForeignOwner, message);
+        }
+        if self.platform != desired.platform.name() {
+            let (theirs, ours) = (quoted(&self.platform), desired.platform.name());
+            let message = format!("the computer there is not {ours}, but {theirs}");
+            return refuse(ErrorCode::WrongTarget, message);
+        }
+        let names = self.products.keys().chain(desired.products.keys());
+        for name in names {
+            let (theirs, ours) = (self.products.get(name), desired.products.get(name));
+            if theirs != ours {
+                let [theirs, ours] = [theirs, ours]
+                    .map(|folder| folder.map_or("nothing".into(), |folder| quoted(folder)));
+                let message = format!(
+                    "the skills folder of {name} is {ours} in the configuration, but there it is {theirs}"
+                );
+                return refuse(ErrorCode::NotPermitted, message);
+            }
+        }
+        Ok(())
+    }
+}
+
 /// What the proofs of a pairing are about.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -318,6 +358,7 @@ impl Message for Paired {
 mod tests {
     use super::*;
     use crate::contract;
+    use crate::model::{Platform, Route};
 
     fn mac(key: &[u8], text: &[u8]) -> String {
         let mac = Hmac::<Sha256>::new_from_slice(key).unwrap();
@@ -548,5 +589,49 @@ mod tests {
         assert!(!works(offer(1000, 1000 + OFFER_MS, 0), 1000));
         assert!(!works(offer(1000, 1001 + OFFER_MS, 5), 1000));
         assert!(!works(offer(1000, 999, 5), 1000));
+    }
+
+    #[test]
+    fn an_enrolment_has_to_be_exactly_what_is_configured() {
+        let desired = DesiredTarget {
+            platform: Platform::MacosArm64,
+            route: Some(Route {
+                host: "desk.example".into(),
+                fleet: "/opt/fleet".into(),
+                ssh_config: None,
+            }),
+            products: enrolment().products,
+            skills: BTreeMap::new(),
+        };
+        let check = |change: &dyn Fn(&mut Enrolment)| {
+            let mut enrolment = enrolment();
+            change(&mut enrolment);
+            let (id, owner) = ("laptop".parse().unwrap(), "alice".parse().unwrap());
+            enrolment
+                .check(&id, &owner, &desired)
+                .map_err(|e| (e.code, e.to_string()))
+        };
+        assert_eq!(check(&|_| {}), Ok(()));
+        let code = |result: Result<(), (ErrorCode, String)>, name: &str| {
+            let (code, message) = result.unwrap_err();
+            assert!(message.contains(name), "{message}");
+            code
+        };
+        let result = check(&|e| e.target.id = "lap".parse().unwrap());
+        assert_eq!(code(result, "lap,"), ErrorCode::WrongTarget);
+        let result = check(&|e| e.owner = "bob".parse().unwrap());
+        assert_eq!(code(result, "bob"), ErrorCode::ForeignOwner);
+        let result = check(&|e| e.platform = "linux-x86_64".into());
+        assert_eq!(code(result, "linux-x86_64"), ErrorCode::WrongTarget);
+        let result = check(&|e| e.products.clear());
+        assert_eq!(code(result, "nothing"), ErrorCode::NotPermitted);
+        let result = check(&|e| {
+            e.products.insert("claude".parse().unwrap(), "/x".into());
+        });
+        assert_eq!(code(result, "claude"), ErrorCode::NotPermitted);
+        let result = check(&|e| {
+            e.products.insert("codex".parse().unwrap(), "/x".into());
+        });
+        assert_eq!(code(result, "\"/x\""), ErrorCode::NotPermitted);
     }
 }

@@ -38,6 +38,8 @@ Commands:
   inspect RUN                     Say what a run did and what is there now
   pair offer --target ID --owner ID [--product NAME=FOLDER]...
                                   Let another computer manage this one, and show the code for it
+  pair accept TARGET [--config PATH]
+                                  Use that code on the other computer
   pair revoke                     End what 'pair offer' on this computer began
   plan --target ID --select skill:NAME [--product ID] [--config PATH]
                                   Show and store what installing a skill would change

@@ -86,7 +86,7 @@ fn broken(at_ms: Millis) -> Attempt {
 /// Measures with `attempt`, one millisecond before the clock is read again.
 fn refresh(store: &Store, attempt: Attempt) -> Status {
     let now = attempt.at_ms + 1;
-    status::refresh(store, || attempt, || now).unwrap()
+    status::refresh(store, None, || attempt, || now).unwrap()
 }
 
 fn cpu(status: &Status) -> Option<(u16, Millis)> {
@@ -168,7 +168,7 @@ fn a_failed_measurement_keeps_the_stored_value_and_its_time() {
     refresh(&store, works(1000, 1234));
 
     let shown = refresh(&store, broken(2000));
-    let stored = status::stored(&home.store(), || 2001).unwrap();
+    let stored = status::stored(&home.store(), None, || 2001).unwrap();
     assert_eq!(shown, stored);
     assert_eq!(cpu(&stored), Some((1234, 1000)));
     assert_eq!(cpu_failed_at(&stored), Some(2000));
@@ -205,10 +205,10 @@ fn a_slow_older_attempt_does_not_replace_a_newer_one() {
         refresh(&fast, works(2000, 22));
         works(1000, 11)
     };
-    let shown = status::refresh(&slow, measure, || 2500).unwrap();
+    let shown = status::refresh(&slow, None, measure, || 2500).unwrap();
     assert_eq!(cpu(&shown), Some((22, 2000)));
     assert_eq!(
-        cpu(&status::stored(&slow, || 2500).unwrap()),
+        cpu(&status::stored(&slow, None, || 2500).unwrap()),
         Some((22, 2000))
     );
 
@@ -216,7 +216,7 @@ fn a_slow_older_attempt_does_not_replace_a_newer_one() {
         refresh(&fast, works(4000, 44));
         broken(3000)
     };
-    let shown = status::refresh(&slow, failing, || 4500).unwrap();
+    let shown = status::refresh(&slow, None, failing, || 4500).unwrap();
     assert_eq!(
         (cpu(&shown), cpu_failed_at(&shown)),
         (Some((44, 4000)), None)
@@ -237,12 +237,12 @@ fn simultaneous_refreshes_lose_nothing() {
                     } else {
                         works(at, at as u16)
                     };
-                    status::refresh(&store, || attempt, || 100).unwrap();
+                    status::refresh(&store, None, || attempt, || 100).unwrap();
                 }
             });
         }
     });
-    let stored = status::stored(&home.store(), || 100).unwrap();
+    let stored = status::stored(&home.store(), None, || 100).unwrap();
     assert_eq!(
         (cpu(&stored), cpu_failed_at(&stored)),
         (Some((39, 39)), Some(40))
@@ -316,7 +316,7 @@ fn a_damaged_file_is_reported_and_replaced_only_by_a_new_measurement() {
         assert_eq!(status.lost.as_ref().unwrap().code, code);
         assert_eq!(cpu(&status), Some((7, 2000)));
         assert_eq!(
-            cpu(&status::stored(&home.store(), || 2001).unwrap()),
+            cpu(&status::stored(&home.store(), None, || 2001).unwrap()),
             Some((7, 2000))
         );
     }
@@ -390,12 +390,15 @@ fn the_clock_is_read_after_the_file_and_under_the_lock() {
         );
         1000
     };
-    status::refresh(&one, || works(1000, 1), clock).unwrap();
+    status::refresh(&one, None, || works(1000, 1), clock).unwrap();
     let clock = || {
         refresh(&other, works(2000, 2));
         1500
     };
-    assert_eq!(cpu(&status::stored(&one, clock).unwrap()), Some((1, 1000)));
+    assert_eq!(
+        cpu(&status::stored(&one, None, clock).unwrap()),
+        Some((1, 1000))
+    );
 }
 
 #[test]

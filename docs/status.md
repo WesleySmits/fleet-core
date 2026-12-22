@@ -1,12 +1,25 @@
 # Status
 
 ```sh
-fleet status [--refresh] [--json]
+fleet status [--target ID [--config PATH]] [--refresh] [--json]
 ```
 
 `fleet status` shows how much of the processor, memory and disk of this computer is in use, and how old each number is. It shows the last stored measurement. It measures nothing, writes nothing and uses no network.
 
 `fleet status --refresh` measures first, which takes about a second. It needs no configuration.
+
+## Another computer
+
+With `--target` it does the same for a computer in [the configuration](configuration.md) that is [paired](pairing.md) with this one:
+
+- `fleet status --target laptop --refresh` connects over SSH and lets that computer measure itself. Only this computer stores the answer.
+- `fleet status --target laptop` shows the stored answer and its age. It makes no connection, so it also works while the other computer is off, and after the pairing has ended.
+
+The time of a value is the moment on this computer just before it connected. So a value can be a little younger than it seems, but never older, whatever the clock over there says.
+
+If the other computer cannot be reached or gives no answer, that is a failed measurement, see below. Without a pairing nothing is asked or stored: `not-paired`, exit code 4.
+
+A target with `transport = "local"` has to be this computer, and shows the same as without `--target`.
 
 ## What the numbers mean
 
@@ -26,7 +39,7 @@ The old value stays, with its own time. Fleet says that it is old, and when and 
 
 ## When the stored file cannot be used
 
-- **Damaged:** `fleet status` reports an error with exit code 3 and shows no numbers. `--refresh` replaces the file and says once that the old values are gone.
+- **Damaged:** `fleet status`, with or without `--target`, reports an error with exit code 3 and shows no numbers. `--refresh` replaces the file and says once that the old values are gone.
 - **Written by a newer version of Fleet:** both report `unsupported-version` with exit code 3 and leave the file alone.
 
 ## Clocks and simultaneous measurements

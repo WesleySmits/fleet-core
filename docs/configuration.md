@@ -33,7 +33,7 @@ owner = "alice"
 
 [targets.desk]
 platform = "macos-arm64"        # or linux-x86_64
-transport = "local"             # the only one so far
+transport = "local"             # this computer
 profiles = ["work"]
 
 [targets.desk.products.codex]
@@ -42,6 +42,20 @@ skills = "/Users/example/.codex/skills"   # absolute; where skill links are plac
 [profiles.work]
 skills = ["example/format-note"]
 ```
+
+A target that is another computer has `transport = "ssh"` and says how to get there. Then [pair with it](pairing.md) once.
+
+```toml
+[targets.laptop]
+platform = "linux-x86_64"
+transport = "ssh"
+ssh = "laptop"                              # a host or alias, as in: ssh laptop
+fleet = "/home/example/.local/bin/fleet"    # where Fleet is on that computer
+ssh_config = "/Users/example/ssh/work"      # may be left out: use this file, not your own settings
+profiles = ["work"]
+```
+
+User, port, address and key belong in your SSH configuration, not here. The paths of the skills folders are those on that computer.
 
 ## fleet.lock
 
@@ -65,12 +79,14 @@ size = 123
 executable = false
 ```
 
-Lists and tables may be left out when they are empty. All other fields are required, and unknown fields are refused.
+Lists and tables may be left out when they are empty, and so may `ssh_config`. All other fields are required, and unknown fields are refused.
 
 ## Rules
 
 - **Paths in the lock** consist of ASCII letters, digits, `.`, `_`, `-` and `/`, without `..` or empty parts. No part of a source or pinned file may be a symbolic link.
 - **Names in the lock** are written exactly as on disk, including upper and lower case. A Mac would find `skill.md` for `SKILL.md`, but another computer would not.
+- **`ssh`** consists of ASCII letters, digits, `.`, `_` and `-`, and does not start with `-`. **`fleet`** is an absolute path of the same characters and `/`. The shell on the other computer sees it, so it can hold nothing that a shell takes for more than a word. Both have at most 255 characters.
+- **A target that is this computer** cannot have `ssh`, `fleet` or `ssh_config`.
 - **A repeated entry** in `profiles`, `skills` or `requires` is refused.
 - **Skills folders** of two products on one target may not be the same, or differ only in upper and lower case.
 - **Files in one package** may not differ only in upper and lower case.

@@ -8,7 +8,7 @@ use super::{File, Problem};
 use crate::error::{Error, ErrorCode, printable};
 use crate::model::{
     Desired, DesiredTarget, Digest, MAX_PACKAGE_BYTES, OwnerId, Package, PackageFile, PackageName,
-    Platform, ProductId, RelativePath, ResourceKind, TargetId, link_clashes, path_clashes,
+    Platform, ProductId, RelativePath, ResourceKind, Route, TargetId, link_clashes, path_clashes,
     tree_digest, walk,
 };
 
@@ -27,6 +27,8 @@ pub struct Config {
 struct TargetDraft {
     id: Option<At<TargetId>>,
     platform: Option<At<Platform>>,
+    /// `Some(None)` for this computer.
+    route: Option<Option<Route>>,
     products: BTreeMap<ProductId, String>,
     profiles: BTreeMap<String, u32>,
 }
@@ -82,7 +84,12 @@ fn target(
     let id = reader.accept(&quote(name), table.line, name.parse());
     let platforms = [Platform::MacosArm64, Platform::LinuxX86_64].map(|p| (p.name(), p));
     let platform = reader.field(&mut table, "platform", text(one_of(&platforms)));
-    reader.field(&mut table, "transport", text(one_of(&[("local", ())])));
+    let transports = [("local", false), ("ssh", true)];
+    let is_ssh = reader.field(&mut table, "transport", text(one_of(&transports)));
+    let route = match is_ssh {
+        Some(At { value: true, .. }) => route(reader, &mut table).map(Some),
+        _ => Some(None),
+    };
 
     let profiles = reader.names(&mut table, "profiles", text(|name| Ok(name.to_owned())));
     for (name, line) in &profiles {
@@ -97,7 +104,7 @@ fn target(
     let tables = reader.named_tables(&mut table, "products");
     for (name, mut table) in tables.unwrap_or_default() {
         let id = reader.accept(&quote(&name), table.line, name.parse::<ProductId>());
-        let folder = reader.field(&mut table, "skills", text(absolute_folder));
+        let folder = reader.field(&mut table, "skills", text(absolute_path));
         reader.finish(table);
         let (Some(id), Some(folder)) = (id, folder) else {
             continue;
@@ -114,9 +121,21 @@ fn target(
     TargetDraft {
         id,
         platform,
+        route,
         products,
         profiles,
     }
+}
+
+fn route(reader: &mut Reader<'_>, table: &mut Table<'_>) -> Option<Route> {
+    let host = reader.field(table, "ssh", text(host));
+    let fleet = reader.field(table, "fleet", text(remote_program));
+    let ssh_config = reader.optional(table, "ssh_config", text(absolute_path))?;
+    Some(Route {
+        host: host?.value,
+        fleet: fleet?.value,
+        ssh_config: ssh_config.map(|path| path.value),
+    })
 }
 
 pub fn lock(content: &str, problems: &mut Vec<Problem>) -> Option<Lock> {
@@ -297,6 +316,7 @@ pub fn combine(config: Config, lock: Lock, problems: &mut Vec<Problem>) -> Optio
         }
         let value = DesiredTarget {
             platform: target.platform.as_ref()?.value,
+            route: target.route.clone()?,
             products: target.products.clone(),
             skills,
         };
@@ -334,9 +354,35 @@ fn relative_path(text: &str) -> Result<RelativePath, Error> {
         .map_err(|e: Error| Error::new(ErrorCode::UnsafePath, e.to_string()))
 }
 
+/// What a shell takes for one plain word, whichever shell it is.
+fn is_plain(text: &str, also: &[u8]) -> bool {
+    let plain = |b: u8| b.is_ascii_alphanumeric() || b"._-".contains(&b) || also.contains(&b);
+    text.len() <= 255 && text.bytes().all(plain)
+}
+
+/// A name or alias that `ssh` knows. The first character keeps it from being an
+/// option.
+fn host(text: &str) -> Result<String, Error> {
+    if is_plain(text, b"") && !text.is_empty() && !text.starts_with('-') {
+        return Ok(text.to_owned());
+    }
+    let expected = "expected a host of letters, digits, '.', '_' and '-', which does not start \
+                    with '-'. Your SSH configuration can hold the user, port and address";
+    Err(invalid(expected))
+}
+
+/// The shell of the other computer gets this path without quotes.
+fn remote_program(text: &str) -> Result<String, Error> {
+    if is_plain(text, b"/") {
+        return absolute_path(text);
+    }
+    let expected = "expected an absolute path of letters, digits, '/', '.', '_' and '-'";
+    Err(Error::new(ErrorCode::UnsafePath, expected))
+}
+
 /// Home folders can have any name, so this refuses only what has no single
 /// clear meaning. The target decides whether the folder can be used.
-fn absolute_folder(text: &str) -> Result<String, Error> {
+fn absolute_path(text: &str) -> Result<String, Error> {
     let clear = text.strip_prefix('/').is_some_and(|rest| {
         rest.split('/').all(|part| !matches!(part, "" | "." | "..")) && printable(text) == text
     });

@@ -95,6 +95,8 @@ pub enum ErrorCode {
     NothingToRollBack,
     /// Going back would take away what another skill needs.
     StillRequired,
+    /// There was no connection with another computer, or it was lost.
+    NotReachable,
     /// The two computers do not know each other, or not any more.
     NotPaired,
     /// Nobody offers a pairing here, or the offer cannot be used any more.
@@ -155,7 +157,8 @@ impl ErrorCode {
             | Self::Interrupted
             | Self::Withdrawn
             | Self::NothingToRollBack
-            | Self::StillRequired => 5,
+            | Self::StillRequired
+            | Self::NotReachable => 5,
             Self::OutcomeUnknown | Self::UnsettledRun => 6,
         }
     }
@@ -330,6 +333,7 @@ mod tests {
             (Withdrawn, "withdrawn", 5),
             (NothingToRollBack, "nothing-to-roll-back", 5),
             (StillRequired, "still-required", 5),
+            (NotReachable, "not-reachable", 5),
             (NotPaired, "not-paired", 4),
             (NoOffer, "no-offer", 4),
         ] {

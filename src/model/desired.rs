@@ -18,9 +18,23 @@ impl Platform {
     }
 }
 
+/// How to reach another computer: with the SSH settings that the user has.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Route {
+    /// A host that `ssh` knows. Letters, digits, `.`, `_` and `-`.
+    pub host: String,
+    /// The absolute path of Fleet there. The shell there sees it, so it has the
+    /// same characters and `/`.
+    pub fleet: String,
+    /// An SSH configuration file to use instead of the user's own.
+    pub ssh_config: Option<String>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DesiredTarget {
     pub platform: Platform,
+    /// `None` for this computer.
+    pub route: Option<Route>,
     /// For each product the absolute folder where its skill links are placed.
     pub products: BTreeMap<ProductId, String>,
     /// What this target selects, each with the profiles that ask for it. See

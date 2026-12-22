@@ -2,6 +2,7 @@
 
 use std::fs::{self, File};
 use std::io::{Read, Write};
+use std::ops::{Deref, DerefMut};
 use std::os::fd::OwnedFd;
 use std::os::unix::fs::symlink;
 use std::os::unix::process::ExitStatusExt;
@@ -19,15 +20,45 @@ use fleet::model::*;
 use fleet::plan::{Outcome, keep, read_owner};
 use fleet::rollback::propose;
 use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
+use rustix::termios::{Termios, tcgetattr};
 
 use crate::world::*;
 
 pub const QUESTION: &str = "Anything else changes nothing: ";
+/// The end of the question for a code.
+pub const CODE_QUESTION: &str = "(stays hidden): ";
+
+/// Ends with the test. After a failed test nobody would answer its question.
+pub struct Running(Child);
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        // An error if it has ended already.
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+impl Deref for Running {
+    type Target = Child;
+
+    fn deref(&self) -> &Child {
+        &self.0
+    }
+}
+
+impl DerefMut for Running {
+    fn deref_mut(&mut self) -> &mut Child {
+        &mut self.0
+    }
+}
 
 /// The program in a terminal of its own. Standard output goes elsewhere.
 pub struct Terminal {
-    pub child: Child,
+    pub child: Running,
     pub keyboard: File,
+    /// The settings of the terminal before the program could change them.
+    pub before: Termios,
     pub asked: Receiver<()>,
     pub paused: Receiver<String>,
     pub screen: JoinHandle<String>,
@@ -63,6 +94,7 @@ impl Terminal {
             .open(name.to_str().unwrap())
             .unwrap()
             .into();
+        let before = tcgetattr(&user).unwrap();
         let mut child = command
             .stdin(user.try_clone().unwrap())
             .stderr(user)
@@ -87,10 +119,11 @@ impl Terminal {
         let screen = thread::spawn(move || {
             let (mut text, mut bytes, mut pauses) = (Vec::new(), [0; 4096], 0);
             // Linux gives an error at the end, macOS nothing.
+            let asks = |text: &[u8]| contains(text, QUESTION) || contains(text, CODE_QUESTION);
             while let Ok(count @ 1..) = screen.read(&mut bytes) {
-                let had = contains(&text, QUESTION);
+                let had = asks(&text);
                 text.extend(&bytes[..count]);
-                if !had && contains(&text, QUESTION) {
+                if !had && asks(&text) {
                     if let Some(answer) = answer {
                         keys.write_all(answer.as_bytes()).unwrap();
                     }
@@ -108,8 +141,9 @@ impl Terminal {
             String::from_utf8(text).unwrap()
         });
         Self {
-            child,
+            child: Running(child),
             keyboard,
+            before,
             asked,
             paused,
             screen,

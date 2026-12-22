@@ -1,13 +1,20 @@
-//! What is known about this computer: reading it, and adding a measurement.
+//! What is known about a computer: reading it, and adding a measurement.
 
 use serde::{Deserialize, Serialize};
 
 use crate::contract::{self, Message};
 use crate::error::{Error, ErrorCode};
-use crate::model::{Attempt, BasisPoints, Millis, Observation, Reading, Usage};
-use crate::store::Store;
+use crate::model::{Attempt, BasisPoints, Millis, Observation, Reading, TargetId, Usage};
+use crate::store::{Lock, Store};
 
-const FILE: &str = "status/this-computer.json";
+/// Where the values of this computer are, or those of another one. That has a
+/// folder of its own, because a target can have any name.
+fn file(target: Option<&TargetId>) -> String {
+    match target {
+        None => "status/this-computer.json".into(),
+        Some(id) => format!("status/targets/{id}.json"),
+    }
+}
 
 impl Message for Observation {
     const SCHEMA: &'static str = "fleet.observation";
@@ -67,14 +74,20 @@ impl Status {
     }
 }
 
-/// What was measured before. Only reads.
-pub fn stored(store: &Store, clock: impl FnOnce() -> Millis) -> Result<Status, Error> {
-    match load(store) {
+/// What was measured before, of this computer or of another one. Only reads.
+pub fn stored(
+    store: &Store,
+    target: Option<&TargetId>,
+    clock: impl FnOnce() -> Millis,
+) -> Result<Status, Error> {
+    match load(store, &file(target)) {
         // The clock comes after the file, or a value that another process stored
         // in between would seem to lie in the future.
         Ok(known) => Ok(Status::new(known, None, clock())),
         Err(e) if is_damage(e.code) => {
-            let message = format!("{e}; 'fleet status --refresh' measures again and replaces it");
+            let which = target.map_or(String::new(), |id| format!(" --target {id}"));
+            let message =
+                format!("{e}; 'fleet status{which} --refresh' measures again and replaces it");
             Err(Error::new(e.code, message))
         }
         Err(e) => Err(e),
@@ -93,28 +106,51 @@ pub fn measured(measure: impl FnOnce() -> Attempt, clock: impl FnOnce() -> Milli
 /// not held while measuring, so nobody has to wait for that.
 pub fn refresh(
     store: &Store,
+    target: Option<&TargetId>,
     measure: impl FnOnce() -> Attempt,
+    clock: impl FnOnce() -> Millis,
+) -> Result<Status, Error> {
+    refresh_if(store, target, measure, || Ok(()), clock)
+}
+
+/// The same, but stores nothing if `still_right` gives an error after the
+/// measurement. It is asked under the lock that [`forget`] takes.
+pub(crate) fn refresh_if(
+    store: &Store,
+    target: Option<&TargetId>,
+    measure: impl FnOnce() -> Attempt,
+    still_right: impl FnOnce() -> Result<(), Error>,
     clock: impl FnOnce() -> Millis,
 ) -> Result<Status, Error> {
     let attempt = measure();
     let _lock = store.lock("status")?;
+    still_right()?;
     let now = clock();
-    let (mut known, lost) = match load(store) {
+    let file = file(target);
+    let (mut known, lost) = match load(store, &file) {
         Ok(known) => (known, None),
         Err(e) if is_damage(e.code) => (Observation::NEVER, Some(e)),
         Err(e) => return Err(e),
     };
     known.record(attempt, now);
-    store.replace(FILE, &contract::encode(&known)?)?;
+    store.replace(&file, &contract::encode(&known)?)?;
     Ok(Status::new(known, lost, now))
 }
 
-fn load(store: &Store) -> Result<Observation, Error> {
-    let Some(bytes) = store.read(FILE)? else {
+/// Forgets what is stored about another computer. No measurement is stored until
+/// the lock is dropped.
+pub(crate) fn forget(store: &Store, target: &TargetId) -> Result<Lock, Error> {
+    let lock = store.lock("status")?;
+    store.remove(&file(Some(target)))?;
+    Ok(lock)
+}
+
+fn load(store: &Store, file: &str) -> Result<Observation, Error> {
+    let Some(bytes) = store.read(file)? else {
         return Ok(Observation::NEVER);
     };
     contract::decode(&bytes)
-        .map_err(|e| Error::new(e.code, format!("cannot use the stored {FILE}: {e}")))
+        .map_err(|e| Error::new(e.code, format!("cannot use the stored {file}: {e}")))
 }
 
 /// Whether the contents are worthless to every version of Fleet. A file from a

@@ -4,7 +4,7 @@
 fleet worker
 ```
 
-`fleet worker` answers requests from another Fleet program. It reads them from standard input and writes one answer for each to standard output, until the input ends. You do not start it by hand: another program does, and speaks the format below.
+`fleet worker` answers requests from another Fleet program. It reads them from standard input and writes one answer for each to standard output, until the input ends. You do not start it by hand: another program does, usually over SSH, and speaks the format below.
 
 There are five requests. None of them holds a command, an option or a path:
 
@@ -72,6 +72,6 @@ Only messages go to standard output. The reason for exit codes 1 to 3 is on stan
 
 ## What you cannot rely on
 
-- **How long it takes.** Neither side has a time limit of its own. The client waits as long as the stream stays open and nothing comes. Whoever makes the connection has to end it.
+- **How long it takes.** Neither side has a time limit of its own. The client waits as long as the stream stays open and nothing comes. Whoever makes the connection has to end it, as Fleet does [over SSH](pairing.md#when-it-does-not-work).
 - **Secrecy and origin.** The messages are not encrypted, and the proofs do not cover the answers that follow them. That is up to the connection.
 - **An answer that did not come.** If the connection breaks, ask again. That is safe, because no request except `pair` changes anything. After a lost answer to `pair`, make a new offer.

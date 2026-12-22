@@ -1,0 +1,419 @@
+//! Two installations with the real `ssh` and `sshd` between them. `sshd -i`
+//! talks over its input, so nothing listens on the network. Every key, setting
+//! and known host is made for one test and lies in its own folder.
+
+use std::fs::{self, File};
+use std::io::{self, Read, Write};
+use std::net::{Shutdown, TcpListener, TcpStream};
+use std::os::fd::{FromRawFd, OwnedFd};
+use std::os::unix::fs::symlink;
+use std::os::unix::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use fleet::contract::decode;
+use fleet::error::Error;
+use fleet::measure::clock;
+use fleet::model::*;
+use fleet::remote;
+use fleet::status::Status;
+use fleet::version::platform;
+
+use crate::talk::*;
+use crate::terminal::{Done, Terminal};
+use crate::world::*;
+
+/// Long enough for a busy computer, and shorter than what the program takes.
+pub const LIMIT: Duration = Duration::from_secs(20);
+
+/// The controller `desk`, and `laptop`, which it manages.
+pub struct Two {
+    pub desk: World,
+    pub laptop: World,
+    hidden: Hidden,
+}
+
+impl Two {
+    pub fn new() -> Self {
+        let two = Self {
+            desk: World::new(),
+            laptop: World::new(),
+            hidden: Hidden::default(),
+        };
+        fs::create_dir(two.ssh("")).unwrap();
+        for name in ["host", "other-host", "user", "other-user"] {
+            key(&two.ssh(name));
+        }
+        let folder = two.ssh("");
+        let folder = folder.to_str().unwrap().trim_end_matches('/');
+        let name = String::from_utf8(run("/usr/bin/id", &["-un"])).unwrap();
+        fs::copy(two.ssh("user.pub"), two.ssh("authorized")).unwrap();
+        two.know("host");
+        fs::write(
+            two.ssh("config"),
+            format!(
+                "Host *\nHostName desk.example\nUser {}\nIdentityFile {folder}/user\n\
+                 IdentitiesOnly yes\nIdentityAgent none\nUserKnownHostsFile {folder}/known\n\
+                 GlobalKnownHostsFile /dev/null\nProxyCommand {folder}/proxy\n",
+                name.trim()
+            ),
+        )
+        .unwrap();
+        // The name of the folder is there to find the process with.
+        two.script(
+            "proxy",
+            &format!("TEST_SSHD={folder} exec {} --skip {folder}", test_program()),
+        );
+        symlink(env!("CARGO_BIN_EXE_fleet"), two.ssh("fleet")).unwrap();
+        two.serve(&[]);
+        two.configure(&[]);
+        two
+    }
+
+    pub fn ssh(&self, name: &str) -> PathBuf {
+        self.desk.path("ssh").join(name)
+    }
+
+    /// A program for `ssh`, `sshd` or this route. The connection is its input
+    /// and its descriptor 3.
+    pub fn script(&self, name: &str, line: &str) {
+        let text = format!("#!/bin/sh\nexec 3>&1 >/dev/null 2>&1\n{line}\n");
+        fs::write(self.ssh(name), text).unwrap();
+        chmod(&self.ssh(name), 0o755);
+    }
+
+    /// Which key `ssh` expects from the host.
+    pub fn know(&self, key: &str) {
+        let public = fs::read_to_string(self.ssh(&format!("{key}.pub"))).unwrap();
+        fs::write(self.ssh("known"), format!("desk.example {public}")).unwrap();
+    }
+
+    /// The settings of `sshd`. The worker only sees the folders of this test.
+    pub fn serve(&self, more: &[(&str, String)]) {
+        let folder = self.ssh("");
+        let folder = folder.to_str().unwrap().trim_end_matches('/');
+        let home = self.laptop.path("private");
+        let (home, root) = (home.display(), self.laptop.root());
+        let mut variables = format!(
+            "HOME={home} ZDOTDIR={home} BASH_ENV={home}/.zshenv FLEET_HOME={}",
+            root.display()
+        );
+        #[cfg(feature = "crash-test")]
+        if fleet::crash::skips_flushes() {
+            variables += " FLEET_NO_FLUSH=1";
+        }
+        for (name, value) in more {
+            variables += &format!(" {name}={value}");
+        }
+        fs::write(
+            self.ssh("sshd_config"),
+            format!(
+                "HostKey {folder}/host\nAuthorizedKeysFile {folder}/authorized\n\
+                 PasswordAuthentication no\nKbdInteractiveAuthentication no\nUsePAM no\n\
+                 StrictModes no\nPidFile none\nPermitUserRC no\nSetEnv {variables}\n"
+            ),
+        )
+        .unwrap();
+    }
+
+    /// Does the work with a jump host in between, for which `sshd` of this test
+    /// stands in too. That one can only reach the target over TCP, so this route
+    /// has a port: on the loopback network, for one connection, and only during
+    /// the work.
+    pub fn behind_jump<T: Send>(&self, work: impl FnOnce() -> T + Send) -> T {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let old = fs::read_to_string(self.ssh("config")).unwrap();
+        let jump = format!(
+            "Host jump\nHostName jump.example\nStrictHostKeyChecking ask\nHost desk\n\
+             HostName 127.0.0.1\nPort {port}\nHostKeyAlias desk.example\nProxyJump jump\n{old}"
+        );
+        fs::write(self.ssh("config"), jump).unwrap();
+        let result = thread::scope(|threads| {
+            let work = threads.spawn(work);
+            let mut target = None;
+            while !work.is_finished() {
+                match listener.accept() {
+                    Ok((connection, _)) if target.is_none() => {
+                        connection.set_nonblocking(false).unwrap();
+                        target = Some(sshd(&self.ssh(""), connection));
+                    }
+                    _ => thread::sleep(Duration::from_millis(2)),
+                }
+            }
+            if let Some(mut target) = target {
+                target.wait().unwrap();
+            }
+            work.join().unwrap()
+        });
+        fs::write(self.ssh("config"), old).unwrap();
+        result
+    }
+
+    /// Writes the configuration of the controller with some parts replaced.
+    pub fn configure(&self, changes: &[(&str, &str)]) {
+        let mut text = format!(
+            "schema = 1\nowner = \"alice\"\n\n[targets.laptop]\nplatform = \"{}\"\n\
+             transport = \"ssh\"\nssh = \"desk\"\nfleet = \"{}\"\nssh_config = \"{}\"\n\
+             profiles = [\"work\"]\n\n[targets.laptop.products.codex]\nskills = \"{}\"\n\n\
+             [profiles.work]\nskills = [\"{SKILL}\"]\n",
+            platform(),
+            self.ssh("fleet").display(),
+            self.ssh("config").display(),
+            self.laptop.path("skills").display()
+        );
+        for (from, to) in changes {
+            assert!(text.contains(from), "{from}");
+            text = text.replace(from, to);
+        }
+        fs::write(self.desk.path("fleet.toml"), text).unwrap();
+    }
+
+    pub fn desired(&self) -> Desired {
+        let checked = self.desk.checked();
+        checked
+            .desired
+            .unwrap_or_else(|| panic!("{:?}", checked.report))
+    }
+
+    pub fn offer(&self) -> Offer {
+        let offer = offered_as(&self.laptop, "laptop", "alice");
+        self.hide(offer.code.shown());
+        offer
+    }
+
+    pub fn hide(&self, text: String) {
+        self.hidden.hide(text);
+    }
+
+    /// The secrets that are stored at this moment.
+    pub fn hide_stored(&self) {
+        let known = self.desk.root().join("paired/laptop.json");
+        for file in [self.laptop.root().join("pairing.json"), known] {
+            self.hidden.hide_stored(file);
+        }
+    }
+
+    pub fn accept(&self, code: &Code) -> Result<Enrolment, Error> {
+        self.accept_within(code, LIMIT)
+    }
+
+    pub fn accept_within(&self, code: &Code, limit: Duration) -> Result<Enrolment, Error> {
+        let (root, desired, id) = (self.desk.root(), self.desired(), id());
+        let result = remote::accept(&root, &desired, &id, code, limit);
+        self.hide_stored();
+        self.print(format!("{result:?}"));
+        result
+    }
+
+    pub fn pair(&self) -> Paired {
+        self.accept(&self.offer().code).unwrap();
+        self.paired().unwrap()
+    }
+
+    /// What the controller keeps.
+    pub fn paired(&self) -> Option<Paired> {
+        let bytes = fs::read(self.desk.root().join("paired/laptop.json")).ok()?;
+        Some(decode(&bytes).unwrap())
+    }
+
+    /// What the target keeps.
+    pub fn pairing(&self) -> Option<Pairing> {
+        stored_pairing(&self.laptop)
+    }
+
+    pub fn refresh(&self) -> Result<Status, Error> {
+        self.refresh_within(LIMIT)
+    }
+
+    pub fn refresh_within(&self, limit: Duration) -> Result<Status, Error> {
+        let (root, desired) = (self.desk.root(), self.desired());
+        let result = remote::refresh(&root, &desired, &id(), limit, clock);
+        self.print(format!("{result:?}"));
+        result
+    }
+
+    /// Why the last refresh gave no values.
+    pub fn failure(&self) -> Error {
+        let status = self.refresh().unwrap();
+        let failure = status.cpu.reading.failure.expect("a failure").error;
+        assert_eq!(status.disk.reading.failure.unwrap().error, failure);
+        failure
+    }
+
+    pub fn print(&self, text: String) {
+        self.hidden.print(text);
+    }
+
+    /// The program on the controller, or on the target.
+    pub fn fleet(&self, world: &World, args: &[&str]) -> std::process::Output {
+        let out = world.fleet(args);
+        self.print(stdout(&out) + &stderr(&out));
+        out
+    }
+
+    /// The same in a terminal, with this answer to its question.
+    pub fn typed(&self, world: &World, args: &[&str], keys: &str) -> Done {
+        let terminal = Terminal::start(world.command(args));
+        if terminal.wait() {
+            terminal.answer(keys);
+        }
+        let done = terminal.end();
+        self.hide_stored();
+        self.hidden.print_screen(&done);
+        done
+    }
+
+    /// What `ssh` and `sshd` use. No command may change it.
+    pub fn settings(&self) -> Vec<String> {
+        let all = snapshot(&self.ssh(""));
+        // Only `sshd` writes this one.
+        let log = format!("{:?}", self.ssh("log"));
+        let folder = format!("{:?}", self.ssh(""));
+        let folder = folder.trim_end_matches("/\"");
+        all.into_iter()
+            .filter(|line| !line.starts_with(&log) && !line.starts_with(&format!("{folder}/\" ")))
+            .collect()
+    }
+
+    /// Everything on both computers, apart from what `fleet status` stores on
+    /// the controller.
+    pub fn both(&self) -> Vec<String> {
+        let mut all = self.laptop.state();
+        all.extend(self.laptop.untouched());
+        all.extend(self.desk.untouched());
+        all.extend(self.settings());
+        let status =
+            |line: &String| line.contains("/fleet/status") || line.contains(".lock-status");
+        let root = format!("{:?} ", self.desk.root());
+        let own = self.desk.state().into_iter();
+        all.extend(own.filter(|line| !status(line) && !line.starts_with(&root)));
+        all
+    }
+
+    /// The processes of this route at this moment.
+    pub fn processes(&self) -> Vec<String> {
+        let folder = self.ssh("");
+        let folder = folder.to_str().unwrap().trim_end_matches('/');
+        let all = run("/bin/ps", &["-axww", "-o", "pid=,args="]);
+        let all = String::from_utf8_lossy(&all);
+        let here = all.lines().filter(|line| line.contains(folder));
+        here.map(str::to_owned).collect()
+    }
+
+    /// Waits until every process of this route has gone. `sshd` needs a moment
+    /// to notice that the other side has.
+    pub fn is_quiet(&self) {
+        let deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            let left = self.processes();
+            if left.is_empty() {
+                return;
+            }
+            assert!(Instant::now() < deadline, "still there: {left:#?}");
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+}
+
+/// At the end of every test: no process is left, and nothing secret was shown.
+impl Drop for Two {
+    fn drop(&mut self) {
+        if thread::panicking() {
+            return;
+        }
+        self.is_quiet();
+        let log = fs::read_to_string(self.ssh("log")).unwrap_or_default();
+        self.print(log);
+        self.hidden.check();
+    }
+}
+
+pub fn id() -> TargetId {
+    "laptop".parse().unwrap()
+}
+
+/// This test program again, as a helper.
+pub fn test_program() -> String {
+    let program = std::env::current_exe().unwrap();
+    format!("{} other_process --exact --nocapture", program.display())
+}
+
+pub fn run(program: &str, args: &[&str]) -> Vec<u8> {
+    let out = Command::new(program).args(args).output().unwrap();
+    assert!(out.status.success(), "{program}: {out:?}");
+    out.stdout
+}
+
+fn key(path: &Path) {
+    let path = path.to_str().unwrap();
+    let args = ["-q", "-t", "ed25519", "-N", "", "-C", "test", "-f", path];
+    run("/usr/bin/ssh-keygen", &args);
+}
+
+/// The descriptor that a script keeps apart from what this program prints.
+#[allow(unsafe_code)]
+pub fn third() -> File {
+    // Only a script of this route starts such a process, and opens it.
+    unsafe { OwnedFd::from_raw_fd(3) }.into()
+}
+
+/// The job of a `ProxyCommand`: `sshd` for one connection. It wants a connected
+/// socket, also where pipes would do.
+pub fn connect(folder: &Path) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let (server, from) = listener.accept().unwrap();
+    assert_eq!(from, client.local_addr().unwrap());
+    drop(listener);
+    let mut child = sshd(folder, server);
+    let mut up = client.try_clone().unwrap();
+    thread::spawn(move || {
+        let _ = copy(&mut io::stdin(), &mut up);
+        let _ = up.shutdown(Shutdown::Write);
+    });
+    let _ = copy(&mut { client }, &mut third());
+    // A closed connection ends `sshd`. This process has nothing more to wait for
+    // than that.
+    let _ = child.wait();
+    std::process::exit(0);
+}
+
+fn sshd(folder: &Path, connection: TcpStream) -> Child {
+    let connection = OwnedFd::from(connection);
+    let mut sshd = Command::new("/usr/sbin/sshd");
+    sshd.args(["-i", "-f"])
+        .arg(folder.join("sshd_config"))
+        .arg("-E")
+        .arg(folder.join("log"))
+        .stdin(Stdio::from(connection.try_clone().unwrap()))
+        .stdout(Stdio::from(connection));
+    sshd.spawn().unwrap()
+}
+
+/// Gives the program its own terminal, where `ssh` can find a person even though
+/// its three streams go elsewhere.
+#[allow(unsafe_code)]
+pub fn own_terminal(command: &mut Command) {
+    let take = || {
+        rustix::process::setsid()?;
+        rustix::process::ioctl_tiocsctty(std::io::stdin())?;
+        Ok(())
+    };
+    // Two system calls and nothing else, which is allowed before exec.
+    unsafe { command.pre_exec(take) };
+}
+
+fn copy(from: &mut impl Read, to: &mut impl Write) -> io::Result<()> {
+    let mut part = [0; 64 * 1024];
+    loop {
+        match from.read(&mut part)? {
+            0 => return Ok(()),
+            count => to.write_all(&part[..count])?,
+        }
+        to.flush()?;
+    }
+}

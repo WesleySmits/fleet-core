@@ -123,6 +123,20 @@ impl<'p> Reader<'p> {
         self.accept(name, line, convert(&value))
     }
 
+    /// A field that may be left out, which is `Some(None)`. `None` if it was
+    /// refused.
+    pub fn optional<T>(
+        &mut self,
+        table: &mut Table<'_>,
+        name: &str,
+        convert: impl FnOnce(&DeValue<'_>) -> Result<T, Error>,
+    ) -> Option<Option<At<T>>> {
+        let Some(At { value, line }) = self.take(table, name) else {
+            return Some(None);
+        };
+        self.accept(name, line, convert(&value)).map(Some)
+    }
+
     fn few_enough(&mut self, name: &str, line: u32, count: usize) -> Option<()> {
         let max = max_entries(name);
         let result = if count > max {

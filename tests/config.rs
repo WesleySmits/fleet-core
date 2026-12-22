@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use fleet::config::{ChosenBy, File, Location, MAX_FILE_BYTES, Report, load};
 use fleet::contract::decode;
 use fleet::error::{Error, ErrorCode};
-use fleet::model::{Desired, Digest, MAX_PACKAGE_BYTES, Platform};
+use fleet::model::{Desired, Digest, MAX_PACKAGE_BYTES, Platform, Route};
 use tempfile::TempDir;
 
 const CONFIG: &str = r#"schema = 1
@@ -189,6 +189,102 @@ fn an_incomplete_value_gives_an_error_instead_of_a_part() {
     package.requires.insert(skill.clone());
     let error = circular.closure(&skill).unwrap_err();
     assert_eq!(error.code, ErrorCode::DependencyCycle);
+}
+
+/// What a target over SSH has in the place of `transport = "local"`.
+fn ssh(host: &str, fleet: &str, more: &str) -> String {
+    format!("transport = \"ssh\"\nssh = \"{host}\"\nfleet = \"{fleet}\"\n{more}")
+}
+
+#[test]
+fn a_target_over_ssh_says_how_to_reach_it() {
+    let route = |text: &str| {
+        let config = replaced(CONFIG, "transport = \"local\"", text);
+        let desired = check(folder(&config, &lock()).path()).1.expect(text);
+        desired.targets[&"desk".parse().unwrap()].route.clone()
+    };
+    assert_eq!(route("transport = \"local\""), None);
+    let mut expected = Route {
+        host: "Desk_1.example-a".into(),
+        fleet: "/opt/Fleet_1.0-a/fleet".into(),
+        ssh_config: None,
+    };
+    let (host, fleet) = (expected.host.clone(), expected.fleet.clone());
+    assert_eq!(route(&ssh(&host, &fleet, "")), Some(expected.clone()));
+    // Only this computer reads the last one, so it can have any name.
+    expected.ssh_config = Some("/Users/example/my ssh/config".into());
+    let more = "ssh_config = \"/Users/example/my ssh/config\"";
+    assert_eq!(route(&ssh(&host, &fleet, more)), Some(expected));
+    route(&ssh(&"a".repeat(255), "/fleet", ""));
+}
+
+/// What stands here gets to `ssh` and to the shell of another computer.
+#[test]
+fn a_route_can_hold_no_option_and_nothing_that_a_shell_takes_for_more() {
+    let local = "transport = \"local\"";
+    let expect = |code, text: &str, marker: &str| {
+        expect(File::Config, code, &[(local, text, marker)]);
+    };
+    let long = "a".repeat(256);
+    for host in [
+        "",
+        "-v",
+        "-oProxyCommand=x",
+        "alice@desk",
+        "desk:22",
+        "[::1]",
+        "a b",
+        "a;b",
+        "$(x)",
+        "a/b",
+        "a%h",
+        "a\\nb",
+        "caf\u{e9}",
+        &long,
+    ] {
+        let text = ssh(host, "/opt/fleet", "");
+        expect(ErrorCode::InvalidValue, &text, "ssh = ");
+    }
+    let long = format!("/{long}");
+    for path in [
+        "",
+        "/",
+        "fleet",
+        "~/fleet",
+        "-x",
+        "/a b",
+        "/a;b",
+        "/$HOME/fleet",
+        "/a'b",
+        "/a\\\\b",
+        "/a\\nb",
+        "/a*",
+        "/a/../b",
+        "/a//b",
+        "/a/",
+        "/caf\u{e9}",
+        &long,
+    ] {
+        let text = ssh("desk", path, "");
+        expect(ErrorCode::UnsafePath, &text, "fleet = ");
+    }
+    for path in ["", "config", "~/config", "/a/../b", "/a\\nb"] {
+        let text = ssh("desk", "/fleet", &format!("ssh_config = \"{path}\""));
+        expect(ErrorCode::UnsafePath, &text, "ssh_config = ");
+    }
+    for missing in ["ssh = \"desk\"\n", "fleet = \"/fleet\"\n"] {
+        let text = replaced(&ssh("desk", "/fleet", ""), missing, "");
+        expect(ErrorCode::MissingField, &text, "[targets.desk]");
+    }
+    // Otherwise somebody could think that this target is reached over SSH.
+    for (key, value) in [
+        ("ssh", "desk"),
+        ("fleet", "/fleet"),
+        ("ssh_config", "/config"),
+    ] {
+        let text = format!("{local}\n{key} = \"{value}\"");
+        expect(ErrorCode::UnknownField, &text, &format!("{key} = "));
+    }
 }
 
 #[test]
@@ -509,7 +605,7 @@ fn values_of_the_wrong_kind_are_refused() {
         invalid,
         &[
             ("macos-arm64", "windows-arm64", "platform"),
-            ("\"local\"", "\"ssh\"", "transport"),
+            ("\"local\"", "\"http\"", "transport"),
             ("\"alice\"", "\"Alice\"", "owner"),
             ("\"alice\"", "5", "owner"),
             (

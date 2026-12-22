@@ -1,18 +1,52 @@
 # Pairing
 
-Pairing lets one computer, the **controller**, ask another one, the **target**, how it is. Without a pairing [the worker](worker.md) on the target tells nobody more than its version, platform and clock.
+Pairing lets one computer, the **controller**, ask another one, the **target**, how it is. You do it once. After that `fleet status --target laptop --refresh` works from the controller, over the SSH connection that you already have.
 
-**Fleet can only do the half of the target so far:** make an offer, accept the code from another Fleet program, and take the pairing back. There is no command yet that uses the code on the controller.
+## Before you start
 
-## Offer
+- `ssh laptop` works on the controller without a question, for example with a key in an agent. The same goes for every jump host on the way. Fleet asks for no password and confirms no unknown host. Log in once by hand first, so that you can check the host keys.
+- The controller has OpenSSH 8.7 or later, see `ssh -V`. An older `ssh` does not know some of the options that Fleet gives it, and stops with an error. The target can have an older one.
+- Fleet is installed on both computers.
+- [The configuration](configuration.md) on the controller has the target:
 
-On the target, in a terminal:
+```toml
+[targets.laptop]
+platform = "linux-x86_64"
+transport = "ssh"
+ssh = "laptop"                                # as in: ssh laptop
+fleet = "/home/example/.local/bin/fleet"      # Fleet over there
+profiles = ["work"]
 
-```sh
-fleet pair offer --target laptop --owner alice --product codex=/home/example/.codex/skills
+[targets.laptop.products.codex]
+skills = "/home/example/.codex/skills"
 ```
 
-Fleet shows what the controller may do from then on and asks for a `yes`. Then it shows a code of 20 letters and digits, which works for ten minutes. A skills folder behind a symbolic link is offered under its real path.
+## Pair
+
+1. On the **target**, in a terminal:
+
+   ```sh
+   fleet pair offer --target laptop --owner alice --product codex=/home/example/.codex/skills
+   ```
+
+   Give the same name, owner and folders as the configuration has. Fleet shows what the controller may do from then on and asks for a `yes`. Then it shows a code of 20 letters and digits.
+
+2. On the **controller**, in a terminal, within ten minutes:
+
+   ```sh
+   fleet pair accept laptop
+   ```
+
+   Type the code. It stays hidden.
+
+3. On the **controller**, whenever you like:
+
+   ```sh
+   fleet status --target laptop --refresh    # connects and measures, about a second plus the connection
+   fleet status --target laptop              # shows the stored answer and its age, without a connection
+   ```
+
+If a skills folder on the target is behind a symbolic link, Fleet offers the real path. Use that path in the configuration.
 
 ## What the target allows
 
@@ -20,7 +54,7 @@ Without asking on the target again, the controller may:
 
 - measure processor, memory and disk use
 - read what earlier runs did, see [`fleet inspect`](apply.md)
-- carry out plans that the owner approves on the controller, only in the folders of the offer. **Fleet cannot do this yet.** The question already names it, because a pairing that you make now will cover it. Leave out `--product` if you do not want that
+- carry out plans that the owner approves on the controller, only in the folders of the offer. **Fleet cannot do this yet.** The question already names it, because a pairing that you make now will cover it. Leave out `--product` if you do not want that; the configuration then has no products for this target either
 
 A target has one controller. A new pairing replaces the old one. A pairing belongs to one user on the target.
 
@@ -34,35 +68,67 @@ fleet pair revoke
 
 This removes the pairing and an open offer, also if they are damaged. A conversation that is going on gets no further answers either, also not to a question from before. Only an answer that is being sent at that moment can still arrive.
 
-The name and owner that the target got stay there in `identity.json`, as after a first plan.
+What stays on the controller is useless for a connection: `paired/laptop.json` and the last measurement in `status/targets/laptop.json`, both in [the state folder](storage.md). You can delete them. The name and owner that the target got stay there in `identity.json`, as after a first plan.
 
 ## What is stored
 
-| File | Contents |
-|---|---|
-| `offer.json` | The open offer with its code. Gone after a right code, five wrong ones or `revoke`. An expired one stays until the next offer or `revoke`, and is refused, as long as the clock is not set back |
-| `pairing.json` | The controller, a secret, the user and the folders |
+| Where | File | Contents |
+|---|---|---|
+| Target | `offer.json` | The open offer with its code. Gone after a right code, five wrong ones or `revoke`. An expired one stays until the next offer or `revoke`, and is refused, as long as the clock is not set back |
+| Target | `pairing.json` | The controller, a secret, the user and the folders |
+| Controller | `paired/<target>.json` | What the target said about itself, and the same secret |
 
-Only you can read these files (mode 0600). Fleet opens no port and installs no service.
+Only you can read these files (mode 0600). Fleet changes nothing in `~/.ssh`, opens no port and installs no service.
 
 ## What each check protects against
 
 | Check | Protects against |
 |---|---|
+| `ssh` knows the host key and accepts yours | Another computer in the place of the target, and other people |
 | The code has 100 random bits and is not sent | Somebody who records the conversation, or a target that is not the one with the offer |
 | A code works once, for ten minutes, and dies after five wrong tries. Each wrong try is stored before the answer | Guessing, and a code that is found later |
 | An offer from the future is refused | A clock that was set back to before the offer, which would let the code live longer than ten minutes. If the clock goes back to a moment within the ten minutes, the code works until they are over |
+| The controller compares target, owner, platform, products and folders with its configuration before it stores anything | Pairing with the wrong computer, or for other folders than you meant |
 | Both sides prove in every conversation that they have the secret, each with a new random value | A recorded conversation that somebody plays again |
 | The proof of the target covers its random ID, platform and clock | Another installation of Fleet under the same name, and changed answers about these |
 | The target compares the user | A copy of the state folder under another account |
 
 ## What you cannot rely on
 
-- **Pairing does not limit who can log in.** Whoever can work as you on the target can do everything there that you can, also without Fleet. Pairing decides what *Fleet* does for whom.
+- **Pairing does not limit SSH.** Whoever can log in as you on the target can do everything there that you can, also without Fleet. Pairing decides what *Fleet* does for whom.
 - **Other programs under your account can read the secret**, on both computers, and a backup of the state folder holds it too. If you do not trust one of these any more, run `fleet pair revoke`.
-- **Fleet does not encrypt.** That is up to the connection. The proofs do not cover the answers that follow them.
-- **The name of the controller is only a label.** The target shows it to people.
-- **A lost answer to the code leaves the outcome open.** Make a new offer. That replaces whatever the target did.
+- **Fleet does not encrypt.** SSH does. The proofs do not cover the answers that follow them.
+- **Your SSH configuration still counts.** On the connection to the target, Fleet insists on a known host, no questions, no forwarding, no shared connection and no work in the background. The rest is as you set it, and that can still let an unknown key through:
+  - A `KnownHostsCommand` of yours says itself which keys are known.
+  - `NoHostAuthenticationForProxyCommand yes`, which the `ssh` of macOS has, skips the check of the host key behind a `ProxyCommand`.
+  - A jump host (`ProxyJump`) gets a second `ssh`, and only your configuration decides how that one checks keys. With `StrictHostKeyChecking accept-new` or `no` it accepts an unknown jump host. If it wants to ask you something, the answer is no.
+- **The name of the controller is only a label.** It is the name that this computer has as a target, or else its host name. The target shows it to people.
+- **A lost connection leaves the outcome of `accept` open.** Fleet says `outcome-unknown` and stores nothing on the controller. Make a new offer. That replaces whatever the target did.
+- **Fleet leaves no process behind when it ends by itself**, also after an error or its time limit. This does not hold for everything:
+  - If Fleet is killed from outside, `ssh` sees the end of its input, and then the worker ends too. With a target that is silent, `ssh` gives up after about 45 seconds.
+  - A `ProxyCommand` of yours that goes on after its connection was closed is not stopped.
+  - After a connection that breaks, a worker can stay on the target until the SSH server there notices. It does nothing in that time.
+- **If you kill Fleet from outside while it waits for the code**, the terminal can stay without echo. Type `stty sane`. Ctrl-C puts it back.
+
+## When it does not work
+
+`fleet pair accept` and `--refresh` stop after 30 seconds without a connection and proof, and after another 30 seconds without a measurement. If `ssh` said something, it is in the message.
+
+| Code | Exit code | What to do |
+|---|---|---|
+| `not-reachable` | 5 | See whether `ssh laptop` works without a question |
+| `invalid-message` | 3 | Something else than Fleet answered. Look at the path in `fleet`, and for a login script that prints a text |
+| `no-offer` | 4 | There is no offer, it has expired, or it was used. Make a new one |
+| `not-permitted` | 4 | The code is wrong, or the folders differ from the configuration. The message says which |
+| `not-paired` | 4 | Pair again. Somebody ran `revoke`, or paired the target with another controller |
+| `wrong-target`, `foreign-owner` | 4 | The computer there is not the one in the configuration |
+| `outcome-unknown` | 6 | Make a new offer |
+
+**`--refresh` is different.** If it asked and got no values, it ends with exit code 1, like a measurement here that fails, whatever the table says about the code. So after a `revoke` on the target it reports `not-paired` and ends with 1. The old values stay, with their own time and the reason why there are no new ones.
+
+It ends with the exit code of the table if it did not ask at all, because this computer has no pairing with that target or the configuration changed since. If you paired again while it was asking, it stores nothing and ends with `busy`, exit code 5. Ask again.
+
+If `accept` finds that the target is not what the configuration says, or cannot store the pairing here, the target has already used up its offer. It then has a pairing that no controller can use. A new offer replaces it, and `fleet pair revoke` there removes it.
 
 ## The conversation
 
@@ -74,7 +140,7 @@ The messages are those of [the worker](worker.md). `HMAC(key, label, document)` 
 2. The controller sends `pair`: its name, its own random value and `HMAC(code, "fleet 1 pairing: controller to target", agreement)`. The agreement is a `fleet.pair-agreement` with that name, and `null` for what the target is.
 3. The target holds a lock, checks the offer and then the proof. A wrong proof takes one try away. A right one removes the offer and stores the pairing.
 4. The target answers `paired`: what it is, and `HMAC(code, "fleet 1 pairing: target to controller", agreement)`. This agreement holds the same name and what the target is.
-5. The controller checks the proof before it believes any of that.
+5. The controller checks the proof, compares everything with its configuration, and only then stores it.
 
 Both calculate the secret as `HMAC(code, "fleet 1 pairing: shared secret", agreement)` with the second agreement. It is never sent.
 

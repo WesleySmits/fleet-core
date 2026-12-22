@@ -1,0 +1,199 @@
+//! What a controller does with another computer: pairing with it, and asking how
+//! it is. `docs/pairing.md` explains it for people.
+
+use std::path::Path;
+use std::time::Duration;
+
+use rustix::fs::{Access, access};
+
+use crate::contract::{decode, encode};
+use crate::error::{Error, ErrorCode};
+use crate::model::{
+    Attempt, Code, Desired, Enrolment, Millis, Observation, Paired, Reading, Route, TargetId,
+};
+use crate::plan::{read_identity, target};
+use crate::ssh::talk;
+use crate::status::{self, Status};
+use crate::store::Store;
+use crate::worker::Client;
+
+/// The most time to connect and prove who both are, and then again for each
+/// question. A measurement takes about a second.
+pub const LIMIT: Duration = Duration::from_secs(30);
+
+fn path(id: &TargetId) -> String {
+    format!("paired/{id}.json")
+}
+
+/// How to get to this target.
+fn route<'a>(desired: &'a Desired, id: &TargetId) -> Result<&'a Route, Error> {
+    target(desired, id)?.route.as_ref().ok_or_else(|| {
+        let message = format!("{id} has transport \"local\", so there is nothing to pair with");
+        Error::new(ErrorCode::WrongTarget, message)
+    })
+}
+
+/// An error if [`accept`] cannot work, so that nobody types a code for nothing.
+pub fn can_accept(root: &Path, desired: &Desired, id: &TargetId) -> Result<(), Error> {
+    route(desired, id)?;
+    Store::open_existing(root)?;
+    // The folder can be missing still. Then it has to be possible to make it.
+    let there = root.ancestors().find(|path| path.exists()).unwrap_or(root);
+    access(there, Access::WRITE_OK | Access::EXEC_OK).map_err(|e| {
+        let message = format!("a pairing cannot be stored in {}: {e}", there.display());
+        Error::new(ErrorCode::Internal, message)
+    })
+}
+
+/// Pairs with this target, which has to be exactly what the configuration says.
+/// Stores nothing before that is certain.
+pub fn accept(
+    root: &Path,
+    desired: &Desired,
+    id: &TargetId,
+    code: &Code,
+    limit: Duration,
+) -> Result<Enrolment, Error> {
+    let name = name(root)?;
+    let paired = talk(route(desired, id)?, limit, |connection| {
+        let (mut client, welcome) = Client::connect(connection, connection)?;
+        client.pair(&welcome, &name, code)
+    })?;
+    let checked = paired
+        .enrolment
+        .check(id, &desired.owner, target(desired, id)?);
+    let one_sided = |e: Error, here: &str| {
+        let message = format!(
+            "{e}. {here}, but that computer has a pairing now that nobody uses. Make a new \
+             offer there, which replaces it, or run 'fleet pair revoke' there"
+        );
+        Error::new(e.code, message)
+    };
+    checked.map_err(|e| one_sided(e, "Nothing was stored here"))?;
+    keep(root, id, &paired).map_err(|e| one_sided(e, "The pairing could not be stored here"))?;
+    Ok(paired.enrolment)
+}
+
+fn keep(root: &Path, id: &TargetId, paired: &Paired) -> Result<(), Error> {
+    let store = Store::open(root)?;
+    // Under the same name there can have been another computer. An answer of that
+    // one can still be on its way, so the lock stays until the pairing is new.
+    let _lock = status::forget(&store, id)?;
+    store.replace(&path(id), &encode(paired)?)
+}
+
+/// How this computer calls itself to another one: its name as a target, or else
+/// that of the system. Only for people.
+fn name(root: &Path) -> Result<TargetId, Error> {
+    let known = Store::open_existing(root)?.map(|store| read_identity(&store));
+    if let Some(identity) = known.transpose()?.flatten() {
+        return Ok(identity.target);
+    }
+    let system = rustix::system::uname();
+    let name = system.nodename().to_string_lossy().to_ascii_lowercase();
+    let name = name.split('.').next().unwrap_or_default();
+    let words = name.split(|c: char| !c.is_ascii_alphanumeric());
+    let words: Vec<_> = words.filter(|word| !word.is_empty()).collect();
+    words.join("-").parse().or_else(|_| "controller".parse())
+}
+
+/// What was measured before, without a connection.
+pub fn stored(
+    root: &Path,
+    desired: &Desired,
+    id: &TargetId,
+    clock: impl FnOnce() -> Millis,
+) -> Result<Status, Error> {
+    route(desired, id)?;
+    match Store::open_existing(root)? {
+        Some(store) => status::stored(&store, Some(id), clock),
+        None => Ok(Status::new(Observation::NEVER, None, clock())),
+    }
+}
+
+/// Lets this target measure itself, and stores the answer. A target that gives
+/// none is a failed attempt, like a measurement here that fails.
+pub fn refresh(
+    root: &Path,
+    desired: &Desired,
+    id: &TargetId,
+    limit: Duration,
+    clock: impl Fn() -> Millis,
+) -> Result<Status, Error> {
+    let route = route(desired, id)?;
+    let again = |e: Error| {
+        let message = format!(
+            "{e}; to pair again, run 'fleet pair offer' there and 'fleet pair accept {id}' here"
+        );
+        Error::new(e.code, message)
+    };
+    let unknown = || {
+        let message = format!("this computer is not paired with {id}");
+        again(Error::new(ErrorCode::NotPaired, message))
+    };
+    let store = Store::open_existing(root)?.ok_or_else(unknown)?;
+    let bytes = store.read(&path(id))?.ok_or_else(unknown)?;
+    let paired: Paired = decode(&bytes).map_err(|e| {
+        let message = format!("cannot use the stored {}: {e}", store.at(&path(id)));
+        again(Error::new(e.code, message))
+    })?;
+    let checked = paired
+        .enrolment
+        .check(id, &desired.owner, target(desired, id)?);
+    checked.map_err(again)?;
+
+    let ask = || {
+        // The moment before the question, on the clock of this computer. So a
+        // value is never older than it seems, whatever the clock there says.
+        let at = clock();
+        let answer = talk(route, limit, |connection| {
+            let (mut client, _) = Client::open(connection, connection, &paired)?;
+            connection.more_time();
+            client.observe()
+        });
+        let answer = answer.map_err(|e| match e.code {
+            ErrorCode::NotPaired | ErrorCode::WrongTarget => again(e),
+            _ => e,
+        });
+        attempt(answer, at)
+    };
+    let still_paired = || {
+        if store.read(&path(id))?.as_ref() == Some(&bytes) {
+            return Ok(());
+        }
+        let message = format!(
+            "the pairing with {id} changed in the meantime, so the answer was not stored; \
+             try again"
+        );
+        Err(Error::new(ErrorCode::Busy, message))
+    };
+    status::refresh_if(&store, Some(id), ask, still_paired, &clock)
+}
+
+/// The values that another computer measured just now.
+fn attempt(answer: Result<Status, Error>, at_ms: Millis) -> Attempt {
+    fn value<T>(reading: Reading<T>) -> Result<T, Error> {
+        match (reading.last_good, reading.failure) {
+            (Some(good), None) => Ok(good.value),
+            (_, Some(failure)) => Err(failure.error),
+            (None, None) => {
+                let message = "the computer there says nothing about this";
+                Err(Error::new(ErrorCode::InvalidMessage, message))
+            }
+        }
+    }
+    match answer {
+        Ok(status) => Attempt {
+            at_ms,
+            cpu: value(status.cpu.reading),
+            memory: value(status.memory.reading),
+            disk: value(status.disk.reading),
+        },
+        Err(e) => Attempt {
+            at_ms,
+            cpu: Err(e.clone()),
+            memory: Err(e.clone()),
+            disk: Err(e),
+        },
+    }
+}

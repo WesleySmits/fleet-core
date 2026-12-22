@@ -36,6 +36,12 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets
       - run: cargo clippy --locked --all-targets --features crash-test
+      - name: The tests can start sshd themselves, and its service stays off
+        run: |
+          if [ -x /usr/sbin/sshd ]; then echo "sshd is on this image"; exit; fi
+          printf '#!/bin/sh\nexit 101\n' | sudo tee /usr/sbin/policy-rc.d >/dev/null
+          sudo chmod +x /usr/sbin/policy-rc.d
+          sudo apt-get install -qq -y openssh-server >/dev/null
       - run: cargo test --locked
       - run: cargo test --locked --features crash-test
       - name: Data is flushed in the right order
@@ -44,6 +50,8 @@ jobs:
           cargo test --locked --test store -- --ignored
       - name: The worker starts nothing and writes nothing
         run: cargo test --locked --test worker -- --ignored
+      - name: The program gives up after half a minute of silence
+        run: cargo test --locked --test pairing -- --ignored
       - run: cargo build --locked --release
       - name: A release contains no crash points
         run: |
