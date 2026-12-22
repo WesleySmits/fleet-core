@@ -2,6 +2,7 @@
 //! also when the writer is killed. `docs/storage.md` lists the guarantees.
 
 mod dir;
+mod journal;
 mod packages;
 
 use std::ffi::{OsStr, OsString};
@@ -14,8 +15,10 @@ use rustix::fs::{self, AtFlags, FileType, FlockOperation, OFlags, RenameFlags};
 use rustix::io::{Errno, retry_on_intr};
 
 use crate::contract::MAX_MESSAGE_BYTES;
+use crate::crash;
 use crate::error::{Error, ErrorCode};
 
+pub use journal::{BrokenJournal, Journal};
 pub use packages::{Difference, DifferenceKind};
 
 /// Where Fleet keeps its state. `env` looks up an environment variable.
@@ -128,6 +131,25 @@ impl Store {
     /// `NotDurable` means that the file was made.
     pub fn create(&self, path: &str, bytes: &[u8]) -> Result<(), Error> {
         self.write(path, bytes, RenameFlags::NOREPLACE)
+    }
+
+    /// Removes a file. One that is already gone is fine. After `NotDurable` it
+    /// is gone, but a loss of power can bring it back.
+    fn remove(&self, path: &str) -> Result<(), Error> {
+        let failed = |e| failed(path, e);
+        let (folders, name) = split(path)?;
+        let Some(dir) = self.find(&folders).map_err(failed)? else {
+            return Ok(());
+        };
+        crash::point("before removing a file");
+        match fs::unlinkat(&dir, name, AtFlags::empty()) {
+            Ok(()) | Err(Errno::NOENT) => {}
+            Err(e) => return Err(failed(e)),
+        }
+        crash::point("after removing a file");
+        dir::sync(&dir).map_err(|_| not_durable(path))?;
+        crash::point("after flushing the folder");
+        Ok(())
     }
 
     /// Makes everything that is visible in a folder durable. A writer can have
@@ -321,7 +343,7 @@ fn not_a_file(path: &str) -> Error {
 }
 
 fn not_durable(what: &str) -> Error {
-    let message = format!("{what} was written but may not survive a loss of power");
+    let message = format!("the change to {what} may not survive a loss of power");
     Error::new(ErrorCode::NotDurable, message)
 }
 

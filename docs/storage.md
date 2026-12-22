@@ -15,14 +15,15 @@ Fleet makes the folder and any missing folder above it. Folders get mode 0700 an
 
 | Name | Purpose |
 |---|---|
-| `runs/a/000001.json` and the like | Data. Names use `a-z`, `0-9`, `-`, `_` and `.`, and do not start with a dot |
+| `runs/<run>/000001.json` and up | The journal of one run |
+| `open.json` | Names the only run that may be unfinished |
 | `objects/<2 digits>/<62 digits>` | The contents of one file, under its SHA-256 |
 | `releases/<tree digest>/` | A complete package folder, read-only |
 | `staging/<run>/` | Work in progress of one run |
 | `.lock-<name>` | Locks. Never delete them while Fleet runs: two processes could then hold the same lock |
 | `.tmp-<process>-<number>` | A write that was interrupted. Never read as data. Safe to delete while Fleet does not run |
 
-There are no capital letters, because macOS usually treats `A` and `a` as the same file. A file holds at most 1 MiB. Objects and releases differ: a package holds at most 64 MiB, and its files keep the names from the lock file.
+Names use `a-z`, `0-9`, `-`, `_` and `.`, and only Fleet's own files start with a dot. There are no capital letters, because macOS usually treats `A` and `a` as the same file. A file holds at most 1 MiB. Objects and releases differ: a package holds at most 64 MiB, and its files keep the names from the lock file.
 
 Commands that only read do not make the folder.
 
@@ -31,7 +32,7 @@ Commands that only read do not make the folder.
 - **`replace` and `create` are all or nothing.** They write and flush a temporary file and then rename it. A reader needs no lock and sees the complete old or the complete new value, also when the writer is killed.
 - **`create` never overwrites**, also when two processes try at the same moment.
 - **Success means flushed.** The file, its name and all folders that Fleet made above it were flushed first. On macOS this uses `F_FULLFSYNC` where the disk supports it.
-- **An error means old or new, never a mix.** It is the old value, except after `not-durable`: then the new value is there but may not survive a loss of power.
+- **An error means old or new, never a mix.** It is the old value, except after `not-durable`: then the new value is there but may not survive a loss of power. Stop then: some systems report a failed flush only once, so a second one that works proves nothing about the first.
 - **A lock ends with its process.** `try_lock` answers `busy` while another process holds it; `lock` waits.
 - **Symbolic links inside the state folder are not followed.**
 
@@ -48,10 +49,23 @@ Commands that only read do not make the folder.
 
 Read-only prevents accidents, such as a program that writes a cache next to a skill. The user can still change a release, so check it before relying on it. Whether a source file is executable is not compared; the lock file decides.
 
+## Runs
+
+Every run has a journal: one file per record, numbered from 1. `Journal::start` writes the first one, `Journal::resume` continues after an interruption, and `read_run` needs no lock. Writing needs the lock `store`.
+
+- **A step is announced before it is taken.** `append` returns `Ok` when the record is durable. After an error, do not take the step. After `not-durable`, stop: another process can continue, because `resume` first flushes what is there.
+- **An announcement alone proves nothing.** After an intent without `done`, only the target can tell whether the change happened. `History` reports exactly that.
+- **One run at a time.** While a run is unfinished, starting another gives `unsettled-run` with the ID of the first. A run that was started before gives `run-exists`. When two processes start the same run, one of them wins.
+- **Only possible stories are accepted.** Changes are made in order and undone in reverse. If an undo meets something of the user, it stays without `done`, the earlier changes can still be undone, and the run cannot become `rolled-back`. A run is not `committed` while a change is not done, and not `rolled-back` while one still is. This holds for writing and for reading.
+- **A damaged journal is an error, not a guess.** The error names the first record that is missing, damaged, impossible or of another run, and gives what the records before it say. Such a run counts as unfinished.
+- **The last record settles a run.** Fleet then removes `open.json`. If that is interrupted, the next start replaces it. If the name of an unfinished run is missing, `resume` puts it back; if another unfinished run is open, `resume` refuses.
+
+A record says which paths a run left alone. It holds up to 64 KiB of them and counts the rest.
+
 ## What you cannot rely on
 
 - **Loss of power is not tested.** The tests kill the process at every step. That proves that a killed process leaves the old or the new value. A test on Linux also checks the order of all flushes. What a disk keeps when the power goes is up to the disk.
-- **A reader can be ahead of the disk.** If a writer is killed just before it flushes a name, the value is visible and nobody flushes it afterwards. `read`, `list` and `already-exists` therefore do not prove that a value is durable. Call `flush` on its folder before acting on it elsewhere.
+- **A reader can be ahead of the disk.** If a writer is killed just before it flushes a name, the value is visible and nobody flushes it afterwards. `read`, `list` and `already-exists` therefore do not prove that a value is durable. Call `flush` on its folder before acting on it elsewhere. If the system hid that an earlier flush failed, this cannot find out.
 - **Locks only stop code that takes them.** `replace` does not check for a lock.
 - **Other programs of the same user can change everything here.** Permissions keep out other users, not the user. Access rules beyond the mode (ACLs) are not checked, and a folder can inherit them from the one above it.
 - **Network drives and exFAT are not supported.** Renaming and locking can work differently there.

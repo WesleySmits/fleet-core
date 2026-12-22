@@ -5,6 +5,7 @@ mod desired;
 mod digest;
 mod grant;
 mod id;
+mod journal;
 mod package;
 mod run;
 mod status;
@@ -17,6 +18,9 @@ pub use grant::{
 };
 pub use id::{
     Actor, ActorId, ActorKind, InstanceId, OwnerId, PackageName, ProductId, RunId, Target, TargetId,
+};
+pub use journal::{
+    ChangeState, Direction, Event, History, LeftAlone, MAX_RECORDS, Record, StateChange, Step,
 };
 pub(crate) use package::path_clashes;
 pub use package::{MAX_PACKAGE_BYTES, Package, PackageFile, RelativePath, tree_digest};

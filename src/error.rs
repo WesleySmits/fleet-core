@@ -49,6 +49,15 @@ pub enum ErrorCode {
     MissingRelease,
     /// An installed package folder is not as Fleet built it.
     ModifiedRelease,
+    /// Another run has to be finished or reconciled first.
+    UnsettledRun,
+    /// The run was started before. Its journal says how it went.
+    RunExists,
+    UnknownRun,
+    /// The start of a run ID fits more than one run.
+    AmbiguousRun,
+    /// A record of a run is missing, damaged or impossible.
+    DamagedJournal,
     /// A run cannot move between these two states.
     InvalidTransition,
     /// The resource belongs to another owner.
@@ -89,7 +98,9 @@ impl ErrorCode {
             | Self::MissingFile
             | Self::Unreadable
             | Self::PackageTooLarge
-            | Self::ContentMismatch => 3,
+            | Self::ContentMismatch
+            | Self::UnknownRun
+            | Self::AmbiguousRun => 3,
             Self::ForeignOwner | Self::NotPermitted | Self::GrantExpired => 4,
             Self::Busy
             | Self::AlreadyExists
@@ -97,7 +108,10 @@ impl ErrorCode {
             | Self::MissingObject
             | Self::DamagedObject
             | Self::MissingRelease
-            | Self::ModifiedRelease => 5,
+            | Self::ModifiedRelease
+            | Self::UnsettledRun
+            | Self::RunExists
+            | Self::DamagedJournal => 5,
         }
     }
 }
@@ -236,6 +250,8 @@ mod tests {
             (Unreadable, "unreadable", 3),
             (PackageTooLarge, "package-too-large", 3),
             (ContentMismatch, "content-mismatch", 3),
+            (UnknownRun, "unknown-run", 3),
+            (AmbiguousRun, "ambiguous-run", 3),
             (ForeignOwner, "foreign-owner", 4),
             (NotPermitted, "not-permitted", 4),
             (GrantExpired, "grant-expired", 4),
@@ -247,6 +263,9 @@ mod tests {
             (DamagedObject, "damaged-object", 5),
             (MissingRelease, "missing-release", 5),
             (ModifiedRelease, "modified-release", 5),
+            (UnsettledRun, "unsettled-run", 5),
+            (RunExists, "run-exists", 5),
+            (DamagedJournal, "damaged-journal", 5),
         ] {
             assert_eq!(serde_json::to_value(code).unwrap(), name);
             assert_eq!(code.exit_code(), exit, "{name}");
