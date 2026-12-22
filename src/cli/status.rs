@@ -88,7 +88,7 @@ fn percentage(basis_points: u128) -> String {
     format!("{}.{}%", basis_points / 100, basis_points / 10 % 10)
 }
 
-fn ago(age: Option<Millis>) -> String {
+pub fn ago(age: Option<Millis>) -> String {
     let Some(age) = age else {
         return "at an unknown moment, because the clock was set back".into();
     };

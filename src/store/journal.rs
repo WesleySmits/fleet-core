@@ -194,16 +194,25 @@ impl Store {
         Ok(runs)
     }
 
-    /// Finds the only run whose ID starts with these characters.
+    /// Finds the only run with a stored plan or a journal whose ID starts with
+    /// these characters.
     pub fn find_run(&self, prefix: &str) -> Result<RunId, Error> {
         if prefix.len() < MIN_PREFIX {
             let message = format!("give at least {MIN_PREFIX} characters of the run ID");
             return Err(Error::new(ErrorCode::InvalidValue, message));
         }
+        let plans = self.list("plans")?;
+        let plans = plans.iter().filter_map(|name| name.strip_suffix(".json"));
         let mut found = self.runs()?;
-        found.retain(|id| id.as_str().starts_with(prefix));
+        found.extend(plans.filter_map(|id| id.parse().ok()));
+        found.retain(|id: &RunId| id.as_str().starts_with(prefix));
+        found.sort();
+        found.dedup();
         match &found[..] {
-            [] => Err(unknown(prefix)),
+            [] => {
+                let message = format!("there is no plan or journal of a run {prefix} here");
+                Err(Error::new(ErrorCode::UnknownRun, message))
+            }
             [_] => Ok(found.remove(0)),
             [first, second, ..] => {
                 let message = format!("{prefix} can mean {first} or {second}; give more of it");

@@ -99,6 +99,7 @@ pub fn interrupt_at_every_point(
 ) {
     use std::os::unix::process::ExitStatusExt;
 
+    fleet::crash::NO_FLUSH.store(true, std::sync::atomic::Ordering::Relaxed);
     for (variable, rest) in [
         ("FLEET_CRASH_AT", ""),
         ("FLEET_FAIL_AT", ""),
@@ -113,6 +114,7 @@ pub fn interrupt_at_every_point(
                 let step = first + 4 * stops;
                 let out = process(job, &root)
                     .env(variable, format!("{step}{rest}"))
+                    .env("FLEET_NO_FLUSH", "1")
                     .output()
                     .unwrap();
                 let text = String::from_utf8_lossy(&out.stderr);

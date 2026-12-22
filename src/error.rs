@@ -70,6 +70,15 @@ pub enum ErrorCode {
     GrantExpired,
     /// A plan can only be carried out for a short time.
     ExpiredPlan,
+    /// Nobody can be asked, because there is no terminal.
+    ApprovalRequired,
+    /// The answer was not `yes`.
+    NotApproved,
+    /// What is there is not what the plan was made for.
+    OutdatedPlan,
+    /// A run stopped halfway, or its outcome could not be told. Its journal says
+    /// how far it came.
+    OutcomeUnknown,
     /// Another process is using it. Trying again later can work.
     Busy,
     AlreadyExists,
@@ -113,7 +122,9 @@ impl ErrorCode {
             | Self::WrongTarget
             | Self::NotPermitted
             | Self::GrantExpired
-            | Self::ExpiredPlan => 4,
+            | Self::ExpiredPlan
+            | Self::ApprovalRequired
+            | Self::NotApproved => 4,
             Self::Busy
             | Self::AlreadyExists
             | Self::UnsafeStorage
@@ -121,11 +132,12 @@ impl ErrorCode {
             | Self::DamagedObject
             | Self::MissingRelease
             | Self::ModifiedRelease
-            | Self::UnsettledRun
+            | Self::OutdatedPlan
             | Self::RunExists
             | Self::DamagedJournal
             | Self::DamagedPlan
             | Self::NotManaged => 5,
+            Self::OutcomeUnknown | Self::UnsettledRun => 6,
         }
     }
 }
@@ -278,6 +290,10 @@ mod tests {
             (NotPermitted, "not-permitted", 4),
             (GrantExpired, "grant-expired", 4),
             (ExpiredPlan, "expired-plan", 4),
+            (ApprovalRequired, "approval-required", 4),
+            (NotApproved, "not-approved", 4),
+            (OutdatedPlan, "outdated-plan", 5),
+            (OutcomeUnknown, "outcome-unknown", 6),
             (Busy, "busy", 5),
             (AlreadyExists, "already-exists", 5),
             (NotDurable, "not-durable", 1),
@@ -286,7 +302,7 @@ mod tests {
             (DamagedObject, "damaged-object", 5),
             (MissingRelease, "missing-release", 5),
             (ModifiedRelease, "modified-release", 5),
-            (UnsettledRun, "unsettled-run", 5),
+            (UnsettledRun, "unsettled-run", 6),
             (RunExists, "run-exists", 5),
             (DamagedJournal, "damaged-journal", 5),
             (DamagedPlan, "damaged-plan", 5),

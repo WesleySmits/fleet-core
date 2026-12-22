@@ -1,0 +1,163 @@
+//! What a run did according to its journal and plan, and what is there now.
+//! Only reads.
+
+use std::io::ErrorKind;
+use std::path::Path;
+
+use serde::{Deserialize, Serialize};
+
+use crate::apply::{probe_names, stored, temporary_name};
+use crate::contract::Message;
+use crate::error::Error;
+use crate::model::{
+    ChangeState, Digest, History, LeftAlone, LinkChange, LinkName, Millis, Plan, PlanAction, RunId,
+    RunState, Target, release_path,
+};
+use crate::store::Store;
+
+/// The answer to `fleet apply` and `fleet inspect`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RunReport {
+    pub run: RunId,
+    /// The digest of what was approved.
+    pub plan: Digest,
+    pub action: PlanAction,
+    pub target: Target,
+    pub planned_at_ms: Millis,
+    /// `None` if there is no journal here. That does not prove that the plan was
+    /// never carried out.
+    pub state: Option<RunState>,
+    pub started_at_ms: Option<Millis>,
+    pub changed_at_ms: Option<Millis>,
+    /// Why the run did not succeed.
+    pub reason: Option<Error>,
+    /// The skills folder. The links are in it.
+    pub folder: String,
+    pub links: Vec<LinkReport>,
+    /// Full paths of what was in the way or could not be put back.
+    pub left_alone: LeftAlone,
+    /// Full paths of what has a temporary name of this run now. `None` if nobody
+    /// looked, as after `apply`, or if Fleet could not look.
+    pub temporary: Option<Vec<String>>,
+}
+
+impl Message for RunReport {
+    const SCHEMA: &'static str = "fleet.run-report";
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LinkReport {
+    pub name: LinkName,
+    /// The release that the link leads to, `None` for no link.
+    pub before: Option<Digest>,
+    pub after: Option<Digest>,
+    /// What the journal proves about this change.
+    pub change: ChangeState,
+    /// Only `inspect` looks.
+    pub now: Option<Now>,
+}
+
+/// What has the name now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Now {
+    AsBefore,
+    AsAfter,
+    /// One of these two links, but the files that it leads to were changed.
+    Modified,
+    /// There was a link before and there should be one after.
+    Nothing,
+    SomethingElse,
+    Unreadable,
+}
+
+/// How a run went, without a look at the target.
+pub fn report(store: &Store, run: &RunId) -> Result<(Plan, RunReport), Error> {
+    let history = store.read_run(run)?;
+    // A plan can always be told about, also when the clock was set back.
+    let (plan, _) = stored(store, run, Millis::MAX)?;
+    let report = tell(&plan, history.as_ref());
+    Ok((plan, report))
+}
+
+/// Also looks at the target.
+pub fn inspect(store: &Store, run: &RunId) -> Result<(Plan, RunReport), Error> {
+    let (plan, mut report) = report(store, run)?;
+    for (link, change) in report.links.iter_mut().zip(&plan.body.changes) {
+        link.now = Some(look(store, &plan, change));
+    }
+    let numbers = 1..=plan.body.changes.len() as u32;
+    let names = numbers.map(|number| temporary_name(run, number));
+    let paths = names
+        .chain(probe_names(run))
+        .map(|name| format!("{}/{name}", plan.body.folder.path));
+    let there = paths.filter_map(|path| match Path::new(&path).symlink_metadata() {
+        Ok(_) => Some(Ok(path)),
+        Err(e) if e.kind() == ErrorKind::NotFound => None,
+        Err(e) => Some(Err(e)),
+    });
+    report.temporary = there.collect::<Result<_, _>>().ok();
+    Ok((plan, report))
+}
+
+fn tell(plan: &Plan, history: Option<&History>) -> RunReport {
+    let body = &plan.body;
+    let last = history.and_then(|history| history.states().last());
+    let links = (1..).zip(&body.changes).map(|(number, change)| LinkReport {
+        name: change.name.clone(),
+        before: change.before.clone(),
+        after: change.after.clone(),
+        change: history.map_or(ChangeState::NotStarted, |history| history.change(number)),
+        now: None,
+    });
+    RunReport {
+        run: plan.run.clone(),
+        plan: plan.digest.clone(),
+        action: body.action.clone(),
+        target: body.target.clone(),
+        planned_at_ms: plan.created_at_ms,
+        state: history.map(|history| history.run().state),
+        started_at_ms: history.map(History::started_at_ms),
+        changed_at_ms: history.map(|history| history.run().changed_at_ms),
+        reason: last.and_then(|state| state.reason.clone()),
+        folder: body.folder.path.clone(),
+        links: links.collect(),
+        left_alone: last
+            .map(|state| state.left_alone.clone())
+            .unwrap_or_default(),
+        temporary: None,
+    }
+}
+
+fn look(store: &Store, plan: &Plan, change: &LinkChange) -> Now {
+    let body = &plan.body;
+    let found = match std::fs::read_link(body.folder.at(&change.name)) {
+        Ok(link) => Some(link),
+        Err(e) if e.kind() == ErrorKind::NotFound => None,
+        // Not a link.
+        Err(e) if e.kind() == ErrorKind::InvalidInput => return Now::SomethingElse,
+        Err(_) => return Now::Unreadable,
+    };
+    for (side, now) in [
+        (&change.after, Now::AsAfter),
+        (&change.before, Now::AsBefore),
+    ] {
+        match (side, &found) {
+            (None, None) => return now,
+            (Some(tree), Some(link))
+                if link.as_os_str() == release_path(&body.releases, tree).as_str() =>
+            {
+                let package = body.package(&change.name, tree);
+                let intact = package.is_some_and(|p| store.verify_release(tree, &p.files).is_ok());
+                return if intact { now } else { Now::Modified };
+            }
+            _ => {}
+        }
+    }
+    match found {
+        None => Now::Nothing,
+        Some(_) => Now::SomethingElse,
+    }
+}

@@ -3,11 +3,14 @@
 //! `model` holds every decision and has no file, network or clock access.
 //! Everything else is an edge that feeds it validated values.
 
+pub mod apply;
 pub mod config;
 pub mod contract;
 pub mod crash;
 pub mod error;
 pub mod explain;
+pub mod inspect;
+pub mod link;
 pub mod measure;
 pub mod model;
 pub mod plan;

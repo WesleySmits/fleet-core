@@ -4,6 +4,8 @@
 //! With the feature `crash-test`, the variable `FLEET_CRASH_AT=<n>` kills the
 //! process at the n-th point it reaches. Tests count up from 1 until the work
 //! finishes, so a new point is covered without changing a test.
+//! `FLEET_PAUSE_AT=<n>` waits there instead for a line of input. In the meantime
+//! a test can do what a user might do.
 
 #[cfg(all(feature = "crash-test", not(debug_assertions)))]
 compile_error!("the feature crash-test is for tests and must not be in a release");
@@ -23,13 +25,26 @@ pub fn flush_fails() -> bool {
     false
 }
 
+/// Never in the program that users get.
+#[cfg(not(feature = "crash-test"))]
+#[inline(always)]
+pub fn skips_flushes() -> bool {
+    false
+}
+
 /// SIGKILL leaves no chance to clean up, like a real crash.
 #[cfg(feature = "crash-test")]
 pub fn point(name: &str) {
     static REACHED: AtomicU32 = AtomicU32::new(0);
+    static PASSED: AtomicU32 = AtomicU32::new(0);
+    if is_wanted(&PASSED, "FLEET_PAUSE_AT") {
+        eprintln!("paused at: {name}");
+        let _ = std::io::stdin().read_line(&mut String::new());
+    }
     if is_wanted(&REACHED, "FLEET_CRASH_AT") {
         eprintln!("killed at: {name}");
-        rustix::process::kill_process(rustix::process::getpid(), rustix::process::Signal::KILL)
+        let kill = rustix::process::Signal::KILL;
+        rustix::process::kill_process(rustix::process::getpid(), kill)
             .expect("a process can kill itself");
         loop {
             std::thread::park();
@@ -47,6 +62,17 @@ pub fn flush_fails() -> bool {
         eprintln!("a flush failed");
     }
     fails
+}
+
+/// For tests that repeat something hundreds of times. What a flush is for can
+/// only be seen after a loss of power, and waiting for the disk takes most of
+/// the time. `FLEET_NO_FLUSH` does the same for another process.
+#[cfg(feature = "crash-test")]
+pub static NO_FLUSH: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[cfg(feature = "crash-test")]
+pub fn skips_flushes() -> bool {
+    NO_FLUSH.load(Ordering::Relaxed) || std::env::var_os("FLEET_NO_FLUSH").is_some()
 }
 
 /// Counts one more and tells whether the variable asks for this number.

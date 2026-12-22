@@ -44,6 +44,8 @@ pub enum Event {
 #[serde(deny_unknown_fields)]
 pub struct StateChange {
     pub state: RunState,
+    /// Present in the state `prepared` and in no other.
+    pub prepared: Option<Prepared>,
     pub reason: Option<Error>,
     pub left_alone: LeftAlone,
 }
@@ -53,14 +55,25 @@ impl StateChange {
     pub fn to(state: RunState) -> Self {
         Self {
             state,
+            prepared: None,
             reason: None,
             left_alone: LeftAlone::default(),
         }
     }
 }
 
-/// Full paths of the user's own items that a run found in its way and did not
-/// touch. They can hold any character, so escape them before printing.
+/// What has to be known to undo a run, and is gone from the target once the run
+/// has changed it. The rest follows from the plan.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Prepared {
+    /// For each change of the plan, the run that made the link that it replaces
+    /// or removes. `None` if there is no link.
+    pub previous: Vec<Option<RunId>>,
+}
+
+/// Full paths of what a run found in its way or could not put back: mostly the
+/// user's own items. They can hold any character, so escape them before printing.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LeftAlone {
@@ -107,7 +120,8 @@ pub enum Direction {
 
 /// What the journal proves about one change. After an intent alone, only the
 /// target can tell whether it happened.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum ChangeState {
     NotStarted,
     Intended,
@@ -120,6 +134,7 @@ pub enum ChangeState {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct History {
     run: Run,
+    started_at_ms: Millis,
     records: u32,
     states: Vec<StateChange>,
     changes: Vec<ChangeState>,
@@ -138,6 +153,7 @@ impl History {
             return refuse("a run starts as authorized");
         }
         Ok(Self {
+            started_at_ms: run.changed_at_ms,
             run,
             records: 1,
             states: Vec::new(),
@@ -148,6 +164,21 @@ impl History {
     /// The run in its current state.
     pub fn run(&self) -> &Run {
         &self.run
+    }
+
+    pub fn started_at_ms(&self) -> Millis {
+        self.started_at_ms
+    }
+
+    /// `None` until the run was prepared.
+    pub fn prepared(&self) -> Option<&Prepared> {
+        self.states.iter().find_map(|state| state.prepared.as_ref())
+    }
+
+    /// How many changes the plan has, as far as the journal knows.
+    fn planned(&self) -> usize {
+        self.prepared()
+            .map_or(0, |prepared| prepared.previous.len())
     }
 
     /// Every state after `authorized`, in order.
@@ -198,9 +229,14 @@ impl History {
 
     fn enter(&mut self, change: StateChange, now: Millis) -> Result<(), Error> {
         use ChangeState::{Done, Intended, Undone};
+        if change.prepared.is_some() != (change.state == RunState::Prepared) {
+            return refuse("only a prepared run says what it was prepared for, and it has to");
+        }
         let mut changes = self.changes.iter();
         let fits = match change.state {
-            RunState::Verifying | RunState::Committed => changes.all(|c| *c == Done),
+            RunState::Verifying | RunState::Committed => {
+                changes.len() == self.planned() && changes.all(|c| *c == Done)
+            }
             // An intent alone may have changed nothing. Whoever writes these
             // states has looked at the target.
             RunState::Abandoned => changes.all(|c| *c == Intended),
@@ -230,7 +266,8 @@ impl History {
         let is_last_done = !later.contains(&Done);
         let (allowed, next) = match (step.direction, is_done, self.change(step.change)) {
             (Direction::Forward, false, NotStarted) => {
-                (number > 0 && all_done && state == Switching, Intended)
+                let is_planned = (1..=self.planned()).contains(&number);
+                (is_planned && all_done && state == Switching, Intended)
             }
             // Recovery can also find out that a change was made.
             (Direction::Forward, true, Intended) => {
@@ -294,9 +331,8 @@ mod tests {
         }
     }
 
-    const STATES: [(char, RunState); 9] = [
+    const STATES: [(char, RunState); 8] = [
         ('A', RunState::Authorized),
-        ('P', RunState::Prepared),
         ('S', RunState::Switching),
         ('V', RunState::Verifying),
         ('C', RunState::Committed),
@@ -306,10 +342,17 @@ mod tests {
         ('U', RunState::Unknown),
     ];
 
-    /// `S` is a state; `+1` and `-1` are an intent forward and back for change
-    /// 1; `+1!` and `-1!` say that it is done.
+    /// `S` is a state; `P2` is prepared for two changes. `+1` and `-1` are an
+    /// intent forward and back for change 1; `+1!` and `-1!` say that it is done.
     fn event(text: &str) -> Event {
         let letter = text.chars().next().unwrap();
+        if letter == 'P' {
+            let previous = vec![None; text[1..].parse().unwrap()];
+            return Event::State(StateChange {
+                prepared: Some(Prepared { previous }),
+                ..StateChange::to(RunState::Prepared)
+            });
+        }
         if let Some((_, state)) = STATES.iter().find(|(name, _)| *name == letter) {
             return Event::State(StateChange::to(*state));
         }
@@ -343,29 +386,29 @@ mod tests {
     #[test]
     fn every_way_a_run_can_go_is_accepted() {
         for events in [
-            "P S +1 +1! +2 +2! V C",
+            "P2 S +1 +1! +2 +2! V C",
             // Never started.
             "N",
-            "P N",
+            "P1 N",
             // The first change failed without touching anything.
-            "P S +1 N",
-            "P S +1 R",
+            "P1 S +1 N",
+            "P1 S +1 R",
             // The second one failed; the first is undone.
-            "P S +1 +1! +2 -1 -1! R",
+            "P2 S +1 +1! +2 -1 -1! R",
             // It may have been made, so it is undone too.
-            "P S +1 +1! +2 -2 -2! -1 -1! R",
-            "P S +1 -1 -1! R",
+            "P2 S +1 +1! +2 -2 -2! -1 -1! R",
+            "P1 S +1 -1 -1! R",
             // Verification failed.
-            "P S +1 +1! V -1 -1! R",
-            "P S +1 +1! V X",
+            "P1 S +1 +1! V -1 -1! R",
+            "P1 S +1 +1! V X",
             // The target was gone for a while.
-            "P S +1 U +1! V C",
-            "P S +1 +1! U -1 -1! R",
-            "P S +1 +1! V U V C",
-            "P S +1 +1! -1 U -1! X",
+            "P1 S +1 U +1! V C",
+            "P1 S +1 +1! U -1 -1! R",
+            "P1 S +1 +1! V U V C",
+            "P1 S +1 +1! -1 U -1! X",
             // Undoing the second one met a conflict.
-            "P S +1 +1! +2 +2! -2 -1 -1! X",
-            "P S +1 +1! +2 +2! -2 -1 -1! U -2! R",
+            "P2 S +1 +1! +2 +2! -2 -1 -1! X",
+            "P2 S +1 +1! +2 +2! -2 -1 -1! U -2! R",
         ] {
             assert!(play(events).is_ok(), "{events}: {:?}", play(events));
         }
@@ -374,47 +417,52 @@ mod tests {
     #[test]
     fn an_event_that_cannot_be_true_is_refused() {
         for (events, refused) in [
-            ("P S +1!", "+1!"),
-            ("P S -1", "-1"),
-            ("P S +0", "+0"),
-            ("P S +2", "+2"),
-            ("P S +1 +1", "+1"),
+            ("P1 S +1!", "+1!"),
+            ("P1 S -1", "-1"),
+            ("P1 S +0", "+0"),
+            ("P2 S +2", "+2"),
+            ("P1 S +1 +1", "+1"),
             // The first is not known to be done yet.
-            ("P S +1 +2", "+2"),
-            ("P S +1 +1! +3", "+3"),
-            ("P S +1 +1! +1!", "+1!"),
-            ("P S +1 +1! -1!", "-1!"),
+            ("P2 S +1 +2", "+2"),
+            ("P3 S +1 +1! +3", "+3"),
+            ("P1 S +1 +1! +1!", "+1!"),
+            ("P1 S +1 +1! -1!", "-1!"),
             // Undone in the wrong order, or a new change after an undo.
-            ("P S +1 +1! +2 +2! -1", "-1"),
-            ("P S +1 +1! +2 +2! -2 -1 -1! R", "R"),
-            ("P S +1 +1! -1 -1! +1", "+1"),
-            ("P S +1 +1! -1 -1! +2", "+2"),
-            ("P S +1 +1! +2 -1 -1! +2!", "+2!"),
-            ("P S +1 -1 +1!", "+1!"),
-            ("P S +1 +1! +2 -1 -1! -2", "-2"),
+            ("P2 S +1 +1! +2 +2! -1", "-1"),
+            ("P2 S +1 +1! +2 +2! -2 -1 -1! R", "R"),
+            ("P1 S +1 +1! -1 -1! +1", "+1"),
+            ("P2 S +1 +1! -1 -1! +2", "+2"),
+            ("P2 S +1 +1! +2 -1 -1! +2!", "+2!"),
+            ("P1 S +1 -1 +1!", "+1!"),
+            ("P2 S +1 +1! +2 -1 -1! -2", "-2"),
             // Changes outside switching.
             ("+1", "+1"),
-            ("P +1", "+1"),
-            ("P S V +1", "+1"),
-            ("P S U +1", "+1"),
+            ("P1 +1", "+1"),
+            ("P1 S +1 +1! V +2", "+2"),
+            ("P1 S U +1", "+1"),
             // States that contradict the changes.
-            ("P S +1 V", "V"),
-            ("P S +1 +1! N", "N"),
-            ("P S +1 -1 N", "N"),
-            ("P S +1 +1! R", "R"),
-            ("P S +1 +1! -1 R", "R"),
-            ("P S +1 +1! V -1 -1! C", "C"),
-            ("P S +1 +1! U -1 V", "V"),
+            ("P1 S +1 V", "V"),
+            // Not everything that was planned is done, or more than that.
+            ("P1 S V", "V"),
+            ("P2 S +1 +1! V", "V"),
+            ("P1 S +1 +1! +2", "+2"),
+            ("P0 S +1", "+1"),
+            ("P1 S +1 +1! N", "N"),
+            ("P1 S +1 -1 N", "N"),
+            ("P1 S +1 +1! R", "R"),
+            ("P1 S +1 +1! -1 R", "R"),
+            ("P1 S +1 +1! V -1 -1! C", "C"),
+            ("P1 S +1 +1! U -1 V", "V"),
             // Steps that a run cannot skip or repeat.
             ("S", "S"),
             ("A", "A"),
-            ("P S C", "C"),
-            ("P P", "P"),
+            ("P1 S C", "C"),
+            ("P1 P1", "P1"),
         ] {
             assert_eq!(play(events), Err(refused), "{events}");
         }
-        for end in ["P S V C", "P S R", "P N", "P S X"] {
-            for next in ["A", "P", "S", "V", "C", "R", "N", "X", "U", "+1", "-1"] {
+        for end in ["P1 S +1 +1! V C", "P1 S R", "P1 N", "P1 S X"] {
+            for next in ["A", "P1", "S", "V", "C", "R", "N", "X", "U", "+1", "-1"] {
                 assert_eq!(play(&format!("{end} {next}")), Err(next), "{end}");
             }
         }
@@ -425,7 +473,7 @@ mod tests {
     #[test]
     fn no_accepted_sequence_tells_something_false() {
         use ChangeState::*;
-        let names = "P S V C R N X U +1 +1! -1 -1! +2 +2! -2 -2! +3 +3! -3 -3!";
+        let names = "P3 S V C R N X U +1 +1! -1 -1! +2 +2! -2 -2! +3 +3! -3 -3!";
         let mut open = vec![History::new(first()).unwrap()];
         let mut seen = Vec::new();
         while let Some(history) = open.pop() {
@@ -450,7 +498,8 @@ mod tests {
                 }
                 let changes = next.changes();
                 match next.run().state {
-                    RunState::Committed => assert!(changes.iter().all(|c| *c == Done)),
+                    RunState::Committed => assert_eq!(changes, [Done; 3]),
+                    RunState::Verifying if name == "V" => assert_eq!(changes, [Done; 3]),
                     RunState::RolledBack => {
                         assert!(!changes.iter().any(|c| matches!(c, Done | UndoIntended)))
                     }
@@ -472,16 +521,42 @@ mod tests {
     #[test]
     fn each_change_is_reported_as_far_as_it_is_known() {
         use ChangeState::*;
-        let history = play("P S +1 +1! +2 +2! +3 -3 -3! -2").unwrap();
+        let history = play("P3 S +1 +1! +2 +2! +3 -3 -3! -2").unwrap();
         assert_eq!(history.changes(), [Done, UndoIntended, Undone]);
         for (number, state) in [(0, NotStarted), (1, Done), (3, Undone), (4, NotStarted)] {
             assert_eq!(history.change(number), state);
         }
-        assert_eq!(play("P S +1").unwrap().change(1), Intended);
-        let conflict = play("P S +1 +1! +2 +2! -2 -1 -1! X").unwrap();
+        assert_eq!(play("P1 S +1").unwrap().change(1), Intended);
+        let conflict = play("P2 S +1 +1! +2 +2! -2 -1 -1! X").unwrap();
         assert_eq!(conflict.changes(), [Undone, UndoIntended]);
         assert_eq!(history.states().len(), 2);
         assert_eq!(history.run().changed_at_ms, 200);
+    }
+
+    #[test]
+    fn what_a_run_was_prepared_for_is_told_once() {
+        let mut history = History::new(first()).unwrap();
+        let bare = Event::State(StateChange::to(RunState::Prepared));
+        assert!(history.add(history.next(bare, 200)).is_err());
+        let Event::State(prepared) = event("P2") else {
+            unreachable!();
+        };
+        for state in [RunState::Abandoned, RunState::Switching] {
+            let change = StateChange {
+                state,
+                ..prepared.clone()
+            };
+            assert!(
+                history
+                    .add(history.next(Event::State(change), 200))
+                    .is_err()
+            );
+        }
+        assert_eq!(history.prepared(), None);
+        history.add(history.next(event("P2"), 200)).unwrap();
+        history.add(history.next(event("S"), 300)).unwrap();
+        assert_eq!(history.prepared(), prepared.prepared.as_ref());
+        assert_eq!(history.started_at_ms(), 100);
     }
 
     #[test]

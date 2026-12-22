@@ -1,0 +1,301 @@
+//! A complete installation in a temporary folder, and the real program.
+
+use std::fs;
+use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+use fleet::config::{Checked, ChosenBy, Location, load};
+use fleet::contract::{decode, encode};
+use fleet::error::{Error, ErrorCode};
+use fleet::explain::Explanation;
+use fleet::measure::clock;
+use fleet::model::*;
+use fleet::plan::{Answer, Outcome, owner_path, read_identity, read_plan};
+use fleet::store::{STORE_LOCK, Store};
+
+use crate::support::Scratch;
+
+pub const SKILL: &str = "example/format-note";
+pub const PLAN: [&str; 5] = [
+    "plan",
+    "--target",
+    "desk",
+    "--select",
+    "skill:example/format-note",
+];
+pub const EXPLAIN: [&str; 3] = ["explain", "desk", "skill:example/format-note"];
+
+/// A configuration, its sources, a skills folder and a state folder. The skill
+/// `format-note` requires `other`.
+pub struct World {
+    pub scratch: Scratch,
+}
+
+impl World {
+    /// Nothing is installed and there is no state folder.
+    pub fn new() -> Self {
+        let world = Self {
+            scratch: Scratch(tempfile::tempdir().unwrap()),
+        };
+        fs::create_dir(world.path("skills")).unwrap();
+        fs::create_dir(world.path("private")).unwrap();
+        world.pin("1.0.0");
+        world.configure(&[]);
+        world
+    }
+
+    /// Without links, because the temporary folder of macOS is behind one.
+    pub fn path(&self, below: &str) -> PathBuf {
+        self.scratch.path().canonicalize().unwrap().join(below)
+    }
+
+    pub fn root(&self) -> PathBuf {
+        self.path("private/fleet")
+    }
+
+    pub fn store(&self) -> Store {
+        Store::open(&self.root()).unwrap()
+    }
+
+    pub fn skill(&self, name: &str) -> PathBuf {
+        self.path("skills").join(name)
+    }
+
+    /// Writes the configuration with some parts replaced.
+    pub fn configure(&self, changes: &[(&str, &str)]) {
+        let mut text = format!(
+            "schema = 1\nowner = \"alice\"\n\n[targets.desk]\nplatform = \"{}\"\n\
+             transport = \"local\"\nprofiles = [\"work\"]\n\n[targets.desk.products.codex]\n\
+             skills = \"{}\"\n\n[profiles.work]\nskills = [\"{SKILL}\"]\n",
+            fleet::version::platform(),
+            self.path("skills").display()
+        );
+        for (from, to) in changes {
+            assert!(text.contains(from), "{from}");
+            text = text.replace(from, to);
+        }
+        fs::write(self.path("fleet.toml"), text).unwrap();
+    }
+
+    /// Pins both packages with contents that differ for each version.
+    pub fn pin(&self, version: &str) {
+        self.pin_each(version, version);
+    }
+
+    pub fn pin_each(&self, version: &str, other: &str) {
+        let mut lock = "schema = 1\n".to_owned();
+        for (name, version, requires) in [
+            ("format-note", version, "\"example/other\""),
+            ("other", other, ""),
+        ] {
+            lock += &format!(
+                "\n[[package]]\nname = \"example/{name}\"\nkind = \"skill\"\n\
+                 version = \"{version}\"\nlicense = \"MIT\"\nsource = \"src/{name}\"\n\
+                 requires = [{requires}]\n"
+            );
+            let folder = self.path("src").join(name);
+            fs::create_dir_all(folder.join("scripts")).unwrap();
+            for (path, executable) in [("scripts/run.sh", true), ("SKILL.md", false)] {
+                let contents = format!("{name} {version} {path}\n");
+                fs::write(folder.join(path), &contents).unwrap();
+                lock += &format!(
+                    "[[package.files]]\npath = \"{path}\"\nsha256 = \"{}\"\nsize = {}\n\
+                     executable = {executable}\n",
+                    Digest::of(contents.as_bytes()).hex(),
+                    contents.len()
+                );
+            }
+        }
+        fs::write(self.path("fleet.lock"), lock).unwrap();
+    }
+
+    pub fn checked(&self) -> Checked {
+        load(&Location {
+            path: self.path("fleet.toml").to_str().unwrap().into(),
+            chosen_by: ChosenBy::Option,
+        })
+    }
+
+    pub fn package(&self, name: &str) -> Package {
+        let desired = self.checked().desired.expect("no problems");
+        desired.packages[&format!("example/{name}").parse().unwrap()].clone()
+    }
+
+    pub fn record(&self, name: &str) -> OwnerRecord {
+        OwnerRecord {
+            path: self.skill(name).to_str().unwrap().into(),
+            owner: "alice".parse().unwrap(),
+            target: identity().target(),
+            run: RunId::from_random([9; 16]),
+            package: self.package(name),
+        }
+    }
+
+    pub fn write_record(&self, record: &OwnerRecord, name: &str) {
+        let path = owner_path(self.skill(name).to_str().unwrap());
+        let bytes = encode(record).unwrap();
+        self.store().replace(&path, &bytes).unwrap();
+    }
+
+    pub fn release(&self, name: &str) -> PathBuf {
+        let releases = self.root().join("releases");
+        releases.join(self.package(name).tree.hex())
+    }
+
+    /// Leaves everything as an earlier run would: a release, a link and a
+    /// record, for this installation.
+    pub fn install(&self, name: &str) {
+        let store = self.store();
+        if read_identity(&store).unwrap().is_none() {
+            let bytes = encode(&identity()).unwrap();
+            store.create("identity.json", &bytes).unwrap();
+        }
+        self.build(name);
+        self.write_record(&self.record(name), name);
+        let _ = fs::remove_file(self.skill(name));
+        symlink(self.release(name), self.skill(name)).unwrap();
+    }
+
+    pub fn build(&self, name: &str) {
+        let (store, package) = (self.store(), self.package(name));
+        store.import_package(&self.path(""), &package).unwrap();
+        let run = RunId::from_random([9; 16]);
+        let lock = store.lock(STORE_LOCK).unwrap();
+        store
+            .build_release(&lock, &run, &package.tree, &package.files)
+            .unwrap();
+        store.remove_staging(&lock, &run).unwrap();
+    }
+
+    pub fn command(&self, args: &[&str]) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_fleet"));
+        command
+            .args(args)
+            .env_clear()
+            .env("HOME", self.path("private"))
+            .env("FLEET_HOME", self.root())
+            .env("FLEET_CONFIG", self.path("fleet.toml"))
+            .current_dir("/");
+        command
+    }
+
+    pub fn fleet(&self, args: &[&str]) -> Output {
+        self.command(args).output().unwrap()
+    }
+
+    /// Text and JSON, which have to agree about the exit code.
+    pub fn both(&self, args: &[&str]) -> (String, Output) {
+        let text = self.fleet(args);
+        let json = self.fleet(&[args, &["--json"]].concat());
+        assert_eq!(text.status.code(), json.status.code());
+        (stdout(&text) + &stderr(&text), json)
+    }
+
+    pub fn outcome(&self) -> Outcome {
+        let out = self.fleet(&[&PLAN[..], &["--json"]].concat());
+        let answer: Answer = decode(&out.stdout).unwrap_or_else(|e| panic!("{e} {out:?}"));
+        answer.outcome
+    }
+
+    pub fn planned(&self) -> Plan {
+        match self.outcome() {
+            Outcome::Planned(plan) => *plan,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    pub fn explanation(&self) -> Explanation {
+        let out = self.fleet(&[&EXPLAIN[..], &["--json"]].concat());
+        assert_eq!(out.status.code(), Some(0), "{out:?}");
+        decode(&out.stdout).unwrap()
+    }
+
+    pub fn plan(&self, run: &RunId) -> Result<Option<Plan>, ErrorCode> {
+        let store = self.store();
+        let identity = read_identity(&store).unwrap().unwrap();
+        read_plan(&store, run, &identity, clock()).map_err(|e| e.code)
+    }
+
+    pub fn plans(&self) -> Vec<Plan> {
+        let store = self.store();
+        let names = store.list("plans").unwrap();
+        let ids = names.iter().map(|name| name.trim_end_matches(".json"));
+        ids.map(|id| self.plan(&id.parse().unwrap()).unwrap().unwrap())
+            .collect()
+    }
+
+    /// The error code of a command that failed.
+    pub fn error(&self, args: &[&str]) -> (ErrorCode, Option<i32>) {
+        let (_, out) = self.both(args);
+        let error: Error = decode(&out.stdout).unwrap();
+        (error.code, out.status.code())
+    }
+
+    /// Everything that no command may ever change.
+    pub fn untouched(&self) -> Vec<String> {
+        let mut all = snapshot(&self.path("skills"));
+        for own in ["src", "fleet.toml", "fleet.lock"] {
+            all.extend(snapshot(&self.path(own)));
+        }
+        all
+    }
+
+    pub fn state(&self) -> Vec<String> {
+        match self.root().exists() {
+            true => snapshot(&self.root()),
+            false => Vec::new(),
+        }
+    }
+}
+
+pub fn identity() -> Identity {
+    Identity {
+        target: "desk".parse().unwrap(),
+        owner: "alice".parse().unwrap(),
+        instance: InstanceId::from_random([7; 16]),
+    }
+}
+
+pub fn stdout(out: &Output) -> String {
+    String::from_utf8(out.stdout.clone()).unwrap()
+}
+
+pub fn stderr(out: &Output) -> String {
+    String::from_utf8(out.stderr.clone()).unwrap()
+}
+
+/// Every path with its contents or link, type, permissions and modification
+/// time.
+pub fn snapshot(path: &Path) -> Vec<String> {
+    let stat = fs::symlink_metadata(path).unwrap();
+    let (mut below, mut contents) = (Vec::new(), Vec::new());
+    if stat.is_symlink() {
+        contents = fs::read_link(path)
+            .unwrap()
+            .into_os_string()
+            .into_encoded_bytes();
+    } else if stat.is_file() {
+        // An inaccessible file is part of some tests.
+        contents = fs::read(path).unwrap_or_default();
+    } else if stat.is_dir() {
+        for entry in fs::read_dir(path).into_iter().flatten() {
+            below.extend(snapshot(&entry.unwrap().path()));
+        }
+    }
+    let (mode, time, nanos) = (stat.mode(), stat.mtime(), stat.mtime_nsec());
+    below.push(format!("{path:?} {mode:o} {time}.{nanos} {contents:?}"));
+    below.sort();
+    below
+}
+
+pub fn chmod(path: &Path, mode: u32) {
+    fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+}
+
+/// Changes a read-only folder, as another program of the user could.
+pub fn force(folder: &Path, change: impl FnOnce()) {
+    chmod(folder, 0o755);
+    change();
+    chmod(folder, 0o555);
+}

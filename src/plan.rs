@@ -251,7 +251,7 @@ pub fn observe(
     folder: &str,
     names: &[(LinkName, Option<&Package>)],
 ) -> Result<Observed, Error> {
-    let root = real_path(root).map_err(|e| failed("the state folder", e))?;
+    let root = real_root(root)?;
     let releases = text(root.join("releases"))?;
     let mut links = BTreeMap::new();
     let folder = match open_folder(folder, &root) {
@@ -310,8 +310,8 @@ pub fn read_owner(store: &Store, path: &str) -> Result<Option<OwnerRecord>, Erro
 }
 
 /// Opens the skills folder itself. Folders above it may be links; its real path
-/// goes into the plan.
-fn open_folder(path: &str, root: &Path) -> Result<(Folder, OwnedFd), Error> {
+/// goes into the plan. `root` is the real path of the state folder.
+pub(crate) fn open_folder(path: &str, root: &Path) -> Result<(Folder, OwnedFd), Error> {
     let refuse = |code, reason: &str| Err(Error::new(code, format!("the skills folder {reason}")));
     let unusable = |e: io::Error| {
         let (code, reason) = config::unreadable(&e);
@@ -393,6 +393,10 @@ fn look(dir: &OwnedFd, name: &LinkName) -> Result<Place, Errno> {
         }
         _ => Place::Other,
     })
+}
+
+pub(crate) fn real_root(root: &Path) -> Result<PathBuf, Error> {
+    real_path(root).map_err(|e| failed("the state folder", e))
 }
 
 /// The path without symbolic links, also of a folder that does not exist yet:

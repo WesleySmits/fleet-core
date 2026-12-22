@@ -1,28 +1,36 @@
 //! The command line. One file per command; each returns one `Reply`, which is
 //! printed as text for people or as one JSON document for programs.
 
+mod apply;
 mod ask;
 mod config;
 mod explain;
+mod inspect;
 mod plan;
 mod status;
 mod version;
 
 use std::ffi::OsString;
 use std::io::Write;
+use std::path::PathBuf;
 use std::process::ExitCode;
 
 use fleet::contract::{self, Message};
 use fleet::error::{Error, ErrorCode};
+use fleet::model::RunId;
+use fleet::store::{Store, state_root};
+use lexopt::Arg;
 use serde::{Deserialize, Serialize};
 
 const USAGE: &str = "\
 Usage: fleet <command> [--json]
 
 Commands:
+  apply RUN                       Show a stored plan, ask for approval and carry it out
   config check [--config PATH]    Check the configuration and its lock file
   explain TARGET skill:NAME [--product ID] [--config PATH]
                                   Say why a skill is or is not there
+  inspect RUN                     Say what a run did and what is there now
   plan --target ID --select skill:NAME [--product ID] [--config PATH]
                                   Show and store what installing a skill would change
   status [--refresh]              Show processor, memory and disk use; --refresh measures first
@@ -45,6 +53,9 @@ struct Reply {
     json: String,
     /// Not 0 when the command worked but its answer is not a success.
     exit: u8,
+    /// A run that was carried out, now or before. Not being able to print this
+    /// must not look as if it was not.
+    run: Option<RunId>,
 }
 
 impl Reply {
@@ -55,6 +66,7 @@ impl Reply {
             text,
             json: json + "\n",
             exit: 0,
+            run: None,
         })
     }
 }
@@ -68,11 +80,21 @@ pub fn main(mut args: Vec<OsString>) -> ExitCode {
     let json = args[..end].iter().position(|arg| arg == "--json");
     let json = json.map(|at| args.remove(at)).is_some();
 
-    let result = run(args).and_then(|reply| {
-        print(if json { &reply.json } else { &reply.text })?;
-        Ok(reply.exit)
-    });
-    finish(result, json)
+    let reply = match run(args) {
+        Ok(reply) => reply,
+        Err(error) => return fail(&error, json),
+    };
+    match print(if json { &reply.json } else { &reply.text }) {
+        Ok(()) => ExitCode::from(reply.exit),
+        // Standard output does not work, so this cannot go there either.
+        Err(e) => fail(&reply.run.map_or(e.clone(), |run| untold(&run, &e)), false),
+    }
+}
+
+/// For a run that was carried out while its outcome cannot be shown.
+fn untold(run: &RunId, e: &Error) -> Error {
+    let message = format!("{e}; 'fleet inspect {run}' tells how run {run} ended");
+    Error::new(ErrorCode::OutcomeUnknown, message)
 }
 
 fn run(mut args: Vec<OsString>) -> Result<Reply, Error> {
@@ -90,8 +112,10 @@ fn run(mut args: Vec<OsString>) -> Result<Reply, Error> {
             };
             Reply::new(&help, USAGE.into())
         }
+        Some("apply") => apply::run(args),
         Some("config") => config::run(args),
         Some("explain") => explain::run(args),
+        Some("inspect") => inspect::run(args),
         Some("plan") => plan::run(args),
         Some("status") => status::run(args),
         Some("version") => version::run(args),
@@ -100,6 +124,22 @@ fn run(mut args: Vec<OsString>) -> Result<Reply, Error> {
             command.to_string_lossy()
         ))),
     }
+}
+
+/// The state folder and the run in it that the only argument names.
+fn find(mut args: lexopt::Parser, expected: &str) -> Result<(PathBuf, Store, RunId), Error> {
+    let Some(Arg::Value(prefix)) = args.next().map_err(usage)? else {
+        return Err(usage(format!("expected '{expected}'")));
+    };
+    no_more(args)?;
+    let prefix = prefix.to_string_lossy();
+    let root = state_root(|name| std::env::var_os(name))?;
+    let Some(store) = Store::open_existing(&root)? else {
+        let message = format!("there is no plan or journal of a run {prefix} here");
+        return Err(Error::new(ErrorCode::UnknownRun, message));
+    };
+    let run = store.find_run(&prefix)?;
+    Ok((root, store, run))
 }
 
 /// Refuses whatever a command did not take from its arguments.
@@ -130,13 +170,9 @@ fn print(text: &str) -> Result<(), Error> {
         .map_err(|e| Error::new(ErrorCode::Internal, format!("cannot write output: {e}")))
 }
 
-fn finish(result: Result<u8, Error>, json: bool) -> ExitCode {
-    let error = match result {
-        Ok(exit) => return ExitCode::from(exit),
-        Err(error) => error,
-    };
-    match Reply::new(&error, String::new()) {
-        Ok(reply) if json => drop(print(&reply.json)),
+fn fail(error: &Error, json: bool) -> ExitCode {
+    match Reply::new(error, String::new()) {
+        Ok(reply) if json && print(&reply.json).is_ok() => {}
         _ => {
             let hint = match error.code {
                 ErrorCode::Usage => "\nRun 'fleet help' for the commands.",

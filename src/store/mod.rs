@@ -18,6 +18,7 @@ use crate::contract::MAX_MESSAGE_BYTES;
 use crate::crash;
 use crate::error::{Error, ErrorCode};
 
+pub(crate) use dir::sync;
 pub use journal::{BrokenJournal, Journal};
 pub use packages::{Difference, DifferenceKind};
 
@@ -135,7 +136,7 @@ impl Store {
 
     /// Removes a file. One that is already gone is fine. After `NotDurable` it
     /// is gone, but a loss of power can bring it back.
-    fn remove(&self, path: &str) -> Result<(), Error> {
+    pub fn remove(&self, path: &str) -> Result<(), Error> {
         let failed = |e| failed(path, e);
         let (folders, name) = split(path)?;
         let Some(dir) = self.find(&folders).map_err(failed)? else {

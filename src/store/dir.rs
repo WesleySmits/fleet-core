@@ -112,6 +112,9 @@ pub fn sync(file: impl AsFd) -> Result<()> {
     if crash::flush_fails() {
         return Err(Errno::IO);
     }
+    if crash::skips_flushes() {
+        return Ok(());
+    }
     #[cfg(target_os = "macos")]
     match retry_on_intr(|| fs::fcntl_fullfsync(&file)) {
         Err(Errno::NOTSUP | Errno::NOTTY | Errno::INVAL) => {}

@@ -57,7 +57,7 @@ Every run has a journal: one file per record, numbered from 1. `Journal::start` 
 - **A step is announced before it is taken.** `append` returns `Ok` when the record is durable. After an error, do not take the step. After `not-durable`, stop: another process can continue, because `resume` first flushes what is there.
 - **An announcement alone proves nothing.** After an intent without `done`, only the target can tell whether the change happened. `History` reports exactly that.
 - **One run at a time.** While a run is unfinished, starting another gives `unsettled-run` with the ID of the first. A run that was started before gives `run-exists`. When two processes start the same run, one of them wins.
-- **Only possible stories are accepted.** Changes are made in order and undone in reverse. If an undo meets something of the user, it stays without `done`, the earlier changes can still be undone, and the run cannot become `rolled-back`. A run is not `committed` while a change is not done, and not `rolled-back` while one still is. This holds for writing and for reading.
+- **Only possible stories are accepted.** Changes are made in order and undone in reverse. If an undo meets something of the user, it stays without `done`, the earlier changes can still be undone, and the run cannot become `rolled-back`. A run says once, when it is `prepared`, how many changes it has and which runs made the links that they replace. It is not `committed` while a change is not done, and not `rolled-back` while one still is. This holds for writing and for reading.
 - **A damaged journal is an error, not a guess.** The error names the first record that is missing, damaged, impossible or of another run, and gives what the records before it say. Such a run counts as unfinished.
 - **The last record settles a run.** Fleet then removes `open.json`. If that is interrupted, the next start replaces it. If the name of an unfinished run is missing, `resume` puts it back; if another unfinished run is open, `resume` refuses.
 
@@ -74,7 +74,7 @@ A record says which paths a run left alone. It holds up to 64 KiB of them and co
 
 ## Test an interruption
 
-Call `crash::point("...")` before and after each step that changes something durable. With the feature `crash-test`, `FLEET_CRASH_AT=3` kills the process at the third point it reaches. `FLEET_FAIL_AT=3` lets the third flush fail instead, and `3-` also all later ones. The tests count up until the work finishes, so they include a new point by themselves. A release build refuses the feature.
+Call `crash::point("...")` before and after each step that changes something durable. With the feature `crash-test`, `FLEET_CRASH_AT=3` kills the process at the third point it reaches. `FLEET_PAUSE_AT=3` waits there for a line of input, so that a test can do what a user might do. `FLEET_FAIL_AT=3` lets the third flush fail instead, and `3-` also all later ones. `FLEET_NO_FLUSH=1` skips the waiting for the disk in tests that are not about it. The tests count up until the work finishes, so they include a new point by themselves. A release build refuses the feature.
 
 ```sh
 cargo test --features crash-test

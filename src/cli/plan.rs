@@ -61,7 +61,7 @@ fn text(answer: &Answer) -> String {
 
 /// What a person approves. It uses only what is in the plan, and says what it
 /// leaves out.
-fn describe(plan: &Plan) -> String {
+pub fn describe(plan: &Plan) -> String {
     let body = &plan.body;
     let mut text = format!(
         "Plan to install {} for {} on {}\n\nSkills folder: {}\n",
@@ -95,8 +95,7 @@ fn describe(plan: &Plan) -> String {
     let _ = write!(
         text,
         "\nOwner: {owner}\n\
-         Approval: {owner} has to approve this in a terminal. This version of Fleet cannot do \
-         that yet, so nothing was changed.\n\
+         Approval: {owner} has to approve this in a terminal, with 'fleet apply {run}'\n\
          Expires: {minutes} minutes after it was made\n\
          Undo: every link can be put back to what it is now. Fleet keeps the old packages.\n\
          Digest: {}\n\
@@ -105,13 +104,14 @@ fn describe(plan: &Plan) -> String {
          the identity of the skills folder and of this installation.\n",
         plan.digest,
         plan.run,
+        run = &plan.run.as_str()[..8],
         owner = body.owner,
         minutes = PLAN_MS / 60_000,
     );
     text
 }
 
-fn side(body: &PlanBody, name: &LinkName, tree: &Option<Digest>) -> String {
+pub fn side(body: &PlanBody, name: &LinkName, tree: &Option<Digest>) -> String {
     let Some(tree) = tree else {
         return "nothing".into();
     };

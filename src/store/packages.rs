@@ -236,6 +236,21 @@ impl Store {
         intact(tree, &self.compare_release(tree, files)?)
     }
 
+    /// Whether `name` in this folder leads to the release that all functions here
+    /// use, and not to another one or to where the state folder was before.
+    pub fn is_reached(&self, tree: &Digest, folder: &OwnedFd, name: &str) -> Result<bool, Error> {
+        let failed = |e| failed(&format!("the release {tree}"), e);
+        let Some(release) = self.find(&["releases", tree.hex()]).map_err(failed)? else {
+            return Ok(false);
+        };
+        let release = fs::fstat(&release).map_err(failed)?;
+        match fs::statat(folder, name, AtFlags::empty()) {
+            Ok(there) => Ok((there.st_dev, there.st_ino) == (release.st_dev, release.st_ino)),
+            Err(Errno::NOENT | Errno::NOTDIR | Errno::LOOP) => Ok(false),
+            Err(e) => Err(failed(e)),
+        }
+    }
+
     /// Whether [`Store::build_release`] could use what is there now: nothing, an
     /// intact release, or one that only misses the last step of its builder.
     pub fn check_buildable(&self, tree: &Digest, files: &[PackageFile]) -> Result<(), Error> {

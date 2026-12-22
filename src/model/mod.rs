@@ -22,7 +22,8 @@ pub use id::{
     Target, TargetId,
 };
 pub use journal::{
-    ChangeState, Direction, Event, History, LeftAlone, MAX_RECORDS, Record, StateChange, Step,
+    ChangeState, Direction, Event, History, LeftAlone, MAX_RECORDS, Prepared, Record, StateChange,
+    Step,
 };
 pub(crate) use package::path_clashes;
 pub use package::{MAX_PACKAGE_BYTES, Package, PackageFile, RelativePath, tree_digest};

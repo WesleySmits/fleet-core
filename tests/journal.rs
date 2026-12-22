@@ -8,8 +8,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use fleet::error::{Error, ErrorCode};
 use fleet::model::{
-    Actor, ActorKind, ChangeState, Digest, Direction, Event, History, InstanceId, LeftAlone, Run,
-    RunId, RunState, StateChange, Step, Target,
+    Actor, ActorKind, ChangeState, Digest, Direction, Event, History, InstanceId, LeftAlone,
+    Prepared, Run, RunId, RunState, StateChange, Step, Target,
 };
 use fleet::store::{Journal, STORE_LOCK, Store};
 use support::{code, empty_store, snapshot};
@@ -42,6 +42,16 @@ fn state(state: RunState) -> Event {
     Event::State(StateChange::to(state))
 }
 
+/// For this many changes. The first replaces a link of run 9.
+fn prepared(changes: usize) -> Event {
+    let mut previous = vec![None; changes];
+    previous[0] = Some(id(9));
+    Event::State(StateChange {
+        prepared: Some(Prepared { previous }),
+        ..StateChange::to(RunState::Prepared)
+    })
+}
+
 fn step(change: u32, direction: Direction) -> [Event; 2] {
     let step = Step { change, direction };
     [Event::Intent(step), Event::Done(step)]
@@ -49,7 +59,7 @@ fn step(change: u32, direction: Direction) -> [Event; 2] {
 
 /// The change is made and the run succeeds.
 fn success() -> Vec<Event> {
-    let mut events = vec![state(RunState::Prepared), state(RunState::Switching)];
+    let mut events = vec![prepared(1), state(RunState::Switching)];
     events.extend(step(1, Direction::Forward));
     events.extend([state(RunState::Verifying), state(RunState::Committed)]);
     events
@@ -59,6 +69,7 @@ fn success() -> Vec<Event> {
 fn undone() -> Vec<Event> {
     let mut events = success();
     events.truncate(4);
+    events[0] = prepared(2);
     events.push(step(2, Direction::Forward)[0].clone());
     events.extend(step(2, Direction::Back));
     events.extend(step(1, Direction::Back));
@@ -210,7 +221,10 @@ fn the_files_keep_their_form() {
     record(
         2,
         200,
-        &format!(r#"{{"state":{{"left_alone":{empty},"reason":null,"state":"prepared"}}}}"#),
+        &format!(
+            r#"{{"state":{{"left_alone":{empty},"prepared":{{"previous":["{}"]}},"reason":null,"state":"prepared"}}}}"#,
+            self::id(9)
+        ),
     );
     record(4, 200, r#"{"intent":{"change":1,"direction":"forward"}}"#);
     record(5, 200, r#"{"done":{"change":1,"direction":"forward"}}"#);
@@ -227,7 +241,7 @@ fn the_files_keep_their_form() {
     record(
         6,
         300,
-        r#"{"state":{"left_alone":{"omitted":0,"paths":["/Users/example/a"]},"reason":{"code":"busy","message":"why"},"state":"conflict"}}"#,
+        r#"{"state":{"left_alone":{"omitted":0,"paths":["/Users/example/a"]},"prepared":null,"reason":{"code":"busy","message":"why"},"state":"conflict"}}"#,
     );
 }
 
@@ -245,7 +259,7 @@ fn a_run_starts_only_once() {
     let mut journal = start(&store, &lock, 2);
     let again = Journal::start(&store, &lock, run(2, "alice"));
     assert_eq!(code(again), ErrorCode::RunExists);
-    journal.append(state(RunState::Prepared), 200).unwrap();
+    journal.append(prepared(1), 200).unwrap();
     fs::remove_file(root.join(format!("runs/{}/000001.json", id(2)))).unwrap();
     let again = Journal::start(&store, &lock, run(2, "alice"));
     assert_eq!(code(again), ErrorCode::RunExists);
@@ -393,7 +407,7 @@ fn an_event_that_cannot_follow_leaves_no_trace() {
         assert_eq!(code(result), ErrorCode::InvalidTransition);
     }
     assert_eq!(snapshot(&root), before);
-    journal.append(state(RunState::Prepared), 200).unwrap();
+    journal.append(prepared(1), 200).unwrap();
 }
 
 /// Nobody should write without the lock. If it happens anyway, the journal
@@ -407,7 +421,7 @@ fn a_record_that_somebody_else_wrote_is_not_replaced() {
     intruder.append(state(RunState::Abandoned), 300).unwrap();
     let before = snapshot(&root);
     for _ in 0..2 {
-        let result = journal.append(state(RunState::Prepared), 200);
+        let result = journal.append(prepared(1), 200);
         assert_eq!(code(result), ErrorCode::AlreadyExists);
         assert_eq!(journal.history().run().state, RunState::Authorized);
     }
@@ -596,11 +610,18 @@ fn a_run_is_found_by_the_start_of_its_id() {
     assert_eq!(store.find_run("aaaa2").unwrap(), ids[1]);
     assert_eq!(store.find_run(ids[0].as_str()).unwrap(), ids[0]);
     assert_eq!(store.find_run("bbbb").unwrap(), ids[2]);
+    // A plan that was not carried out yet, and one that was.
+    let planned: RunId = format!("{:0<32}", "cccc").parse().unwrap();
+    for id in [&planned, &ids[2]] {
+        store.create(&format!("plans/{id}.json"), b"{}").unwrap();
+    }
+    assert_eq!(store.find_run("cccc").unwrap(), planned);
+    assert_eq!(store.find_run("bbbb").unwrap(), ids[2]);
     let error = store.find_run("aaaa").unwrap_err();
     assert_eq!(error.code, ErrorCode::AmbiguousRun);
     assert!(error.to_string().contains(ids[1].as_str()), "{error}");
     let longer = format!("{}0", ids[0]);
-    for unknown in ["cccc", "AAAA", "aaaa3", "../..", &longer] {
+    for unknown in ["dddd", "AAAA", "aaaa3", "../..", &longer] {
         assert_eq!(code(store.find_run(unknown)), ErrorCode::UnknownRun);
     }
     for short in ["", "aaa", "bbb"] {

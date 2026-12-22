@@ -30,6 +30,7 @@ A check that ran and found problems did not fail. It prints its own document, wh
 | 3 | The input is invalid and was not used |
 | 4 | Not allowed: another owner or computer, no grant, or an expired one |
 | 5 | Conflict: something is in use or not as expected, and was left alone |
+| 6 | A run stopped before it was finished, or its outcome could not be printed. `fleet inspect` says how it went |
 
 ## Who may change what
 

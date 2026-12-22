@@ -1,6 +1,6 @@
 # Plans
 
-A plan says exactly what would change to install one skill for one product on this computer. Making a plan changes nothing outside [Fleet's own state folder](storage.md). This version of Fleet cannot carry out a plan yet.
+A plan says exactly what would change to install one skill for one product on this computer. Making a plan changes nothing outside [Fleet's own state folder](storage.md). [`fleet apply`](apply.md) carries it out.
 
 ```sh
 fleet plan --target desk --select skill:example/format-note [--product codex] [--config PATH] [--json]
@@ -16,7 +16,8 @@ fleet explain desk skill:example/format-note [--product codex] [--config PATH] [
 | 2 | The command line is wrong |
 | 3 | [The configuration](configuration.md) has problems, or it does not ask for this skill here. Also if the plan would be larger than 1 MiB (`message-too-large`) or `identity.json` is damaged |
 | 4 | The configuration is for another computer or owner than this one |
-| 5 | Something is in the way, a run is unfinished (`unsettled-run`), or its journal is damaged (`damaged-journal`) |
+| 5 | Something is in the way, or the journal of a run is damaged (`damaged-journal`) |
+| 6 | A run is unfinished (`unsettled-run`) |
 
 Only a stored plan has a run ID. If one part cannot be done, Fleet gives every reason and stores nothing.
 
@@ -42,7 +43,7 @@ The skills folder has to exist, belong to you and be writable. It may not be a s
 |---|---|
 | `plans/<run>.json` | One plan |
 | `identity.json` | The target and owner that this state folder is for, and a random ID for this installation |
-| `owners/<digest>.json` | Who manages one link. The name is the SHA-256 of the full path of the link. `plan` only reads it |
+| `owners/<digest>.json` | Who manages one link. The name is the SHA-256 of the full path of the link. Only `apply` writes it |
 
 **The first stored plan decides which computer this is.** After that, Fleet refuses a plan for another target or owner. If the first one had a wrong name and nothing was installed yet, delete `identity.json` and `plans/` while Fleet does not run.
 
@@ -57,6 +58,6 @@ A plan is valid for 15 minutes. Fleet refuses a stored plan whose body does not 
 
 ## What a plan does not prove
 
-- **It is about one moment.** Anything can change after it. Whoever carries out a plan has to look again.
+- **It is about one moment.** Anything can change after it. `apply` therefore looks again.
 - **Source files are not read.** `plan` checks that they exist, not that they match their pins. That happens when they are copied.
 - **The digest does not cover the times and the source folder.** It finds damage and mistakes. A program that runs under your account can write a new plan with a correct digest.

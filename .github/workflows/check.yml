@@ -46,7 +46,7 @@ jobs:
       - name: A release contains no crash points
         run: |
           cargo check --locked --release --features crash-test 2>&1 | grep 'must not be in a release'
-          ! grep -a FLEET_CRASH_AT target/release/fleet
+          ! grep -aE 'FLEET_(CRASH_AT|FAIL_AT|PAUSE_AT|NO_FLUSH)' target/release/fleet
       - name: Run in an empty root with only its own libraries, without network
         run: |
           mkdir root
