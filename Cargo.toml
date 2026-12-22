@@ -1,0 +1,20 @@
+[package]
+name = "fleet"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99"
+description = "Manage your computers, development environments and AI agents from one command line"
+license = "MIT"
+repository = "https://github.com/WesleySmits/fleet-core"
+publish = false
+
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+all = "warn"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true

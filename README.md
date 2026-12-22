@@ -3,3 +3,25 @@
 An open source control centre for developers to manage their computers, development environments and AI agents from one command line.
 
 Fleet Core is in early development. Nothing here is ready for use yet.
+
+## Build
+
+Fleet is one program without a runtime, service or account. Rust 1.99 builds it on Apple Silicon Macs and on Linux x86-64.
+
+```sh
+cargo build --release
+target/release/fleet version
+```
+
+## Contribute
+
+```sh
+cargo fmt --check && cargo clippy --all-targets && cargo test
+ci/scan.sh && ci/deps.sh
+```
+
+`ci/scan.sh` reads the whole Git history and refuses home folders, email addresses, keys and private network addresses. Use `example` names in code, tests and commits.
+
+## License
+
+[MIT](LICENSE)
