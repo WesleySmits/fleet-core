@@ -4,6 +4,8 @@
 //! Everything else is an edge that feeds it validated values.
 
 pub mod contract;
+pub mod crash;
 pub mod error;
 pub mod model;
+pub mod store;
 pub mod version;

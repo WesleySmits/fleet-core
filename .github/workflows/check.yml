@@ -35,8 +35,18 @@ jobs:
       - run: ci/deps.sh
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets
+      - run: cargo clippy --locked --all-targets --features crash-test
       - run: cargo test --locked
+      - run: cargo test --locked --features crash-test
+      - name: Data is flushed in the right order
+        run: |
+          sudo apt-get install -qq -y strace >/dev/null
+          cargo test --locked --test store -- --ignored
       - run: cargo build --locked --release
+      - name: A release contains no crash points
+        run: |
+          cargo check --locked --release --features crash-test 2>&1 | grep 'must not be in a release'
+          ! grep -a FLEET_CRASH_AT target/release/fleet
       - name: Run in an empty root with only its own libraries, without network
         run: |
           mkdir root
@@ -55,7 +65,7 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - run: cargo test --locked
+      - run: cargo test --locked --features crash-test
       - name: Run without network and without starting any other program
         run: |
           fleet="$PWD/target/debug/fleet"

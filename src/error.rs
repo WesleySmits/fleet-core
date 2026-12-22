@@ -26,13 +26,21 @@ pub enum ErrorCode {
     ForeignOwner,
     NotPermitted,
     GrantExpired,
+    /// Another process is using it. Trying again later can work.
+    Busy,
+    AlreadyExists,
+    /// It was written, but a loss of power can undo it.
+    NotDurable,
+    /// Something in or around the state folder is not as Fleet leaves it, such
+    /// as a symbolic link or permissions for others.
+    UnsafeStorage,
 }
 
 impl ErrorCode {
     /// Exit codes group errors by what the caller should do next.
     pub fn exit_code(self) -> u8 {
         match self {
-            Self::Internal | Self::InvalidTransition => 1,
+            Self::Internal | Self::InvalidTransition | Self::NotDurable => 1,
             Self::Usage => 2,
             Self::InvalidValue
             | Self::InvalidMessage
@@ -41,6 +49,7 @@ impl ErrorCode {
             | Self::UnexpectedSchema
             | Self::UnsupportedVersion => 3,
             Self::ForeignOwner | Self::NotPermitted | Self::GrantExpired => 4,
+            Self::Busy | Self::AlreadyExists | Self::UnsafeStorage => 5,
         }
     }
 }
@@ -161,6 +170,10 @@ mod tests {
             (ForeignOwner, "foreign-owner", 4),
             (NotPermitted, "not-permitted", 4),
             (GrantExpired, "grant-expired", 4),
+            (Busy, "busy", 5),
+            (AlreadyExists, "already-exists", 5),
+            (NotDurable, "not-durable", 1),
+            (UnsafeStorage, "unsafe-storage", 5),
         ] {
             assert_eq!(serde_json::to_value(code).unwrap(), name);
             assert_eq!(code.exit_code(), exit, "{name}");

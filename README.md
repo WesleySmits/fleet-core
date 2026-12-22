@@ -15,10 +15,10 @@ target/release/fleet version
 
 ## Contribute
 
-Read [the contracts](docs/contracts.md) first.
+Read [the contracts](docs/contracts.md) first, and [how Fleet stores its state](docs/storage.md) before you change a file.
 
 ```sh
-cargo fmt --check && cargo clippy --all-targets && cargo test
+cargo fmt --check && cargo clippy --all-targets && cargo test --features crash-test
 ci/scan.sh && ci/deps.sh
 ```
 

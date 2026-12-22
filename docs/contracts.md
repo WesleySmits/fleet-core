@@ -27,6 +27,7 @@ A failed command prints a `fleet.error` document with a stable `code` and a `mes
 | 2 | The command line is wrong |
 | 3 | The input is invalid and was not used |
 | 4 | Not allowed: another owner, no grant, or an expired one |
+| 5 | Conflict: something is in use or not as expected, and was left alone |
 
 ## Who may change what
 
