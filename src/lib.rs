@@ -14,6 +14,7 @@ pub mod link;
 pub mod measure;
 pub mod model;
 pub mod plan;
+pub mod rollback;
 pub mod status;
 pub mod store;
 pub mod version;

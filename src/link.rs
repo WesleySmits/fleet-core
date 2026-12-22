@@ -11,6 +11,7 @@ use rustix::io::Errno;
 
 use crate::crash;
 use crate::error::{Error, ErrorCode};
+use crate::model::Held;
 
 /// Why a change was not made.
 #[derive(Debug)]
@@ -59,8 +60,13 @@ pub fn change(
         Err(e) => return Err(failed(spare, e, true)),
     }
 
-    // It is not ours, so it goes back. If somebody took the place meanwhile,
-    // both items stay where they are now.
+    Err(put_back(dir, name, spare, to))
+}
+
+/// Moves what is under the temporary name back to `name`: it is not ours. `to`
+/// is the link of ours that has the name now. If somebody took the place
+/// meanwhile, both items stay where they are.
+pub(crate) fn put_back(dir: &OwnedFd, name: &str, spare: &str, to: Option<&str>) -> Failed {
     crash::point("before putting back what is not ours");
     let mut back = Err(Errno::NOENT);
     if to.is_some() {
@@ -74,7 +80,7 @@ pub fn change(
     crash::point("after putting back what is not ours");
     let is_free = back.and_then(|()| to.map_or(Ok(true), |to| remove(dir, spare, to)));
     let why = is_free.err().unwrap_or(Errno::EXIST);
-    Err(failed(name, why, is_free != Ok(true)))
+    failed(name, why, is_free != Ok(true))
 }
 
 /// Tries both ways of moving on two links of its own. Some file systems refuse
@@ -91,14 +97,21 @@ pub fn probe(dir: &OwnedFd, names: [&str; 2]) -> Result<(), Error> {
         let replaced = renameat_with(dir, one, dir, two, RenameFlags::NOREPLACE);
         tried = judge(dir, names, [exchanged, replaced]);
     }
+    tried = tried.and(remove_probes(dir, names));
+    crash::point("after trying the file system");
+    tried
+}
+
+/// Removes both links of [`probe`]. They can have changed places.
+pub(crate) fn remove_probes(dir: &OwnedFd, names: [&str; 2]) -> Result<(), Error> {
+    let mut result = Ok(());
     for name in names {
         for text in names {
             let removed = remove(dir, name, text).map(drop);
-            tried = tried.and(removed.map_err(|e| failed(name, e, true).reason));
+            result = result.and(removed.map_err(|e| failed(name, e, true).reason));
         }
     }
-    crash::point("after trying the file system");
-    tried
+    result
 }
 
 /// Whether both ways of moving did what they should. `exchanged` had to work and
@@ -135,19 +148,37 @@ fn is_unsupported(e: Errno) -> bool {
 
 /// Whether the name holds exactly this link, or nothing for `None`.
 pub fn holds(dir: &OwnedFd, name: &str, link: Option<&str>) -> Result<bool, Errno> {
-    match readlinkat(dir, name, Vec::new()) {
-        Ok(text) => Ok(link.is_some_and(|link| link.as_bytes() == text.as_bytes())),
-        Err(Errno::NOENT) => Ok(link.is_none()),
+    let held = look(dir, name, link, None)?;
+    Ok(held == link.map_or(Held::Nothing, |_| Held::From))
+}
+
+/// Which of the two sides of a change this name holds.
+pub(crate) fn look(
+    dir: &OwnedFd,
+    name: &str,
+    from: Option<&str>,
+    to: Option<&str>,
+) -> Result<Held, Errno> {
+    let held = readlinkat(dir, name, Vec::new());
+    let is = |link: Option<&str>| match (&held, link) {
+        (Ok(text), Some(link)) => link.as_bytes() == text.as_bytes(),
+        _ => false,
+    };
+    Ok(match held {
+        Err(Errno::NOENT) => Held::Nothing,
         // Not a link.
-        Err(Errno::INVAL) => Ok(false),
-        Err(e) => Err(e),
-    }
+        Err(Errno::INVAL) => Held::Other,
+        Err(e) => return Err(e),
+        Ok(_) if is(from) => Held::From,
+        Ok(_) if is(to) => Held::To,
+        Ok(_) => Held::Other,
+    })
 }
 
 /// Removes this link of ours from a temporary name. `true` means that the name
 /// is free, `false` that it holds something else. There is no step between
 /// looking and removing in which a test could show how short that moment is.
-fn remove(dir: &OwnedFd, name: &str, link: &str) -> Result<bool, Errno> {
+pub(crate) fn remove(dir: &OwnedFd, name: &str, link: &str) -> Result<bool, Errno> {
     crash::point("before removing a link");
     if !holds(dir, name, Some(link))? {
         return holds(dir, name, None);
@@ -157,7 +188,7 @@ fn remove(dir: &OwnedFd, name: &str, link: &str) -> Result<bool, Errno> {
     Ok(true)
 }
 
-fn failed(name: &str, e: Errno, is_stuck: bool) -> Failed {
+pub(crate) fn failed(name: &str, e: Errno, is_stuck: bool) -> Failed {
     let (code, reason) = match e {
         Errno::EXIST => (ErrorCode::NotManaged, "holds something else now".into()),
         Errno::NOENT => (ErrorCode::NotManaged, "is not there any more".into()),

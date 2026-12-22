@@ -19,6 +19,7 @@ use crate::crash;
 use crate::error::{Error, ErrorCode};
 
 pub(crate) use dir::sync;
+pub(crate) use journal::unfinished;
 pub use journal::{BrokenJournal, Journal};
 pub use packages::{Difference, DifferenceKind};
 
@@ -47,9 +48,14 @@ pub fn state_root(env: impl Fn(&str) -> Option<OsString>) -> Result<PathBuf, Err
 /// folder, and what a run does. Whoever holds it is alone in both.
 pub const STORE_LOCK: &str = "store";
 
+/// What to do about a file of Fleet that cannot be used. No command repairs one.
+pub(crate) const ADVICE: &str = "; docs/recovery.md says what to do about a damaged file";
+
 /// An open state folder. Paths are relative to it, like `runs/x/000001.json`.
 pub struct Store {
     root: OwnedFd,
+    /// Only to tell people about.
+    path: PathBuf,
 }
 
 /// Holds a lock until it is dropped or the process ends, however it ends.
@@ -83,17 +89,36 @@ impl Store {
     fn checked(root: &Path, opened: Result<OwnedFd, Errno>) -> Result<Self, Error> {
         let at = root.display();
         let failed = |e| failed(&format!("the state folder {at}"), e);
-        let root = opened.map_err(failed)?;
-        let stat = fs::fstat(&root).map_err(failed)?;
+        let opened = opened.map_err(failed)?;
+        let stat = fs::fstat(&opened).map_err(failed)?;
         let problem = if stat.st_uid != rustix::process::geteuid().as_raw() {
             "belongs to another user"
         } else if stat.st_mode & 0o077 != 0 {
             "is open to other users; it needs mode 700"
         } else {
-            return Ok(Self { root });
+            return Ok(Self {
+                root: opened,
+                path: root.to_owned(),
+            });
         };
         let message = format!("the state folder {at} {problem}");
         Err(Error::new(ErrorCode::UnsafeStorage, message))
+    }
+
+    /// The full path of something in it, for people.
+    pub(crate) fn at(&self, path: &str) -> String {
+        self.path.join(path).display().to_string()
+    }
+
+    /// Adds which file it is about to an error that says that it is damaged.
+    pub(crate) fn name_file(&self, path: &str, e: Error) -> Error {
+        match e.code {
+            ErrorCode::DamagedPlan | ErrorCode::DamagedJournal => {
+                let message = format!("{e}; the file is {}{ADVICE}", self.at(path));
+                Error::new(e.code, message)
+            }
+            _ => e,
+        }
     }
 
     /// Returns `None` if the file does not exist. What it returns may still be
@@ -157,13 +182,21 @@ impl Store {
     /// been killed between publishing a file and flushing its name. So do this
     /// before you act outside the state folder on what an earlier process wrote.
     pub fn flush(&self, path: &str) -> Result<(), Error> {
+        match self.flush_if_there(path)? {
+            true => Ok(()),
+            false => Err(failed(path, Errno::NOENT)),
+        }
+    }
+
+    /// The same for a folder that can be missing, which is `false`.
+    pub(crate) fn flush_if_there(&self, path: &str) -> Result<bool, Error> {
         let failed = |e| failed(path, e);
         let (mut folders, name) = split(path)?;
         folders.push(name);
-        match self.find(&folders).map_err(failed)? {
-            Some(dir) => dir::sync(&dir).map_err(failed),
-            None => Err(failed(Errno::NOENT)),
-        }
+        let Some(dir) = self.find(&folders).map_err(failed)? else {
+            return Ok(false);
+        };
+        dir::sync(&dir).map(|()| true).map_err(failed)
     }
 
     /// The names in one folder, sorted. A missing folder is empty. Names that

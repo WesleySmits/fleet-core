@@ -22,7 +22,7 @@ Standard input and standard error both have to be a terminal. Otherwise the answ
 3. It changes the links one by one, in the order of the plan. Each step is in the [journal](storage.md#runs) before it is taken.
 4. It reads everything back, writes down who made the links, and only then says `committed`.
 
-If a step fails, Fleet puts back what it did, in reverse. Old releases stay, so nothing has to be made again for that.
+If a step fails, Fleet puts back what it did, in reverse. Old releases stay, so nothing has to be made again for that. To undo a run that succeeded, use [`fleet rollback`](recovery.md#undo-a-run).
 
 **Fleet never overwrites or removes something it did not make.** A new link is only made where nothing is. An old link is first moved to a temporary name, `.fleet-<run>-<number>` in the same folder, and looked at there. If it turns out to be something else, it goes back.
 
@@ -34,7 +34,7 @@ If a step fails, Fleet puts back what it did, in reverse. Old releases stay, so 
 | `abandoned` | No link was changed. Something of yours may have taken the place of one just before its turn. It is still there, and the report names it |
 | `rolled-back` | Every link that was changed was put back |
 | `conflict` | Something was changed by somebody else during the run. That was left alone, and the rest was put back |
-| `unknown` | A link could not be put back, for example because the folder became read-only. The run is not finished |
+| `unknown` | A link could not be put back, for example because the folder became read-only. The run is not finished. Solve that, and then use [`fleet reconcile`](recovery.md) |
 
 Everything but `committed` comes with a reason, and with the full paths of what was in the way or is not as before. A package that was changed is named by its folder in `releases/`.
 
@@ -62,7 +62,7 @@ If Fleet is killed or the disk fails, the run stays unfinished. `inspect` then s
 
 **Look before you delete something with a temporary name.** Mostly it is a link of Fleet. But if you had put something of yours in the place of a link just before Fleet was killed, that is where it is now.
 
-Until such a run is finished, Fleet makes no new plan and carries out no other one. This version cannot finish it yet.
+Until such a run is finished, Fleet makes no new plan and carries out no other one. [`fleet reconcile RUN`](recovery.md) finishes it or puts everything back.
 
 ## What you cannot rely on
 

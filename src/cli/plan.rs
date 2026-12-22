@@ -2,7 +2,7 @@ use std::fmt::Write as _;
 
 use fleet::error::{Error, ErrorCode, quoted};
 use fleet::measure;
-use fleet::model::{Digest, LinkName, PLAN_MS, Package, Plan, PlanBody};
+use fleet::model::{Digest, LinkName, PLAN_MS, Package, Plan, PlanAction, PlanBody, Refusal};
 use fleet::plan::{Answer, Outcome, propose};
 
 use super::{Reply, ask};
@@ -49,14 +49,20 @@ fn text(answer: &Answer) -> String {
             text + "No plan was stored.\n"
         }
         Outcome::Refused(refusals) => {
-            let mut text = format!("{skill} cannot be installed for {product} on {target}:\n");
-            for refusal in refusals {
-                let (path, reason) = (quoted(&refusal.path), &refusal.reason);
-                let _ = writeln!(text, "  {path}\n    {}: {reason}", reason.code);
-            }
-            text + "Nothing was changed and no plan was stored.\n"
+            let what = format!("{skill} cannot be installed for {product} on {target}");
+            refused(&what, refusals)
         }
     }
+}
+
+/// Why nothing can be done.
+pub fn refused(what: &str, refusals: &[Refusal]) -> String {
+    let mut text = format!("{what}:\n");
+    for refusal in refusals {
+        let (path, reason) = (quoted(&refusal.path), &refusal.reason);
+        let _ = writeln!(text, "  {path}\n    {}: {reason}", reason.code);
+    }
+    text + "Nothing was changed and no plan was stored.\n"
 }
 
 /// What a person approves. It uses only what is in the plan, and says what it
@@ -64,10 +70,8 @@ fn text(answer: &Answer) -> String {
 pub fn describe(plan: &Plan) -> String {
     let body = &plan.body;
     let mut text = format!(
-        "Plan to install {} for {} on {}\n\nSkills folder: {}\n",
-        body.skill,
-        body.product,
-        body.target.id,
+        "Plan to {}\n\nSkills folder: {}\n",
+        purpose(body),
         quoted(&body.folder.path)
     );
     for change in &body.changes {
@@ -81,23 +85,31 @@ pub fn describe(plan: &Plan) -> String {
     for link in &body.relies_on {
         let _ = writeln!(text, "  {}, tree {}", link.name, &link.tree.hex()[..12]);
     }
-    let _ = writeln!(
-        text,
-        "\nFolder with the sources: {}\nNew packages:",
-        quoted(&plan.sources)
-    );
-    for change in &body.changes {
-        let after = change.after.as_ref();
-        if let Some(package) = after.and_then(|tree| body.package(&change.name, tree)) {
-            text += &contents(package);
-        }
-    }
+    let (heading, how) = match &body.action {
+        PlanAction::Install => (
+            format!(
+                "Folder with the sources: {}\nNew packages",
+                quoted(&plan.sources)
+            ),
+            format!(", with 'fleet apply {}'", &plan.run.as_str()[..8]),
+        ),
+        // It is only stored once it is approved.
+        PlanAction::Rollback { .. } => ("Packages that come back".into(), String::new()),
+    };
+    let after = body.changes.iter().filter_map(|change| {
+        let tree = change.after.as_ref()?;
+        body.package(&change.name, tree)
+    });
+    let after: String = after.map(contents).collect();
+    let after = if after.is_empty() { "  none\n" } else { &after };
+    let _ = write!(text, "\n{heading}:\n{after}");
     let _ = write!(
         text,
         "\nOwner: {owner}\n\
-         Approval: {owner} has to approve this in a terminal, with 'fleet apply {run}'\n\
+         Approval: {owner} has to approve this in a terminal{how}\n\
          Expires: {minutes} minutes after it was made\n\
-         Undo: every link can be put back to what it is now. Fleet keeps the old packages.\n\
+         Undo: 'fleet rollback {run}' can put every link back to what it is now. Fleet keeps the old \
+         packages.\n\
          Digest: {}\n\
          Run: {}\n\
          Only shown with --json: every file, all full digests, the folder with the releases, and \
@@ -109,6 +121,17 @@ pub fn describe(plan: &Plan) -> String {
         minutes = PLAN_MS / 60_000,
     );
     text
+}
+
+/// What the plan is for, after `to`.
+pub fn purpose(body: &PlanBody) -> String {
+    let (skill, product, target) = (&body.skill, &body.product, &body.target.id);
+    match &body.action {
+        PlanAction::Install => format!("install {skill} for {product} on {target}"),
+        PlanAction::Rollback { reverses } => {
+            format!("roll back run {reverses}, which was about {skill} for {product} on {target}")
+        }
+    }
 }
 
 pub fn side(body: &PlanBody, name: &LinkName, tree: &Option<Digest>) -> String {

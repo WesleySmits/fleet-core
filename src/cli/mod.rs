@@ -7,6 +7,8 @@ mod config;
 mod explain;
 mod inspect;
 mod plan;
+mod reconcile;
+mod rollback;
 mod status;
 mod version;
 
@@ -33,6 +35,8 @@ Commands:
   inspect RUN                     Say what a run did and what is there now
   plan --target ID --select skill:NAME [--product ID] [--config PATH]
                                   Show and store what installing a skill would change
+  reconcile RUN                   Finish a run that stopped halfway, or put everything back
+  rollback RUN                    Put back what a run changed, after approval
   status [--refresh]              Show processor, memory and disk use; --refresh measures first
   version                         Show the program version, protocol version and platform
 ";
@@ -117,6 +121,8 @@ fn run(mut args: Vec<OsString>) -> Result<Reply, Error> {
         Some("explain") => explain::run(args),
         Some("inspect") => inspect::run(args),
         Some("plan") => plan::run(args),
+        Some("reconcile") => reconcile::run(args),
+        Some("rollback") => rollback::run(args),
         Some("status") => status::run(args),
         Some("version") => version::run(args),
         _ => Err(usage(format!(

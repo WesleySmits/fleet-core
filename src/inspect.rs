@@ -15,7 +15,8 @@ use crate::model::{
 };
 use crate::store::Store;
 
-/// The answer to `fleet apply` and `fleet inspect`.
+/// The answer to `fleet apply`, `fleet inspect`, `fleet reconcile` and
+/// `fleet rollback`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RunReport {
@@ -55,7 +56,7 @@ pub struct LinkReport {
     pub after: Option<Digest>,
     /// What the journal proves about this change.
     pub change: ChangeState,
-    /// Only `inspect` looks.
+    /// Only `inspect` and `reconcile` look.
     pub now: Option<Now>,
 }
 

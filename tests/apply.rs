@@ -3,251 +3,35 @@
 #[allow(dead_code)]
 mod support;
 #[allow(dead_code)]
+#[path = "support/terminal.rs"]
+mod terminal;
+#[allow(dead_code)]
 #[path = "support/world.rs"]
 mod world;
 
 use std::fs::{self, File};
-use std::io::{Read, Write};
-use std::os::fd::OwnedFd;
+use std::io::Write;
 use std::os::unix::fs::{MetadataExt, symlink};
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Output, Stdio};
-use std::sync::mpsc::{Receiver, channel};
-use std::thread::{self, JoinHandle};
+use std::process::{Command, Output, Stdio};
+use std::thread;
 
 use fleet::contract::{decode, encode};
 use fleet::error::{Error, ErrorCode};
 use fleet::inspect::{Now, RunReport};
 use fleet::measure::clock;
 use fleet::model::*;
-use fleet::plan::{owner_path, read_owner};
+use fleet::plan::owner_path;
 use fleet::store::{Journal, STORE_LOCK};
 use rustix::process::Signal;
 use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
+use terminal::*;
 use world::*;
-
-const QUESTION: &str = "Anything else changes nothing: ";
-
-/// The program in a terminal of its own. Standard output goes elsewhere.
-#[allow(dead_code)]
-struct Terminal {
-    child: Child,
-    keyboard: File,
-    asked: Receiver<()>,
-    paused: Receiver<String>,
-    screen: JoinHandle<String>,
-    stdout: JoinHandle<Vec<u8>>,
-}
-
-#[allow(dead_code)]
-impl Terminal {
-    fn start(command: Command) -> Self {
-        Self::open(command, None, Stdio::piped())
-    }
-
-    /// Gives this answer as soon as the question is there.
-    fn open(mut command: Command, answer: Option<&'static str>, stdout: Stdio) -> Self {
-        let screen = openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY).unwrap();
-        grantpt(&screen).unwrap();
-        unlockpt(&screen).unwrap();
-        let name = ptsname(&screen, Vec::new()).unwrap();
-        let user: OwnedFd = File::options()
-            .read(true)
-            .write(true)
-            .open(name.to_str().unwrap())
-            .unwrap()
-            .into();
-        let mut child = command
-            .stdin(user.try_clone().unwrap())
-            .stderr(user)
-            .stdout(stdout)
-            .spawn()
-            .unwrap();
-        // It still holds this side of the terminal open.
-        drop(command);
-        let out = child.stdout.take();
-        let stdout = thread::spawn(move || {
-            let mut bytes = Vec::new();
-            if let Some(mut out) = out {
-                out.read_to_end(&mut bytes).unwrap();
-            }
-            bytes
-        });
-        let mut screen = File::from(screen);
-        let keyboard = screen.try_clone().unwrap();
-        let mut keys = screen.try_clone().unwrap();
-        let (tell, asked) = channel();
-        let (tell_pause, paused) = channel();
-        let screen = thread::spawn(move || {
-            let (mut text, mut bytes, mut pauses) = (Vec::new(), [0; 4096], 0);
-            // Linux gives an error at the end, macOS nothing.
-            while let Ok(count @ 1..) = screen.read(&mut bytes) {
-                let had = contains(&text, QUESTION);
-                text.extend(&bytes[..count]);
-                if !had && contains(&text, QUESTION) {
-                    if let Some(answer) = answer {
-                        keys.write_all(answer.as_bytes()).unwrap();
-                    }
-                    let _ = tell.send(());
-                }
-                // A line that is not complete yet does not count.
-                let shown = String::from_utf8_lossy(&text);
-                let lines = shown.split_inclusive('\n').filter(|l| l.ends_with('\n'));
-                let names: Vec<_> = lines.filter_map(|l| l.split_once("paused at: ")).collect();
-                for (_, name) in &names[pauses..] {
-                    let _ = tell_pause.send(name.trim().to_owned());
-                }
-                pauses = names.len();
-            }
-            String::from_utf8(text).unwrap()
-        });
-        Self {
-            child,
-            keyboard,
-            asked,
-            paused,
-            screen,
-            stdout,
-        }
-    }
-
-    /// Waits for the question, or for the end of the program if it asks nothing.
-    fn wait(&self) -> bool {
-        self.asked.recv().is_ok()
-    }
-
-    fn answer(&self, keys: &str) {
-        (&self.keyboard).write_all(keys.as_bytes()).unwrap();
-    }
-
-    /// Waits until the program pauses. `false` if it ended.
-    fn pauses(&self) -> bool {
-        self.pause().is_some()
-    }
-
-    /// The name of the step at which it waits.
-    fn pause(&self) -> Option<String> {
-        self.paused.recv().ok()
-    }
-
-    fn end(mut self) -> Done {
-        let status = self.child.wait().unwrap();
-        Done {
-            exit: status.code(),
-            signal: status.signal(),
-            screen: self.screen.join().unwrap(),
-            stdout: self.stdout.join().unwrap(),
-        }
-    }
-}
-
-fn contains(text: &[u8], part: &str) -> bool {
-    text.windows(part.len()).any(|w| w == part.as_bytes())
-}
-
-#[derive(Debug)]
-struct Done {
-    exit: Option<i32>,
-    signal: Option<i32>,
-    screen: String,
-    stdout: Vec<u8>,
-}
-
-#[allow(dead_code)]
-impl Done {
-    fn text(&self) -> String {
-        String::from_utf8(self.stdout.clone()).unwrap() + &self.screen
-    }
-
-    fn error(&self) -> ErrorCode {
-        let error: Error = decode(&self.stdout).unwrap_or_else(|e| panic!("{e}: {self:?}"));
-        assert_eq!(self.exit, Some(i32::from(error.code.exit_code())));
-        error.code
-    }
-
-    fn report(&self) -> RunReport {
-        decode(&self.stdout).unwrap_or_else(|e| panic!("{e}: {self:?}"))
-    }
-}
-
-fn applying(world: &World, run: &RunId, options: &[&str]) -> Command {
-    let run = run.to_string();
-    world.command(&[&["apply", &run], options].concat())
-}
-
-fn answered(command: Command, keys: &str) -> Done {
-    let terminal = Terminal::start(command);
-    if terminal.wait() {
-        terminal.answer(keys);
-    }
-    terminal.end()
-}
-
-/// `yes` to the question, and the answer as JSON.
-fn apply(world: &World, run: &RunId) -> Done {
-    answered(applying(world, run, &["--json"]), "yes\n")
-}
-
-fn applied(world: &World) -> Plan {
-    let plan = world.planned();
-    let done = apply(world, &plan.run);
-    assert_eq!(done.report().state, Some(RunState::Committed), "{done:?}");
-    assert_eq!(done.exit, Some(0));
-    plan
-}
-
-/// Only looks, and says the same twice.
-fn inspected(world: &World, run: &RunId) -> (RunReport, Option<i32>) {
-    let before = (world.state(), world.untouched());
-    let out = world.fleet(&["inspect", &run.to_string(), "--json"]);
-    assert_eq!((world.state(), world.untouched()), before);
-    let report: RunReport = decode(&out.stdout).unwrap_or_else(|e| panic!("{e}: {out:?}"));
-    (report, out.status.code())
-}
 
 fn links(report: &RunReport) -> Vec<(&str, ChangeState, Option<Now>)> {
     let links = report.links.iter();
     links.map(|l| (l.name.as_str(), l.change, l.now)).collect()
-}
-
-fn owner(world: &World, name: &str) -> Option<OwnerRecord> {
-    read_owner(&world.store(), world.skill(name).to_str().unwrap()).unwrap()
-}
-
-/// Things of the user in the same folder, which have nothing to do with Fleet.
-fn bystanders(world: &World) {
-    let folder = world.path("skills");
-    fs::write(folder.join("notes.txt"), "mine").unwrap();
-    fs::create_dir(folder.join("own-skill")).unwrap();
-    fs::write(folder.join("own-skill/SKILL.md"), "mine too").unwrap();
-    symlink("own-skill", folder.join("a-link")).unwrap();
-    symlink("nowhere", folder.join("a-dead-link")).unwrap();
-    fs::write(folder.join(".fleet-hidden"), "").unwrap();
-    chmod(&folder.join("notes.txt"), 0o600);
-}
-
-fn bystanders_now(folder: &Path) -> Vec<String> {
-    let names = [
-        "notes.txt",
-        "own-skill",
-        "a-link",
-        "a-dead-link",
-        ".fleet-hidden",
-    ];
-    names
-        .iter()
-        .flat_map(|n| snapshot(&folder.join(n)))
-        .collect()
-}
-
-fn names(folder: &Path) -> Vec<String> {
-    let entries = fs::read_dir(folder).unwrap();
-    let mut names: Vec<_> = entries
-        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
-        .collect();
-    names.sort();
-    names
 }
 
 /// The link, the release behind it and the record all say the same.
@@ -528,14 +312,6 @@ fn before_an_update() -> (World, Plan) {
     let plan = world.planned();
     assert_eq!(plan.body.relies_on.len(), 1);
     (world, plan)
-}
-
-fn edit(file: &Path) {
-    let folder = file.parent().unwrap();
-    force(folder, || {
-        fs::remove_file(file).unwrap();
-        fs::write(file, "edited by alice").unwrap();
-    });
 }
 
 fn change_record(world: &World, name: &str, change: impl FnOnce(&mut OwnerRecord)) {
@@ -1005,7 +781,7 @@ fn an_expired_plan_is_not_even_asked_about() {
 #[test]
 fn a_run_that_nobody_knows_is_refused() {
     let world = World::new();
-    for command in ["apply", "inspect"] {
+    for command in ["apply", "inspect", "reconcile", "rollback"] {
         assert_eq!(
             world.error(&[command, "abcd"]),
             (ErrorCode::UnknownRun, Some(3))
@@ -1038,15 +814,18 @@ fn it_starts_no_other_program_and_uses_no_network() {
     let run = plan.run.to_string();
     let done = answered(inside(&["apply", &run, "--json"]), "yes\n");
     assert_eq!(done.exit, Some(0), "{done:?}");
-    let out = inside(&["inspect", &run]).output().unwrap();
-    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    for command in ["inspect", "reconcile"] {
+        let out = inside(&[command, &run]).output().unwrap();
+        assert_eq!(out.status.code(), Some(0), "{out:?}");
+    }
+    let done = answered(inside(&["rollback", &run, "--json"]), "yes\n");
+    assert_eq!(done.exit, Some(0), "{done:?}");
 }
 
 /// Installed: an old `format-note`. Planned: a first `other` as change 1, and a
 /// new `format-note` as change 2.
 #[cfg(feature = "crash-test")]
 mod interrupted {
-    use fleet::plan::read_identity;
     use fleet::store::Store;
 
     use super::*;
@@ -1060,13 +839,6 @@ mod interrupted {
         let plan = world.planned();
         assert_eq!(plan.body.changes.len(), 2);
         (world, plan)
-    }
-
-    fn quick(world: &World, plan: &Plan, variables: &[(&str, String)]) -> Terminal {
-        let mut command = applying(world, &plan.run, &["--json"]);
-        command.env("FLEET_NO_FLUSH", "1");
-        command.envs(variables.iter().map(|(name, value)| (name, value)));
-        Terminal::open(command, Some("yes\n"), Stdio::piped())
     }
 
     /// Stops at every step and calls this with its name and the journal so far.
@@ -1130,38 +902,6 @@ mod interrupted {
         names.map(|(_, name)| name.trim().to_owned()).collect()
     }
 
-    /// Does the work in a few threads, because most time goes to waiting.
-    fn each<T: Sync>(work: &[T], job: impl Fn(&T) + Sync) {
-        let next = std::sync::atomic::AtomicUsize::new(0);
-        thread::scope(|threads| {
-            for _ in 0..6 {
-                threads.spawn(|| {
-                    while let Some(item) =
-                        work.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
-                    {
-                        job(item);
-                    }
-                });
-            }
-        });
-    }
-
-    /// What a user does. The number is that of a change in the plan.
-    #[derive(Clone, Copy, Debug, PartialEq)]
-    enum Act {
-        File(usize),
-        Folder(usize),
-        Link(usize),
-        Remove(usize),
-        SpareFile(usize),
-        SpareLink(usize),
-        ProbeFile,
-        EditOld,
-        EditNew(usize),
-        ReadOnly,
-        ReplaceFolder,
-    }
-
     const ACTS: [Act; 18] = [
         Act::File(1),
         Act::File(2),
@@ -1183,80 +923,6 @@ mod interrupted {
         Act::ReplaceFolder,
     ];
 
-    const MINE: &str = "alice made this";
-
-    /// Where the user put something, and whether anything was changed at all.
-    fn act(world: &World, plan: &Plan, act: Act) -> Option<PathBuf> {
-        let name = |number: usize| world.skill(plan.body.changes[number - 1].name.as_str());
-        let spare = |number| world.skill(&format!(".fleet-{}-{number}", plan.run));
-        let clear = |path: PathBuf| {
-            let _ = fs::remove_file(&path);
-            path
-        };
-        let file = |path: PathBuf| {
-            fs::write(&path, MINE).unwrap();
-            path
-        };
-        let link = |path: PathBuf| {
-            symlink(MINE, &path).unwrap();
-            path
-        };
-        let edited = |release: PathBuf| {
-            let path = release.join("SKILL.md");
-            path.exists().then(|| {
-                force(&release, || {
-                    fs::remove_file(&path).unwrap();
-                    fs::write(&path, MINE).unwrap();
-                });
-                path
-            })
-        };
-        let tree = |tree: &Option<Digest>| {
-            Path::new(&plan.body.releases).join(tree.as_ref().unwrap().hex())
-        };
-        match act {
-            Act::File(number) => Some(file(clear(name(number)))),
-            Act::Folder(number) => {
-                let path = clear(name(number));
-                fs::create_dir(&path).unwrap();
-                file(path.join("SKILL.md"));
-                Some(path)
-            }
-            Act::Link(number) => Some(link(clear(name(number)))),
-            Act::Remove(number) => fs::remove_file(name(number)).ok().map(|()| name(number)),
-            Act::SpareFile(number) => Some(file(clear(spare(number)))),
-            Act::SpareLink(number) => Some(link(clear(spare(number)))),
-            Act::ProbeFile => Some(file(clear(world.skill(&format!(".fleet-{}-b", plan.run))))),
-            Act::EditOld => edited(tree(&plan.body.changes[1].before)),
-            Act::EditNew(number) => edited(tree(&plan.body.changes[number - 1].after)),
-            Act::ReadOnly => {
-                chmod(&world.path("skills"), 0o555);
-                Some(world.path("skills"))
-            }
-            Act::ReplaceFolder => {
-                fs::rename(world.path("skills"), world.path("moved")).unwrap();
-                fs::create_dir(world.path("skills")).unwrap();
-                Some(world.path("skills"))
-            }
-        }
-    }
-
-    /// Everywhere in the folder where the user's own item is.
-    fn mine(folder: &Path) -> Vec<PathBuf> {
-        let is_mine = |path: &PathBuf| {
-            let read = |path: &Path| fs::read(path).is_ok_and(|b| b == MINE.as_bytes());
-            let is_link = path.is_symlink();
-            fs::read_link(path).is_ok_and(|link| link == Path::new(MINE))
-                || !is_link && (read(path) || read(&path.join("SKILL.md")))
-        };
-        let paths = names(folder).into_iter().map(|name| folder.join(name));
-        paths.filter(is_mine).collect()
-    }
-
-    fn text(path: &Path) -> Option<String> {
-        fs::read_link(path).ok().map(|l| l.to_str().unwrap().into())
-    }
-
     /// `now` is what is there.
     fn check_now(world: &World, plan: &Plan, report: &RunReport) {
         for link in &report.links {
@@ -1271,11 +937,11 @@ mod interrupted {
                 }
                 _ => {
                     let own = [&link.before, &link.after].map(|t| t.as_ref().map(release));
-                    assert!(!own.contains(&text(&path)) || text(&path).is_none());
+                    assert!(!own.contains(&link_text(&path)) || link_text(&path).is_none());
                     continue;
                 }
             };
-            assert_eq!(text(&path), expected);
+            assert_eq!(link_text(&path), expected);
         }
     }
 
@@ -1349,7 +1015,7 @@ mod interrupted {
             );
             let is_touched = place == at;
             let is_free = place.symlink_metadata().is_err();
-            let (is_old, is_new) = match text(&place) {
+            let (is_old, is_new) = match link_text(&place) {
                 Some(link) => (
                     before.as_ref() == Some(&link),
                     after.as_ref() == Some(&link),
@@ -1510,16 +1176,16 @@ mod interrupted {
     fn check_left(world: &World, plan: &Plan, what: Option<Act>) {
         let (report, exit) = inspected(world, &plan.run);
         check_now(world, plan, &report);
-        let is_mine = |path: &Path| text(path).as_deref() == Some(MINE) || path.is_file();
+        let is_mine = |path: &Path| link_text(path).as_deref() == Some(MINE) || path.is_file();
         for (link, change) in report.links.iter().zip(&plan.body.changes) {
             let place = world.skill(link.name.as_str());
             let release = |tree: &Digest| release_path(&plan.body.releases, tree);
             let is_free = place.symlink_metadata().is_err();
             let is_old = match &change.before {
-                Some(tree) => text(&place) == Some(release(tree)),
+                Some(tree) => link_text(&place) == Some(release(tree)),
                 None => is_free,
             };
-            let is_new = text(&place) == change.after.as_ref().map(release);
+            let is_new = link_text(&place) == change.after.as_ref().map(release);
             let is_mine = what.is_some() && is_mine(&place);
             let fits = match link.change {
                 ChangeState::NotStarted | ChangeState::Undone => is_old,
@@ -1982,20 +1648,22 @@ mod interrupted {
     /// another process ends the run.
     #[test]
     fn undoing_a_removal_brings_its_record_back() {
-        use fleet::apply::{Work, lock_folder};
         let is_removed = |name: &str, history: Option<&History>| {
             let is_late = history.is_some_and(|h| h.run().state == RunState::Verifying);
             is_late && name == "after removing a file"
         };
         for is_killed in [false, true] {
-            let (world, _, back) = before_going_back();
+            let world = World::new();
+            world.install("other");
+            // First `format-note` goes away, then the old `other` comes back.
+            let (_, back) = go_back(&world);
             let records = || ["other", "format-note"].map(|name| owner(&world, name).unwrap());
             let before = records();
             // From now on the second record cannot be written.
-            let path = owner_path(world.skill("format-note").to_str().unwrap());
+            let path = owner_path(world.skill("other").to_str().unwrap());
             let (path, aside) = (world.root().join(path), world.path("aside"));
             let block = || {
-                assert_eq!(owner(&world, "other"), None);
+                assert_eq!(owner(&world, "format-note"), None);
                 fs::rename(&path, &aside).unwrap();
                 fs::create_dir(&path).unwrap();
             };
@@ -2012,19 +1680,8 @@ mod interrupted {
                 terminal.child.kill().unwrap();
                 terminal.end();
                 block();
-                let store = world.store();
-                let lock = store.lock(STORE_LOCK).unwrap();
-                let folder = lock_folder(&back, &world.root()).unwrap().unwrap();
-                let mut work = Work {
-                    store: &store,
-                    lock: &lock,
-                    root: &world.root(),
-                    plan: &back,
-                    identity: &read_identity(&store).unwrap().unwrap(),
-                    journal: Journal::resume(&store, &lock, &back.run).unwrap(),
-                    clock: &clock,
-                };
-                work.finish(&folder).unwrap();
+                let out = world.fleet(&["reconcile", back.run.as_str()]);
+                assert_eq!(out.status.code(), Some(0), "{out:?}");
             } else {
                 let mut is_blocked = false;
                 watched(&world, &back, |name, history| {
@@ -2182,30 +1839,6 @@ fn a_disk_that_cannot_exchange_two_links_is_left_as_it_is() {
     assert_eq!(names(&folder), ["notes.txt"]);
 }
 
-/// Installed by a first run: both skills. Planned: to undo that run, so to take
-/// `other` away and to put back the old `format-note`. No command makes such a
-/// plan yet.
-fn before_going_back() -> (World, Plan, Plan) {
-    let world = World::new();
-    world.install("format-note");
-    world.pin("2.0.0");
-    bystanders(&world);
-    let first = applied(&world);
-    let mut body = first.body.clone();
-    body.action = PlanAction::Rollback {
-        reverses: first.run.clone(),
-    };
-    for change in &mut body.changes {
-        std::mem::swap(&mut change.before, &mut change.after);
-    }
-    let run = RunId::from_random([3; 16]);
-    let back = Plan::new(run.clone(), clock(), first.sources.clone(), body).unwrap();
-    let bytes = encode(&back).unwrap();
-    let store = world.store();
-    store.create(&format!("plans/{run}.json"), &bytes).unwrap();
-    (world, first, back)
-}
-
 /// The same executor carries out a plan that goes the other way and takes a
 /// link away.
 #[test]
@@ -2215,7 +1848,7 @@ fn a_plan_can_also_take_a_link_away() {
     let run = &back.run;
     // The sources are not needed to go back, not even to build a release again.
     fs::remove_dir_all(world.path("src")).unwrap();
-    let tree = back.body.changes[1].after.clone().unwrap();
+    let tree = back.body.changes[0].after.clone().unwrap();
     let old = Path::new(&back.body.releases).join(tree.hex());
     let free = Command::new("chmod").args(["-R", "u+w"]).arg(&old).status();
     assert!(free.unwrap().success());
@@ -2251,11 +1884,6 @@ fn a_plan_can_also_take_a_link_away() {
     let now = owner(&world, "format-note").unwrap();
     assert_eq!((&now.run, now.package.tree), (run, tree));
     assert_ne!(first.run, *run);
-}
-
-fn inspected_state(world: &World, run: &RunId) -> (RunReport, Option<i32>) {
-    let out = world.fleet(&["inspect", run.as_str(), "--json"]);
-    (decode(&out.stdout).unwrap(), out.status.code())
 }
 
 /// Nobody reads standard output any more.

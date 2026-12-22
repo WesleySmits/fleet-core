@@ -8,6 +8,8 @@ mod id;
 mod journal;
 mod package;
 mod plan;
+mod recovery;
+mod rollback;
 mod run;
 mod status;
 
@@ -31,6 +33,9 @@ pub use plan::{
     Decision, Folder, Identity, IntactLink, LinkChange, Observed, ObservedLink, OwnerRecord,
     PLAN_MS, Place, Plan, PlanAction, PlanBody, Recorded, Refusal, decide, release_path,
 };
+pub use recovery::{Cleanup, Held, Proof, settle};
+pub(crate) use rollback::recorded_in;
+pub use rollback::{Maker, reverse};
 pub use run::{Run, RunState};
 pub use status::{Attempt, BasisPoints, Failure, Measured, Observation, Reading, Ticks, Usage};
 

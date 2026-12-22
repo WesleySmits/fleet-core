@@ -143,7 +143,7 @@ impl Store {
         Err(Box::new(BrokenJournal {
             number,
             before: history,
-            error: Error::new(code, message),
+            error: self.name_file(&record_path(id, number), Error::new(code, message)),
         }))
     }
 
@@ -225,8 +225,7 @@ impl Store {
     /// name also if it is there: it may not be durable yet.
     fn name_open_run(&self, id: &RunId) -> Result<(), Error> {
         if let Some(open) = self.unsettled_run()?.filter(|open| open != id) {
-            let message = format!("run {open} is not finished; reconcile it first");
-            return Err(Error::new(ErrorCode::UnsettledRun, message));
+            return Err(unfinished(&open));
         }
         if let Some(settled) = self.named_run()?.filter(|named| named != id)
             && self.last_record(&settled)?.is_some()
@@ -242,8 +241,26 @@ impl Store {
         let Some(bytes) = self.read(OPEN)? else {
             return Ok(None);
         };
-        let open: Open = decode(&bytes).map_err(|e| damaged(&format!("{OPEN}: {e}")))?;
-        Ok(Some(open.run))
+        let open: Result<Open, _> = decode(&bytes);
+        open.map(|open| Some(open.run))
+            .map_err(|e| self.name_file(OPEN, damaged(&self.without_a_name(&e))))
+    }
+
+    /// Only the journals can still tell which run it was.
+    fn without_a_name(&self, e: &Error) -> String {
+        let open =
+            |id: &RunId| !matches!(self.read_run(id), Ok(Some(h)) if h.run().state.is_final());
+        let open = self.runs().map(|mut runs| {
+            runs.retain(open);
+            let names: Vec<_> = runs.iter().map(RunId::as_str).collect();
+            names.join(", ")
+        });
+        let open = match open.as_deref() {
+            Ok("") => "every run in it is finished",
+            Ok(open) => &format!("not finished: {open}"),
+            Err(_) => "the runs cannot be read either",
+        };
+        format!("the name of the run that is not finished cannot be read: {e}; {open}")
     }
 
     /// `Ok` or `NotDurable` means that the record is there.
@@ -273,6 +290,12 @@ fn folder(id: &RunId) -> String {
 
 fn record_path(id: &RunId, number: u32) -> String {
     format!("runs/{id}/{number:06}.json")
+}
+
+/// Why nothing else can start.
+pub(crate) fn unfinished(run: &RunId) -> Error {
+    let message = format!("run {run} is not finished; run 'fleet reconcile {run}' first");
+    Error::new(ErrorCode::UnsettledRun, message)
 }
 
 fn damaged(message: &str) -> Error {

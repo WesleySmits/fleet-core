@@ -428,7 +428,7 @@ New packages:
 Owner: alice
 Approval: alice has to approve this in a terminal, with 'fleet apply {}'
 Expires: 15 minutes after it was made
-Undo: every link can be put back to what it is now. Fleet keeps the old packages.
+Undo: 'fleet rollback {}' can put every link back to what it is now. Fleet keeps the old packages.
 Digest: {}
 Run: {run}
 Only shown with --json: every file, all full digests, the folder with the releases, and the identity of the skills folder and of this installation.
@@ -436,6 +436,7 @@ Only shown with --json: every file, all full digests, the folder with the releas
         world.path("fleet.toml"),
         world.path("skills"),
         world.path("fleet.toml").parent().unwrap(),
+        &run[..8],
         &run[..8],
         plan.digest,
     );
@@ -1330,7 +1331,7 @@ fn the_decision_follows_the_rules_for_every_combination() {
         match &decision {
             Decision::Refused(refusals) => assert_eq!(refusals.len(), refused.len()),
             Decision::Unchanged(_) => assert!(refused.is_empty() && changed.is_empty()),
-            Decision::Install(body) => {
+            Decision::Change(body) => {
                 assert!(refused.is_empty(), "{note:?} {other:?}");
                 let names: Vec<_> = body.changes.iter().map(|c| c.name.as_str()).collect();
                 assert_eq!(names, changed);
@@ -1384,7 +1385,7 @@ fn body(desired: &Desired) -> PlanBody {
         (name, found.next().unwrap().0)
     };
     match judge(desired, [add("format-note"), add("other")]) {
-        Decision::Install(body) => *body,
+        Decision::Change(body) => *body,
         other => panic!("{other:?}"),
     }
 }

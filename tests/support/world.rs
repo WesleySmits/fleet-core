@@ -84,11 +84,18 @@ impl World {
     }
 
     pub fn pin_each(&self, version: &str, other: &str) {
+        self.pin_with(version, other, "\"example/other\"");
+    }
+
+    /// Here `format-note` requires nothing.
+    pub fn pin_alone(&self, version: &str) {
+        self.pin_with(version, version, "");
+    }
+
+    fn pin_with(&self, version: &str, other: &str, required: &str) {
         let mut lock = "schema = 1\n".to_owned();
-        for (name, version, requires) in [
-            ("format-note", version, "\"example/other\""),
-            ("other", other, ""),
-        ] {
+        for (name, version, requires) in [("format-note", version, required), ("other", other, "")]
+        {
             lock += &format!(
                 "\n[[package]]\nname = \"example/{name}\"\nkind = \"skill\"\n\
                  version = \"{version}\"\nlicense = \"MIT\"\nsource = \"src/{name}\"\n\
@@ -177,6 +184,10 @@ impl World {
             .env("FLEET_HOME", self.root())
             .env("FLEET_CONFIG", self.path("fleet.toml"))
             .current_dir("/");
+        #[cfg(feature = "crash-test")]
+        if fleet::crash::skips_flushes() {
+            command.env("FLEET_NO_FLUSH", "1");
+        }
         command
     }
 

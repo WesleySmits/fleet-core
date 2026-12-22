@@ -49,7 +49,7 @@ fn in_product(e: &Explanation, found: &InProduct) -> String {
     let is_pinned = is_pinned.is_some_and(|(record, pinned)| record.package.tree == pinned.tree);
     text += &match &found.now {
         Now::Absent if record.is_some() => "  the link was removed after Fleet made it\n".into(),
-        Now::Absent => "  nothing is there, and Fleet never put it there\n".into(),
+        Now::Absent => "  nothing is there, and Fleet has no record of it\n".into(),
         Now::Managed if is_pinned => "  exactly the pinned files are there\n".into(),
         Now::Managed => "  other files than the pinned ones are there\n".into(),
         Now::Refused(why) => format!("  left alone: {}: {why}\n", why.code),

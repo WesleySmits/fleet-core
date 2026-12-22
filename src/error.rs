@@ -86,6 +86,15 @@ pub enum ErrorCode {
     NotManaged,
     /// It was written, but a loss of power can undo it.
     NotDurable,
+    /// The process of a run ended before the run did. What it changed was put
+    /// back.
+    Interrupted,
+    /// A plan was taken back before anybody carried it out.
+    Withdrawn,
+    /// Only a run that ended as `committed` can be rolled back.
+    NothingToRollBack,
+    /// Going back would take away what another skill needs.
+    StillRequired,
     /// Something in or around the state folder is not as Fleet leaves it, such
     /// as a symbolic link or permissions for others.
     UnsafeStorage,
@@ -136,7 +145,11 @@ impl ErrorCode {
             | Self::RunExists
             | Self::DamagedJournal
             | Self::DamagedPlan
-            | Self::NotManaged => 5,
+            | Self::NotManaged
+            | Self::Interrupted
+            | Self::Withdrawn
+            | Self::NothingToRollBack
+            | Self::StillRequired => 5,
             Self::OutcomeUnknown | Self::UnsettledRun => 6,
         }
     }
@@ -307,6 +320,10 @@ mod tests {
             (DamagedJournal, "damaged-journal", 5),
             (DamagedPlan, "damaged-plan", 5),
             (NotManaged, "not-managed", 5),
+            (Interrupted, "interrupted", 5),
+            (Withdrawn, "withdrawn", 5),
+            (NothingToRollBack, "nothing-to-roll-back", 5),
+            (StillRequired, "still-required", 5),
         ] {
             assert_eq!(serde_json::to_value(code).unwrap(), name);
             assert_eq!(code.exit_code(), exit, "{name}");

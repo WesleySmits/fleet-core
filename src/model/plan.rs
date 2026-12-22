@@ -112,10 +112,12 @@ pub struct PlanBody {
     pub folder: Folder,
     /// The absolute path of the folder with all releases.
     pub releases: String,
-    /// In this order: a package comes after what it requires.
+    /// In this order: a package comes after what it requires. A rollback goes the
+    /// other way.
     pub changes: Vec<LinkChange>,
-    /// The rest of what was asked for, in the same order. The plan is only
-    /// right as long as these links are.
+    /// What else has to be there: the rest of what was asked for, or what a
+    /// package that comes back requires. The plan is only right as long as these
+    /// links are.
     pub relies_on: Vec<IntactLink>,
     /// What each tree in `changes`, before or after, consists of.
     pub packages: Vec<Package>,
@@ -329,12 +331,12 @@ impl Observed {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Decision {
-    /// The skill and everything it requires is there. Holds the packages whose
-    /// files were installed under another name, version or license.
+    /// Everything is as it was asked for. Holds the packages whose files were
+    /// installed under another name, version or license.
     Unchanged(Vec<Package>),
     /// Every reason. One is enough to change nothing at all.
     Refused(Vec<Refusal>),
-    Install(Box<PlanBody>),
+    Change(Box<PlanBody>),
 }
 
 /// What has to change to install one skill, or why that cannot be done.
@@ -395,7 +397,7 @@ pub fn decide(
     for package in &mut packages {
         package.files.sort_by(|a, b| a.path.cmp(&b.path));
     }
-    Ok(Decision::Install(Box::new(PlanBody {
+    Ok(Decision::Change(Box::new(PlanBody {
         action: PlanAction::Install,
         owner: identity.owner.clone(),
         target: identity.target(),

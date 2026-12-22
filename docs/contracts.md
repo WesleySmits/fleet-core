@@ -30,7 +30,7 @@ A check that ran and found problems did not fail. It prints its own document, wh
 | 3 | The input is invalid and was not used |
 | 4 | Not allowed: another owner or computer, no grant, or an expired one |
 | 5 | Conflict: something is in use or not as expected, and was left alone |
-| 6 | A run stopped before it was finished, or its outcome could not be printed. `fleet inspect` says how it went |
+| 6 | A run stopped before it was finished, or its outcome could not be printed. `fleet inspect` says how it went, and [`fleet reconcile`](recovery.md) finishes it |
 
 ## Who may change what
 
@@ -45,6 +45,8 @@ A check that ran and found problems did not fail. It prints its own document, wh
 
 A grant names the run, plan digest, owner, target, actor and actions. If any of them differs from the request, Fleet refuses it. Fleet accepts no grant in the name of an agent or of anyone but the owner. That is a rule inside Fleet, not a wall: a program that runs under your account can type what you can type.
 
-One run ID covers the plan, its execution, the evidence and the way back. Asking again for the same run cannot cause a second change.
+One run ID covers the plan, its execution, the evidence and what is needed to finish it. A rollback is a new run, and its plan names the run that it undoes. Asking again for the same run cannot cause a second change.
+
+`apply`, `inspect`, `reconcile` and a rollback that was carried out all print a `fleet.run-report`. Before a `yes`, a rollback that is refused or has nothing to do prints a `fleet.plan-answer`, like `plan`.
 
 `src/model` makes these decisions. It never reads files, the network or the clock; callers pass in the time.

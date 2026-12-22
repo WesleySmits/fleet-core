@@ -23,13 +23,14 @@ target/release/fleet config check --config examples/local/fleet.toml
 
 ## Install a skill
 
-`fleet plan` shows what would change to install a skill, and `fleet explain` says why a skill is or is not there. Neither changes a skills folder. `fleet apply` shows [the plan](docs/plan.md) again, asks for a `yes` and [carries it out](docs/apply.md). `fleet inspect` says what a run did and what is there now.
+`fleet plan` shows what would change to install a skill, and `fleet explain` says why a skill is or is not there. Neither changes a skills folder. `fleet apply` shows [the plan](docs/plan.md) again, asks for a `yes` and [carries it out](docs/apply.md). `fleet inspect` says what a run did and what is there now. [`fleet rollback`](docs/recovery.md) puts back what a run changed, and `fleet reconcile` finishes a run that was interrupted.
 
 ```sh
 target/release/fleet plan --target desk --select skill:example/format-note
 target/release/fleet explain desk skill:example/format-note
 target/release/fleet apply 65e814b7
 target/release/fleet inspect 65e814b7
+target/release/fleet rollback 65e814b7
 ```
 
 ## Look at this computer

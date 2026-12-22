@@ -20,10 +20,10 @@ use crate::model::{
     Observed, ObservedLink, OwnerId, OwnerRecord, Package, PackageName, Place, Plan, PlanBody,
     ProductId, Recorded, Refusal, RunId, TargetId, decide,
 };
-use crate::store::{STORE_LOCK, Store};
+use crate::store::{ADVICE, STORE_LOCK, Store, unfinished};
 use crate::version::platform;
 
-const IDENTITY: &str = "identity.json";
+pub(crate) const IDENTITY: &str = "identity.json";
 
 /// What somebody asks a plan for.
 pub struct Ask {
@@ -104,7 +104,7 @@ pub fn propose(
     let body = match decide(desired, &identity, product, skill, &observed)? {
         Decision::Unchanged(installed_as) => return Ok(answer(Outcome::Unchanged(installed_as))),
         Decision::Refused(refusals) => return Ok(answer(Outcome::Refused(refusals))),
-        Decision::Install(body) => body,
+        Decision::Change(body) => body,
     };
     let (run, now) = (RunId::from_random(random()?), clock());
     let plan = |body| {
@@ -121,9 +121,14 @@ pub fn propose(
     let target = claim_identity(&store, identity)?.target();
     let answer = plan(PlanBody { target, ..*body })?;
     if let Outcome::Planned(plan) = &answer.outcome {
-        store.create(&plan_path(&plan.run), &encode(plan.as_ref())?)?;
+        keep(&store, plan)?;
     }
     Ok(answer)
+}
+
+/// Stores a plan, so that it can be carried out.
+pub fn keep(store: &Store, plan: &Plan) -> Result<(), Error> {
+    store.create(&plan_path(&plan.run), &encode(plan)?)
 }
 
 /// An error if an earlier run has to be finished before there can be a plan.
@@ -138,8 +143,7 @@ pub(crate) fn settled(store: &Store) -> Result<(), Error> {
         );
         Error::new(broken.error.code, message)
     })?;
-    let message = format!("run {run} is not finished; reconcile it first");
-    Err(Error::new(ErrorCode::UnsettledRun, message))
+    Err(unfinished(&run))
 }
 
 /// A stored plan, or `None` if there is none for this run. One that was altered
@@ -151,21 +155,22 @@ pub fn read_plan(
     identity: &Identity,
     now: Millis,
 ) -> Result<Option<Plan>, Error> {
-    let Some(bytes) = store.read(&plan_path(run))? else {
+    let path = plan_path(run);
+    let Some(bytes) = store.read(&path)? else {
         return Ok(None);
     };
-    let plan: Plan = decode(&bytes).map_err(|e| {
+    let read = decode(&bytes).map_err(|e| {
         let code = match e.code {
             ErrorCode::UnsupportedVersion => e.code,
             _ => ErrorCode::DamagedPlan,
         };
         Error::new(code, format!("the plan of run {run} cannot be used: {e}"))
-    })?;
-    plan.check(run, identity, now)?;
-    Ok(Some(plan))
+    });
+    let checked = read.and_then(|plan: Plan| plan.check(run, identity, now).map(|()| plan));
+    checked.map(Some).map_err(|e| store.name_file(&path, e))
 }
 
-fn plan_path(run: &RunId) -> String {
+pub(crate) fn plan_path(run: &RunId) -> String {
     format!("plans/{run}.json")
 }
 
@@ -178,7 +183,10 @@ pub fn owner_path(path: &str) -> String {
 pub fn read_identity(store: &Store) -> Result<Option<Identity>, Error> {
     let bytes = store.read(IDENTITY)?;
     let identity = bytes.map(|bytes| decode(&bytes)).transpose();
-    identity.map_err(|e| Error::new(e.code, format!("cannot use the stored {IDENTITY}: {e}")))
+    identity.map_err(|e| {
+        let message = format!("cannot use the stored {}: {e}{ADVICE}", store.at(IDENTITY));
+        Error::new(e.code, message)
+    })
 }
 
 /// Stores this identity, unless there is one. That one has to be for the same
@@ -416,7 +424,7 @@ fn text(path: PathBuf) -> Result<String, Error> {
     text.map_err(|path| Error::new(ErrorCode::InvalidValue, format!("{path:?} is not UTF-8")))
 }
 
-fn random() -> Result<[u8; 16], Error> {
+pub(crate) fn random() -> Result<[u8; 16], Error> {
     let mut bytes = [0; 16];
     File::open("/dev/urandom")
         .and_then(|mut source| source.read_exact(&mut bytes))

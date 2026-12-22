@@ -19,13 +19,10 @@ pub fn run(args: lexopt::Parser) -> Result<Reply, Error> {
 }
 
 pub fn text(plan: &Plan, report: &RunReport) -> String {
-    let body = &plan.body;
     let mut text = format!(
-        "Run {}, to install {} for {} on {}\nOutcome: {}\n",
+        "Run {}, to {}\nOutcome: {}\n",
         report.run,
-        body.skill,
-        body.product,
-        body.target.id,
+        plan::purpose(&plan.body),
         outcome(report.state)
     );
     if let Some(reason) = &report.reason {
@@ -37,7 +34,7 @@ pub fn text(plan: &Plan, report: &RunReport) -> String {
     }
     let _ = writeln!(text, "\nSkills folder: {}", quoted(&report.folder));
     for link in &report.links {
-        let side = |tree| plan::side(body, &link.name, tree);
+        let side = |tree| plan::side(&plan.body, &link.name, tree);
         let _ = writeln!(
             text,
             "  {}\n    before:  {}\n    planned: {}\n    journal: {}",
@@ -74,6 +71,9 @@ pub fn text(plan: &Plan, report: &RunReport) -> String {
             }
         }
     }
+    if report.state.is_some_and(|state| !state.is_final()) {
+        let _ = writeln!(text, "\nTo finish this run: fleet reconcile {}", report.run);
+    }
     let _ = writeln!(text, "\nDigest: {}", report.plan);
     text
 }
@@ -92,13 +92,13 @@ fn outcome(state: Option<RunState>) -> &'static str {
              put back"
         }
         Some(RunState::Unknown) => {
-            "unknown. A link could not be put back. This run is not finished: reconcile it"
+            "unknown. A link could not be put back. This run is not finished"
         }
         Some(RunState::Authorized | RunState::Prepared) => {
-            "not finished. No link was changed yet. It still runs, or it stopped: reconcile it"
+            "not finished. No link was changed yet. It still runs, or it stopped"
         }
         Some(RunState::Switching | RunState::Verifying) => {
-            "not finished. Links can be old or new. It still runs, or it stopped: reconcile it"
+            "not finished. Links can be old or new. It still runs, or it stopped"
         }
     }
 }

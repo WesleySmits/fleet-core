@@ -1,6 +1,8 @@
 //! Carries out a stored plan, or undoes what was done of it. `docs/apply.md`
 //! says what a user can rely on. Every step is written down before it is taken.
 
+mod recover;
+
 use std::os::fd::OwnedFd;
 use std::path::Path;
 
@@ -11,15 +13,19 @@ use crate::contract::encode;
 use crate::error::{Error, ErrorCode};
 use crate::link::{self, Failed};
 use crate::model::{
-    Action, Actor, ChangeState, Digest, Direction, Event, Grant, History, Identity, IntactLink,
-    LeftAlone, LinkChange, Millis, Observed, OwnerRecord, Package, Place, Plan, PlanAction,
-    Prepared, Request, Resource, ResourceKind, Run, RunId, RunState, StateChange, Step, authorize,
-    release_path,
+    Action, Actor, ChangeState, Digest, Direction, Event, Folder, Grant, History, Identity,
+    IntactLink, LeftAlone, LinkChange, Millis, Observed, OwnerRecord, Package, Place, Plan,
+    PlanAction, Prepared, Request, Resource, ResourceKind, Run, RunId, RunState, StateChange, Step,
+    authorize, release_path,
 };
 use crate::plan::{
-    observe, open_folder, owner_path, read_identity, read_owner, read_plan, real_root, settled,
+    IDENTITY, observe, open_folder, owner_path, plan_path, read_identity, read_owner, read_plan,
+    real_root, settled,
 };
-use crate::store::{Journal, Lock, STORE_LOCK, Store, sync};
+use crate::rollback;
+use crate::store::{ADVICE, Journal, Lock, STORE_LOCK, Store, sync};
+
+pub use recover::reconcile;
 
 /// Whether this call did something. The journal says how it ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -32,7 +38,7 @@ pub enum Applied {
 /// The run stopped without a final state. Nothing more may be done in this
 /// process: what is on disk is not certain any more.
 #[derive(Debug)]
-pub struct Stopped(pub Error);
+struct Stopped(Error);
 
 /// What has to hold before somebody is asked, and again under the lock. `None`
 /// if the run was finished before.
@@ -41,7 +47,8 @@ pub fn ready(store: &Store, run: &RunId, now: Millis) -> Result<Option<(Plan, Id
         if history.run().state.is_final() {
             return Ok(None);
         }
-        let message = format!("run {run} was started and is not finished; reconcile it");
+        let message =
+            format!("run {run} was started and is not finished; run 'fleet reconcile {run}'");
         return Err(Error::new(ErrorCode::UnsettledRun, message));
     }
     let (plan, identity) = stored(store, run, now)?;
@@ -50,16 +57,25 @@ pub fn ready(store: &Store, run: &RunId, now: Millis) -> Result<Option<(Plan, Id
     Ok(Some((plan, identity)))
 }
 
-/// The plan of a run and the installation that made it.
+/// The plan of a run and the installation that made it. If the run has started,
+/// it has to be the plan that was approved.
 pub fn stored(store: &Store, run: &RunId, now: Millis) -> Result<(Plan, Identity), Error> {
-    let unknown = |what| {
-        Error::new(
-            ErrorCode::UnknownRun,
-            format!("{what} of run {run} is gone"),
-        )
+    let history = store.read_run(run)?;
+    let gone = |path: &str| {
+        let message = format!("{} is gone, and run {run} needs it", store.at(path));
+        match &history {
+            None => Error::new(ErrorCode::UnknownRun, message),
+            Some(_) => Error::new(ErrorCode::DamagedPlan, message + ADVICE),
+        }
     };
-    let identity = read_identity(store)?.ok_or_else(|| unknown("the installation"))?;
-    let plan = read_plan(store, run, &identity, now)?.ok_or_else(|| unknown("the plan"))?;
+    let path = plan_path(run);
+    let identity = read_identity(store)?.ok_or_else(|| gone(IDENTITY))?;
+    let plan = read_plan(store, run, &identity, now)?.ok_or_else(|| gone(&path))?;
+    if history.is_some_and(|history| history.run().plan != plan.digest) {
+        let message = format!("the plan of run {run} is not the one that was approved");
+        let error = Error::new(ErrorCode::DamagedPlan, message);
+        return Err(store.name_file(&path, error));
+    }
     Ok((plan, identity))
 }
 
@@ -84,7 +100,7 @@ pub fn apply(
         return Ok(Applied::Before);
     };
     let body = &plan.body;
-    let folder = lock_folder(&plan, root)?;
+    let folder = lock_folder(&plan, root, |found| *found == body.folder)?;
     for change in &body.changes {
         let resource = Resource {
             owner: identity.owner.clone(),
@@ -104,7 +120,7 @@ pub fn apply(
     let stopped = |Stopped(e)| {
         let message = format!(
             "run {run} stopped before it was finished, and 'fleet inspect {run}' tells how far it \
-             came: {e}"
+             came. Then run 'fleet reconcile {run}': {e}"
         );
         Error::new(ErrorCode::OutcomeUnknown, message)
     };
@@ -133,11 +149,12 @@ pub fn apply(
         root,
         plan: &plan,
         identity: &identity,
+        found: body.folder.clone(),
         journal,
         clock: &clock,
     };
     match folder {
-        Ok(folder) => work.carry_out(&folder),
+        Ok((_, folder)) => work.carry_out(&folder),
         Err(reason) => work.abandon(reason, Vec::new()),
     }
     .map_err(stopped)?;
@@ -155,15 +172,18 @@ pub fn action(action: &PlanAction) -> Action {
 /// The skills folder of the plan, for this process alone as long as it is open:
 /// another state folder can be used for the same skills folder. The inner error
 /// says why it is not the folder that the plan is about.
-pub fn lock_folder(plan: &Plan, root: &Path) -> Result<Result<OwnedFd, Error>, Error> {
-    let wanted = &plan.body.folder;
-    let folder = match open_folder(&wanted.path, &real_root(root)?) {
-        Ok((found, folder)) if found == *wanted => folder,
+fn lock_folder(
+    plan: &Plan,
+    root: &Path,
+    is_right: impl Fn(&Folder) -> bool,
+) -> Result<Result<(Folder, OwnedFd), Error>, Error> {
+    let (found, folder) = match open_folder(&plan.body.folder.path, &real_root(root)?) {
+        Ok((found, folder)) if is_right(&found) => (found, folder),
         Ok(_) => return Ok(Err(outdated("the skills folder was replaced"))),
         Err(reason) => return Ok(Err(reason)),
     };
     match flock(&folder, FlockOperation::NonBlockingLockExclusive) {
-        Ok(()) => Ok(Ok(folder)),
+        Ok(()) => Ok(Ok((found, folder))),
         Err(Errno::WOULDBLOCK) => {
             let message = "another Fleet process is changing the skills folder; try again later";
             Err(Error::new(ErrorCode::Busy, message))
@@ -182,21 +202,23 @@ pub fn probe_names(run: &RunId) -> [String; 2] {
     ["a", "b"].map(|letter| format!(".fleet-{run}-{letter}"))
 }
 
-/// A started run. Recovery makes one from [`Journal::resume`], while it holds
-/// the same two locks, and can then call [`Work::undo`] and [`Work::finish`].
-pub struct Work<'a> {
-    pub store: &'a Store,
-    pub lock: &'a Lock,
-    pub root: &'a Path,
-    pub plan: &'a Plan,
-    pub identity: &'a Identity,
-    pub journal: Journal<'a>,
-    pub clock: &'a dyn Fn() -> Millis,
+/// A started run, for whoever holds both locks.
+struct Work<'a> {
+    store: &'a Store,
+    lock: &'a Lock,
+    root: &'a Path,
+    plan: &'a Plan,
+    identity: &'a Identity,
+    /// The skills folder as it is now. After a restart, or after a backup was put
+    /// back, its device or inode can be another one than in the plan.
+    found: Folder,
+    journal: Journal<'a>,
+    clock: &'a dyn Fn() -> Millis,
 }
 
 impl<'a> Work<'a> {
     fn carry_out(&mut self, folder: &OwnedFd) -> Result<(), Stopped> {
-        let previous = match self.compare(folder, Direction::Back) {
+        let previous = match self.compare_before(folder) {
             Ok(previous) => previous,
             Err((reason, left)) => return self.abandon(reason, left),
         };
@@ -210,7 +232,7 @@ impl<'a> Work<'a> {
             ..StateChange::to(RunState::Prepared)
         })?;
         // Importing can take long.
-        match self.compare(folder, Direction::Back) {
+        match self.compare_before(folder) {
             Ok(now) if now == previous => {}
             Ok(_) => {
                 let reason = outdated("another run changed a link meanwhile");
@@ -236,7 +258,7 @@ impl<'a> Work<'a> {
 
     /// From `verifying`: reads everything back, writes down who manages it and
     /// commits. Undoes everything if something is not as it should be.
-    pub fn finish(&mut self, folder: &OwnedFd) -> Result<(), Stopped> {
+    fn finish(&mut self, folder: &OwnedFd) -> Result<(), Stopped> {
         let verified = self.compare(folder, Direction::Forward);
         let verified = verified.map_err(|(reason, _)| reason);
         if let Err(reason) = verified.and_then(|_| self.write_owners()) {
@@ -275,6 +297,14 @@ impl<'a> Work<'a> {
             .build_release(self.lock, run, tree, &package.files)
     }
 
+    /// What has to hold before the first change, with the runs that made the
+    /// links.
+    fn compare_before(&self, folder: &OwnedFd) -> Result<Vec<Option<RunId>>, (Error, Vec<String>)> {
+        let previous = self.compare(folder, Direction::Back)?;
+        rollback::check(self.store, self.root, self.plan, self.identity)?;
+        Ok(previous)
+    }
+
     /// Looks whether every link is as before the changes (`Back`) or as after them
     /// (`Forward`), whether those that have to stay are still there, and whether
     /// all their releases are intact. Before, the rules are those of planning, and
@@ -298,7 +328,7 @@ impl<'a> Work<'a> {
             .map_err(|e| (e, Vec::new()))?;
         match &observed.folder {
             Err(refusal) => return Err((refusal.reason.clone(), Vec::new())),
-            Ok(found) if *found != body.folder || observed.releases != body.releases => {
+            Ok(found) if *found != self.found || observed.releases != body.releases => {
                 let reason = outdated("the skills folder or the state folder was replaced");
                 return Err((reason, Vec::new()));
             }
@@ -357,8 +387,7 @@ impl<'a> Work<'a> {
         Ok(())
     }
 
-    /// Makes or undoes one change. A release with an edited file is not taken
-    /// out of sight, not even to undo a change.
+    /// Makes or undoes one change, and writes that down before and after.
     fn step(
         &mut self,
         folder: &OwnedFd,
@@ -366,15 +395,27 @@ impl<'a> Work<'a> {
         change: &LinkChange,
         direction: Direction,
     ) -> Result<Result<(), Failed>, Stopped> {
-        let (from, to) = match direction {
-            Direction::Forward => (&change.before, &change.after),
-            Direction::Back => (&change.after, &change.before),
-        };
         let step = Step {
             change: number,
             direction,
         };
         self.write(Event::Intent(step))?;
+        let made = self.make(folder, step, change)?;
+        if made.is_ok() {
+            self.write(Event::Done(step))?;
+        }
+        Ok(made)
+    }
+
+    /// Takes one step that was announced. A release with an edited file is not
+    /// taken out of sight, not even to undo a change.
+    fn make(
+        &self,
+        folder: &OwnedFd,
+        step: Step,
+        change: &LinkChange,
+    ) -> Result<Result<(), Failed>, Stopped> {
+        let (from, to) = sides(change, step.direction);
         if let Some(tree) = from
             && let Err(reason) = self.check_release(change, tree)
         {
@@ -382,14 +423,11 @@ impl<'a> Work<'a> {
             return Ok(Err(Failed { reason, is_stuck }));
         }
         let name = change.name.as_str();
-        let spare = temporary_name(&self.plan.run, number);
+        let spare = temporary_name(&self.plan.run, step.change);
         let (from, to) = (self.link(from), self.link(to));
         let made = link::change(folder, name, &spare, from.as_deref(), to.as_deref());
         // Also after a failure, because names can have moved and come back.
-        sync(folder).map_err(|e| Stopped(failed("the skills folder cannot be flushed", e)))?;
-        if made.is_ok() {
-            self.write(Event::Done(step))?;
-        }
+        flush(folder)?;
         Ok(made)
     }
 
@@ -397,18 +435,21 @@ impl<'a> Work<'a> {
     /// state. What cannot be undone does not stop the rest. `failed` says why
     /// the run cannot go on, and whether that left something halfway.
     ///
-    /// Recovery first has to find out about a change that was only announced:
-    /// this skips it.
-    pub fn undo(&mut self, folder: &OwnedFd, failed: Failed) -> Result<(), Stopped> {
+    /// This skips a change that was announced and not confirmed. Recovery has to
+    /// find out about it first.
+    fn undo(&mut self, folder: &OwnedFd, failed: Failed) -> Result<(), Stopped> {
         let mut reason = unless_lost(failed.reason)?;
         // Why something was not put back.
         let mut stuck: Vec<ErrorCode> = Vec::new();
         stuck.extend(failed.is_stuck.then_some(reason.code));
         for (number, change) in self.changes().into_iter().rev() {
-            if self.history().change(number) != ChangeState::Done {
-                continue;
-            }
-            if let Err(failed) = self.step(folder, number, change, Direction::Back)? {
+            let undone = match self.history().change(number) {
+                ChangeState::Done => self.step(folder, number, change, Direction::Back)?,
+                // By an earlier process.
+                ChangeState::UndoIntended => self.undo_again(folder, number, change)?,
+                _ => continue,
+            };
+            if let Err(failed) = undone {
                 let (path, why) = (self.path(change.name.as_str()), failed.reason);
                 let message = format!("{reason}; {path} was not put back: {why}");
                 reason = Error::new(reason.code, message);
@@ -460,6 +501,10 @@ impl<'a> Work<'a> {
         } else {
             RunState::Abandoned
         };
+        if state == RunState::Unknown && self.history().run().state == state {
+            // Nothing new to write down.
+            return Err(Stopped(reason));
+        }
         self.settle(StateChange {
             reason: Some(reason),
             left_alone: LeftAlone::new(left),
@@ -495,6 +540,7 @@ impl<'a> Work<'a> {
             let state = self.history().change(number);
             let new = self.link(&change.after);
             let is_new = || new.is_some() && link::holds(folder, name, new.as_deref()) == Ok(true);
+            let is_old = || link::holds(folder, name, self.link(&change.before).as_deref());
             let was_written = || match read_owner(self.store, &self.path(name)) {
                 Ok(Some(record)) => record.run == self.plan.run,
                 // Without a new link, this run removed it.
@@ -502,7 +548,11 @@ impl<'a> Work<'a> {
                 Err(_) => false,
             };
             let written = match state {
-                ChangeState::Undone if was_written() => {
+                // Without `undone` if somebody else made it as it was, or if a change
+                // that seemed to fail was taken back.
+                ChangeState::Undone | ChangeState::UndoIntended | ChangeState::Intended
+                    if (state == ChangeState::Undone || is_old() == Ok(true)) && was_written() =>
+                {
                     let run = previous.as_ref().unwrap_or(&self.plan.run);
                     self.write_owner(change, &change.before, run)
                 }
@@ -624,6 +674,18 @@ impl<'a> Work<'a> {
     fn write(&mut self, event: Event) -> Result<(), Stopped> {
         self.journal.append(event, (self.clock)()).map_err(Stopped)
     }
+}
+
+/// What a step starts from and what it makes.
+fn sides(change: &LinkChange, direction: Direction) -> (&Option<Digest>, &Option<Digest>) {
+    match direction {
+        Direction::Forward => (&change.before, &change.after),
+        Direction::Back => (&change.after, &change.before),
+    }
+}
+
+fn flush(folder: &OwnedFd) -> Result<(), Stopped> {
+    sync(folder).map_err(|e| Stopped(failed("the skills folder cannot be flushed", e)))
 }
 
 /// After a flush that failed, only another process may go on.

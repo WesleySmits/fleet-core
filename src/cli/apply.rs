@@ -11,8 +11,9 @@ use rustix::termios::{QueueSelector, tcflush};
 
 use super::{Reply, find, inspect, plan, untold};
 
-/// `fleet apply`. The only command that changes a skills folder, and only after
-/// somebody typed `yes`.
+pub const BEFORE: &str = "This run was finished before. Nothing was changed now.\n";
+
+/// `fleet apply`. It changes a skills folder only after somebody typed `yes`.
 pub fn run(args: lexopt::Parser) -> Result<Reply, Error> {
     let (root, store, run) = find(args, "fleet apply RUN")?;
     let mut applied = Applied::Before;
@@ -20,18 +21,19 @@ pub fn run(args: lexopt::Parser) -> Result<Reply, Error> {
         let grant = ask(&plan, &identity.owner)?;
         applied = apply(&store, &root, &run, &grant, &grant.granted_to, clock)?;
     }
-    let is_new = applied == Applied::Now;
-    tell(&store, &run, applied).map_err(|e| if is_new { untold(&run, &e) } else { e })
+    tell(&store, &run, applied)
 }
 
-fn tell(store: &Store, run: &RunId, applied: Applied) -> Result<Reply, Error> {
+pub fn tell(store: &Store, run: &RunId, applied: Applied) -> Result<Reply, Error> {
+    let is_new = applied == Applied::Now;
+    show(store, run, applied).map_err(|e| if is_new { untold(run, &e) } else { e })
+}
+
+fn show(store: &Store, run: &RunId, applied: Applied) -> Result<Reply, Error> {
     let (plan, report) = report(store, run)?;
     let mut text = inspect::text(&plan, &report);
     if applied == Applied::Before {
-        text.insert_str(
-            0,
-            "This run was finished before. Nothing was changed now.\n",
-        );
+        text.insert_str(0, BEFORE);
     }
     let mut reply = Reply::new(&report, text)?;
     reply.exit = match (report.state, &report.reason) {
@@ -46,7 +48,7 @@ fn tell(store: &Store, run: &RunId, applied: Applied) -> Result<Reply, Error> {
 
 /// Shows the plan and waits for a `yes` in a terminal. Everything goes to
 /// standard error, so that `--json` stays one document on standard output.
-fn ask(plan: &Plan, owner: &OwnerId) -> Result<Grant, Error> {
+pub fn ask(plan: &Plan, owner: &OwnerId) -> Result<Grant, Error> {
     let (stdin, mut stderr) = (io::stdin(), io::stderr());
     if !stdin.is_terminal() || !stderr.is_terminal() {
         let message = "a person has to approve this: run it in a terminal, without redirecting \
