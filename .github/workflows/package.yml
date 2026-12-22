@@ -1,0 +1,72 @@
+name: package
+
+on:
+  workflow_dispatch:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - ci/package.sh
+      - ci/package-test.sh
+      - .github/workflows/package.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: package-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    strategy:
+      matrix:
+        # macOS minutes cost ten times as much, so a draft leaves them out.
+        system: &systems ${{ fromJSON(github.event.pull_request.draft && '["linux"]' || '["linux", "macos"]') }}
+    # The oldest Linux here, so that the program asks for no newer glibc.
+    runs-on: ${{ matrix.system == 'linux' && 'ubuntu-22.04' || 'macos-15' }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      # No cache: what is given to others is built from the sources.
+      - run: rustup toolchain install && rustup component add rust-src
+      - run: ci/package.sh package
+      - name: Another folder gives the same bytes, and a wrong package is refused
+        if: matrix.system == 'linux'
+        run: ci/package-test.sh package
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: package-${{ matrix.system }}
+          path: package
+          if-no-files-found: error
+          retention-days: 3
+
+  # A computer that has only the files, as somebody who downloads them.
+  use:
+    needs: build
+    strategy:
+      matrix:
+        system: *systems
+    # The oldest systems that can be had here.
+    runs-on: ${{ matrix.system == 'linux' && 'ubuntu-22.04' || 'macos-15' }}
+    timeout-minutes: 5
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: package-${{ matrix.system }}
+      - run: shasum -a 256 -c SHA256SUMS
+      - name: Unpack and run
+        run: |
+          tar -tvzf fleet-*.tar.gz
+          tar -xzf fleet-*.tar.gz
+          env -i "$(echo "$PWD"/fleet-*/fleet)" version 2>said
+          # Linux says it here if the program asks for something that is not there.
+          [ ! -s said ] || { cat said; exit 1; }
+      - name: One changed byte is noticed
+        run: |
+          file=$(echo fleet-*.tar.gz)
+          byte=$(od -An -tu1 -j 5000 -N 1 "$file")
+          printf "\\$(printf %o $(((byte + 1) % 256)))" | dd of="$file" bs=1 seek=5000 conv=notrunc
+          ! shasum -a 256 -c SHA256SUMS

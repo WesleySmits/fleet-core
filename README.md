@@ -13,6 +13,8 @@ cargo build --release
 target/release/fleet version
 ```
 
+`ci/package.sh` packs the program for another computer. [How to check such a file](docs/verify.md).
+
 ## Configure
 
 [The configuration](docs/configuration.md) says which skills go to which computer. Check the example:
