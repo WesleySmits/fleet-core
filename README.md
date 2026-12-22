@@ -41,6 +41,8 @@ target/release/fleet rollback 65e814b7
 target/release/fleet status --refresh
 ```
 
+[`fleet worker`](docs/worker.md) lets another Fleet program ask for this and for what a run did. It answers a fixed list of questions over standard input and output, and changes nothing.
+
 ## Contribute
 
 Read [the contracts](docs/contracts.md) first, and [how Fleet stores its state](docs/storage.md) before you change a file.

@@ -18,3 +18,4 @@ pub mod rollback;
 pub mod status;
 pub mod store;
 pub mod version;
+pub mod worker;

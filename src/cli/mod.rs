@@ -11,6 +11,7 @@ mod reconcile;
 mod rollback;
 mod status;
 mod version;
+mod worker;
 
 use std::ffi::OsString;
 use std::io::Write;
@@ -39,6 +40,8 @@ Commands:
   rollback RUN                    Put back what a run changed, after approval
   status [--refresh]              Show processor, memory and disk use; --refresh measures first
   version                         Show the program version, protocol version and platform
+  worker                          Answer another Fleet program over standard input and output.
+                                  It has no --json: every answer is a document already
 ";
 
 #[derive(Serialize, Deserialize)]
@@ -84,6 +87,13 @@ pub fn main(mut args: Vec<OsString>) -> ExitCode {
     let json = args[..end].iter().position(|arg| arg == "--json");
     let json = json.map(|at| args.remove(at)).is_some();
 
+    if args.first().is_some_and(|command| command == "worker") {
+        let args = lexopt::Parser::from_args(args.drain(1..));
+        return match worker::run(args, json) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => fail(&error, false),
+        };
+    }
     let reply = match run(args) {
         Ok(reply) => reply,
         Err(error) => return fail(&error, json),

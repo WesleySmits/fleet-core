@@ -81,6 +81,14 @@ pub fn stored(store: &Store, clock: impl FnOnce() -> Millis) -> Result<Status, E
     }
 }
 
+/// Measures and stores nothing.
+pub fn measured(measure: impl FnOnce() -> Attempt, clock: impl FnOnce() -> Millis) -> Status {
+    let (attempt, now) = (measure(), clock());
+    let mut known = Observation::NEVER;
+    known.record(attempt, now);
+    Status::new(known, None, now)
+}
+
 /// Measures, and adds the result to what is stored at that moment. The lock is
 /// not held while measuring, so nobody has to wait for that.
 pub fn refresh(

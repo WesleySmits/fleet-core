@@ -42,6 +42,8 @@ jobs:
         run: |
           sudo apt-get install -qq -y strace >/dev/null
           cargo test --locked --test store -- --ignored
+      - name: The worker starts nothing and writes nothing
+        run: cargo test --locked --test worker -- --ignored
       - run: cargo build --locked --release
       - name: A release contains no crash points
         run: |
