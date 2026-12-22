@@ -340,6 +340,28 @@ fn a_lock_is_released_on_drop_and_its_file_stays() {
     assert_eq!(fs::metadata(root.join(".lock-store")).unwrap().ino(), file);
 }
 
+/// Both ways to open a folder refuse it for the same reason.
+fn refused(root: &Path) -> fleet::error::Error {
+    let error = Store::open(root).err().expect("an error");
+    assert_eq!(Store::open_existing(root).err(), Some(error.clone()));
+    error
+}
+
+#[test]
+fn opening_an_existing_root_makes_nothing() {
+    let scratch = tempfile::tempdir().unwrap();
+    for missing in ["fleet", "a/b/fleet"] {
+        let root = scratch.path().join(missing);
+        assert!(Store::open_existing(&root).unwrap().is_none());
+    }
+    assert_eq!(fs::read_dir(scratch.path()).unwrap().count(), 0);
+
+    let root = scratch.path().join("fleet");
+    Store::open(&root).unwrap().create(FILE, b"x").unwrap();
+    let store = Store::open_existing(&root).unwrap().unwrap();
+    assert_eq!(store.read(FILE).unwrap().unwrap(), b"x");
+}
+
 #[test]
 fn a_pipe_in_place_of_a_lock_does_not_block() {
     let (_scratch, root, store) = empty_store();
@@ -441,28 +463,28 @@ fn an_unsafe_root_is_refused_and_not_repaired() {
 
     let link = scratch.path().join("link");
     symlink(&real, &link).unwrap();
-    assert_eq!(code(Store::open(&link)), ErrorCode::UnsafeStorage);
+    assert_eq!(refused(&link).code, ErrorCode::UnsafeStorage);
     // A final slash makes the system follow a link.
     let slash = PathBuf::from(format!("{}/", link.display()));
-    assert_eq!(code(Store::open(&slash)), ErrorCode::UnsafeStorage);
+    assert_eq!(refused(&slash).code, ErrorCode::UnsafeStorage);
 
     for open in [0o740, 0o710, 0o704, 0o701, 0o777] {
         chmod(&real, open);
-        assert_eq!(code(Store::open(&real)), ErrorCode::UnsafeStorage);
+        assert_eq!(refused(&real).code, ErrorCode::UnsafeStorage);
         assert_eq!(mode(&real), open);
     }
 
     let file = scratch.path().join("file");
     fs::write(&file, "").unwrap();
-    assert_eq!(code(Store::open(&file)), ErrorCode::UnsafeStorage);
+    assert_eq!(refused(&file).code, ErrorCode::UnsafeStorage);
 
-    let foreign = Store::open(Path::new("/usr")).err().unwrap();
+    let foreign = refused(Path::new("/usr"));
     assert_eq!(foreign.code, ErrorCode::UnsafeStorage);
     assert!(foreign.to_string().contains("another user"), "{foreign}");
 
     for path in ["", "fleet", "./fleet", "/", "/tmp/.."] {
         assert_eq!(
-            code(Store::open(Path::new(path))),
+            refused(Path::new(path)).code,
             ErrorCode::InvalidValue,
             "{path:?}"
         );

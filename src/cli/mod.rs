@@ -2,6 +2,7 @@
 //! printed as text for people or as one JSON document for programs.
 
 mod config;
+mod status;
 mod version;
 
 use std::ffi::OsString;
@@ -17,6 +18,7 @@ Usage: fleet <command> [--json]
 
 Commands:
   config check [--config PATH]    Check the configuration and its lock file
+  status [--refresh]              Show processor, memory and disk use; --refresh measures first
   version                         Show the program version, protocol version and platform
 ";
 
@@ -82,6 +84,7 @@ fn run(mut args: Vec<OsString>) -> Result<Reply, Error> {
             Reply::new(&help, USAGE.into())
         }
         Some("config") => config::run(args),
+        Some("status") => status::run(args),
         Some("version") => version::run(args),
         _ => Err(usage(format!(
             "unknown command {:?}",

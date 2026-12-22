@@ -1,0 +1,79 @@
+//! Asks the operating system how busy this computer is. `docs/status.md` says
+//! what exactly each number means.
+
+#[cfg(any(target_os = "linux", test))]
+mod linux;
+#[cfg(target_os = "macos")]
+mod macos;
+
+#[cfg(target_os = "linux")]
+use linux as system;
+#[cfg(target_os = "macos")]
+use macos as system;
+
+use std::path::Path;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use crate::error::{Error, ErrorCode};
+use crate::model::{Attempt, BasisPoints, Millis, Usage};
+
+/// The time now. A clock before 1970 counts as 1970.
+pub fn clock() -> Millis {
+    let since = SystemTime::now().duration_since(UNIX_EPOCH);
+    since.map_or(0, |time| time.as_millis() as Millis)
+}
+
+/// Takes about a second. One failure does not stop the other measurements.
+pub fn this_computer(home: Option<&Path>) -> Attempt {
+    Attempt {
+        // In this order. A slow disk must not make the other values look newer
+        // than they are, and the time is not earlier than any of the values.
+        disk: disk(home),
+        cpu: cpu(),
+        memory: system::memory(),
+        at_ms: clock(),
+    }
+}
+
+fn cpu() -> Result<BasisPoints, Error> {
+    let earlier = system::cpu_ticks()?;
+    std::thread::sleep(Duration::from_secs(1));
+    system::cpu_ticks()?.busy_since(earlier)
+}
+
+/// The volume that holds the home folder.
+fn disk(home: Option<&Path>) -> Result<Usage, Error> {
+    let home = home
+        .filter(|home| home.is_absolute())
+        .ok_or_else(|| failed("HOME is not set to an absolute path"))?;
+    #[cfg(target_os = "linux")]
+    let space = rustix::fs::statvfs(home).map(|s| (s.f_frsize, s.f_blocks, s.f_bavail));
+    // `statvfs` counts in 32 bits on macOS, which is too few above 16 TiB.
+    #[cfg(target_os = "macos")]
+    let space = rustix::fs::statfs(home).map(|s| (s.f_bsize.into(), s.f_blocks, s.f_bavail));
+
+    let (unit, total, free): (u64, u64, u64) =
+        space.map_err(|e| failed(format!("cannot measure the disk of the home folder: {e}")))?;
+    let bytes = |blocks: u64| blocks.checked_mul(unit);
+    match (total.checked_sub(free).and_then(bytes), bytes(total)) {
+        (Some(used), Some(total)) => Usage::new(used, total),
+        _ => Err(failed("the disk reports an impossible size")),
+    }
+}
+
+fn failed(message: impl AsRef<str>) -> Error {
+    Error::new(ErrorCode::Internal, message)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_disk_needs_an_absolute_home() {
+        assert!(disk(None).is_err());
+        assert!(disk(Some(Path::new("."))).is_err());
+        assert!(disk(Some(Path::new("/nowhere/at/all"))).is_err());
+        assert!(disk(Some(Path::new("/"))).is_ok());
+    }
+}

@@ -110,23 +110,35 @@ pub fn decode<T: Message>(bytes: &[u8]) -> Result<T, Error> {
     }
     let version = version.ok_or_else(|| invalid("the version is missing"))?;
     let version: Version = exact(version)?;
-    if version.major != T::VERSION.major {
-        return Err(Error::new(
+    let unsupported = || {
+        Error::new(
             ErrorCode::UnsupportedVersion,
             format!(
-                "{} version {}.{} is not supported; this program reads version {}",
+                "{} version {}.{} is not supported; this program reads version {}.{}",
                 T::SCHEMA,
                 version.major,
                 version.minor,
-                T::VERSION.major
+                T::VERSION.major,
+                T::VERSION.minor
             ),
-        ));
+        )
+    };
+    if version.major != T::VERSION.major {
+        return Err(unsupported());
     }
     if let Some(field) = document.keys().next() {
+        if version.minor > T::VERSION.minor {
+            return Err(unsupported());
+        }
         return Err(invalid(&format!("unknown field {field:?}")));
     }
     let data = data.ok_or_else(|| invalid("the data is missing"))?;
-    exact(data)
+    // A newer minor version has fields this program does not know. That is no
+    // reason to call the document invalid.
+    exact(data).map_err(|e| match version.minor > T::VERSION.minor {
+        true => unsupported(),
+        false => e,
+    })
 }
 
 /// Reads a value only when writing it again gives the same JSON. Serde also

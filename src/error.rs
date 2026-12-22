@@ -18,7 +18,7 @@ pub enum ErrorCode {
     DuplicateKey,
     /// The message has another schema than the reader asked for.
     UnexpectedSchema,
-    /// The message has a major version this program does not know.
+    /// The message is from a version that this program cannot read.
     UnsupportedVersion,
     /// The configuration is not valid TOML.
     InvalidSyntax,

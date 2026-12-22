@@ -3,7 +3,7 @@
 
 mod dir;
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::io::Read;
 use std::os::fd::OwnedFd;
@@ -52,19 +52,27 @@ impl Store {
     /// folder that others can use is refused, not repaired: they may already
     /// have read or changed what is in it.
     pub fn open(root: &Path) -> Result<Self, Error> {
+        let (parent, name) = place(root)?;
+        let opened = dir::make_path(parent).and_then(|parent| dir::make_dir(parent, name));
+        Self::checked(root, opened)
+    }
+
+    /// For commands that only read. Makes nothing, and returns `None` if there
+    /// is no state folder yet.
+    pub fn open_existing(root: &Path) -> Result<Option<Self>, Error> {
+        let (parent, name) = place(root)?;
+        let opened =
+            dir::open_path(parent).and_then(|parent| dir::open(parent, name, OFlags::DIRECTORY));
+        match opened {
+            Err(Errno::NOENT) => Ok(None),
+            opened => Self::checked(root, opened).map(Some),
+        }
+    }
+
+    fn checked(root: &Path, opened: Result<OwnedFd, Errno>) -> Result<Self, Error> {
         let at = root.display();
-        // Taking the name apart also drops a final slash, which would make the
-        // system follow a symbolic link.
-        let (true, Some(parent), Some(name)) =
-            (root.is_absolute(), root.parent(), root.file_name())
-        else {
-            let message = format!("the state folder {at:?} is not an absolute path to a folder");
-            return Err(Error::new(ErrorCode::InvalidValue, message));
-        };
         let failed = |e| failed(&format!("the state folder {at}"), e);
-        let root = dir::make_path(parent)
-            .and_then(|parent| dir::make_dir(parent, name))
-            .map_err(failed)?;
+        let root = opened.map_err(failed)?;
         let stat = fs::fstat(&root).map_err(failed)?;
         let problem = if stat.st_uid != rustix::process::geteuid().as_raw() {
             "belongs to another user"
@@ -233,6 +241,19 @@ impl Drop for Lock {
     /// at this moment: until that one runs, it has a copy of the descriptor.
     fn drop(&mut self) {
         let _ = fs::flock(&self.file, FlockOperation::Unlock);
+    }
+}
+
+/// The folder that holds the state folder, and its name in there. Taking the
+/// name apart also drops a final slash, which would make the system follow a
+/// symbolic link.
+fn place(root: &Path) -> Result<(&Path, &OsStr), Error> {
+    match (root.is_absolute(), root.parent(), root.file_name()) {
+        (true, Some(parent), Some(name)) => Ok((parent, name)),
+        _ => {
+            let message = format!("the state folder {root:?} is not an absolute path to a folder");
+            Err(Error::new(ErrorCode::InvalidValue, message))
+        }
     }
 }
 

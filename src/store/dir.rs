@@ -61,11 +61,17 @@ pub fn make_dir(dir: impl AsFd, name: impl Arg + Copy) -> Result<OwnedFd> {
     Ok(folder)
 }
 
-/// Like `make_dir` for a whole path outside the root. Existing folders keep
-/// their permissions and may be symbolic links: they belong to the user.
-pub fn make_path(path: &Path) -> Result<OwnedFd> {
+/// Opens a folder outside the root. It and the folders above it may be
+/// symbolic links: they belong to the user.
+pub fn open_path(path: &Path) -> Result<OwnedFd> {
     let flags = OFlags::DIRECTORY | OFlags::CLOEXEC;
-    match retry_on_intr(|| fs::openat(CWD, path, flags, Mode::empty())) {
+    retry_on_intr(|| fs::openat(CWD, path, flags, Mode::empty()))
+}
+
+/// Like `make_dir` for a whole path outside the root. Existing folders keep
+/// their permissions.
+pub fn make_path(path: &Path) -> Result<OwnedFd> {
+    match open_path(path) {
         Err(Errno::NOENT) => {}
         result => return result,
     }

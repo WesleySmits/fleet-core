@@ -21,6 +21,14 @@ target/release/fleet version
 target/release/fleet config check --config examples/local/fleet.toml
 ```
 
+## Look at this computer
+
+`fleet status --refresh` measures processor, memory and disk use. `fleet status` shows [the last measurement](docs/status.md) and how old it is.
+
+```sh
+target/release/fleet status --refresh
+```
+
 ## Contribute
 
 Read [the contracts](docs/contracts.md) first, and [how Fleet stores its state](docs/storage.md) before you change a file.

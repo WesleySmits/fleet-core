@@ -12,7 +12,7 @@ With `--json` a command prints exactly one document on one line to standard outp
 
 - **`major`** changes when an existing reader would misunderstand the document. Fleet refuses every major version it does not know.
 - **`minor`** changes when a field is added. Readers of Fleet's output should ignore fields they do not know.
-- **Fleet itself reads strictly.** It refuses documents over 1 MiB or 50,000 values, repeated keys, unknown fields, fractions, and anything it would have written differently. A misread field in a change request is worse than a refused one.
+- **Fleet itself reads strictly.** It refuses documents over 1 MiB or 50,000 values, repeated keys, unknown fields, fractions, and anything it would have written differently. A misread field in a change request is worse than a refused one. A document with a newer minor version is read if it has nothing unknown in it, and is otherwise `unsupported-version`.
 - **The same value gives the same bytes.** Keys are sorted and an absent value is `null`. A SHA-256 over schema, major version and data identifies a value.
 - **Times** are whole milliseconds since 1970 in fields that end in `_ms`.
 

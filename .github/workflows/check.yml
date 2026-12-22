@@ -69,4 +69,5 @@ jobs:
       - name: Run without network and without starting any other program
         run: |
           fleet="$PWD/target/debug/fleet"
-          sandbox-exec -p "(version 1)(allow default)(deny network*)(deny process-exec*)(allow process-exec (literal \"$fleet\"))" "$fleet" version
+          export FLEET_HOME="$RUNNER_TEMP/fleet"
+          sandbox-exec -p "(version 1)(allow default)(deny network*)(deny process-exec*)(allow process-exec (literal \"$fleet\"))" "$fleet" status --refresh

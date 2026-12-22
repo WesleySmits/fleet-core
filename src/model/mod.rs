@@ -7,6 +7,7 @@ mod grant;
 mod id;
 mod package;
 mod run;
+mod status;
 
 pub use desired::{Desired, DesiredTarget, Platform};
 pub(crate) use desired::{link_clashes, walk};
@@ -20,6 +21,7 @@ pub use id::{
 pub(crate) use package::path_clashes;
 pub use package::{MAX_PACKAGE_BYTES, Package, PackageFile, RelativePath, tree_digest};
 pub use run::{Run, RunState};
+pub use status::{Attempt, BasisPoints, Failure, Measured, Observation, Reading, Ticks, Usage};
 
 /// Milliseconds since the Unix epoch, UTC. Field names end in `_ms`.
 pub type Millis = u64;

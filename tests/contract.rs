@@ -73,6 +73,9 @@ fn an_unknown_major_version_is_refused_whatever_the_data_looks_like() {
 fn a_newer_minor_version_is_read_when_it_adds_nothing_unknown() {
     let newer = GOOD.replace(r#""minor":0"#, r#""minor":7"#);
     assert!(decode::<Sample>(newer.as_bytes()).is_ok());
+
+    let more = newer.replace(r#""zeta":1"#, r#""zeta":1,"new":1"#);
+    assert_eq!(refusal(&more), ErrorCode::UnsupportedVersion);
 }
 
 #[test]

@@ -7,6 +7,8 @@ pub mod config;
 pub mod contract;
 pub mod crash;
 pub mod error;
+pub mod measure;
 pub mod model;
+pub mod status;
 pub mod store;
 pub mod version;

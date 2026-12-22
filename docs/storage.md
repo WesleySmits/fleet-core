@@ -21,6 +21,8 @@ Fleet makes the folder and any missing folder above it. Folders get mode 0700 an
 
 There are no capital letters, because macOS usually treats `A` and `a` as the same file. A file holds at most 1 MiB.
 
+Commands that only read do not make the folder.
+
 ## What you can rely on
 
 - **`replace` and `create` are all or nothing.** They write and flush a temporary file and then rename it. A reader needs no lock and sees the complete old or the complete new value, also when the writer is killed.
