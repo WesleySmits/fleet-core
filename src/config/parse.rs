@@ -1,0 +1,361 @@
+//! From the text of both files to typed values. Reads no files.
+
+use std::collections::BTreeMap;
+use std::str::FromStr;
+
+use super::reader::{At, Reader, Table, flag, number, quote, text};
+use super::{File, Problem};
+use crate::error::{Error, ErrorCode, printable};
+use crate::model::{
+    Desired, DesiredTarget, Digest, MAX_PACKAGE_BYTES, OwnerId, Package, PackageFile, PackageName,
+    Platform, ProductId, RelativePath, ResourceKind, TargetId, link_clashes, path_clashes,
+    tree_digest, walk,
+};
+
+/// Without this file a folder is not a skill.
+const SKILL_FILE: &str = "SKILL.md";
+
+/// `fleet.toml` as far as it could be read. Whatever is missing was reported.
+pub struct Config {
+    digest: Digest,
+    owner: Option<At<OwnerId>>,
+    targets: Vec<TargetDraft>,
+    /// The skills of each profile, with their lines.
+    profiles: BTreeMap<String, BTreeMap<PackageName, u32>>,
+}
+
+struct TargetDraft {
+    id: Option<At<TargetId>>,
+    platform: Option<At<Platform>>,
+    products: BTreeMap<ProductId, String>,
+    profiles: BTreeMap<String, u32>,
+}
+
+/// `fleet.lock` as far as it could be read. Whatever is missing was reported.
+pub struct Lock {
+    digest: Digest,
+    pub pins: Vec<Pin>,
+}
+
+pub struct Pin {
+    line: u32,
+    name: Option<PackageName>,
+    requires: BTreeMap<PackageName, u32>,
+    pub source: Option<At<RelativePath>>,
+    pub paths: Vec<At<RelativePath>>,
+    /// Only if every part of it could be read.
+    package: Option<Package>,
+}
+
+pub fn config(content: &str, problems: &mut Vec<Problem>) -> Option<Config> {
+    let mut reader = Reader::new(File::Config, content, problems);
+    let mut root = reader.document(content)?;
+    let owner = reader.field(&mut root, "owner", text(OwnerId::from_str));
+
+    let mut profiles = BTreeMap::new();
+    for (name, mut table) in reader.named_tables(&mut root, "profiles")? {
+        let skills = reader.names(&mut table, "skills", text(PackageName::from_str));
+        reader.finish(table);
+        profiles.insert(name, skills);
+    }
+
+    let mut targets = Vec::new();
+    let tables = reader.named_tables(&mut root, "targets");
+    for (name, table) in tables.unwrap_or_default() {
+        targets.push(target(&mut reader, &name, table, &profiles));
+    }
+    reader.finish(root);
+    Some(Config {
+        digest: Digest::of(content.as_bytes()),
+        owner,
+        targets,
+        profiles,
+    })
+}
+
+fn target(
+    reader: &mut Reader<'_>,
+    name: &str,
+    mut table: Table<'_>,
+    known: &BTreeMap<String, BTreeMap<PackageName, u32>>,
+) -> TargetDraft {
+    let id = reader.accept(&quote(name), table.line, name.parse());
+    let platform = one_of(&[
+        ("macos-arm64", Platform::MacosArm64),
+        ("linux-x86_64", Platform::LinuxX86_64),
+    ]);
+    let platform = reader.field(&mut table, "platform", text(platform));
+    reader.field(&mut table, "transport", text(one_of(&[("local", ())])));
+
+    let profiles = reader.names(&mut table, "profiles", text(|name| Ok(name.to_owned())));
+    for (name, line) in &profiles {
+        if !known.contains_key(name) {
+            let message = format!("there is no profile {}", quote(name));
+            reader.problem(*line, ErrorCode::UnknownProfile, message);
+        }
+    }
+
+    let mut products = BTreeMap::new();
+    let mut folders = BTreeMap::new();
+    let tables = reader.named_tables(&mut table, "products");
+    for (name, mut table) in tables.unwrap_or_default() {
+        let id = reader.accept(&quote(&name), table.line, name.parse::<ProductId>());
+        let folder = reader.field(&mut table, "skills", text(absolute_folder));
+        reader.finish(table);
+        let (Some(id), Some(folder)) = (id, folder) else {
+            continue;
+        };
+        // An ordinary Mac disk ignores case, so these would be one folder.
+        let key = folder.value.to_ascii_lowercase();
+        if let Some(other) = folders.insert(key, id.value.clone()) {
+            let message = format!("{} and {other} use the same skills folder", id.value);
+            reader.problem(folder.line, ErrorCode::NameConflict, message);
+        }
+        products.insert(id.value, folder.value);
+    }
+    reader.finish(table);
+    TargetDraft {
+        id,
+        platform,
+        products,
+        profiles,
+    }
+}
+
+pub fn lock(content: &str, problems: &mut Vec<Problem>) -> Option<Lock> {
+    let mut reader = Reader::new(File::Lock, content, problems);
+    let mut root = reader.document(content)?;
+    let mut pins = Vec::new();
+    let mut first_lines = BTreeMap::new();
+    for mut table in reader.tables(&mut root, "package")? {
+        let name = reader.field(&mut table, "name", text(PackageName::from_str));
+        if let Some(At { value, line }) = &name {
+            if let Some(first) = first_lines.get(value) {
+                let message = format!("{value} is already pinned on line {first}");
+                reader.problem(*line, ErrorCode::DuplicatePin, message);
+            } else {
+                first_lines.insert(value.clone(), *line);
+            }
+        }
+        pins.push(pin(&mut reader, name.map(|name| name.value), table));
+    }
+    reader.finish(root);
+    Some(Lock {
+        digest: Digest::of(content.as_bytes()),
+        pins,
+    })
+}
+
+fn pin(reader: &mut Reader<'_>, name: Option<PackageName>, mut table: Table<'_>) -> Pin {
+    let line = table.line;
+    let kind = text(one_of(&[("skill", ResourceKind::Skill)]));
+    let kind = reader.field(&mut table, "kind", kind);
+    let version = reader.field(&mut table, "version", text(label));
+    let license = reader.field(&mut table, "license", text(label));
+    let source = reader.field(&mut table, "source", text(relative_path));
+    let requires = reader.names(&mut table, "requires", text(PackageName::from_str));
+
+    let mut paths = Vec::new();
+    let mut files = Vec::new();
+    let mut total: u64 = 0;
+    let tables = reader.tables(&mut table, "files");
+    // An unreadable path was reported, and may have been the skill file.
+    let mut all_paths = tables.is_some();
+    for mut table in tables.unwrap_or_default() {
+        let path = reader.field(&mut table, "path", text(relative_path));
+        let sha256 = reader.field(&mut table, "sha256", text(sha256));
+        let size = reader.field(&mut table, "size", number);
+        let executable = reader.field(&mut table, "executable", flag);
+        reader.finish(table);
+        total = total.saturating_add(size.as_ref().map_or(0, |size| size.value));
+        if let (Some(path), Some(sha256), Some(size), Some(executable)) =
+            (&path, sha256, size, executable)
+        {
+            files.push(PackageFile {
+                path: path.value.clone(),
+                sha256: sha256.value,
+                size: size.value,
+                executable: executable.value,
+            });
+        }
+        all_paths &= path.is_some();
+        paths.extend(path);
+    }
+    reader.finish(table);
+
+    for (index, first) in path_clashes(paths.iter().map(|path| &path.value)) {
+        let (path, first) = (&paths[index], &paths[first]);
+        let message = format!(
+            "{} and {} on line {} cannot exist side by side on every file system",
+            quote(path.value.as_str()),
+            quote(first.value.as_str()),
+            first.line
+        );
+        reader.problem(path.line, ErrorCode::NameConflict, message);
+    }
+    if all_paths && !paths.iter().any(|path| path.value.as_str() == SKILL_FILE) {
+        let message = format!("the skill has no {SKILL_FILE}");
+        reader.problem(line, ErrorCode::MissingFile, message);
+    }
+    if total > MAX_PACKAGE_BYTES {
+        let message = format!("the files hold {total} bytes; at most {MAX_PACKAGE_BYTES} fit");
+        reader.problem(line, ErrorCode::PackageTooLarge, message);
+    }
+
+    let tree = reader.accept("files", line, tree_digest(&files));
+    let package = || {
+        Some(Package {
+            name: name.clone()?,
+            kind: kind?.value,
+            version: version?.value,
+            license: license?.value,
+            source: source.as_ref()?.value.clone(),
+            requires: requires.keys().cloned().collect(),
+            files,
+            tree: tree?.value,
+        })
+    };
+    Pin {
+        line,
+        package: package(),
+        name,
+        requires,
+        source,
+        paths,
+    }
+}
+
+/// Checks what the two files say about each other.
+pub fn combine(config: Config, lock: Lock, problems: &mut Vec<Problem>) -> Option<Desired> {
+    let mut problem = |file, line, code, message: String| {
+        problems.push(Problem::new(file, Some(line), code, message));
+    };
+    let mut pins: BTreeMap<&PackageName, &Pin> = BTreeMap::new();
+    for pin in &lock.pins {
+        if let Some(name) = &pin.name {
+            pins.entry(name).or_insert(pin);
+        }
+    }
+    let requires = |name| {
+        pins.get(name)
+            .into_iter()
+            .flat_map(|pin| pin.requires.keys())
+    };
+
+    // A pin without a readable name could be any of the missing ones.
+    if lock.pins.iter().all(|pin| pin.name.is_some()) {
+        let selected = config
+            .profiles
+            .values()
+            .map(|skills| (File::Config, skills));
+        let required = lock.pins.iter().map(|pin| (File::Lock, &pin.requires));
+        for (file, names) in selected.chain(required) {
+            for (name, line) in names.iter().filter(|(name, _)| !pins.contains_key(name)) {
+                let message = format!("{name} is not pinned in the lock file");
+                problem(file, *line, ErrorCode::MissingPin, message);
+            }
+        }
+    }
+    for (from, to) in walk(pins.keys().copied(), requires).cycles {
+        let line = pins[from].requires[to];
+        let message = format!("{from} requires {to}, which in turn requires {from}");
+        problem(File::Lock, line, ErrorCode::DependencyCycle, message);
+    }
+    let selection = |target: &TargetDraft| -> BTreeMap<&PackageName, u32> {
+        let profiles = target
+            .profiles
+            .keys()
+            .filter_map(|name| config.profiles.get(name));
+        let skills = profiles.flatten().map(|(name, line)| (name, *line));
+        skills.filter(|(name, _)| pins.contains_key(name)).collect()
+    };
+    for target in &config.targets {
+        let skills = selection(target);
+        let linked = walk(skills.keys().copied(), requires).order;
+        for (name, first) in link_clashes(linked) {
+            let (file, line) = match (skills.get(name), pins.get(name)) {
+                (Some(line), _) => (File::Config, *line),
+                (None, Some(pin)) => (File::Lock, pin.line),
+                (None, None) => continue,
+            };
+            let link = name.link_name();
+            let target = target.id.as_ref().map_or("?", |id| id.value.as_str());
+            let message =
+                format!("{name} and {first} would both be linked as {link} on target {target}");
+            problem(file, line, ErrorCode::NameConflict, message);
+        }
+    }
+
+    if !problems.is_empty() {
+        return None;
+    }
+    let mut targets = BTreeMap::new();
+    for target in &config.targets {
+        let value = DesiredTarget {
+            platform: target.platform.as_ref()?.value,
+            products: target.products.clone(),
+            skills: selection(target).into_keys().cloned().collect(),
+        };
+        targets.insert(target.id.as_ref()?.value.clone(), value);
+    }
+    let packages = lock.pins.into_iter().map(|pin| {
+        let package = pin.package?;
+        Some((package.name.clone(), package))
+    });
+    Some(Desired {
+        config: config.digest,
+        lock: lock.digest,
+        owner: config.owner?.value,
+        targets,
+        packages: packages.collect::<Option<_>>()?,
+    })
+}
+
+fn one_of<T: Copy>(options: &[(&str, T)]) -> impl Fn(&str) -> Result<T, Error> {
+    move |text| {
+        let found = options.iter().find(|(name, _)| *name == text);
+        found.map(|(_, value)| *value).ok_or_else(|| {
+            let names: Vec<_> = options.iter().map(|(name, _)| *name).collect();
+            invalid(format!("expected {}", names.join(" or ")))
+        })
+    }
+}
+
+fn invalid(message: impl AsRef<str>) -> Error {
+    Error::new(ErrorCode::InvalidValue, message)
+}
+
+fn relative_path(text: &str) -> Result<RelativePath, Error> {
+    text.parse()
+        .map_err(|e: Error| Error::new(ErrorCode::UnsafePath, e.to_string()))
+}
+
+/// Home folders can have any name, so this refuses only what has no single
+/// clear meaning. The target decides whether the folder can be used.
+fn absolute_folder(text: &str) -> Result<String, Error> {
+    let clear = text.strip_prefix('/').is_some_and(|rest| {
+        rest.split('/').all(|part| !matches!(part, "" | "." | "..")) && printable(text) == text
+    });
+    if clear {
+        Ok(text.to_owned())
+    } else {
+        let expected = "expected an absolute path without '~', invisible characters, or empty, '.' or '..' parts";
+        Err(Error::new(ErrorCode::UnsafePath, expected))
+    }
+}
+
+fn sha256(text: &str) -> Result<Digest, Error> {
+    format!("sha256:{text}")
+        .parse()
+        .map_err(|_| invalid("expected 64 lowercase hexadecimal digits"))
+}
+
+/// A version or license: shown to people, never interpreted.
+fn label(text: &str) -> Result<String, Error> {
+    let printable = text.bytes().all(|b| b == b' ' || b.is_ascii_graphic());
+    if printable && !text.trim().is_empty() && text.len() <= 128 {
+        Ok(text.to_owned())
+    } else {
+        Err(invalid("expected 1 to 128 printable ASCII characters"))
+    }
+}

@@ -94,6 +94,10 @@ text_type!(
     TargetId, is_name, "a target name of lowercase letters, digits and hyphens"
 );
 text_type!(
+    /// A program that uses skills, such as an AI agent.
+    ProductId, is_name, "a product name of lowercase letters, digits and hyphens"
+);
+text_type!(
     /// `publisher/name`, both in lowercase letters, digits and hyphens.
     PackageName, is_package_name, "a package name like publisher/name"
 );
@@ -109,6 +113,13 @@ text_type!(
     /// come back after a reinstall; this value cannot.
     InstanceId, is_hex_id, "an instance ID of 32 lowercase hexadecimal digits"
 );
+
+impl PackageName {
+    /// The name without its publisher, under which a skill is linked.
+    pub fn link_name(&self) -> &str {
+        self.0.split_once('/').map_or(&self.0, |(_, name)| name)
+    }
+}
 
 /// The caller supplies the randomness; this module has no access to it.
 impl RunId {

@@ -13,6 +13,14 @@ cargo build --release
 target/release/fleet version
 ```
 
+## Configure
+
+[The configuration](docs/configuration.md) says which skills go to which computer. Check the example:
+
+```sh
+target/release/fleet config check --config examples/local/fleet.toml
+```
+
 ## Contribute
 
 Read [the contracts](docs/contracts.md) first, and [how Fleet stores its state](docs/storage.md) before you change a file.

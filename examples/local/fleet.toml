@@ -1,0 +1,15 @@
+# A fictional configuration. Try it with:
+#   fleet config check --config examples/local/fleet.toml
+schema = 1
+owner = "alice"
+
+[targets.desk]
+platform = "macos-arm64"
+transport = "local"
+profiles = ["work"]
+
+[targets.desk.products.codex]
+skills = "/Users/example/.codex/skills"
+
+[profiles.work]
+skills = ["example/format-note"]

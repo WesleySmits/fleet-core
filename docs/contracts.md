@@ -20,6 +20,8 @@ With `--json` a command prints exactly one document on one line to standard outp
 
 A failed command prints a `fleet.error` document with a stable `code` and a `message` for people. The exit code says what to do next.
 
+A check that ran and found problems did not fail. It prints its own document, which lists the problems, and exits with 3. Read `schema` to see which of the two you got.
+
 | Exit code | Meaning |
 |---|---|
 | 0 | Done, or nothing to do |

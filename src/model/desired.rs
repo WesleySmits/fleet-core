@@ -1,0 +1,182 @@
+use std::collections::{BTreeMap, BTreeSet};
+
+use super::{Digest, OwnerId, Package, PackageName, ProductId, TargetId};
+use crate::error::{Error, ErrorCode};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Platform {
+    MacosArm64,
+    LinuxX86_64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DesiredTarget {
+    pub platform: Platform,
+    /// For each product the absolute folder where its skill links are placed.
+    pub products: BTreeMap<ProductId, String>,
+    /// What the profiles of this target select. See [`Desired::closure`] for
+    /// what these require in turn.
+    pub skills: BTreeSet<PackageName>,
+}
+
+/// What the owner wants: a configuration and lock that were checked together.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Desired {
+    /// Of the exact bytes of the configuration file.
+    pub config: Digest,
+    /// Of the exact bytes of the lock file.
+    pub lock: Digest,
+    pub owner: OwnerId,
+    pub targets: BTreeMap<TargetId, DesiredTarget>,
+    pub packages: BTreeMap<PackageName, Package>,
+}
+
+impl Desired {
+    /// The skill and everything it requires, each package after the ones it
+    /// needs. An error if this value was not checked after all: a part of the
+    /// packages must never pass for the whole.
+    pub fn closure<'a>(&'a self, skill: &'a PackageName) -> Result<Vec<&'a Package>, Error> {
+        let requires = |name| {
+            self.packages
+                .get(name)
+                .into_iter()
+                .flat_map(|p| &p.requires)
+        };
+        let walk = walk([skill], requires);
+        if let Some((from, to)) = walk.cycles.first() {
+            let message = format!("{from} and {to} require each other");
+            return Err(Error::new(ErrorCode::DependencyCycle, message));
+        }
+        let pinned = |name| {
+            let missing = || Error::new(ErrorCode::MissingPin, format!("{name} is not pinned"));
+            self.packages.get(name).ok_or_else(missing)
+        };
+        walk.order.into_iter().map(pinned).collect()
+    }
+}
+
+pub struct Walk<'a> {
+    /// Every package that was reached, after the packages it requires.
+    pub order: Vec<&'a PackageName>,
+    /// Each requirement that closes a circle: who requires whom. Empty exactly
+    /// when nothing that was reached requires itself.
+    pub cycles: Vec<(&'a PackageName, &'a PackageName)>,
+}
+
+/// Follows requirements depth first. It keeps its own stack, because the depth
+/// comes from a file.
+pub fn walk<'a, R: Iterator<Item = &'a PackageName>>(
+    roots: impl IntoIterator<Item = &'a PackageName>,
+    requires: impl Fn(&'a PackageName) -> R,
+) -> Walk<'a> {
+    let mut order = Vec::new();
+    let mut cycles = Vec::new();
+    let mut seen = BTreeSet::new();
+    let mut done = BTreeSet::new();
+    let mut open: Vec<(&PackageName, R)> = Vec::new();
+    for root in roots {
+        if seen.insert(root) {
+            open.push((root, requires(root)));
+        }
+        while let Some((name, rest)) = open.last_mut() {
+            match rest.next() {
+                None => {
+                    order.push(*name);
+                    done.insert(*name);
+                    open.pop();
+                }
+                Some(next) if seen.insert(next) => open.push((next, requires(next))),
+                Some(next) if !done.contains(next) => cycles.push((*name, next)),
+                Some(_) => {}
+            }
+        }
+    }
+    Walk { order, cycles }
+}
+
+/// Finds packages from different publishers that would be linked under the same
+/// name. Gives each one with the earlier package it clashes with.
+pub fn link_clashes<'a>(
+    packages: impl IntoIterator<Item = &'a PackageName>,
+) -> Vec<(&'a PackageName, &'a PackageName)> {
+    let mut taken = BTreeMap::new();
+    packages
+        .into_iter()
+        .filter_map(|name| {
+            let first = *taken.entry(name.link_name()).or_insert(name);
+            (first != name).then_some((name, first))
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    type Graph = BTreeMap<PackageName, BTreeSet<PackageName>>;
+
+    fn name(text: &str) -> PackageName {
+        format!("example/{text}").parse().unwrap()
+    }
+
+    fn graph(edges: &[(&str, &[&str])]) -> Graph {
+        edges
+            .iter()
+            .map(|(from, to)| (name(from), to.iter().map(|to| name(to)).collect()))
+            .collect()
+    }
+
+    fn walk_all(graph: &Graph) -> Walk<'_> {
+        walk(graph.keys(), |name| graph.get(name).into_iter().flatten())
+    }
+
+    #[test]
+    fn packages_come_after_what_they_require_and_only_once() {
+        let graph = graph(&[("a", &["c", "d"]), ("b", &[]), ("c", &["d"]), ("d", &[])]);
+        let walk = walk_all(&graph);
+        assert!(walk.cycles.is_empty());
+        let order: Vec<_> = walk.order.iter().map(|name| name.link_name()).collect();
+        assert_eq!(order, ["d", "c", "a", "b"]);
+    }
+
+    #[test]
+    fn every_separate_cycle_is_found_once() {
+        let graph = graph(&[
+            ("a", &["b"]),
+            ("b", &["c", "z"]),
+            ("c", &["b"]),
+            ("self", &["self"]),
+            ("z", &[]),
+        ]);
+        let cycles = walk_all(&graph).cycles;
+        let edges: Vec<_> = cycles
+            .iter()
+            .map(|(from, to)| (from.link_name(), to.link_name()))
+            .collect();
+        assert_eq!(edges, [("c", "b"), ("self", "self")]);
+    }
+
+    #[test]
+    fn a_very_long_chain_does_not_overflow_the_stack() {
+        let long: Graph = (0..100_000)
+            .map(|n| {
+                (
+                    name(&format!("p{n}")),
+                    [name(&format!("p{}", n + 1))].into(),
+                )
+            })
+            .collect();
+        let first = name("p0");
+        let walk = walk([&first], |name| long.get(name).into_iter().flatten());
+        assert_eq!(walk.order.len(), 100_001);
+    }
+
+    #[test]
+    fn only_another_publisher_with_the_same_name_clashes() {
+        let names: Vec<PackageName> = ["alice/a", "alice/b", "bob/a", "alice/a"]
+            .iter()
+            .map(|text| text.parse().unwrap())
+            .collect();
+        assert_eq!(link_clashes(&names), [(&names[2], &names[0])]);
+    }
+}

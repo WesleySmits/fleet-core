@@ -1,0 +1,15 @@
+# The exact files that may be installed.
+schema = 1
+
+[[package]]
+name = "example/format-note"
+kind = "skill"
+version = "1.0.0"
+license = "MIT"
+source = "skills/format-note"
+
+[[package.files]]
+path = "SKILL.md"
+sha256 = "7475176a4d3805aa0677b15d725a092482b3d46aa593ddf865ada00edb55f34f"
+size = 268
+executable = false

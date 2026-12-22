@@ -1,0 +1,192 @@
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+use std::str::FromStr;
+
+use serde::{Deserialize, Serialize};
+
+use super::id::text_type;
+use super::{Digest, PackageName, ResourceKind};
+use crate::contract::{self, Message};
+use crate::error::{Error, ErrorCode};
+
+/// The most that all files of one package may hold together.
+pub const MAX_PACKAGE_BYTES: u64 = 64 * 1024 * 1024;
+
+/// ASCII only: other text can have two spellings that look equal, and file
+/// systems disagree about which of those are the same file.
+fn is_relative_path(text: &str) -> bool {
+    text.len() <= 255
+        && text.split('/').all(|part| {
+            !matches!(part, "" | "." | "..")
+                && part
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+        })
+}
+
+text_type!(
+    /// A path below a folder that Fleet chose. It cannot leave that folder,
+    /// unless a part of it is a symbolic link; whoever opens it checks that.
+    RelativePath, is_relative_path,
+    "a relative path of at most 255 letters, digits, '.', '_', '-' and '/', without empty, '.' or '..' parts"
+);
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PackageFile {
+    pub path: RelativePath,
+    pub sha256: Digest,
+    pub size: u64,
+    pub executable: bool,
+}
+
+/// One exact pin.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Package {
+    pub name: PackageName,
+    pub kind: ResourceKind,
+    pub version: String,
+    pub license: String,
+    /// Relative to the folder of the lock file.
+    pub source: RelativePath,
+    pub requires: BTreeSet<PackageName>,
+    /// In the order of the lock file.
+    pub files: Vec<PackageFile>,
+    pub tree: Digest,
+}
+
+/// The complete contents of a package folder.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Tree {
+    files: Vec<PackageFile>,
+}
+
+impl Message for Tree {
+    const SCHEMA: &'static str = "fleet.tree";
+}
+
+/// Identifies a package folder by its contents. The order of `files` does not
+/// matter.
+pub fn tree_digest(files: &[PackageFile]) -> Result<Digest, Error> {
+    let mut files = files.to_vec();
+    files.sort_by(|a, b| a.path.cmp(&b.path));
+    contract::digest(&Tree { files })
+}
+
+/// Finds files that cannot exist side by side on every file system: the same
+/// path, paths that differ only in upper and lower case, and a file where
+/// another path needs a folder. Gives the index of each such path and of the
+/// earlier one it clashes with.
+pub fn path_clashes<'a>(paths: impl Iterator<Item = &'a RelativePath>) -> Vec<(usize, usize)> {
+    let mut seen: BTreeMap<String, (&str, bool, usize)> = BTreeMap::new();
+    let mut clashes = Vec::new();
+    for (index, path) in paths.enumerate() {
+        let path = path.as_str();
+        let ends = path.match_indices('/').map(|(end, _)| end);
+        for end in ends.chain([path.len()]) {
+            let (part, is_file) = (&path[..end], end == path.len());
+            let first = *seen
+                .entry(part.to_ascii_lowercase())
+                .or_insert((part, is_file, index));
+            let same_folder = first.0 == part && !first.1 && !is_file;
+            if first.2 != index && !same_folder {
+                clashes.push((index, first.2));
+                break;
+            }
+        }
+    }
+    clashes
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn file(path: &str) -> PackageFile {
+        PackageFile {
+            path: path.parse().unwrap(),
+            sha256: Digest::of(b""),
+            size: 0,
+            executable: false,
+        }
+    }
+
+    #[test]
+    fn a_relative_path_cannot_leave_its_folder_or_have_a_lookalike() {
+        for good in ["SKILL.md", "a/b-c/d_e.txt", ".hidden", "a..b", "..."] {
+            assert!(good.parse::<RelativePath>().is_ok(), "{good}");
+        }
+        for bad in [
+            "",
+            ".",
+            "..",
+            "../a",
+            "a/../b",
+            "a/..",
+            "./a",
+            "/a",
+            "a/",
+            "a//b",
+            "~",
+            "~/a",
+            "a\\b",
+            "..\\a",
+            "a b",
+            "a\n",
+            "a\0",
+            "caf\u{e9}",
+            "cafe\u{301}",
+            "C:a",
+            "a\u{ff0f}b",
+        ] {
+            assert!(bad.parse::<RelativePath>().is_err(), "{bad:?}");
+        }
+        assert!("a".repeat(255).parse::<RelativePath>().is_ok());
+        assert!("a".repeat(256).parse::<RelativePath>().is_err());
+    }
+
+    #[test]
+    fn paths_that_one_file_system_would_merge_are_found() {
+        let clashes = |paths: &[&str]| {
+            let paths: Vec<RelativePath> = paths.iter().map(|p| p.parse().unwrap()).collect();
+            path_clashes(paths.iter())
+        };
+        assert_eq!(clashes(&["a/x", "a/y", "b", "a-b"]), []);
+        for pair in [
+            ["a", "a"],
+            ["Readme.md", "README.md"],
+            ["a/B", "A/b"],
+            ["a", "a/b"],
+            ["a/b", "a"],
+            ["A", "a/b"],
+            ["a/x", "A/y"],
+        ] {
+            assert_eq!(clashes(&["z", pair[0], pair[1]]), [(2, 1)], "{pair:?}");
+        }
+    }
+
+    /// Releases are stored under this digest. If it changes, every installed
+    /// release gets another identity.
+    #[test]
+    fn the_tree_digest_covers_every_part_of_a_file_but_not_their_order() {
+        let tree = |files: &[PackageFile]| tree_digest(files).unwrap();
+        let document = format!(
+            r#"{{"data":{{"files":[{{"executable":false,"path":"a","sha256":"{}","size":0}}]}},"major":1,"schema":"fleet.tree"}}"#,
+            Digest::of(b"")
+        );
+        assert_eq!(tree(&[file("a")]), Digest::of(document.as_bytes()));
+        assert_eq!(tree(&[file("a"), file("b")]), tree(&[file("b"), file("a")]));
+        let changes: [fn(&mut PackageFile); 4] = [
+            |f| f.path = "b".parse().unwrap(),
+            |f| f.sha256 = Digest::of(b"x"),
+            |f| f.size = 1,
+            |f| f.executable = true,
+        ];
+        for change in changes {
+            let mut changed = file("a");
+            change(&mut changed);
+            assert_ne!(tree(&[changed]), tree(&[file("a")]));
+        }
+    }
+}

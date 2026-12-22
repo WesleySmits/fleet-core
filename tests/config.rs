@@ -1,0 +1,1072 @@
+use std::ffi::OsStr;
+use std::fs;
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
+use std::path::Path;
+use std::process::{Command, Output, Stdio};
+use std::time::{Duration, Instant};
+
+use fleet::config::{ChosenBy, File, Location, MAX_FILE_BYTES, Report, load};
+use fleet::contract::decode;
+use fleet::error::{Error, ErrorCode};
+use fleet::model::{Desired, Digest, MAX_PACKAGE_BYTES, Platform};
+use tempfile::TempDir;
+
+const CONFIG: &str = r#"schema = 1
+owner = "alice"
+
+[targets.desk]
+platform = "macos-arm64"
+transport = "local"
+profiles = ["work"]
+
+[targets.desk.products.codex]
+skills = "/Users/example/.codex/skills"
+
+[profiles.work]
+skills = [
+  "example/format-note",
+]
+"#;
+
+/// Two packages; the selected one requires the other.
+fn lock() -> String {
+    let package = |name: &str, requires: &str| {
+        format!(
+            r#"
+[[package]]
+name = "example/{name}"
+kind = "skill"
+version = "1.0.0"
+license = "MIT"
+source = "skills/{name}"
+requires = [{requires}] # of {name}
+
+[[package.files]]
+path = "SKILL.md" # of {name}
+sha256 = "{}"
+size = 6 # of {name}
+executable = false
+"#,
+            Digest::of(b"skill\n").hex()
+        )
+    };
+    let first = package("format-note", r#""example/other""#);
+    format!("schema = 1\n{first}{}", package("other", ""))
+}
+
+/// A folder with both files and the two sources they refer to.
+fn folder(config: &str, lock: &str) -> TempDir {
+    let dir = TempDir::new().unwrap();
+    fs::write(dir.path().join("fleet.toml"), config).unwrap();
+    fs::write(dir.path().join("fleet.lock"), lock).unwrap();
+    for name in ["format-note", "other"] {
+        let source = dir.path().join("skills").join(name);
+        fs::create_dir_all(&source).unwrap();
+        fs::write(source.join("SKILL.md"), "skill\n").unwrap();
+    }
+    dir
+}
+
+fn check(dir: &Path) -> (Report, Option<Desired>) {
+    let path = dir.join("fleet.toml").into_os_string();
+    let checked = load(&Location::choose(Some(path), None, None).unwrap());
+    assert_eq!(checked.folder, dir);
+    assert_eq!(
+        checked.desired.is_some(),
+        checked.report.problems.is_empty()
+    );
+    (checked.report, checked.desired)
+}
+
+type Found = Vec<(File, Option<u32>, ErrorCode)>;
+
+fn problems(dir: &Path) -> Found {
+    let found = check(dir).0.problems.into_iter();
+    found.map(|p| (p.file, p.line, p.code)).collect()
+}
+
+fn line_of(text: &str, marker: &str) -> u32 {
+    let at = text.find(marker).expect("the marker is in the text");
+    text[..at].matches('\n').count() as u32 + 1
+}
+
+fn replaced(text: &str, from: &str, to: &str) -> String {
+    assert!(text.contains(from), "{from}");
+    text.replacen(from, to, 1)
+}
+
+/// Each change gives exactly one problem, on the line that holds the marker.
+fn expect(file: File, code: ErrorCode, changes: &[(&str, &str, &str)]) {
+    for (from, to, marker) in changes {
+        let (mut config, mut lock) = (CONFIG.to_owned(), lock());
+        let text = match file {
+            File::Config => &mut config,
+            File::Lock => &mut lock,
+        };
+        *text = replaced(text, from, to);
+        let expected = vec![(file, Some(line_of(text, marker)), code)];
+        assert_eq!(
+            problems(folder(&config, &lock).path()),
+            expected,
+            "{from} -> {to}"
+        );
+    }
+}
+
+#[test]
+fn a_valid_configuration_gives_everything_that_planning_needs() {
+    let dir = folder(CONFIG, &lock());
+    let desired = check(dir.path()).1.expect("no problems");
+
+    assert_eq!(desired.config, Digest::of(CONFIG.as_bytes()));
+    assert_eq!(desired.lock, Digest::of(lock().as_bytes()));
+    assert_eq!(desired.owner.as_str(), "alice");
+    let target = &desired.targets[&"desk".parse().unwrap()];
+    assert_eq!(target.platform, Platform::MacosArm64);
+    assert_eq!(
+        target.products[&"codex".parse().unwrap()],
+        "/Users/example/.codex/skills"
+    );
+
+    let skill = target.skills.first().unwrap();
+    let closure = desired.closure(skill).unwrap();
+    let names: Vec<_> = closure.iter().map(|p| p.name.as_str()).collect();
+    assert_eq!(names, ["example/other", "example/format-note"]);
+    let package = closure[1];
+    assert_eq!(package.license, "MIT");
+    assert_eq!(package.version, "1.0.0");
+    assert_eq!(package.source.as_str(), "skills/format-note");
+    assert_eq!(package.files[0].path.as_str(), "SKILL.md");
+    assert_eq!(package.files[0].sha256, Digest::of(b"skill\n"));
+    assert_eq!(
+        (package.files[0].size, package.files[0].executable),
+        (6, false)
+    );
+    // Calculated outside Fleet, from the document that docs/contracts.md describes.
+    assert_eq!(package.tree.hex(), TREE);
+}
+
+/// `{"data":{"files":[{"executable":false,"path":"SKILL.md","sha256":…,"size":6}]},"major":1,"schema":"fleet.tree"}`
+const TREE: &str = "6f0578383456011edf03856301dcd71327dc9b8a3c522e459424a8f607c6be33";
+
+#[test]
+fn the_details_of_a_package_are_kept_and_all_count_in_its_tree() {
+    let digest = Digest::of(b"");
+    let extra = format!(
+        "[[package.files]]\npath = \"A.sh\"\nsha256 = \"{}\"\nsize = 0\nexecutable = true\n",
+        digest.hex()
+    );
+    let config = replaced(CONFIG, "macos-arm64", "linux-x86_64");
+    let dir = folder(&config, &(lock() + &extra));
+    fs::write(dir.path().join("skills/other/A.sh"), "").unwrap();
+    let desired = check(dir.path()).1.expect("no problems");
+    let target = &desired.targets[&"desk".parse().unwrap()];
+    assert_eq!(target.platform, Platform::LinuxX86_64);
+    let package = &desired.packages[&"example/other".parse().unwrap()];
+    assert!(package.files[1].executable);
+    // The lock lists A.sh last, the tree is sorted.
+    assert_eq!(
+        package.tree.hex(),
+        "d4e79c546f408315b3f3046087cb00eb89760ee5fbf8e8ea90c84353a6d828ac"
+    );
+}
+
+#[test]
+fn an_incomplete_value_gives_an_error_instead_of_a_part() {
+    let skill = "example/format-note".parse().unwrap();
+    let other = "example/other".parse().unwrap();
+    let desired = check(folder(CONFIG, &lock()).path()).1.unwrap();
+
+    let mut incomplete = desired.clone();
+    incomplete.packages.remove(&other);
+    let error = incomplete.closure(&skill).unwrap_err();
+    assert_eq!(error.code, ErrorCode::MissingPin);
+
+    let mut circular = desired;
+    let package = circular.packages.get_mut(&other).unwrap();
+    package.requires.insert(skill.clone());
+    let error = circular.closure(&skill).unwrap_err();
+    assert_eq!(error.code, ErrorCode::DependencyCycle);
+}
+
+#[test]
+fn unknown_fields_are_reported_at_every_level() {
+    use File::*;
+    let unknown = ErrorCode::UnknownField;
+    expect(
+        Config,
+        unknown,
+        &[
+            ("owner =", "extra = 1\nowner =", "extra"),
+            ("transport", "extra = 1\ntransport", "extra"),
+            ("skills = \"", "extra = 1\nskills = \"", "extra"),
+            ("skills = [", "extra = 1\nskills = [", "extra"),
+        ],
+    );
+    expect(
+        Lock,
+        unknown,
+        &[
+            ("schema = 1", "schema = 1\nextra = 1", "extra"),
+            ("kind", "extra = 1\nkind", "extra"),
+            ("size", "extra = 1\nsize", "extra"),
+        ],
+    );
+}
+
+#[test]
+fn paths_that_could_lead_elsewhere_are_refused() {
+    let bad = [
+        "../x",
+        "a/../b",
+        "a/..",
+        "/etc",
+        "~/x",
+        "~",
+        "a\\\\b",
+        "a//b",
+        "a/",
+        ".",
+        "",
+        "caf\u{e9}",
+        "cafe\u{301}",
+        "a b",
+    ];
+    for path in bad {
+        let source = format!("source = \"{path}\"");
+        let file = format!(
+            "path = \"{path}\" # extra\nsha256 = \"{}\"\nsize = 1\nexecutable = false\n\n[[package.files]]\npath = \"SKILL.md\"",
+            "0".repeat(64)
+        );
+        expect(
+            File::Lock,
+            ErrorCode::UnsafePath,
+            &[
+                ("source = \"skills/other\"", &source, &source),
+                ("path = \"SKILL.md\"", &file, "# extra"),
+            ],
+        );
+    }
+    for path in [
+        "~/skills",
+        "skills",
+        "",
+        "/",
+        "/a/../b",
+        "/a//b",
+        "/a/",
+        "/a/./b",
+        "/a\\nb",
+        "/a\\u200Bb",
+        "/a\\u061Cb",
+    ] {
+        let to = format!("skills = \"{path}\"");
+        let from = "skills = \"/Users/example/.codex/skills\"";
+        expect(File::Config, ErrorCode::UnsafePath, &[(from, &to, &to)]);
+    }
+}
+
+#[test]
+fn symbolic_links_inside_a_source_are_refused() {
+    let lock = lock();
+    let outside = TempDir::new().unwrap();
+    fs::write(outside.path().join("SKILL.md"), "skill\n").unwrap();
+    let source_line = Some(line_of(&lock, "source = \"skills/other\""));
+    let file_line = Some(line_of(&lock, "# of other\nsha256"));
+
+    let dir = folder(CONFIG, &lock);
+    let skill = dir.path().join("skills/other/SKILL.md");
+    fs::remove_file(&skill).unwrap();
+    symlink(outside.path().join("SKILL.md"), &skill).unwrap();
+    assert_eq!(
+        problems(dir.path()),
+        [(File::Lock, file_line, ErrorCode::UnsafePath)]
+    );
+
+    let dir = folder(CONFIG, &lock);
+    let source = dir.path().join("skills/other");
+    fs::remove_dir_all(&source).unwrap();
+    symlink(outside.path(), &source).unwrap();
+    assert_eq!(
+        problems(dir.path()),
+        [(File::Lock, source_line, ErrorCode::UnsafePath)]
+    );
+
+    // A link higher up leads elsewhere just as well.
+    let dir = folder(CONFIG, &lock);
+    fs::rename(dir.path().join("skills"), dir.path().join("real")).unwrap();
+    symlink("real", dir.path().join("skills")).unwrap();
+    let found = problems(dir.path());
+    assert_eq!(found.len(), 2);
+    assert_eq!(found[1], (File::Lock, source_line, ErrorCode::UnsafePath));
+}
+
+#[test]
+fn a_missing_source_or_file_is_reported_where_it_is_pinned() {
+    let lock = lock();
+    let dir = folder(CONFIG, &lock);
+    let source = dir.path().join("skills/other");
+    fs::remove_file(source.join("SKILL.md")).unwrap();
+    let line = Some(line_of(&lock, "# of other\nsha256"));
+    let missing = ErrorCode::MissingFile;
+    assert_eq!(problems(dir.path()), [(File::Lock, line, missing)]);
+
+    fs::create_dir(source.join("SKILL.md")).unwrap();
+    let not_a_file = [(File::Lock, line, ErrorCode::InvalidValue)];
+    assert_eq!(problems(dir.path()), not_a_file);
+
+    fs::remove_dir_all(&source).unwrap();
+    let line = Some(line_of(&lock, "source = \"skills/other\""));
+    assert_eq!(problems(dir.path()), [(File::Lock, line, missing)]);
+}
+
+#[test]
+fn dependency_cycles_are_reported_at_the_requirement_that_closes_them() {
+    let from = "requires = [] # of other";
+    for to in [
+        "requires = [\"example/format-note\"] # closes",
+        "requires = [\"example/other\"] # closes",
+        "requires = [\n\"example/format-note\" # closes\n]",
+    ] {
+        let cycle = ErrorCode::DependencyCycle;
+        expect(File::Lock, cycle, &[(from, to, "# closes")]);
+    }
+
+    // Also when no profile selects any of it.
+    let config = replaced(CONFIG, "  \"example/format-note\",", "");
+    let to = "requires = [\"example/other\"] # closes";
+    let lock = replaced(&lock(), from, to);
+    let line = Some(line_of(&lock, "# closes"));
+    assert_eq!(
+        problems(folder(&config, &lock).path()),
+        [(File::Lock, line, ErrorCode::DependencyCycle)]
+    );
+}
+
+#[test]
+fn every_used_package_has_exactly_one_pin() {
+    let missing = ErrorCode::MissingPin;
+    let from = "  \"example/format-note\",";
+    let to = "  \"example/format-note\",\n  \"example/absent\",";
+    expect(File::Config, missing, &[(from, to, "example/absent")]);
+    let from = "requires = []";
+    let to = "requires = [\"example/absent\"]";
+    expect(File::Lock, missing, &[(from, to, "example/absent")]);
+
+    // The second pin is wrong even when it says the same.
+    let mut twice = lock();
+    let again = twice.split_off(twice.rfind("\n[[package]]").unwrap());
+    let twice = format!("{twice}{again}{}", again.replacen("name =", "name  =", 1));
+    let line = Some(line_of(&twice, "name  ="));
+    assert_eq!(
+        problems(folder(CONFIG, &twice).path()),
+        [(File::Lock, line, ErrorCode::DuplicatePin)]
+    );
+}
+
+#[test]
+fn an_unreadable_name_does_not_make_the_pin_look_missing() {
+    let from = "name = \"example/other\"";
+    let to = "name = \"Example/other\"";
+    expect(File::Lock, ErrorCode::InvalidValue, &[(from, to, to)]);
+    // Nor does an unreadable path make the skill file look missing.
+    let to = "path = \"./SKILL.md\"";
+    let from = "path = \"SKILL.md\"";
+    expect(File::Lock, ErrorCode::UnsafePath, &[(from, to, to)]);
+}
+
+#[test]
+fn a_repeated_entry_is_refused() {
+    let invalid = ErrorCode::InvalidValue;
+    let config = [
+        ("[\"work\"]", "[\"work\",\n'work']", "'work'"),
+        (
+            "  \"example/format-note\",",
+            "  \"example/format-note\",\n  'example/format-note',",
+            "'example",
+        ),
+    ];
+    expect(File::Config, invalid, &config);
+    let from = "[\"example/other\"]";
+    let to = "[\"example/other\",\n'example/other']";
+    expect(File::Lock, invalid, &[(from, to, "'example")]);
+}
+
+#[test]
+fn lists_and_tables_have_a_limit() {
+    let targets = |count: usize| -> String {
+        let target =
+            |n| format!("[targets.t{n}]\nplatform = \"macos-arm64\"\ntransport = \"local\"\n");
+        (0..count).map(target).collect()
+    };
+    let list = |count: usize| -> String { (0..count).map(|n| format!("\"a/p{n}\",")).collect() };
+    let config = "schema = 1\nowner = \"alice\"\n";
+    let found = |config: &str, lock: &str| -> Vec<ErrorCode> {
+        let found = problems(folder(config, lock).path());
+        found.into_iter().map(|(_, _, code)| code).collect()
+    };
+    let refused = [ErrorCode::InvalidValue];
+
+    let empty = "schema = 1\n";
+    assert_eq!(found(&(config.to_owned() + &targets(100)), empty), []);
+    assert_eq!(found(&(config.to_owned() + &targets(101)), empty), refused);
+
+    let requiring = |count| {
+        replaced(
+            &lock(),
+            "requires = []",
+            &format!("requires = [{}]", list(count)),
+        )
+    };
+    assert_eq!(found(CONFIG, &requiring(20)), [ErrorCode::MissingPin; 20]);
+    assert_eq!(found(CONFIG, &requiring(21)), refused);
+
+    let selecting = |count| format!("{config}[profiles.work]\nskills = [{}]\n", list(count));
+    assert_eq!(found(&selecting(1000), empty), [ErrorCode::MissingPin; 200]);
+    assert_eq!(found(&selecting(1001), empty), refused);
+
+    // Too many pins say nothing about which pins are missing.
+    let pins = "[[package]]\n".repeat(1001);
+    assert_eq!(found(CONFIG, &(empty.to_owned() + &pins)), refused);
+}
+
+#[test]
+fn skills_that_would_be_linked_under_one_name_conflict() {
+    // Both selected: the line in the profile.
+    let renamed = lock().replace("name = \"example/other\"", "name = \"second/format-note\"");
+    let independent = replaced(&renamed, "[\"example/other\"]", "[]");
+    let both = replaced(
+        CONFIG,
+        "  \"example/format-note\",",
+        "  \"example/format-note\",\n  \"second/format-note\",",
+    );
+    let line = Some(line_of(&both, "second/format-note"));
+    let conflict = ErrorCode::NameConflict;
+    assert_eq!(
+        problems(folder(&both, &independent).path()),
+        [(File::Config, line, conflict)]
+    );
+    // Pinned but not selected together: allowed.
+    assert_eq!(problems(folder(CONFIG, &independent).path()), []);
+
+    // One is only required by the other, but gets a link too.
+    let required = replaced(&renamed, "[\"example/other\"]", "[\"second/format-note\"]");
+    let line = Some(line_of(CONFIG, "  \"example/format-note\""));
+    assert_eq!(
+        problems(folder(CONFIG, &required).path()),
+        [(File::Config, line, conflict)]
+    );
+
+    // Neither is selected: the pin of the second one.
+    let third = &lock()[lock().rfind("\n[[package]]").unwrap()..];
+    let third = replaced(third, "example/other", "second/other") + "# end";
+    let both = "[\"example/other\", \"second/other\"]";
+    let required = replaced(&lock(), "[\"example/other\"]", both) + &third;
+    let from_end = third.matches('\n').count() as u32 - 1;
+    let line = Some(line_of(&required, "# end") - from_end);
+    assert_eq!(
+        problems(folder(CONFIG, &required).path()),
+        [(File::Lock, line, conflict)]
+    );
+}
+
+#[test]
+fn files_that_some_file_system_would_merge_conflict() {
+    let entry = |path: &str| {
+        let zeros = "0".repeat(64);
+        format!(
+            "[[package.files]]\npath = \"{path}\" # extra\nsha256 = \"{zeros}\"\nsize = 1\nexecutable = false\n"
+        )
+    };
+    for path in ["SKILL.md", "skill.MD", "SKILL.md/x"] {
+        let lock = lock() + &entry(path);
+        let line = Some(line_of(&lock, "# extra"));
+        let found = problems(folder(CONFIG, &lock).path());
+        let conflict = (File::Lock, line, ErrorCode::NameConflict);
+        assert!(found.contains(&conflict), "{path}: {found:?}");
+    }
+}
+
+#[test]
+fn two_products_cannot_share_a_skills_folder() {
+    let from = "[profiles.work]";
+    for folder in [".codex/skills", ".Codex/SKILLS"] {
+        let to = format!(
+            "[targets.desk.products.other]\nskills = \"/Users/example/{folder}\" # same\n\n{from}"
+        );
+        let conflict = ErrorCode::NameConflict;
+        expect(File::Config, conflict, &[(from, &to, "# same")]);
+    }
+}
+
+#[test]
+fn values_of_the_wrong_kind_are_refused() {
+    let invalid = ErrorCode::InvalidValue;
+    expect(
+        File::Config,
+        invalid,
+        &[
+            ("macos-arm64", "windows-arm64", "platform"),
+            ("\"local\"", "\"ssh\"", "transport"),
+            ("\"alice\"", "\"Alice\"", "owner"),
+            ("\"alice\"", "5", "owner"),
+            (
+                "[profiles.work]",
+                "[targets.\"../x\"]\nplatform = \"macos-arm64\"\ntransport = \"local\"\n[profiles.work]",
+                "../x",
+            ),
+            ("[\"work\"]", "\"work\"", "\"work\""),
+        ],
+    );
+    let zero = format!("sha256 = \"{}\"", "0".repeat(63));
+    let good = format!("sha256 = \"{}\"", Digest::of(b"skill\n").hex());
+    let upper = good.to_uppercase().replace("SHA256", "sha256");
+    expect(
+        File::Lock,
+        invalid,
+        &[
+            ("\"skill\"", "\"program\"", "program"),
+            ("\"MIT\"", "\"\"", "license"),
+            ("\"1.0.0\"", "\"1\\n2\"", "version"),
+            ("\"1.0.0\"", "\" \"", "version"),
+            ("\"1.0.0\"", "\"\u{e9}\"", "version"),
+            ("\"MIT\"", &format!("\"{}\"", "x".repeat(129)), "license"),
+            ("size = 6", "size = 18446744073709551616", "size"),
+            ("size = 6", "size = -1", "size"),
+            ("size = 6", "size = 6.0", "size"),
+            ("= false", "= \"no\"", "executable"),
+            (&good, &zero, "sha256"),
+            (&good, &upper, "sha256"),
+        ],
+    );
+    let longest = format!("\"{}\"", "(MIT OR x)".repeat(13)[..128].to_owned());
+    let lock = replaced(&lock(), "\"MIT\"", &longest);
+    assert_eq!(problems(folder(CONFIG, &lock).path()), []);
+}
+
+#[test]
+fn unknown_versions_and_profiles_are_reported() {
+    let version = ErrorCode::UnsupportedVersion;
+    // Nothing else in a file of another version has a known meaning.
+    let changes = [("schema = 1", "# newer\nschema = 2\nextra = 1", "schema")];
+    expect(File::Config, version, &changes);
+    expect(File::Lock, version, &changes);
+    let changes = [("[\"work\"]", "[\"work\",\n\"play\"]", "play")];
+    expect(File::Config, ErrorCode::UnknownProfile, &changes);
+}
+
+#[test]
+fn missing_fields_are_reported_at_their_table() {
+    let missing = ErrorCode::MissingField;
+    expect(
+        File::Lock,
+        missing,
+        &[("license = \"MIT\"\n", "", "[[package]]")],
+    );
+    expect(File::Lock, missing, &[("schema = 1\n", "\n", "\n")]);
+    let changes = [("platform = \"macos-arm64\"\n", "", "[targets.desk]")];
+    expect(File::Config, missing, &changes);
+}
+
+#[test]
+fn a_skill_needs_its_skill_file() {
+    let changes = [("path = \"SKILL.md\"", "path = \"README.md\"", "[[package]]")];
+    let (config, lock) = (CONFIG, replaced(&lock(), changes[0].0, changes[0].1));
+    let dir = folder(config, &lock);
+    fs::write(dir.path().join("skills/format-note/README.md"), "").unwrap();
+    let line = Some(line_of(&lock, "[[package]]"));
+    assert_eq!(
+        problems(dir.path()),
+        [(File::Lock, line, ErrorCode::MissingFile)]
+    );
+}
+
+#[test]
+fn the_size_limit_counts_all_files_of_one_package() {
+    // A second file of 10 bytes in the last package.
+    let with_size = |size: u64| {
+        let lock = replaced(&lock(), "size = 6 # of other", &format!("size = {size}"));
+        let zeros = "0".repeat(64);
+        format!(
+            "{lock}\n[[package.files]]\npath = \"b\"\nsha256 = \"{zeros}\"\nsize = 10\nexecutable = true\n"
+        )
+    };
+    for (size, fits) in [
+        (MAX_PACKAGE_BYTES - 10, true),
+        (MAX_PACKAGE_BYTES - 9, false),
+        (u64::MAX, false),
+    ] {
+        let lock = with_size(size);
+        let dir = folder(CONFIG, &lock);
+        fs::write(dir.path().join("skills/other/b"), "").unwrap();
+        let line = lock[..lock.rfind("[[package]]").unwrap()]
+            .matches('\n')
+            .count() as u32
+            + 1;
+        let expected: Found = match fits {
+            true => vec![],
+            false => vec![(File::Lock, Some(line), ErrorCode::PackageTooLarge)],
+        };
+        assert_eq!(problems(dir.path()), expected, "{size}");
+    }
+}
+
+#[test]
+fn toml_errors_are_reported_with_their_line() {
+    let key = ErrorCode::DuplicateKey;
+    let twice = "owner = \"alice\"\n\"owner\" = \"bob\"";
+    expect(
+        File::Config,
+        key,
+        &[
+            ("owner = \"alice\"", twice, "\"owner\""),
+            (
+                "[profiles.work]",
+                "[targets.desk] # again\n[profiles.work]",
+                "# again",
+            ),
+        ],
+    );
+    let changes = [("kind = \"skill\"", "kind = \"skill", "kind")];
+    let lock = replaced(&lock(), changes[0].0, changes[0].1);
+    let found = problems(folder(CONFIG, &lock).path());
+    let line = Some(line_of(&lock, "kind"));
+    assert_eq!(found[0], (File::Lock, line, ErrorCode::InvalidSyntax));
+}
+
+#[test]
+fn all_problems_in_both_files_are_reported_in_order() {
+    let config = CONFIG
+        .replace("\"alice\"", "\"Alice\"")
+        .replace("transport", "transprot")
+        .replace("example/format-note", "example/absent");
+    let lock = lock()
+        .replace("skills/other", "../other")
+        .replace("license", "licence");
+    use ErrorCode::*;
+    use File::*;
+    let codes: Vec<_> = problems(folder(&config, &lock).path())
+        .into_iter()
+        .map(|(file, _, code)| (file, code))
+        .collect();
+    assert_eq!(
+        codes,
+        [
+            (Config, InvalidValue),
+            (Config, MissingField),
+            (Config, UnknownField),
+            (Config, MissingPin),
+            (Lock, MissingField),
+            (Lock, UnknownField),
+            (Lock, MissingField),
+            (Lock, UnknownField),
+            (Lock, UnsafePath),
+        ]
+    );
+}
+
+#[test]
+fn files_that_cannot_be_read_as_text_are_reported() {
+    let dir = folder(CONFIG, &lock());
+    let path = dir.path().join("fleet.lock");
+    let mut large = lock() + "#";
+    large += &" ".repeat(MAX_FILE_BYTES - large.len());
+    fs::write(&path, &large).unwrap();
+    assert_eq!(problems(dir.path()), []);
+    fs::write(&path, large + " ").unwrap();
+    let whole_file = |code| [(File::Lock, None, code)];
+    assert_eq!(problems(dir.path()), whole_file(ErrorCode::MessageTooLarge));
+    fs::write(&path, b"schema = 1\n# \xff\n").unwrap();
+    let not_text = [(File::Lock, Some(2), ErrorCode::InvalidSyntax)];
+    assert_eq!(problems(dir.path()), not_text);
+    fs::remove_file(&path).unwrap();
+    assert_eq!(problems(dir.path()), whole_file(ErrorCode::MissingFile));
+    // Every nested table needs one of these characters, also when it is in a list.
+    let marks = |count: usize| format!("schema = 1\n#{}", ".[{.".repeat(count / 4));
+    fs::write(&path, marks(20_000)).unwrap();
+    let found = problems(dir.path());
+    assert!(!found.contains(&whole_file(ErrorCode::MessageTooLarge)[0]));
+    fs::write(&path, marks(20_004)).unwrap();
+    assert_eq!(problems(dir.path()), whole_file(ErrorCode::MessageTooLarge));
+    fs::remove_file(&path).unwrap();
+    fs::create_dir(&path).unwrap();
+    assert_eq!(problems(dir.path()), whole_file(ErrorCode::InvalidValue));
+    fs::remove_dir(&path).unwrap();
+    symlink("fleet.lock", &path).unwrap();
+    assert_eq!(problems(dir.path()), whole_file(ErrorCode::Unreadable));
+}
+
+#[test]
+fn a_linked_configuration_uses_the_lock_next_to_the_link() {
+    let elsewhere = folder(CONFIG, "schema = 2\n");
+    let dir = folder("", &lock());
+    let path = dir.path().join("fleet.toml");
+    fs::remove_file(&path).unwrap();
+    symlink(elsewhere.path().join("fleet.toml"), &path).unwrap();
+    assert_eq!(problems(dir.path()), []);
+}
+
+#[test]
+fn an_unreadable_source_does_not_hide_other_problems() {
+    let long = "a".repeat(255);
+    let lock = replaced(&lock(), "skills/other", "locked/other").replacen(
+        "skills/format-note",
+        &format!("{}/b", &long[..253]),
+        1,
+    );
+    let config = replaced(CONFIG, "\"alice\"", "\"Alice\"");
+    let dir = folder(&config, &lock);
+    let locked = dir.path().join("locked");
+    fs::create_dir_all(locked.join("other")).unwrap();
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+    let found = problems(dir.path());
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o700)).unwrap();
+    let line = |marker| Some(line_of(&lock, marker));
+    assert_eq!(
+        found,
+        [
+            (File::Config, Some(2), ErrorCode::InvalidValue),
+            (File::Lock, line("source = \"aaa"), ErrorCode::MissingFile),
+            (File::Lock, line("source = \"locked"), ErrorCode::Unreadable),
+        ]
+    );
+}
+
+#[test]
+fn a_name_that_differs_only_in_case_from_the_disk_is_missing() {
+    let missing = ErrorCode::MissingFile;
+    let to = "source = \"skills/Other\"";
+    expect(
+        File::Lock,
+        missing,
+        &[("source = \"skills/other\"", to, to)],
+    );
+
+    let dir = folder(CONFIG, &lock());
+    let source = dir.path().join("skills/other");
+    fs::rename(source.join("SKILL.md"), source.join("Skill.md")).unwrap();
+    let line = Some(line_of(&lock(), "# of other\nsha256"));
+    assert_eq!(problems(dir.path()), [(File::Lock, line, missing)]);
+}
+
+#[test]
+fn a_source_has_to_be_a_folder() {
+    let to = "source = \"skills/other/SKILL.md\"";
+    let from = "source = \"skills/other\"";
+    expect(File::Lock, ErrorCode::InvalidValue, &[(from, to, to)]);
+}
+
+#[test]
+fn a_pinned_file_may_be_in_a_folder_but_not_below_a_file() {
+    let extra = format!(
+        "[[package.files]]\npath = \"docs/a.md\"\nsha256 = \"{}\"\nsize = 0\nexecutable = false\n",
+        Digest::of(b"").hex()
+    );
+    let lock = lock() + &extra;
+    let dir = folder(CONFIG, &lock);
+    let docs = dir.path().join("skills/other/docs");
+    fs::create_dir(&docs).unwrap();
+    fs::write(docs.join("a.md"), "").unwrap();
+    assert_eq!(problems(dir.path()), []);
+
+    fs::remove_dir_all(&docs).unwrap();
+    fs::write(&docs, "").unwrap();
+    let line = Some(line_of(&lock, "path = \"docs/a.md\""));
+    assert_eq!(
+        problems(dir.path()),
+        [(File::Lock, line, ErrorCode::InvalidValue)]
+    );
+}
+
+/// Opening a pipe waits until something writes to it, so this has a time limit.
+#[test]
+fn a_pipe_is_refused_without_waiting_for_a_writer() {
+    for name in ["fleet.toml", "skills/other/SKILL.md"] {
+        let dir = folder(CONFIG, &lock());
+        let pipe = dir.path().join(name);
+        fs::remove_file(&pipe).unwrap();
+        assert!(
+            Command::new("mkfifo")
+                .arg(&pipe)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let mut child = Command::new(env!("CARGO_BIN_EXE_fleet"))
+            .args(["config", "check", "--config"])
+            .arg(dir.path().join("fleet.toml"))
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let end = Instant::now() + Duration::from_secs(20);
+        while child.try_wait().unwrap().is_none() {
+            if Instant::now() > end {
+                child.kill().unwrap();
+                panic!("the check waits for {name}");
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let out = child.wait_with_output().unwrap();
+        assert_eq!(out.status.code(), Some(3));
+        let text = String::from_utf8(out.stdout).unwrap();
+        assert!(text.contains("is not a regular file"), "{text}");
+    }
+}
+
+/// Runs the real program in `folder` with nothing but the given variables.
+fn fleet(folder: &Path, variables: &[(&str, &Path)], args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_fleet"))
+        .args(["config", "check"])
+        .args(args)
+        .env_clear()
+        .envs(variables.iter().copied())
+        .current_dir(folder)
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn the_option_wins_over_the_variable_and_the_variable_over_the_default() {
+    let root = TempDir::new().unwrap();
+    let place = |name: &str| {
+        let dir = root.path().join(name);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("fleet.toml"), "schema = 1\nowner = \"alice\"\n").unwrap();
+        fs::write(dir.join("fleet.lock"), "schema = 1\n").unwrap();
+        dir.join("fleet.toml")
+    };
+    let (option, variable) = (place("option"), place("variable"));
+    let default = place("home/.config/fleet");
+    let here = place("here");
+    let here = here.parent().unwrap();
+    let home = root.path().join("home");
+
+    let both = [("HOME", home.as_path()), ("FLEET_CONFIG", &variable)];
+    let option_path = option.to_str().unwrap();
+    for (variables, args, path, chosen_by, reason) in [
+        (
+            &both[..],
+            &["--config", option_path][..],
+            &option,
+            ChosenBy::Option,
+            "--config",
+        ),
+        (&both, &[], &variable, ChosenBy::Environment, "FLEET_CONFIG"),
+        (
+            &both[..1],
+            &[],
+            &default,
+            ChosenBy::Default,
+            "the default location",
+        ),
+    ] {
+        let out = fleet(here, variables, &[args, &["--json"]].concat());
+        assert_eq!(out.status.code(), Some(0));
+        let report = decode::<Report>(&out.stdout).unwrap();
+        assert_eq!(Path::new(&report.config), path);
+        assert_eq!(Path::new(&report.lock), path.with_file_name("fleet.lock"));
+        assert_eq!(report.chosen_by, chosen_by);
+
+        let out = fleet(here, variables, args);
+        let text = String::from_utf8(out.stdout).unwrap();
+        let first = format!("Configuration: {} (from {reason})\n", path.display());
+        assert!(text.starts_with(&first), "{text}");
+    }
+
+    // Without a default file, the one in the current folder is still not used.
+    fs::remove_file(&default).unwrap();
+    let out = fleet(here, &both[..1], &["--json"]);
+    assert_eq!(out.status.code(), Some(3));
+    let report = decode::<Report>(&out.stdout).unwrap();
+    assert_eq!(Path::new(&report.config), default);
+    assert_eq!(report.problems[0].code, ErrorCode::MissingFile);
+
+    // Nor through a variable whose meaning depends on the current folder.
+    for variables in [
+        &[
+            ("HOME", home.as_path()),
+            ("FLEET_CONFIG", Path::new("fleet.toml")),
+        ][..],
+        &[("HOME", home.as_path()), ("FLEET_CONFIG", Path::new(""))],
+        &[("HOME", Path::new("."))],
+        &[],
+    ] {
+        let out = fleet(here, variables, &["--json"]);
+        assert_eq!(out.status.code(), Some(2), "{variables:?}");
+        assert_eq!(decode::<Error>(&out.stdout).unwrap().code, ErrorCode::Usage);
+    }
+
+    // Naming it on the command line is a clear choice.
+    let out = fleet(here, &both, &["--config", "fleet.toml"]);
+    assert_eq!(out.status.code(), Some(0));
+}
+
+#[test]
+fn problems_are_shown_with_file_line_and_code_and_exit_3() {
+    let config = replaced(CONFIG, "owner =", "\nextra = 1\nowner =");
+    let dir = folder(&config, &lock());
+    let path = dir.path().join("fleet.toml");
+    let args = ["--config", path.to_str().unwrap()];
+    let out = fleet(Path::new("/"), &[], &args);
+    assert_eq!(out.status.code(), Some(3));
+    assert!(out.stderr.is_empty());
+    let text = String::from_utf8(out.stdout).unwrap();
+    let shown = format!("\n{}:3: unknown-field: ", path.display());
+    assert!(text.contains(&shown), "{text}");
+
+    let lock_path = dir.path().join("fleet.lock");
+    fs::write(&lock_path, "schema = 1\nextra = 1\n").unwrap();
+    let text = String::from_utf8(fleet(Path::new("/"), &[], &args).stdout).unwrap();
+    let shown = format!("\n{}:2: unknown-field: ", lock_path.display());
+    assert!(text.contains(&shown), "{text}");
+
+    fs::remove_file(&lock_path).unwrap();
+    let text = String::from_utf8(fleet(Path::new("/"), &[], &args).stdout).unwrap();
+    let shown = format!("\n{}: missing-file: ", lock_path.display());
+    assert!(text.contains(&shown), "{text}");
+}
+
+#[test]
+fn a_path_cannot_steer_the_terminal_or_add_a_line() {
+    let root = TempDir::new().unwrap();
+    let path = root
+        .path()
+        .join("a\u{1b}[2J\nNo problems found\u{202e}/b\u{1b}");
+    let args = ["--config", path.to_str().unwrap()];
+    let text = String::from_utf8(fleet(Path::new("/"), &[], &args).stdout).unwrap();
+    assert!(!text.contains(['\u{1b}', '\u{202e}']), "{text:?}");
+    assert!(!text.contains("\nNo problems"), "{text}");
+}
+
+#[test]
+fn a_path_that_is_not_text_is_a_usage_error() {
+    let path = OsStr::from_bytes(b"/a\xff/fleet.toml").to_owned();
+    for (option, variable) in [(Some(path.clone()), None), (None, Some(path))] {
+        let error = Location::choose(option, variable, None).unwrap_err();
+        assert_eq!(error.code, ErrorCode::Usage);
+    }
+}
+
+#[test]
+fn messages_say_what_is_wrong() {
+    let message = |config: &str, lock: &str| {
+        let report = check(folder(config, lock).path()).0;
+        report.problems[0].message.clone()
+    };
+    let twice = replaced(CONFIG, "owner", "schema = 1\nowner");
+    assert_eq!(message(&twice, &lock()), "duplicate key \"schema\"");
+    let negative = replaced(&lock(), "size = 6", "size = -1");
+    let shown = message(CONFIG, &negative);
+    assert!(
+        shown.starts_with("size: \"-1\" is not from 0 to "),
+        "{shown}"
+    );
+    let args = ["--config", "/a", "--config", "/b"];
+    let out = fleet(Path::new("/"), &[], &args);
+    let text = String::from_utf8(out.stderr).unwrap();
+    assert!(
+        text.starts_with("fleet: --config was given twice"),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_report_with_very_many_problems_still_fits_in_one_message() {
+    let fields: String = (0..5_000)
+        .map(|n| format!("\"\\u001b{n}{}\" = 1\n", "x".repeat(20)))
+        .collect();
+    let dir = folder(&(fields + CONFIG), &lock());
+    let path = dir.path().join("fleet.toml");
+    let args = ["--config", path.to_str().unwrap()];
+    let out = fleet(Path::new("/"), &[], &args);
+    assert!(
+        !out.stdout.contains(&0x1b),
+        "control characters are escaped"
+    );
+    let out = fleet(Path::new("/"), &[], &[&args[..], &["--json"]].concat());
+    assert_eq!(out.status.code(), Some(3));
+    let report = decode::<Report>(&out.stdout).unwrap();
+    assert_eq!(report.problem_count, 5_000);
+    assert_eq!(report.problems.len(), 200);
+}
+
+#[test]
+fn the_check_writes_nothing() {
+    let dir = folder(CONFIG, &lock());
+    let home = TempDir::new().unwrap();
+    let state = |root: &Path| {
+        let mut open = vec![root.to_owned()];
+        let mut seen = Vec::new();
+        while let Some(path) = open.pop() {
+            let found = fs::symlink_metadata(&path).unwrap();
+            if found.is_dir() {
+                open.extend(fs::read_dir(&path).unwrap().map(|e| e.unwrap().path()));
+            }
+            let changed = (
+                found.ctime(),
+                found.ctime_nsec(),
+                found.permissions().mode(),
+            );
+            seen.push((path, changed));
+        }
+        seen.sort();
+        seen
+    };
+    let before = (state(dir.path()), state(home.path()));
+    let path = dir.path().join("fleet.toml");
+    let args = ["--config", path.to_str().unwrap()];
+    assert!(
+        fleet(home.path(), &[("HOME", home.path())], &args)
+            .status
+            .success()
+    );
+    assert_eq!((state(dir.path()), state(home.path())), before);
+}
+
+#[test]
+fn only_config_check_with_known_options_is_accepted() {
+    for args in [
+        &["config"][..],
+        &["config", "nonsense"],
+        &["config", "check", "check"],
+        &["config", "check", "--config"],
+        &["config", "check", "--config", ""],
+        &["config", "check", "--config", "/a", "--config", "/b"],
+        &["config", "check", "--extra"],
+    ] {
+        let out = Command::new(env!("CARGO_BIN_EXE_fleet"))
+            .args(args)
+            .env_clear()
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(2), "{args:?}");
+    }
+}
+
+#[test]
+fn the_example_passes_and_its_lock_matches_the_files() {
+    let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/local");
+    let desired = check(&example).1.expect("the example has no problems");
+    let mut pinned = Vec::new();
+    for package in desired.packages.values() {
+        for file in &package.files {
+            let path = example
+                .join(package.source.as_str())
+                .join(file.path.as_str());
+            let content = fs::read(&path).unwrap();
+            let mode = fs::metadata(&path).unwrap().permissions().mode();
+            assert_eq!(file.sha256, Digest::of(&content), "{path:?}");
+            assert_eq!(file.size, content.len() as u64, "{path:?}");
+            assert_eq!(file.executable, mode & 0o100 != 0, "{path:?}");
+            pinned.push(path);
+        }
+    }
+    assert_eq!(pinned.len(), 1);
+    let skill = example.join("skills/format-note");
+    assert_eq!(
+        fs::read_dir(skill).unwrap().count(),
+        1,
+        "every file is pinned"
+    );
+}

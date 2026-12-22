@@ -1,6 +1,7 @@
 //! The command line. One file per command; each returns one `Reply`, which is
 //! printed as text for people or as one JSON document for programs.
 
+mod config;
 mod version;
 
 use std::ffi::OsString;
@@ -15,7 +16,8 @@ const USAGE: &str = "\
 Usage: fleet <command> [--json]
 
 Commands:
-  version    Show the program version, protocol version and platform
+  config check [--config PATH]    Check the configuration and its lock file
+  version                         Show the program version, protocol version and platform
 ";
 
 #[derive(Serialize, Deserialize)]
@@ -32,6 +34,8 @@ impl Message for Help {
 struct Reply {
     text: String,
     json: String,
+    /// Not 0 when the command worked but its answer is not a success.
+    exit: u8,
 }
 
 impl Reply {
@@ -41,6 +45,7 @@ impl Reply {
         Ok(Self {
             text,
             json: json + "\n",
+            exit: 0,
         })
     }
 }
@@ -54,7 +59,10 @@ pub fn main(mut args: Vec<OsString>) -> ExitCode {
     let json = args[..end].iter().position(|arg| arg == "--json");
     let json = json.map(|at| args.remove(at)).is_some();
 
-    let result = run(args).and_then(|reply| print(if json { &reply.json } else { &reply.text }));
+    let result = run(args).and_then(|reply| {
+        print(if json { &reply.json } else { &reply.text })?;
+        Ok(reply.exit)
+    });
     finish(result, json)
 }
 
@@ -73,6 +81,7 @@ fn run(mut args: Vec<OsString>) -> Result<Reply, Error> {
             };
             Reply::new(&help, USAGE.into())
         }
+        Some("config") => config::run(args),
         Some("version") => version::run(args),
         _ => Err(usage(format!(
             "unknown command {:?}",
@@ -101,9 +110,10 @@ fn print(text: &str) -> Result<(), Error> {
         .map_err(|e| Error::new(ErrorCode::Internal, format!("cannot write output: {e}")))
 }
 
-fn finish(result: Result<(), Error>, json: bool) -> ExitCode {
-    let Err(error) = result else {
-        return ExitCode::SUCCESS;
+fn finish(result: Result<u8, Error>, json: bool) -> ExitCode {
+    let error = match result {
+        Ok(exit) => return ExitCode::from(exit),
+        Err(error) => error,
     };
     match Reply::new(&error, String::new()) {
         Ok(reply) if json => drop(print(&reply.json)),

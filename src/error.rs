@@ -20,6 +20,26 @@ pub enum ErrorCode {
     UnexpectedSchema,
     /// The message has a major version this program does not know.
     UnsupportedVersion,
+    /// The configuration is not valid TOML.
+    InvalidSyntax,
+    UnknownField,
+    MissingField,
+    /// A target uses a profile that does not exist.
+    UnknownProfile,
+    /// A path could lead outside the folder it belongs to.
+    UnsafePath,
+    /// Two things would get the same name in the same place.
+    NameConflict,
+    /// A package is pinned more than once.
+    DuplicatePin,
+    /// A package is used but not pinned.
+    MissingPin,
+    /// Packages require each other in a circle.
+    DependencyCycle,
+    MissingFile,
+    /// It exists, but the operating system does not let Fleet read it.
+    Unreadable,
+    PackageTooLarge,
     /// A run cannot move between these two states.
     InvalidTransition,
     /// The resource belongs to another owner.
@@ -47,10 +67,29 @@ impl ErrorCode {
             | Self::MessageTooLarge
             | Self::DuplicateKey
             | Self::UnexpectedSchema
-            | Self::UnsupportedVersion => 3,
+            | Self::UnsupportedVersion
+            | Self::InvalidSyntax
+            | Self::UnknownField
+            | Self::MissingField
+            | Self::UnknownProfile
+            | Self::UnsafePath
+            | Self::NameConflict
+            | Self::DuplicatePin
+            | Self::MissingPin
+            | Self::DependencyCycle
+            | Self::MissingFile
+            | Self::Unreadable
+            | Self::PackageTooLarge => 3,
             Self::ForeignOwner | Self::NotPermitted | Self::GrantExpired => 4,
             Self::Busy | Self::AlreadyExists | Self::UnsafeStorage => 5,
         }
+    }
+}
+
+/// The same name as in JSON.
+impl fmt::Display for ErrorCode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.serialize(f)
     }
 }
 
@@ -78,9 +117,10 @@ impl From<Untrusted> for Error {
 
 const MAX_MESSAGE_CHARS: usize = 1000;
 
-/// Messages quote untrusted text. Escape what could steer a terminal or make
-/// text look different from what it is, and keep the length reasonable.
-fn printable(text: &str) -> String {
+/// For untrusted text that people will see. Escapes what could steer a
+/// terminal, start a new line or make text look different from what it is, and
+/// keeps the length reasonable.
+pub fn printable(text: &str) -> String {
     let mut out = String::new();
     let mut length = 0;
     for c in text.chars() {
@@ -167,6 +207,18 @@ mod tests {
             (DuplicateKey, "duplicate-key", 3),
             (UnexpectedSchema, "unexpected-schema", 3),
             (UnsupportedVersion, "unsupported-version", 3),
+            (InvalidSyntax, "invalid-syntax", 3),
+            (UnknownField, "unknown-field", 3),
+            (MissingField, "missing-field", 3),
+            (UnknownProfile, "unknown-profile", 3),
+            (UnsafePath, "unsafe-path", 3),
+            (NameConflict, "name-conflict", 3),
+            (DuplicatePin, "duplicate-pin", 3),
+            (MissingPin, "missing-pin", 3),
+            (DependencyCycle, "dependency-cycle", 3),
+            (MissingFile, "missing-file", 3),
+            (Unreadable, "unreadable", 3),
+            (PackageTooLarge, "package-too-large", 3),
             (ForeignOwner, "foreign-owner", 4),
             (NotPermitted, "not-permitted", 4),
             (GrantExpired, "grant-expired", 4),
@@ -177,6 +229,7 @@ mod tests {
         ] {
             assert_eq!(serde_json::to_value(code).unwrap(), name);
             assert_eq!(code.exit_code(), exit, "{name}");
+            assert_eq!(code.to_string(), name);
         }
     }
 }
