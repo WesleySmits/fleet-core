@@ -1,0 +1,46 @@
+# Contracts
+
+What programs can rely on, and what every change to Fleet has to keep.
+
+## JSON documents
+
+With `--json` a command prints exactly one document on one line to standard output, also when it fails. Without `--json`, errors go to standard error.
+
+```json
+{"data":{"platform":"macos-arm64","program":"0.1.0","protocol":1},"schema":"fleet.version","version":{"major":1,"minor":0}}
+```
+
+- **`major`** changes when an existing reader would misunderstand the document. Fleet refuses every major version it does not know.
+- **`minor`** changes when a field is added. Readers of Fleet's output should ignore fields they do not know.
+- **Fleet itself reads strictly.** It refuses documents over 1 MiB or 50,000 values, repeated keys, unknown fields, fractions, and anything it would have written differently. A misread field in a change request is worse than a refused one.
+- **The same value gives the same bytes.** Keys are sorted and an absent value is `null`. A SHA-256 over schema, major version and data identifies a value.
+- **Times** are whole milliseconds since 1970 in fields that end in `_ms`.
+
+## Errors
+
+A failed command prints a `fleet.error` document with a stable `code` and a `message` for people. The exit code says what to do next.
+
+| Exit code | Meaning |
+|---|---|
+| 0 | Done, or nothing to do |
+| 1 | Fleet or the operating system failed |
+| 2 | The command line is wrong |
+| 3 | The input is invalid and was not used |
+| 4 | Not allowed: another owner, no grant, or an expired one |
+
+## Who may change what
+
+| Type | Meaning |
+|---|---|
+| Owner | Who a resource belongs to |
+| Actor | Who performs an action: a person or an agent |
+| Target | The computer it happens on: a name plus a random ID for that installation |
+| Resource | One thing of one owner on one target |
+| Grant | Permission from the owner for one run of one exact plan, for at most 15 minutes |
+| Run | One plan being carried out |
+
+A grant names the run, plan digest, owner, target, actor and actions. If any of them differs from the request, Fleet refuses it. Fleet accepts no grant in the name of an agent or of anyone but the owner. That is a rule inside Fleet, not a wall: a program that runs under your account can type what you can type.
+
+One run ID covers the plan, its execution, the evidence and the way back. Asking again for the same run cannot cause a second change.
+
+`src/model` makes these decisions. It never reads files, the network or the clock; callers pass in the time.

@@ -1,5 +1,9 @@
 use std::process::{Command, Output};
 
+use fleet::contract::decode;
+use fleet::error::{Error, ErrorCode};
+use fleet::version::ProgramVersion;
+
 /// Runs the real program with an empty environment, so nothing it needs can
 /// come from an interpreter, a package manager or the user's shell.
 fn fleet(args: &[&str]) -> Output {
@@ -11,51 +15,81 @@ fn fleet(args: &[&str]) -> Output {
         .expect("fleet starts")
 }
 
-const PLATFORM: &str = if cfg!(target_os = "macos") {
-    "macos-arm64"
-} else {
-    "linux-x86_64"
-};
-
 #[test]
 fn version_names_program_protocol_and_platform() {
+    let platform = if cfg!(target_os = "macos") {
+        "macos-arm64"
+    } else {
+        "linux-x86_64"
+    };
     let out = fleet(&["version"]);
     assert!(out.status.success());
     assert_eq!(
         String::from_utf8(out.stdout).unwrap(),
         format!(
-            "fleet {} (protocol 1, {PLATFORM})\n",
+            "fleet {} (protocol 1, {platform})\n",
             env!("CARGO_PKG_VERSION")
         )
     );
 }
 
 #[test]
-fn version_json_carries_a_schema_version() {
-    let out = fleet(&["version", "--json"]);
-    assert!(out.status.success());
-    assert_eq!(
-        String::from_utf8(out.stdout).unwrap(),
-        format!(
-            "{{\"schema\":\"fleet.version\",\"version\":{{\"major\":1,\"minor\":0}},\"data\":{{\"program\":\"{}\",\"protocol\":1,\"platform\":\"{PLATFORM}\"}}}}\n",
-            env!("CARGO_PKG_VERSION")
-        )
-    );
+fn version_json_is_one_document_of_the_contract() {
+    for args in [["version", "--json"], ["--json", "version"]] {
+        let out = fleet(&args);
+        assert!(out.status.success());
+        assert_eq!(
+            decode::<ProgramVersion>(&out.stdout).unwrap(),
+            ProgramVersion::current()
+        );
+    }
 }
 
 #[test]
-fn help_goes_to_standard_output() {
-    let out = fleet(&["help"]);
-    assert!(out.status.success());
-    assert!(out.stdout.starts_with(b"Usage: fleet"));
-}
-
-#[test]
-fn unknown_input_is_a_usage_error() {
-    for args in [&["nonsense"][..], &["version", "extra"], &[]] {
+fn wrong_input_is_a_usage_error_in_text_and_in_json() {
+    for args in [
+        &["nonsense"][..],
+        &["version", "extra"],
+        &["version", "--extra"],
+    ] {
         let out = fleet(args);
         assert_eq!(out.status.code(), Some(2), "{args:?}");
         assert!(out.stdout.is_empty());
         assert!(!out.stderr.is_empty());
+
+        let out = fleet(&[args, &["--json"]].concat());
+        assert_eq!(out.status.code(), Some(2), "{args:?}");
+        assert!(out.stderr.is_empty());
+        assert_eq!(decode::<Error>(&out.stdout).unwrap().code, ErrorCode::Usage);
     }
+}
+
+#[test]
+fn help_lists_every_command_in_text_and_in_json() {
+    for args in [&[][..], &["help"], &["--json"], &["help", "--json"]] {
+        let out = fleet(args);
+        assert!(out.status.success(), "{args:?}");
+        let text = String::from_utf8(out.stdout).unwrap();
+        assert!(text.contains("version"));
+        assert_eq!(
+            text.contains(r#""schema":"fleet.help""#),
+            args.contains(&"--json")
+        );
+    }
+}
+
+#[test]
+fn a_huge_wrong_argument_still_gives_a_document() {
+    // Linux allows no argument over 128 KiB.
+    let out = fleet(&["\u{1b}".repeat(100_000).as_str(), "--json"]);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(out.stdout.len() < 10_000 && out.stderr.len() < 10_000);
+    assert_eq!(decode::<Error>(&out.stdout).unwrap().code, ErrorCode::Usage);
+}
+
+#[test]
+fn json_after_two_dashes_is_an_ordinary_argument() {
+    let out = fleet(&["version", "--", "--json"]);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(out.stdout.is_empty());
 }

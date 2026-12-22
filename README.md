@@ -15,6 +15,8 @@ target/release/fleet version
 
 ## Contribute
 
+Read [the contracts](docs/contracts.md) first.
+
 ```sh
 cargo fmt --check && cargo clippy --all-targets && cargo test
 ci/scan.sh && ci/deps.sh

@@ -1,0 +1,209 @@
+use std::fmt;
+use std::str::FromStr;
+
+use serde::{Deserialize, Serialize};
+
+use crate::error::{Error, ErrorCode};
+
+const MAX_NAME: usize = 63;
+
+/// Lowercase ASCII letters, digits and single hyphens. This leaves no room for
+/// path separators, shell characters, or two names that only look different.
+fn is_name(text: &str) -> bool {
+    !text.is_empty()
+        && text.len() <= MAX_NAME
+        && text.split('-').all(|part| {
+            !part.is_empty()
+                && part
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+        })
+}
+
+fn is_package_name(text: &str) -> bool {
+    text.split_once('/')
+        .is_some_and(|(publisher, name)| is_name(publisher) && is_name(name))
+}
+
+fn is_hex_id(text: &str) -> bool {
+    text.len() == 32
+        && text
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+/// Defines a string type that cannot hold an invalid value, however it is made.
+macro_rules! text_type {
+    ($(#[$doc:meta])* $name:ident, $valid:path, $expected:literal) => {
+        $(#[$doc])*
+        #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+        #[serde(try_from = "String", into = "String")]
+        pub struct $name(String);
+
+        impl $name {
+            pub fn as_str(&self) -> &str {
+                &self.0
+            }
+        }
+
+        impl FromStr for $name {
+            type Err = Error;
+
+            fn from_str(text: &str) -> Result<Self, Error> {
+                Self::try_from(text.to_owned())
+            }
+        }
+
+        impl TryFrom<String> for $name {
+            type Error = Error;
+
+            fn try_from(text: String) -> Result<Self, Error> {
+                if $valid(&text) {
+                    Ok(Self(text))
+                } else {
+                    Err(Error::new(ErrorCode::InvalidValue, concat!("expected ", $expected)))
+                }
+            }
+        }
+
+        impl From<$name> for String {
+            fn from(value: $name) -> String {
+                value.0
+            }
+        }
+
+        impl fmt::Display for $name {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str(&self.0)
+            }
+        }
+    };
+}
+pub(super) use text_type;
+
+text_type!(
+    /// Who a resource belongs to. One person today, a team later.
+    OwnerId, is_name, "an owner name of lowercase letters, digits and hyphens"
+);
+text_type!(
+    /// Who performs an action.
+    ActorId, is_name, "an actor name of lowercase letters, digits and hyphens"
+);
+text_type!(
+    /// A computer that Fleet manages.
+    TargetId, is_name, "a target name of lowercase letters, digits and hyphens"
+);
+text_type!(
+    /// `publisher/name`, both in lowercase letters, digits and hyphens.
+    PackageName, is_package_name, "a package name like publisher/name"
+);
+text_type!(
+    /// One planned change. The plan, its execution, its evidence and its
+    /// restore instructions all share this identifier, so asking twice for the
+    /// same run can never become two changes.
+    RunId, is_hex_id, "a run ID of 32 lowercase hexadecimal digits"
+);
+
+text_type!(
+    /// One installation of Fleet. A target name can move to another computer or
+    /// come back after a reinstall; this value cannot.
+    InstanceId, is_hex_id, "an instance ID of 32 lowercase hexadecimal digits"
+);
+
+/// The caller supplies the randomness; this module has no access to it.
+impl RunId {
+    pub fn from_random(bytes: [u8; 16]) -> Self {
+        Self(hex(bytes))
+    }
+}
+
+impl InstanceId {
+    pub fn from_random(bytes: [u8; 16]) -> Self {
+        Self(hex(bytes))
+    }
+}
+
+fn hex(bytes: [u8; 16]) -> String {
+    format!("{:032x}", u128::from_be_bytes(bytes))
+}
+
+/// The exact installation that something happens on.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Target {
+    pub id: TargetId,
+    pub instance: InstanceId,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ActorKind {
+    Human,
+    Agent,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Actor {
+    pub kind: ActorKind,
+    pub id: ActorId,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_leave_no_room_for_paths_shells_or_lookalikes() {
+        for good in ["desk", "a", "build-2", &"a".repeat(63)] {
+            assert!(good.parse::<TargetId>().is_ok(), "{good}");
+        }
+        for bad in [
+            "",
+            "-a",
+            "a-",
+            "a--b",
+            "A",
+            "a b",
+            "a/b",
+            "..",
+            "a.b",
+            "a\n",
+            "a;b",
+            "dé",
+            "a_b",
+            &"a".repeat(64),
+        ] {
+            assert!(bad.parse::<TargetId>().is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn package_names_have_exactly_one_publisher() {
+        assert!("example/format-note".parse::<PackageName>().is_ok());
+        for bad in ["format-note", "a/b/c", "/b", "a/", "../b", "a/.."] {
+            assert!(bad.parse::<PackageName>().is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn run_ids_keep_leading_zeros() {
+        let id = RunId::from_random([0; 16]);
+        assert_eq!(id.as_str(), "0".repeat(32));
+        assert_eq!(id.as_str().parse::<RunId>().unwrap(), id);
+        // On a disk that ignores case, two spellings would be one folder.
+        for bad in [
+            "A".repeat(32),
+            "a".repeat(31),
+            "a".repeat(33),
+            "g".repeat(32),
+        ] {
+            assert!(bad.parse::<RunId>().is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn invalid_text_is_refused_when_read_from_json() {
+        assert!(serde_json::from_str::<TargetId>("\"../etc\"").is_err());
+    }
+}

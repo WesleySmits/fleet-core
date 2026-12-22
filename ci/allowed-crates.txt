@@ -1,1 +1,23 @@
 # Every crate in Cargo.lock, one per line. Adding a line is a review decision.
+block-buffer
+cfg-if
+const-oid
+cpufeatures
+crypto-common
+digest
+hybrid-array
+itoa
+lexopt
+libc
+memchr
+proc-macro2
+quote
+serde
+serde_core
+serde_derive
+serde_json
+sha2
+syn
+typenum
+unicode-ident
+zmij

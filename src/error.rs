@@ -1,0 +1,169 @@
+use std::fmt;
+
+use serde::{Deserialize, Serialize};
+
+/// A stable, machine-readable reason. Texts may change; codes may not.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ErrorCode {
+    /// A failure inside Fleet or the operating system.
+    Internal,
+    /// The command line is wrong.
+    Usage,
+    /// A name, digest or other value has the wrong form.
+    InvalidValue,
+    /// The message is not valid for its schema.
+    InvalidMessage,
+    MessageTooLarge,
+    DuplicateKey,
+    /// The message has another schema than the reader asked for.
+    UnexpectedSchema,
+    /// The message has a major version this program does not know.
+    UnsupportedVersion,
+    /// A run cannot move between these two states.
+    InvalidTransition,
+    /// The resource belongs to another owner.
+    ForeignOwner,
+    NotPermitted,
+    GrantExpired,
+}
+
+impl ErrorCode {
+    /// Exit codes group errors by what the caller should do next.
+    pub fn exit_code(self) -> u8 {
+        match self {
+            Self::Internal | Self::InvalidTransition => 1,
+            Self::Usage => 2,
+            Self::InvalidValue
+            | Self::InvalidMessage
+            | Self::MessageTooLarge
+            | Self::DuplicateKey
+            | Self::UnexpectedSchema
+            | Self::UnsupportedVersion => 3,
+            Self::ForeignOwner | Self::NotPermitted | Self::GrantExpired => 4,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "Untrusted")]
+pub struct Error {
+    pub code: ErrorCode,
+    /// For people. Never contains file contents or secrets.
+    message: String,
+}
+
+/// An error from another program goes through `Error::new` like our own.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Untrusted {
+    code: ErrorCode,
+    message: String,
+}
+
+impl From<Untrusted> for Error {
+    fn from(error: Untrusted) -> Self {
+        Self::new(error.code, error.message)
+    }
+}
+
+const MAX_MESSAGE_CHARS: usize = 1000;
+
+/// Messages quote untrusted text. Escape what could steer a terminal or make
+/// text look different from what it is, and keep the length reasonable.
+fn printable(text: &str) -> String {
+    let mut out = String::new();
+    let mut length = 0;
+    for c in text.chars() {
+        let hidden = matches!(c, '\u{61c}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}'
+            | '\u{2060}'..='\u{206f}' | '\u{feff}' | '\u{e0000}'..='\u{e007f}');
+        let piece = if hidden || c.is_control() {
+            c.escape_unicode().to_string()
+        } else {
+            c.to_string()
+        };
+        length += piece.chars().count();
+        if length >= MAX_MESSAGE_CHARS {
+            out.push('…');
+            break;
+        }
+        out += &piece;
+    }
+    out
+}
+
+impl Error {
+    pub fn new(code: ErrorCode, message: impl AsRef<str>) -> Self {
+        Self {
+            code,
+            message: printable(message.as_ref()),
+        }
+    }
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for Error {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn quoted_text_cannot_steer_the_terminal_or_hide() {
+        let error = Error::new(ErrorCode::Usage, "a\u{1b}[2J\r\nfleet: done é");
+        assert_eq!(error.message, "a\\u{1b}[2J\\u{d}\\u{a}fleet: done é");
+        for hidden in [
+            '\u{61c}',
+            '\u{200b}',
+            '\u{202e}',
+            '\u{2066}',
+            '\u{feff}',
+            '\u{e0041}',
+        ] {
+            let error = Error::new(ErrorCode::Usage, hidden.to_string());
+            assert!(error.message.is_ascii(), "{error:?}");
+        }
+    }
+
+    #[test]
+    fn an_error_from_another_program_is_escaped_too() {
+        let json = r#"{"code":"usage","message":"a\u001bb"}"#;
+        let error: Error = serde_json::from_str(json).unwrap();
+        assert_eq!(error.message, "a\\u{1b}b");
+    }
+
+    #[test]
+    fn messages_stay_short_and_are_not_changed_twice() {
+        let once = Error::new(ErrorCode::Usage, "\u{1b}é".repeat(100_000));
+        assert!(once.message.chars().count() <= MAX_MESSAGE_CHARS);
+        assert_eq!(Error::new(ErrorCode::Usage, &once.message), once);
+    }
+
+    /// Codes and exit codes are a promise to scripts.
+    #[test]
+    fn codes_keep_their_name_and_exit_code() {
+        use ErrorCode::*;
+        for (code, name, exit) in [
+            (Internal, "internal", 1),
+            (InvalidTransition, "invalid-transition", 1),
+            (Usage, "usage", 2),
+            (InvalidValue, "invalid-value", 3),
+            (InvalidMessage, "invalid-message", 3),
+            (MessageTooLarge, "message-too-large", 3),
+            (DuplicateKey, "duplicate-key", 3),
+            (UnexpectedSchema, "unexpected-schema", 3),
+            (UnsupportedVersion, "unsupported-version", 3),
+            (ForeignOwner, "foreign-owner", 4),
+            (NotPermitted, "not-permitted", 4),
+            (GrantExpired, "grant-expired", 4),
+        ] {
+            assert_eq!(serde_json::to_value(code).unwrap(), name);
+            assert_eq!(code.exit_code(), exit, "{name}");
+        }
+    }
+}
