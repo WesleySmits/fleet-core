@@ -6,7 +6,7 @@ use fleet::error::Error;
 use fleet::measure;
 use fleet::model::{Millis, Observation, TargetId, Usage};
 use fleet::plan;
-use fleet::remote::{self, LIMIT};
+use fleet::remote::{self, STATUS_LIMIT};
 use fleet::status::{self, Shown, Status};
 use fleet::store::{Store, state_root};
 use lexopt::{Arg, ValueExt as _};
@@ -43,7 +43,7 @@ pub fn run(mut args: lexopt::Parser) -> Result<Reply, Error> {
         plan::is_here(&root, desired, &target)?;
         here(&root, refresh)?
     } else if refresh {
-        remote::refresh(&root, desired, &target, LIMIT, measure::clock)?
+        remote::refresh(&root, desired, &target, STATUS_LIMIT, measure::clock)?
     } else {
         remote::stored(&root, desired, &target, measure::clock)?
     };

@@ -371,6 +371,73 @@ fn key(path: &Path) {
     run("/usr/bin/ssh-keygen", &args);
 }
 
+/// What the test `other_process` of every user of this route does: what a script
+/// starts it for. A normal run of the tests has no job.
+pub fn perform() {
+    if let Some(folder) = std::env::var_os("TEST_SSHD") {
+        connect(Path::new(&folder));
+    }
+    if let Ok(job) = std::env::var("TEST_WORKER") {
+        only_first(&job);
+    }
+}
+
+const SLOW_PROOF: Duration = Duration::from_millis(2500);
+const SLOW_ANSWER: Duration = Duration::from_millis(1500);
+
+/// A worker that says as many things as asked, and then stays silent until the
+/// other side goes away. Or `slow`: it says all, but takes its time before it
+/// answers a proof and a question. Or `deaf`: it stays a while after the other
+/// side has gone, and so keeps a connection that nobody ended.
+fn only_first(job: &str) {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_fleet"))
+        .arg("worker")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    let mut output = child.stdout.take().unwrap();
+    // Open until the end: the other side must not see that nothing more comes.
+    let mut answers = third();
+    let waits = match job {
+        "slow" => vec![Duration::ZERO, SLOW_PROOF, SLOW_ANSWER],
+        "deaf" => vec![Duration::ZERO; 2],
+        count => vec![Duration::ZERO; count.parse().unwrap()],
+    };
+    for wait in waits {
+        input.write_all(&next(&mut io::stdin())).unwrap();
+        thread::sleep(wait);
+        answers.write_all(&next(&mut output)).unwrap();
+    }
+    let _ = io::copy(&mut io::stdin(), &mut io::sink());
+    if job == "deaf" {
+        thread::sleep(Duration::from_secs(3));
+    }
+    drop(input);
+    child.wait().unwrap();
+    std::process::exit(0);
+}
+
+/// Puts a helper where the controller expects Fleet on the target.
+pub fn replace_fleet(two: &Two, line: &str) {
+    two.script("helper", line);
+    let (from, to) = (two.ssh("fleet"), two.ssh("helper"));
+    two.configure(&[(from.to_str().unwrap(), to.to_str().unwrap())]);
+}
+
+pub fn silent_after(two: &Two, count: usize) {
+    with_worker(two, &count.to_string());
+}
+
+/// What `only_first` does on the target from now on.
+pub fn with_worker(two: &Two, job: &str) {
+    let folder = two.ssh("");
+    let folder = folder.display();
+    let line = format!("TEST_WORKER={job} exec {} --skip {folder}", test_program());
+    replace_fleet(two, &line);
+}
+
 /// The descriptor that a script keeps apart from what this program prints.
 #[allow(unsafe_code)]
 pub fn third() -> File {

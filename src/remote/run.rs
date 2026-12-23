@@ -16,7 +16,7 @@ use crate::model::{
     RunId, Sent, Wanted,
 };
 use crate::plan::{Answer, Ask, Outcome, asked};
-use crate::ssh::{Connection, talk};
+use crate::ssh::{Connection, PATIENCE, talk};
 use crate::store::{ADVICE, Store};
 use crate::worker::Client;
 
@@ -212,7 +212,7 @@ fn with<T>(
     work: impl FnOnce(&mut Talk) -> Result<T, Error>,
 ) -> Result<T, Error> {
     let id = &paired.enrolment.target.id;
-    let result = talk(route, limit, |connection| {
+    let result = talk(route, limit, PATIENCE, |connection| {
         let started = Instant::now();
         let (client, welcome) = Client::open(connection, connection, paired)?;
         work(&mut Talk {

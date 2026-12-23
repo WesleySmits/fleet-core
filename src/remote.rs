@@ -15,7 +15,7 @@ use crate::model::{
     Attempt, Code, Desired, Enrolment, Millis, Observation, Paired, Reading, Route, TargetId,
 };
 use crate::plan::{read_identity, target};
-use crate::ssh::talk;
+use crate::ssh::{PATIENCE, talk};
 use crate::status::{self, Status};
 use crate::store::Store;
 use crate::worker::Client;
@@ -23,8 +23,16 @@ use crate::worker::Client;
 pub use run::{Done, Finished, apply, inspect, install, plan, reconcile, rollback, sent};
 
 /// The most time to connect and prove who both are, and then again for each
-/// question. A measurement takes about a second.
+/// question.
 pub const LIMIT: Duration = Duration::from_secs(30);
+
+/// The most time to connect, prove who both are and measure, all together. Asking
+/// how a computer is takes at most five seconds, whatever that computer does. What
+/// this leaves is for ending `ssh` and for storing the outcome.
+pub const STATUS_LIMIT: Duration = Duration::from_millis(4500);
+
+/// How long `ssh` gets to end after that.
+const LEAVE: Duration = Duration::from_millis(200);
 
 fn path(id: &TargetId) -> String {
     format!("paired/{id}.json")
@@ -60,7 +68,7 @@ pub fn accept(
     limit: Duration,
 ) -> Result<Enrolment, Error> {
     let name = name(root)?;
-    let paired = talk(route(desired, id)?, limit, |connection| {
+    let paired = talk(route(desired, id)?, limit, PATIENCE, |connection| {
         let (mut client, welcome) = Client::connect(connection, connection)?;
         client.pair(&welcome, &name, code)
     })?;
@@ -117,7 +125,7 @@ pub fn stored(
 }
 
 /// Lets this target measure itself, and stores the answer. A target that gives
-/// none is a failed attempt, like a measurement here that fails.
+/// none within `limit` is a failed attempt, like a measurement here that fails.
 pub fn refresh(
     root: &Path,
     desired: &Desired,
@@ -133,9 +141,8 @@ pub fn refresh(
         // The moment before the question, on the clock of this computer. So a
         // value is never older than it seems, whatever the clock there says.
         let at = clock();
-        let answer = talk(route, limit, |connection| {
+        let answer = talk(route, limit, LEAVE, |connection| {
             let (mut client, _) = Client::open(connection, connection, &paired)?;
-            connection.more_time();
             client.observe()
         });
         attempt(answer.map_err(|e| advise(id, e)), at)

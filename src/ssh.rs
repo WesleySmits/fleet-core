@@ -8,6 +8,7 @@ use std::io::{self, ErrorKind, Read, Write};
 use std::os::fd::OwnedFd;
 use std::path::Path;
 use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::{Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -54,21 +55,23 @@ const NO_QUESTIONS: [(&str, &str); 2] = [
 ];
 
 /// How long `ssh` gets to end by itself, and again after it was asked to.
-const PATIENCE: Duration = Duration::from_secs(1);
+pub const PATIENCE: Duration = Duration::from_secs(1);
 
 /// How much of what `ssh` says is kept: the end, where the reason is.
 const MAX_TOLD: usize = 600;
 
 /// Runs the worker of this route, does the work with it, and ends it. It is gone
 /// when this returns. `limit` is the most time for the work, until it calls
-/// [`Connection::more_time`].
+/// [`Connection::more_time`]. After it `ssh` gets `leave` to end by itself, and as
+/// long again after it was asked to.
 pub fn talk<T>(
     route: &Route,
     limit: Duration,
+    leave: Duration,
     work: impl FnOnce(&Connection) -> Result<T, Error>,
 ) -> Result<T, Error> {
     let command = command(Path::new(SSH), route, |name| std::env::var_os(name));
-    with(command, &route.host, limit, work)
+    with(command, &route.host, limit, leave, work)
 }
 
 fn command(ssh: &Path, route: &Route, env: impl Fn(&str) -> Option<OsString>) -> Command {
@@ -91,20 +94,32 @@ fn with<T>(
     mut command: Command,
     host: &str,
     limit: Duration,
+    leave: Duration,
     work: impl FnOnce(&Connection) -> Result<T, Error>,
 ) -> Result<T, Error> {
     command.stdin(Stdio::piped()).stdout(Stdio::piped());
     command.stderr(Stdio::piped());
-    let mut child = command.spawn().map(Running).map_err(|e| {
+    // Waiting for another conversation to start counts too.
+    let deadline = Instant::now() + limit;
+    let mut child = spawn(&mut command).map(Running).map_err(|e| {
         let ssh = command.get_program().to_string_lossy();
         let message = format!("cannot start {ssh}: {e}, so nothing was sent to {host}");
         Error::new(ErrorCode::NotReachable, message)
     })?;
-    let connection = Connection::new(&mut child.0, limit)
+    let connection = Connection::new(&mut child.0, limit, deadline)
         .map_err(|e| Error::new(ErrorCode::Internal, format!("cannot use ssh: {e}")))?;
     let result = work(&connection);
-    let end = connection.end(&mut child);
+    let end = connection.end(&mut child, leave);
     result.map_err(|e| end.explain(e, host))
+}
+
+/// Starts one program at a time. macOS makes a pipe and marks it as not for other
+/// programs in two steps. A program that another thread starts in between gets a
+/// copy of its ends, and then this conversation does not end before that one.
+fn spawn(command: &mut Command) -> io::Result<Child> {
+    static ALONE: Mutex<()> = Mutex::new(());
+    let _alone = ALONE.lock().unwrap_or_else(PoisonError::into_inner);
+    command.spawn()
 }
 
 /// Whatever happens, no process stays behind and none is left unwaited for.
@@ -143,7 +158,7 @@ struct End {
 }
 
 impl Connection {
-    fn new(child: &mut Child, limit: Duration) -> io::Result<Self> {
+    fn new(child: &mut Child, limit: Duration, deadline: Instant) -> io::Result<Self> {
         fn stream(end: Option<impl Into<OwnedFd>>) -> io::Result<File> {
             let end: OwnedFd = end.ok_or(ErrorKind::NotConnected)?.into();
             fcntl_setfl(&end, fcntl_getfl(&end)? | OFlags::NONBLOCK)?;
@@ -154,7 +169,7 @@ impl Connection {
             answers: stream(child.stdout.take())?,
             errors: stream(child.stderr.take())?,
             limit,
-            patience: Cell::new((limit, Instant::now() + limit)),
+            patience: Cell::new((limit, deadline)),
             end: RefCell::default(),
         })
     }
@@ -201,12 +216,12 @@ impl Connection {
     }
 
     /// Hangs up and waits until `ssh` has ended, by force if it takes too long.
-    fn end(self, child: &mut Running) -> End {
+    fn end(self, child: &mut Running, leave: Duration) -> End {
         drop((self.requests, self.answers));
+        let (_, deadline) = self.patience.get();
         let (mut end, errors) = (self.end.into_inner(), self.errors);
         let pid = Pid::from_child(&child.0);
-        let mut ended_within = |end: &mut End, time| {
-            let deadline = Instant::now() + time;
+        let mut ended_before = |end: &mut End, deadline| {
             loop {
                 // First the process, so that its last words are there already.
                 end.status = child.0.try_wait().ok().flatten();
@@ -217,14 +232,16 @@ impl Connection {
                 thread::sleep(Duration::from_millis(2));
             }
         };
-        let patience = match end.late {
-            None => PATIENCE,
-            Some(_) => Duration::ZERO,
+        let now = Instant::now();
+        let by_itself = match end.late {
+            // As long as there is time for the work, and never less than `leave`.
+            None => (now + PATIENCE).min(deadline).max(now + leave),
+            Some(_) => now,
         };
-        if !ended_within(&mut end, patience) {
+        if !ended_before(&mut end, by_itself) {
             let _ = kill_process(pid, Signal::TERM);
             // Otherwise dropping it does the rest.
-            ended_within(&mut end, PATIENCE);
+            ended_before(&mut end, Instant::now() + leave);
         }
         end
     }
@@ -315,7 +332,7 @@ impl End {
             // This matters more than why.
             _ if e.code == ErrorCode::OutcomeUnknown => (e.code, e.to_string()),
             (Some(limit), _) => {
-                let message = format!("{host} gave no answer within {} s", limit.as_secs());
+                let message = format!("{host} gave no answer within {} s", limit.as_secs_f64());
                 (ErrorCode::NotReachable, message)
             }
             (None, true) if self.heard => {
@@ -389,7 +406,7 @@ mod tests {
     fn a_missing_ssh_is_told_and_nothing_was_sent() {
         let command = command(Path::new("/nowhere/ssh"), &route(), |_| None);
         let work = |_: &Connection| -> Result<(), Error> { panic!("there is no connection") };
-        let error = with(command, "desk.example", PATIENCE, work).unwrap_err();
+        let error = with(command, "desk.example", PATIENCE, PATIENCE, work).unwrap_err();
         assert_eq!(error.code, ErrorCode::NotReachable);
         let text = error.to_string();
         assert!(text.contains("/nowhere/ssh") && text.contains("nothing was sent"));
@@ -406,7 +423,7 @@ mod tests {
         let mut command = Command::new("/bin/sh");
         command.arg(&ssh).env("ID", &id);
         let started = Instant::now();
-        let result = with(command, "desk", limit, |mut connection| {
+        let result = with(command, "desk", limit, PATIENCE, |mut connection| {
             let failed = |e: io::Error| Error::new(ErrorCode::InvalidMessage, e.to_string());
             connection.write_all(b"hello\n").map_err(failed)?;
             let mut text = String::new();

@@ -18,11 +18,10 @@ mod world;
 
 use std::cell::Cell;
 use std::fs;
-use std::io::{self, Write};
+use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::Path;
-use std::process::{Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -31,6 +30,7 @@ use fleet::error::{Error, ErrorCode};
 use fleet::measure::clock;
 use fleet::model::*;
 use fleet::pair::Revoked;
+use fleet::plan::{Ask, Outcome};
 use fleet::remote;
 use fleet::status::Status;
 use route::*;
@@ -41,46 +41,7 @@ use world::*;
 /// What a script of the route starts. A normal run of the tests has no job.
 #[test]
 fn other_process() {
-    if let Some(folder) = std::env::var_os("TEST_SSHD") {
-        connect(Path::new(&folder));
-    }
-    if let Ok(job) = std::env::var("TEST_WORKER") {
-        only_first(&job);
-    }
-}
-
-/// A worker that says as many things as asked, and then stays silent until the
-/// other side goes away. Or `slow`: it says all, but takes its time before it
-/// answers a proof and a question. Or `deaf`: it stays a while after the other
-/// side has gone, and so keeps a connection that nobody ended.
-fn only_first(job: &str) {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_fleet"))
-        .arg("worker")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut input = child.stdin.take().unwrap();
-    let mut output = child.stdout.take().unwrap();
-    // Open until the end: the other side must not see that nothing more comes.
-    let mut answers = third();
-    let waits = match job {
-        "slow" => vec![Duration::ZERO, SLOW_PROOF, SLOW_ANSWER],
-        "deaf" => vec![Duration::ZERO; 2],
-        count => vec![Duration::ZERO; count.parse().unwrap()],
-    };
-    for wait in waits {
-        input.write_all(&next(&mut io::stdin())).unwrap();
-        thread::sleep(wait);
-        answers.write_all(&next(&mut output)).unwrap();
-    }
-    let _ = io::copy(&mut io::stdin(), &mut io::sink());
-    if job == "deaf" {
-        thread::sleep(Duration::from_secs(3));
-    }
-    drop(input);
-    child.wait().unwrap();
-    std::process::exit(0);
+    perform();
 }
 
 fn offer_in_terminal(two: &Two, answer: &str) -> Done {
@@ -441,28 +402,7 @@ fn a_login_script_that_prints_something_is_in_the_way_and_nothing_more() {
     assert!(error.to_string().contains("missing"), "{error}");
 }
 
-/// Puts a helper where the controller expects Fleet on the target.
-fn replace_fleet(two: &Two, line: &str) {
-    two.script("helper", line);
-    let (from, to) = (two.ssh("fleet"), two.ssh("helper"));
-    two.configure(&[(from.to_str().unwrap(), to.to_str().unwrap())]);
-}
-
-fn silent_after(two: &Two, count: usize) {
-    with_worker(two, &count.to_string());
-}
-
-/// What `only_first` does on the target from now on.
-fn with_worker(two: &Two, job: &str) {
-    let folder = two.ssh("");
-    let folder = folder.display();
-    let line = format!("TEST_WORKER={job} exec {} --skip {folder}", test_program());
-    replace_fleet(two, &line);
-}
-
 const SHORT: Duration = Duration::from_millis(1500);
-const SLOW_PROOF: Duration = Duration::from_millis(2500);
-const SLOW_ANSWER: Duration = Duration::from_millis(1500);
 
 /// The question has its own time, and does not have to do with what is left.
 #[test]
@@ -470,12 +410,32 @@ fn a_slow_proof_takes_no_time_from_the_answer() {
     let two = Two::new();
     two.pair();
     with_worker(&two, "slow");
-    // The measurement itself takes another second.
-    let limit = Duration::from_secs(4);
+    let limit = Duration::from_millis(3500);
+    let ask = Ask {
+        target: id(),
+        product: None,
+        skill: SKILL.parse().unwrap(),
+    };
+    let checked = two.desk.checked();
+    let sources = checked.folder.to_str().unwrap();
     let started = Instant::now();
-    let status = two.refresh_within(limit).unwrap();
-    assert!(!status.has_failure(), "{status:?}");
+    let answer = remote::plan(&two.desk.root(), &two.desired(), sources, ask, limit).unwrap();
+    assert!(matches!(answer.outcome, Outcome::Planned(_)), "{answer:?}");
     assert!(started.elapsed() > limit);
+}
+
+/// But for a measurement there is one limit for everything together.
+#[test]
+fn a_slow_proof_takes_time_from_the_measurement() {
+    let two = Two::new();
+    two.pair();
+    with_worker(&two, "slow");
+    let started = Instant::now();
+    let status = two.refresh_within(Duration::from_secs(3)).unwrap();
+    let took = started.elapsed();
+    let error = status.cpu.reading.failure.unwrap().error;
+    assert!(error.to_string().contains("within 3 s"), "{error}");
+    assert!(took < Duration::from_millis(3500), "{took:?}");
 }
 
 /// Otherwise a value could be older than it seems.
@@ -677,21 +637,41 @@ fn an_answer_that_never_comes_leaves_the_outcome_open() {
     assert!(!two.refresh().unwrap().has_failure());
 }
 
-/// The program itself, with the limit that users get.
+/// The program itself, with the limits that users get.
 #[test]
 #[ignore = "takes 30 seconds"]
 fn the_program_waits_half_a_minute_and_no_longer() {
     let two = Two::new();
     two.pair();
     silent_after(&two, 2);
+    let select = format!("skill:{SKILL}");
+    let plan = ["plan", "--target", "laptop", "--select", &select, "--json"];
     let started = Instant::now();
-    let out = two.fleet(&two.desk, &REFRESH);
+    let out = two.fleet(&two.desk, &plan);
     let took = started.elapsed().as_secs();
-    assert_eq!(out.status.code(), Some(1));
-    let status: Status = decode(&out.stdout).unwrap();
-    let error = status.cpu.reading.failure.unwrap().error;
+    assert_eq!(out.status.code(), Some(5));
+    let error: Error = decode(&out.stdout).unwrap();
+    assert_eq!(error.code, ErrorCode::NotReachable);
     assert!(error.to_string().contains("within 30 s"), "{error}");
     assert!((29..35).contains(&took), "{took}");
+}
+
+#[test]
+fn a_measurement_that_never_comes_takes_less_than_five_seconds() {
+    let two = Two::new();
+    two.pair();
+    // Silent from the start, and after everything but the measurement.
+    for count in [0, 2] {
+        silent_after(&two, count);
+        let started = Instant::now();
+        let out = two.fleet(&two.desk, &REFRESH);
+        let took = started.elapsed();
+        assert_eq!(out.status.code(), Some(1));
+        let status: Status = decode(&out.stdout).unwrap();
+        let error = status.cpu.reading.failure.unwrap().error;
+        assert!(error.to_string().contains("within 4.5 s"), "{error}");
+        assert!((4500..5000).contains(&took.as_millis()), "{took:?}");
+    }
 }
 
 /// Every program, with its variables where the system shows them. Other people's
