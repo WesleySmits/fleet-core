@@ -6,7 +6,7 @@ use std::path::Path;
 use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
-use fleet::config::{ChosenBy, File, Location, MAX_FILE_BYTES, Report, load};
+use fleet::config::{Change, ChosenBy, File, Location, MAX_FILE_BYTES, PinReport, Report, load};
 use fleet::contract::decode;
 use fleet::error::{Error, ErrorCode};
 use fleet::model::{Desired, Digest, MAX_PACKAGE_BYTES, Platform, Route};
@@ -876,6 +876,11 @@ fn a_pinned_file_may_be_in_a_folder_but_not_below_a_file() {
     );
 }
 
+fn make_pipe(path: &Path) {
+    let made = Command::new("mkfifo").arg(path).status().unwrap();
+    assert!(made.success());
+}
+
 /// Opening a pipe waits until something writes to it, so this has a time limit.
 #[test]
 fn a_pipe_is_refused_without_waiting_for_a_writer() {
@@ -883,13 +888,7 @@ fn a_pipe_is_refused_without_waiting_for_a_writer() {
         let dir = folder(CONFIG, &lock());
         let pipe = dir.path().join(name);
         fs::remove_file(&pipe).unwrap();
-        assert!(
-            Command::new("mkfifo")
-                .arg(&pipe)
-                .status()
-                .unwrap()
-                .success()
-        );
+        make_pipe(&pipe);
         let mut child = Command::new(env!("CARGO_BIN_EXE_fleet"))
             .args(["config", "check", "--config"])
             .arg(dir.path().join("fleet.toml"))
@@ -1131,6 +1130,9 @@ fn only_config_check_with_known_options_is_accepted() {
         &["config", "check", "--config", ""],
         &["config", "check", "--config", "/a", "--config", "/b"],
         &["config", "check", "--extra"],
+        &["config", "check", "pin"],
+        &["config", "pin", "check"],
+        &["config", "pin", "example/other"],
     ] {
         let out = Command::new(env!("CARGO_BIN_EXE_fleet"))
             .args(args)
@@ -1166,4 +1168,313 @@ fn the_example_passes_and_its_lock_matches_the_files() {
         1,
         "every file is pinned"
     );
+}
+
+/// Runs `fleet config pin` and gives its exit code and its document.
+fn pin(dir: &Path) -> (Option<i32>, Vec<u8>) {
+    let out = Command::new(env!("CARGO_BIN_EXE_fleet"))
+        .args(["config", "pin", "--json", "--config"])
+        .arg(dir.join("fleet.toml"))
+        .env_clear()
+        .output()
+        .unwrap();
+    assert!(out.stderr.is_empty(), "{out:?}");
+    (out.status.code(), out.stdout)
+}
+
+/// What a successful run did.
+fn pinned(dir: &Path) -> Vec<(String, Change)> {
+    let (exit, out) = pin(dir);
+    assert_eq!(exit, Some(0), "{}", String::from_utf8_lossy(&out));
+    let packages = decode::<PinReport>(&out).unwrap().packages.into_iter();
+    packages.map(|p| (p.name.to_string(), p.change)).collect()
+}
+
+fn changed(name: &str) -> (String, Change) {
+    (name.to_owned(), Change::Changed)
+}
+
+fn read_lock(dir: &Path) -> String {
+    fs::read_to_string(dir.join("fleet.lock")).unwrap()
+}
+
+fn block(path: &str, content: &[u8], executable: bool) -> String {
+    let (digest, size) = (Digest::of(content), content.len());
+    format!(
+        "\n[[package.files]]\npath = \"{path}\"\nsha256 = \"{}\"\nsize = {size}\nexecutable = {executable}\n",
+        digest.hex()
+    )
+}
+
+#[test]
+fn pinning_changes_only_what_differs_and_keeps_every_comment() {
+    let start = format!("# mine\n{}\n# the end", lock());
+    let dir = folder(CONFIG, &start);
+    let skill = dir.path().join("skills/format-note");
+    fs::write(skill.join("SKILL.md"), "edited skill\n").unwrap();
+    assert_eq!(pinned(dir.path()), [changed("example/format-note")]);
+    let old = Digest::of(b"skill\n");
+    let edited = replaced(&start, old.hex(), Digest::of(b"edited skill\n").hex());
+    let edited = replaced(&edited, "size = 6 #", "size = 13 #");
+    assert_eq!(read_lock(dir.path()), edited);
+
+    // New files come after those that were there, also in the middle.
+    fs::create_dir(skill.join("bin")).unwrap();
+    fs::write(skill.join("bin/run"), "run").unwrap();
+    fs::write(skill.join("a.txt"), "").unwrap();
+    fs::write(skill.join(".DS_Store"), "x").unwrap();
+    assert_eq!(pinned(dir.path()), [changed("example/format-note")]);
+    let next = "\n[[package]]\nname = \"example/other\"";
+    let added = |executable| {
+        let new = block("a.txt", b"", false) + &block("bin/run", b"run", executable);
+        replaced(&edited, next, &(new + next))
+    };
+    assert_eq!(read_lock(dir.path()), added(false));
+
+    let mode = |mode| fs::set_permissions(skill.join("bin/run"), PermissionsExt::from_mode(mode));
+    mode(0o755).unwrap();
+    assert_eq!(pinned(dir.path()), [changed("example/format-note")]);
+    assert_eq!(read_lock(dir.path()), added(true));
+
+    fs::remove_dir_all(skill.join("bin")).unwrap();
+    fs::remove_file(skill.join("a.txt")).unwrap();
+    assert_eq!(pinned(dir.path()), [changed("example/format-note")]);
+    assert_eq!(read_lock(dir.path()), edited);
+
+    // Nothing to do: the file itself is not even replaced.
+    let state = || {
+        let found = fs::metadata(dir.path().join("fleet.lock")).unwrap();
+        (found.ino(), found.mtime(), found.mtime_nsec())
+    };
+    let before = state();
+    assert_eq!(pinned(dir.path()), []);
+    assert_eq!(state(), before);
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 3);
+}
+
+#[test]
+fn a_pin_may_start_without_files_and_keeps_its_line_endings() {
+    let files = block("SKILL.md", b"skill\n", false);
+    let head = "schema = 1\n\n[[package]]\nname = \"example/format-note\"\nkind = \"skill\"\n\
+                version = \"1\"\nlicense = \"MIT\"\nsource = \"skills/format-note\"";
+    for (start, expected) in [
+        (head.to_owned(), format!("{head}\n{files}")),
+        (format!("{head}\nfiles = []\n"), format!("{head}\n{files}")),
+        (
+            format!("{head}\nfiles = [] # none\n# end\n"),
+            format!("{head}\n # none\n{files}# end\n"),
+        ),
+        (
+            format!("{head}\n{}", block("gone.md", b"", false)),
+            format!("{head}\n{files}"),
+        ),
+    ] {
+        for end in ["\n", "\r\n"] {
+            let dir = folder(CONFIG, &start.replace('\n', end));
+            assert_eq!(pinned(dir.path()), [changed("example/format-note")]);
+            assert_eq!(read_lock(dir.path()), expected.replace('\n', end));
+            assert_eq!(problems(dir.path()), []);
+        }
+    }
+}
+
+#[test]
+fn a_skill_in_a_profile_gets_a_pin_if_its_folder_is_there() {
+    let expected = |name: &str| {
+        format!(
+            "\n[[package]]\nname = \"example/{name}\"\nkind = \"skill\"\nversion = \"1\"\n\
+             license = \"unknown\"\nsource = \"skills/{name}\"\n{}",
+            block("SKILL.md", b"skill\n", false)
+        )
+    };
+    let added = |name: &str| (format!("example/{name}"), Change::Added);
+    let dir = folder(CONFIG, "");
+    fs::remove_file(dir.path().join("fleet.lock")).unwrap();
+    assert_eq!(pinned(dir.path()), [added("format-note")]);
+    let first = format!("schema = 1\n{}", expected("format-note"));
+    assert_eq!(read_lock(dir.path()), first);
+
+    let both = replaced(CONFIG, "skills = [\n", "skills = [\n  \"example/other\",\n");
+    fs::write(dir.path().join("fleet.toml"), &both).unwrap();
+    assert_eq!(pinned(dir.path()), [added("other")]);
+    assert_eq!(read_lock(dir.path()), first.clone() + &expected("other"));
+    assert_eq!(pinned(dir.path()), []);
+
+    // One that has no folder does not stop the others, but is not forgotten.
+    let more = replaced(&both, "skills = [\n", "skills = [\n  \"example/gone\",\n");
+    let dir = folder(&more, "schema = 1\npackage = []\n");
+    let (exit, out) = pin(dir.path());
+    let report = decode::<PinReport>(&out).unwrap();
+    assert_eq!((exit, report.packages.len()), (Some(3), 2));
+    assert_eq!(report.check.problems[0].code, ErrorCode::MissingPin);
+    assert_eq!(report.check.problem_count, 1);
+    let (exit, out) = pin(dir.path());
+    assert_eq!(
+        (exit, decode::<Report>(&out).unwrap()),
+        (Some(3), report.check)
+    );
+
+    // Without anything to pin, no lock file appears.
+    fs::remove_file(dir.path().join("fleet.lock")).unwrap();
+    fs::remove_dir_all(dir.path().join("skills")).unwrap();
+    assert_eq!(pin(dir.path()).0, Some(3));
+    assert!(!dir.path().join("fleet.lock").exists());
+}
+
+/// Each change is refused with one problem that names the line and the path, and
+/// the lock file stays as it was, although another package could be pinned.
+#[test]
+fn a_lock_that_would_have_a_problem_is_not_written() {
+    use ErrorCode::*;
+    type Break = fn(&Path);
+    let cases: &[(Break, ErrorCode, &str)] = &[
+        (
+            |s| symlink("SKILL.md", s.join("a")).unwrap(),
+            UnsafePath,
+            "skills/other/a is a symbolic",
+        ),
+        (
+            |s| fs::create_dir(s.join(".git")).unwrap(),
+            InvalidValue,
+            "skills/other/.git belongs",
+        ),
+        (
+            |s| fs::write(s.join("a b"), "").unwrap(),
+            UnsafePath,
+            "skills/other/a b cannot",
+        ),
+        (
+            |s| make_pipe(&s.join("a")),
+            InvalidValue,
+            "skills/other/a is not a regular",
+        ),
+        (
+            |s| fs::remove_file(s.join("SKILL.md")).unwrap(),
+            MissingFile,
+            "skills/other has no",
+        ),
+        (
+            |s| fs::remove_dir_all(s).unwrap(),
+            MissingFile,
+            "skills/other does not exist",
+        ),
+        (
+            |s| {
+                let file = fs::File::create(s.join("a")).unwrap();
+                file.set_len(MAX_PACKAGE_BYTES - 5).unwrap();
+            },
+            PackageTooLarge,
+            "skills/other/a does not fit",
+        ),
+        (
+            |s| (0..1000).for_each(|n| fs::write(s.join(n.to_string()), "").unwrap()),
+            InvalidValue,
+            "is one file too many",
+        ),
+    ];
+    let refused = |dir: &Path, code, line, message: &str| {
+        let before = read_lock(dir);
+        let (exit, out) = pin(dir);
+        let report = decode::<Report>(&out).unwrap();
+        let found = &report.problems[0];
+        assert_eq!((exit, report.problem_count), (Some(3), 1), "{report:?}");
+        assert_eq!((found.code, found.line), (code, Some(line)), "{found:?}");
+        assert!(found.message.contains(message), "{found:?}");
+        assert_eq!(read_lock(dir), before);
+    };
+    let edited = |config: &str, lock: &str| {
+        let dir = folder(config, lock);
+        fs::write(dir.path().join("skills/format-note/new"), "").unwrap();
+        dir
+    };
+    for (change, code, message) in cases {
+        let dir = edited(CONFIG, &lock());
+        change(&dir.path().join("skills/other"));
+        let line = line_of(&lock(), "source = \"skills/other\"");
+        refused(dir.path(), *code, line, message);
+    }
+
+    // The line is the one in the file, not in the text that was not written.
+    let extra = lock().replace("[] # of other", "[]\nextra = 1");
+    let line = line_of(&extra, "extra");
+    refused(edited(CONFIG, &extra).path(), UnknownField, line, "extra");
+    let twice = lock().replace("\"example/other\"\nkind", "\"example/format-note\"\nkind");
+    let line = line_of(&twice, "source = \"skills/other\"") - 4;
+    refused(edited(CONFIG, &twice).path(), DuplicatePin, line, "line 4");
+    let lists = lock();
+    let (head, _) = lists.split_once("\n[[package.files]]").unwrap();
+    let list = format!(
+        "{}\nfiles = [{{ path = \"SKILL.md\" }}]\n",
+        head.replace("\"example/other\"", "")
+    );
+    let line = line_of(&list, "source");
+    refused(
+        edited(CONFIG, &list).path(),
+        InvalidValue,
+        line,
+        "[[package.files]]",
+    );
+
+    // A new pin has no line yet, so the profile is shown. Nor can it be checked
+    // without a configuration.
+    let new = replaced(CONFIG, "skills = [\n", "skills = [\n  \"example/new\",\n");
+    let dir = edited(&new, &lock());
+    symlink("other", dir.path().join("skills/new")).unwrap();
+    let line = line_of(&new, "\"example/new\"");
+    refused(
+        dir.path(),
+        UnsafePath,
+        line,
+        "skills/new is a symbolic link",
+    );
+    let dir = edited("schema = 1\nowner", &lock());
+    refused(dir.path(), InvalidSyntax, 2, "");
+}
+
+#[test]
+fn pinning_writes_the_file_that_a_link_leads_to_and_keeps_its_mode() {
+    let dir = folder(CONFIG, &lock());
+    let (link, real) = (dir.path().join("fleet.lock"), dir.path().join("real/pins"));
+    fs::create_dir(dir.path().join("real")).unwrap();
+    fs::rename(&link, &real).unwrap();
+    fs::set_permissions(&real, PermissionsExt::from_mode(0o640)).unwrap();
+    symlink("real/pins", &link).unwrap();
+    fs::write(dir.path().join("skills/other/SKILL.md"), "new").unwrap();
+    assert_eq!(pinned(dir.path()), [changed("example/other")]);
+    assert_eq!(fs::read_link(&link).unwrap(), Path::new("real/pins"));
+    assert_eq!(fs::metadata(&real).unwrap().mode() & 0o7777, 0o640);
+    assert_eq!(fs::read_dir(dir.path().join("real")).unwrap().count(), 1);
+    assert_eq!(pinned(dir.path()), []);
+
+    // Nothing is made in the place of a file that is only away.
+    fs::remove_file(&real).unwrap();
+    assert_eq!(pin(dir.path()).0, Some(3));
+    assert!(!real.exists() && link.is_symlink());
+}
+
+#[cfg(feature = "crash-test")]
+#[test]
+fn an_interrupted_pin_leaves_the_old_or_the_new_lock() {
+    let dir = folder(CONFIG, &lock());
+    fs::write(dir.path().join("skills/other/SKILL.md"), "new").unwrap();
+    let path = dir.path().join("fleet.lock");
+    let mut results = Vec::new();
+    for step in 1.. {
+        fs::write(&path, lock()).unwrap();
+        let config = dir.path().join("fleet.toml");
+        let out = Command::new(env!("CARGO_BIN_EXE_fleet"))
+            .args(["config", "pin", "--config", config.to_str().unwrap()])
+            .env("FLEET_CRASH_AT", step.to_string())
+            .output()
+            .unwrap();
+        let is_new = read_lock(dir.path()) != lock();
+        results.push(is_new);
+        // What is left does not hinder the next run, which finishes the work.
+        assert_eq!(pinned(dir.path()).is_empty(), is_new);
+        assert_eq!(problems(dir.path()), []);
+        if out.status.success() {
+            break;
+        }
+    }
+    assert!(results.len() > 5 && results.is_sorted(), "{results:?}");
 }
