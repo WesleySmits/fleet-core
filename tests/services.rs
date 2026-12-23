@@ -1,0 +1,543 @@
+//! `fleet services stop`: containers, on this computer and on another one. A script
+//! stands for `docker`. It gives the same answers for a folder with one file for each
+//! container. One test uses the real one, if that is there.
+
+#[allow(dead_code)]
+#[path = "support/route.rs"]
+mod route;
+#[allow(dead_code)]
+mod support;
+#[allow(dead_code)]
+#[path = "support/talk.rs"]
+mod talk;
+#[allow(dead_code)]
+#[path = "support/terminal.rs"]
+mod terminal;
+#[allow(dead_code)]
+#[path = "support/world.rs"]
+mod world;
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+use fleet::contract::decode;
+use fleet::error::{Error, ErrorCode};
+use fleet::measure::clock;
+use fleet::model::*;
+use fleet::worker::{Reply, Request};
+use route::{Two, perform};
+use talk::*;
+use terminal::*;
+use world::*;
+
+#[test]
+fn other_process() {
+    perform();
+}
+
+/// Answers like Docker 29. `fail` makes one action go wrong, `later` runs before one.
+const DOCKER: &str = r#"#!/bin/sh
+state=$HOME/docker
+echo "$*" >>"$state/calls"
+[ "$1" = context ] && { printf '"%s"\n' "$(cat "$state/endpoint")"; exit 0; }
+[ "$1 $2" = "--host $(cat "$state/endpoint")" ] || exit 9
+[ "$DOCKER_CONFIG" = /var/empty ] || exit 9
+shift 2
+[ -e "$state/later-$1" ] && . "$state/later-$1"
+[ -e "$state/fail-$1" ] && { echo "$1 went wrong" >&2; exit 1; }
+case $1 in
+info) printf '"%s"\n' "$(cat "$state/engine")"
+    [ -s "$state/engine" ] || { echo "failed to connect" >&2; exit 1; } ;;
+ps) cd "$state/all" && for id in *; do
+        case "$*" in *"id=$id" | *--quiet) [ -e "$id" ] && echo "$id" ;; esac
+    done ;;
+inspect) shift 5; cd "$state/all" && cat "$@" ;;
+stop) id=$4; file=$state/all/$id
+    [ -e "$state/sleep" ] && sleep "$(cat "$state/sleep")"
+    if grep -q ',true,true,' "$file"; then rm "$file"; else
+        sed 's/,true,\(false,"[a-z-]*",[a-z0-9]*\]\)/,false,\1/' "$file" >"$file.new" &&
+            mv "$file.new" "$file"
+    fi ;;
+esac
+exit 0
+"#;
+
+/// The Docker of this computer.
+struct Docker(PathBuf);
+
+fn id(first: &str) -> String {
+    first.repeat(64 / first.len())
+}
+
+impl Docker {
+    fn new(world: &World) -> Self {
+        let home = world.path("private");
+        let bin = home.join(".docker/bin");
+        fs::create_dir_all(&bin).unwrap();
+        fs::write(bin.join("docker"), DOCKER).unwrap();
+        chmod(&bin.join("docker"), 0o755);
+        let docker = Self(home.join("docker"));
+        fs::create_dir_all(docker.0.join("all")).unwrap();
+        docker.set("endpoint", "unix:///run/docker.sock");
+        docker.set("engine", "engine-1");
+        docker.add("ab", "web", "true,false,\"no\",null");
+        docker.add("cd", "db", "true,false,\"always\",90");
+        docker.add("ef", "temporary", "true,true,\"no\",null");
+        docker.add("01", "old", "false,false,\"no\",null");
+        docker
+    }
+
+    fn set(&self, name: &str, text: &str) {
+        fs::write(self.0.join(name), text).unwrap();
+    }
+
+    fn add(&self, first: &str, name: &str, how: &str) {
+        let id = id(first);
+        let line = format!("[\"{id}\",\"/{name}\",\"example/{name}:1\",{how}]\n");
+        self.set(&format!("all/{id}"), &line);
+    }
+
+    /// The ones that run, by name.
+    fn running(&self) -> Vec<String> {
+        let files = fs::read_dir(self.0.join("all")).unwrap();
+        let lines = files.map(|file| fs::read_to_string(file.unwrap().path()).unwrap());
+        let lines = lines.filter(|line| line.contains(":1\",true"));
+        let mut names: Vec<_> = lines
+            .map(|line| line.split('"').nth(3).unwrap()[1..].to_owned())
+            .collect();
+        names.sort();
+        names
+    }
+
+    fn stops(&self) -> usize {
+        let calls = fs::read_to_string(self.0.join("calls")).unwrap_or_default();
+        calls.lines().filter(|line| line.contains(" stop ")).count()
+    }
+}
+
+const ALL: [&str; 3] = ["db", "temporary", "web"];
+
+fn stop<'a>(more: &[&'a str]) -> Vec<&'a str> {
+    [&["services", "stop"], more].concat()
+}
+
+fn report(out: &Output) -> OperationReport {
+    let report: OperationReport = decode(&out.stdout).unwrap_or_else(|e| panic!("{e}: {out:?}"));
+    report.check(&report.operation).unwrap();
+    report
+}
+
+fn error(out: &Output) -> ErrorCode {
+    decode::<Error>(&out.stdout).unwrap().code
+}
+
+#[test]
+fn it_stops_exactly_what_was_named() {
+    let world = World::new();
+    let docker = Docker::new(&world);
+    let out = world.fleet(&stop(&["web", "old", "web", "--json"]));
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    let done = report(&out);
+    assert_eq!(done.outcome, Outcome::Done);
+    let states: Vec<_> = done.course.unwrap().steps.iter().map(|s| s.state).collect();
+    assert_eq!(states, [StepState::Done, StepState::Already]);
+    assert_eq!(
+        (docker.running(), docker.stops()),
+        (vec!["db".into(), "temporary".into()], 1)
+    );
+
+    let run = done.operation.run.as_str();
+    for command in ["inspect", "reconcile"] {
+        let text = stdout(&world.fleet(&[command, &run[..8]]));
+        assert!(text.contains("Stop the container \"web\": done"), "{text}");
+        assert!(text.contains("docker start abababababab"), "{text}");
+    }
+    // The commands for skills know nothing about it.
+    for command in ["apply", "rollback"] {
+        assert_eq!(world.error(&[command, run]).0, ErrorCode::UnknownRun);
+    }
+    // By its ID, and with its own patience.
+    let text = stdout(&world.fleet(&stop(&[&id("cd")[..12]])));
+    assert!(text.contains("done, and read back"), "{text}");
+    let calls = fs::read_to_string(docker.0.join("calls")).unwrap();
+    assert!(
+        calls.contains(&format!("stop -t 90 {}", id("cd"))),
+        "{calls}"
+    );
+}
+
+#[test]
+fn a_dry_run_shows_everything_and_stops_nothing() {
+    let world = World::new();
+    let docker = Docker::new(&world);
+    let (text, json) = world.both(&stop(&["db", "temporary", "--dry-run"]));
+    assert_eq!(json.status.code(), Some(0));
+    let proposal: Proposal = decode(&json.stdout).unwrap();
+    let operation = proposal.operation.unwrap();
+    assert_eq!(operation.body.recovery, Recovery::Irreversible);
+    for part in [
+        "Stop the container \"db\"",
+        &id("cd"),
+        "example/db:1",
+        "90 seconds",
+        "starts it again",
+        "removes it",
+        "CANNOT BE UNDONE",
+        "Nothing was changed",
+    ] {
+        assert!(text.contains(part), "{part}: {text}");
+    }
+    assert_eq!(
+        (docker.running(), docker.stops()),
+        (ALL.map(String::from).into(), 0)
+    );
+}
+
+#[test]
+fn if_one_name_is_wrong_nothing_is_stopped() {
+    let world = World::new();
+    let docker = Docker::new(&world);
+    docker.add("ba", &id("ab")[..12], "true,false,\"no\",null");
+    for (name, code) in [
+        ("gone", ErrorCode::InvalidValue),
+        ("we", ErrorCode::InvalidValue),
+        ("ababababab", ErrorCode::InvalidValue),
+        ("\u{1b}[2J", ErrorCode::InvalidValue),
+        (&id("ab")[..12], ErrorCode::NameConflict),
+    ] {
+        let (text, json) = world.both(&stop(&["db", name]));
+        let proposal: Proposal = decode(&json.stdout).unwrap();
+        assert_eq!(proposal.refused.len(), 1, "{name}");
+        assert_eq!(proposal.refused[0].error.code, code, "{name}");
+        assert_eq!(json.status.code(), Some(code.exit_code().into()));
+        assert!(
+            !text.contains('\u{1b}') && text.contains("Not possible"),
+            "{text}"
+        );
+    }
+    assert_eq!(docker.stops(), 0);
+    assert_eq!(world.error(&stop(&[])).0, ErrorCode::Usage);
+}
+
+/// Something changes after the plan was made, just before the container is stopped.
+#[test]
+fn a_container_or_docker_that_changed_is_left_alone() {
+    let (web, other) = (id("ab"), id("ba"));
+    let again = format!("sed 's/{web}/{other}/' \"$state/all/{web}\" >\"$state/all/{other}\"");
+    for (name, change, code) in [
+        // Made again with the same name, as `docker compose up` does.
+        (
+            "ID",
+            format!("{again}; rm -f \"$state/all/{web}\""),
+            ErrorCode::OutdatedPlan,
+        ),
+        (
+            "engine",
+            "echo engine-2 >\"$state/engine\"".into(),
+            ErrorCode::OutdatedPlan,
+        ),
+        (
+            "no engine",
+            ": >\"$state/engine\"".into(),
+            ErrorCode::NotReachable,
+        ),
+        (
+            "endpoint",
+            "echo unix:///run/other.sock >\"$state/endpoint\"".into(),
+            ErrorCode::OutdatedPlan,
+        ),
+        (
+            "other computer",
+            "echo tcp://192.0.2.1:2375 >\"$state/endpoint\"".into(),
+            ErrorCode::WrongTarget,
+        ),
+        (
+            "removed when it stops",
+            format!(
+                "sed -i.old 's/true,false/true,true/' \"$state/all/{web}\"; rm \"$state/all/{web}.old\""
+            ),
+            ErrorCode::OutdatedPlan,
+        ),
+    ] {
+        let world = World::new();
+        let docker = Docker::new(&world);
+        // The first inspection makes the plan.
+        let line = format!(
+            "trap 'if [ -e \"$state/planned\" ]; then :; else : >\"$state/planned\"; {change}; fi' EXIT\n"
+        );
+        docker.set("later-inspect", &line);
+        let out = world.fleet(&stop(&["web", "--json"]));
+        let done = report(&out);
+        assert_eq!(done.outcome, Outcome::NotDone, "{name}: {done:?}");
+        let step = &done.course.as_ref().unwrap().steps[0];
+        assert_eq!(step.state, StepState::Blocked, "{name}");
+        assert_eq!(step.error.as_ref().unwrap().code, code, "{name}");
+        assert_eq!(out.status.code(), Some(code.exit_code().into()), "{name}");
+        assert_eq!(docker.stops(), 0, "{name}");
+    }
+}
+
+#[test]
+fn no_docker_is_told_apart_from_a_docker_that_does_not_answer() {
+    let world = World::new();
+    let docker = Docker::new(&world);
+    let code = || world.error(&stop(&["web"])).0;
+    docker.set("engine", "");
+    assert_eq!(code(), ErrorCode::NotReachable);
+    docker.set("engine", "engine-1");
+    docker.set("endpoint", "ssh://alice@desk.example.com");
+    assert_eq!(code(), ErrorCode::WrongTarget);
+    docker.set("endpoint", "unix:///run/docker.sock");
+    docker.set("fail-ps", "");
+    assert_eq!(code(), ErrorCode::Internal);
+    assert_eq!(docker.stops(), 0);
+}
+
+#[test]
+fn what_docker_says_is_not_what_counts() {
+    let world = World::new();
+    let docker = Docker::new(&world);
+    // It did not do it, and nobody can tell yet that it never will.
+    docker.set("fail-stop", "");
+    let out = world.fleet(&stop(&["web", "--json"]));
+    let done = report(&out);
+    assert_eq!(
+        (done.outcome, out.status.code()),
+        (Outcome::Unknown, Some(6))
+    );
+    assert!(
+        done.error()
+            .unwrap()
+            .to_string()
+            .contains("stop went wrong")
+    );
+    let run = done.operation.run.as_str();
+    let text = stdout(&world.fleet(&["reconcile", run]));
+    assert!(text.contains("unknown"), "{text}");
+    // Then it did.
+    docker.add("ab", "web", "false,false,\"no\",null");
+    let out = world.fleet(&["reconcile", run, "--json"]);
+    assert_eq!(
+        (report(&out).outcome, out.status.code()),
+        (Outcome::Done, Some(0))
+    );
+
+    // It says that it did it, and it did not.
+    fs::remove_file(docker.0.join("fail-stop")).unwrap();
+    docker.set("later-stop", "exit 0\n");
+    let out = world.fleet(&stop(&["db", "--json"]));
+    assert_eq!(
+        (report(&out).outcome, out.status.code()),
+        (Outcome::NotDone, Some(1))
+    );
+}
+
+#[test]
+fn what_cannot_be_undone_needs_a_person_who_types_yes() {
+    let world = World::new();
+    let docker = Docker::new(&world);
+    let args = stop(&["temporary", "web"]);
+    assert_eq!(world.error(&args).0, ErrorCode::ApprovalRequired);
+    let done = answered(world.command(&args), "no\n");
+    assert_eq!(done.exit, Some(4), "{}", done.text());
+    let screen = done.screen.clone();
+    for part in ["THIS CANNOT BE UNDONE", &id("ef"), "Docker removes it"] {
+        assert!(screen.contains(part), "{part}: {screen}");
+    }
+    assert_eq!(
+        (docker.running(), docker.stops()),
+        (ALL.map(String::from).into(), 0)
+    );
+    let done = answered(world.command(&args), "yes\n");
+    assert_eq!(done.exit, Some(0), "{}", done.text());
+    assert_eq!(docker.running(), ["db"]);
+}
+
+#[test]
+fn another_computer_stops_its_own_containers() {
+    let two = Two::new();
+    two.pair();
+    let (here, there) = (Docker::new(&two.desk), Docker::new(&two.laptop));
+    let args = stop(&["web", "--target", "laptop", "--json"]);
+    // Longer than Fleet waits between two signs of life.
+    there.set("sleep", "3");
+    let out = two.fleet(&two.desk, &args);
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    let done = report(&out);
+    assert_eq!(done.outcome, Outcome::Done);
+    assert_eq!(
+        (there.running(), here.stops()),
+        (vec!["db".into(), "temporary".into()], 0)
+    );
+    let run = done.operation.run.as_str();
+    for command in ["inspect", "reconcile"] {
+        let out = two.fleet(&two.desk, &[command, run, "--json"]);
+        assert_eq!(report(&out), done, "{out:?}");
+    }
+    // Refused there, or gone for good there: nothing is stopped.
+    for (names, code) in [
+        (&["db", "gone"][..], ErrorCode::InvalidValue),
+        (&["temporary"], ErrorCode::ApprovalRequired),
+    ] {
+        let args = stop(&[names, &["--target", "laptop", "--json"]].concat());
+        let out = two.fleet(&two.desk, &args);
+        assert_eq!(out.status.code(), Some(code.exit_code().into()), "{out:?}");
+    }
+    assert_eq!(there.stops(), 1);
+}
+
+/// The connection is lost while Docker is busy.
+#[test]
+fn a_lost_answer_is_unknown_and_can_be_asked_for_later() {
+    let two = Two::new();
+    two.pair();
+    let docker = Docker::new(&two.laptop);
+    let line = format!("kill -9 $(cat '{}')\n", two.ssh("pid").display());
+    docker.set("later-stop", &line);
+    let args = stop(&["web", "--target", "laptop", "--json"]);
+    let out = two.fleet(&two.desk, &args);
+    assert_eq!(
+        (error(&out), out.status.code()),
+        (ErrorCode::OutcomeUnknown, Some(6)),
+        "{out:?}"
+    );
+    let error: Error = decode(&out.stdout).unwrap();
+    let text = error.to_string();
+    let run = text.split("fleet reconcile ").nth(1).unwrap();
+    let run = run.split('\'').next().unwrap();
+    fs::remove_file(docker.0.join("later-stop")).unwrap();
+    let mut last = None;
+    for _ in 0..50 {
+        let out = two.fleet(&two.desk, &["reconcile", run, "--json"]);
+        if out.status.success() {
+            last = Some(report(&out).outcome);
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+    assert_eq!(last, Some(Outcome::Done));
+    assert_eq!(docker.stops(), 1);
+}
+
+#[test]
+fn only_a_paired_controller_with_the_right_approval_stops_something() {
+    let world = World::new();
+    let docker = Docker::new(&world);
+    let known = paired(&world);
+    let wish = Wish::StopContainers {
+        containers: vec!["temporary".into()],
+    };
+    let propose = request(&Request::ProposeOperation {
+        wish: Box::new(wish.clone()),
+    });
+    // Not after hello alone.
+    let (mut child, mut input, mut output) = {
+        let mut child = worker(&world).spawn().unwrap();
+        let (input, output) = (child.stdin.take().unwrap(), child.stdout.take().unwrap());
+        (child, input, output)
+    };
+    use std::io::Write as _;
+    input
+        .write_all(&[hello(), propose.clone()].concat())
+        .unwrap();
+    next(&mut output);
+    let refused = answers(&next(&mut output)).remove(0);
+    assert!(matches!(refused, Reply::Error(e) if e.code == ErrorCode::NotPaired));
+    drop(input);
+    child.wait().unwrap();
+
+    let mut child = worker(&world).spawn().unwrap();
+    let (mut input, mut output) = (child.stdin.take().unwrap(), child.stdout.take().unwrap());
+    opened(&mut input, &mut output, &known);
+    input.write_all(&propose).unwrap();
+    let Reply::Proposed(proposal) = answers(&next(&mut output)).remove(0) else {
+        panic!()
+    };
+    let operation = proposal.operation.unwrap();
+    // It is gone for good, and no person said so.
+    let approval = Approval::new(&operation, clock());
+    input
+        .write_all(&request(&Request::Operate { approval }))
+        .unwrap();
+    let mut reply = answers(&next(&mut output)).remove(0);
+    while matches!(reply, Reply::Progress(_)) {
+        reply = answers(&next(&mut output)).remove(0);
+    }
+    assert!(matches!(reply, Reply::Error(e) if e.code == ErrorCode::ApprovalRequired));
+    drop(input);
+    child.wait().unwrap();
+    assert_eq!(docker.stops(), 0);
+}
+
+/// Something that the real Docker does, or `None` if there is none here.
+fn docker(args: &[&str]) -> Option<String> {
+    let home = std::env::var_os("HOME")?;
+    let places = [
+        Path::new(&home).join(".docker/bin/docker"),
+        "/usr/local/bin/docker".into(),
+        "/usr/bin/docker".into(),
+    ];
+    let program = places.into_iter().find(|place| place.exists())?;
+    let out = Command::new(program).args(args).output().unwrap();
+    let text = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+    out.status.success().then_some(text)
+}
+
+/// With containers of its own. Run it with `--ignored` where Docker runs. It needs the
+/// image `TEST_IMAGE`, and gets nothing from the network.
+#[test]
+#[ignore = "needs Docker and an image"]
+fn the_real_docker_stops_a_container_of_this_test() {
+    let image = std::env::var("TEST_IMAGE").expect("TEST_IMAGE");
+    let name = |kind: &str| format!("fleet-test-{kind}-{}", std::process::id());
+    let start = |name: &str, more: &[&str], command: &[&str]| {
+        let args = [
+            &["run", "-d", "--pull", "never", "--name", name][..],
+            more,
+            &[&image],
+            command,
+        ];
+        docker(&args.concat()).unwrap_or_else(|| panic!("cannot start {name}"))
+    };
+    struct Gone(Vec<String>);
+    impl Drop for Gone {
+        fn drop(&mut self) {
+            for name in &self.0 {
+                docker(&["rm", "-f", name]);
+            }
+        }
+    }
+    let (quick, stubborn, other) = (name("quick"), name("stubborn"), name("other"));
+    let _gone = Gone(vec![quick.clone(), stubborn.clone(), other.clone()]);
+    let quick_id = start(&quick, &["--init"], &["sleep", "300"]);
+    start(
+        &stubborn,
+        &["--stop-timeout", "2"],
+        &["sh", "-c", "trap '' TERM; while :; do sleep 1; done"],
+    );
+    start(&other, &["--init"], &["sleep", "300"]);
+    let world = World::new();
+    let fleet = |args: &[&str]| {
+        let mut command = world.command(args);
+        command.env("HOME", std::env::var_os("HOME").unwrap());
+        command.output().unwrap()
+    };
+    let out = fleet(&stop(&[&quick, &stubborn, "--json"]));
+    assert_eq!(
+        (report(&out).outcome, out.status.code()),
+        (Outcome::Done, Some(0))
+    );
+    let running = docker(&["ps", "--format", "{{.Names}}"]).unwrap();
+    assert!(running.contains(&other) && !running.contains(&quick) && !running.contains(&stubborn));
+    // The same name for another container is another container.
+    let out = fleet(&stop(&[&quick, "--dry-run", "--json"]));
+    let old: Proposal = decode(&out.stdout).unwrap();
+    docker(&["rm", &quick]).unwrap();
+    assert_ne!(start(&quick, &["--init"], &["sleep", "300"]), quick_id);
+    let Task::StopContainer(task) = &old.operation.unwrap().body.steps[0];
+    assert_eq!(task.id, quick_id);
+    let out = fleet(&stop(&[&quick_id, "--json"]));
+    let refused: Proposal = decode(&out.stdout).unwrap();
+    assert_eq!(refused.refused.len(), 1);
+}

@@ -72,6 +72,14 @@ pub trait Hands {
     fn is_done(&self, at: At<'_>, task: &Task) -> Result<bool, Error>;
 }
 
+/// What came of a wish.
+#[derive(Clone, Debug)]
+pub enum Answered {
+    /// It was not carried out.
+    Proposal(Proposal),
+    Report(OperationReport),
+}
+
 /// Finds out what the wish means here and stores it as a plan. It changes nothing
 /// else.
 pub fn propose(
@@ -286,12 +294,14 @@ fn settle_open(store: &Store, hands: &dyn Hands, clock: &dyn Fn() -> Millis) -> 
 /// What is written down about an operation that was planned here. This needs no
 /// lock, also while it is going on.
 pub fn report(store: &Store, run: &RunId) -> Result<OperationReport, Error> {
-    let operation = find(store, run)?.ok_or_else(|| {
-        let message = format!("there is no operation {run} here");
-        Error::new(ErrorCode::UnknownRun, message)
-    })?;
+    let operation = find(store, run)?.ok_or_else(|| unknown(run))?;
     let course = load::<Course>(store, &course_path(run))?;
     OperationReport::new(operation, course).map_err(|e| store.name_file(&course_path(run), e))
+}
+
+pub(crate) fn unknown(run: &RunId) -> Error {
+    let message = format!("there is no operation {run} here");
+    Error::new(ErrorCode::UnknownRun, message)
 }
 
 /// `None` if this ID is not of an operation that was planned here.

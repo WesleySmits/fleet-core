@@ -5,12 +5,18 @@ use fleet::measure::clock;
 use fleet::model::RunState;
 use fleet::remote::{self, LIMIT};
 
-use super::{Reply, apply::show, find};
+use fleet::store::Store;
+
+use super::{Reply, apply::show, find_with, operate};
 
 /// `fleet reconcile`. Needs no terminal: it only finishes or puts back what was
 /// approved before.
 pub fn run(args: lexopt::Parser) -> Result<Reply, Error> {
-    let (root, store, run) = find(args, "fleet reconcile RUN")?;
+    let expected = "fleet reconcile RUN";
+    let (root, store, run) = find_with(args, expected, Store::find_run_or_operation)?;
+    if let Some(reply) = operate::reconcile(&store, &run)? {
+        return Ok(reply);
+    }
     if let Some(sent) = remote::sent(&store, &run)? {
         let done = remote::reconcile(&store, &sent, LIMIT)?;
         let found = Ok((done.plan, done.report));

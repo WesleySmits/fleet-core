@@ -19,9 +19,10 @@ use crate::inspect::{RunReport, inspect};
 use crate::look::{self, Here, Progress, Question, Seen, paced};
 use crate::measure::clock;
 use crate::model::{
-    Attempt, Digest, Enrolment, Exchange, Grant, Millis, Nonce, PairingId, Purpose, RunId, Seal,
-    Secret, Session, Target, TargetId, Wanted,
+    Approval, Attempt, Digest, Enrolment, Exchange, Grant, Millis, Nonce, OperationReport,
+    PairingId, Proposal, Purpose, RunId, Seal, Secret, Session, Target, TargetId, Wanted, Wish,
 };
+use crate::operate;
 use crate::pair;
 use crate::plan::{Answer, Ask, random};
 use crate::status::{Status, measured};
@@ -95,6 +96,22 @@ pub enum Request {
     Reconcile {
         run: RunId,
     },
+    /// Looks up what this means here and stores a plan for it.
+    ProposeOperation {
+        wish: Box<Wish>,
+    },
+    /// Carries out the plan that this is about. One that was carried out before stays
+    /// as it is.
+    Operate {
+        approval: Approval,
+    },
+    InspectOperation {
+        run: RunId,
+    },
+    /// Finds out how it ended, or takes it back if it did not begin.
+    SettleOperation {
+        run: RunId,
+    },
 }
 
 impl Request {
@@ -109,6 +126,7 @@ impl Request {
                 | Self::Observe
                 | Self::Look { .. }
                 | Self::Inspect { .. }
+                | Self::InspectOperation { .. }
         )
     }
 }
@@ -123,7 +141,7 @@ pub struct Opening {
 
 impl Message for Request {
     const SCHEMA: &'static str = "fleet.request";
-    /// 1.1: `look`.
+    /// 1.1: `look`, and four about operations.
     const VERSION: Version = Version { major: 1, minor: 1 };
 }
 
@@ -137,7 +155,7 @@ pub enum Reply {
     },
     Authenticated,
     Status(Box<Status>),
-    /// Comes any number of times before the answer to `look`.
+    /// Comes any number of times before the answer to `look` or `operate`.
     Progress(Progress),
     Seen(Box<Seen>),
     RunReport(Box<RunReport>),
@@ -150,13 +168,16 @@ pub enum Reply {
         applied: Applied,
         report: Box<RunReport>,
     },
+    Proposed(Box<Proposal>),
+    /// What is known about an operation.
+    Operation(Box<OperationReport>),
     /// The request was refused, or it failed.
     Error(Error),
 }
 
 impl Message for Reply {
     const SCHEMA: &'static str = "fleet.reply";
-    /// 1.1: `progress` and `seen`, and two error codes.
+    /// 1.1: `progress`, `seen`, `proposed` and `operation`, and two error codes.
     const VERSION: Version = Version { major: 1, minor: 1 };
 }
 
@@ -297,6 +318,7 @@ fn answer(
         }
         (request, Stage::Paired(pairing)) => {
             let work = Work { root, pairing };
+            let home = here.home;
             match request {
                 Request::Look { question } => while_paired(root, pairing, || {
                     let mut tell = telling(root, pairing, output);
@@ -310,6 +332,21 @@ fn answer(
                 Request::Objects { run, list } => work.receive(&run, list, input),
                 Request::Apply { run, grant } => work.apply(&run, &grant),
                 Request::Reconcile { run } => work.reconcile(&run),
+                Request::ProposeOperation { wish } => work.propose_operation(home, &wish),
+                Request::Operate { approval } => {
+                    let mut tell = telling(root, pairing, output);
+                    work.operate(home, &approval, &mut |progress| {
+                        // It goes on, whether or not anybody listens.
+                        let _ = tell(progress);
+                    })
+                }
+                Request::InspectOperation { run } => while_paired(root, pairing, || {
+                    let unknown = || operate::unknown(&run);
+                    let store = Store::open_existing(root)?.ok_or_else(unknown)?;
+                    let report = operate::report(&store, &run)?;
+                    Ok(Reply::Operation(Box::new(report)))
+                }),
+                Request::SettleOperation { run } => work.settle_operation(home, &run),
                 // The others were handled above.
                 _ => while_paired(root, pairing, || {
                     Ok(Reply::Status(Box::new(measured(measure, clock))))

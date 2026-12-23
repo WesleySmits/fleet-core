@@ -6,11 +6,16 @@ use fleet::measure::clock;
 use fleet::model::{ChangeState, PLAN_MS, Plan, Route, RunState};
 use fleet::remote::{self, LIMIT};
 
-use super::{Reply, find, plan, status};
+use fleet::store::Store;
+
+use super::{Reply, find_with, operate, plan, status};
 
 /// `fleet inspect`. Reads only, and makes nothing.
 pub fn run(args: lexopt::Parser) -> Result<Reply, Error> {
-    let (_, store, run) = find(args, "fleet inspect RUN")?;
+    let (_, store, run) = find_with(args, "fleet inspect RUN", Store::find_run_or_operation)?;
+    if let Some(reply) = operate::inspect(&store, &run)? {
+        return Ok(reply);
+    }
     let sent = remote::sent(&store, &run)?;
     let (plan, report) = match &sent {
         None => inspect(&store, &run)?,

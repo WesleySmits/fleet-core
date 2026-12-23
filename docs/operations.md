@@ -1,6 +1,6 @@
 # Operations
 
-An operation changes something on a computer that is not a skill, such as stopping a container. This page has the rules for all of them. Skills keep [their own way](plan.md), because a skill can always be put back as a whole. What an operation did can often not be put back.
+An operation changes something on a computer that is not a skill, such as stopping a container. This page has the rules for all of them. At this moment there is one kind, [stopping a Docker container](services.md). Skills keep [their own way](plan.md), because a skill can always be put back as a whole. What an operation did can often not be put back.
 
 ## What Fleet always does
 

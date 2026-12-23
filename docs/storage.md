@@ -21,6 +21,7 @@ Fleet makes the folder and any missing folder above it. Folders get mode 0700 an
 | `sent/<run>.json` | A plan that [another computer](remote.md) keeps too, and how to reach it. Stored before that computer may carry it out |
 | `syncs/<id>.json` | The runs that one [`fleet sync`](sync.md) made, or one undo of it, and which are on another computer. Each is added before it starts. Removed at the end if none did |
 | `operations/plans/<run>.json`, `operations/courses/<run>.json` | The plan of an [operation](operations.md), and what happened to each of its steps. The second is replaced as a whole before and after each step |
+| `operations/sent/<run>.json` | An operation on another computer, and the way to it. Its journal is there |
 | `operations/open.json` | The last operation that began. It may be unfinished |
 | `status/this-computer.json`, `status/targets/<target>.json` | The last [measurements](status.md) |
 | `history/this-computer.json`, `history/targets/<target>.json` | What was measured in [the last day](status.md#the-last-day), at most 2.6 KB for each computer. Stored after the measurement itself, so after an interruption it can lack that one |

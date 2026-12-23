@@ -1,0 +1,207 @@
+//! What really changes this computer in an [operation](crate::operate).
+
+use std::path::Path;
+
+use crate::docker::{Container, Docker};
+use crate::error::{Error, ErrorCode, quoted};
+use crate::look::Progress;
+use crate::model::{ContainerTask, MAX_STEPS, Refused, Task, Wish, is_id_of};
+use crate::operate::{At, Found, Hands, Ready, Tell};
+
+/// What Docker does if the container says nothing about it.
+const PATIENCE_S: i64 = 10;
+/// However long a container wants, somebody waits for it.
+const MAX_PATIENCE_S: i64 = 600;
+
+pub struct System<'a> {
+    pub home: Option<&'a Path>,
+}
+
+impl Hands for System<'_> {
+    fn find(&self, wish: &Wish) -> Result<Found, Error> {
+        match wish {
+            Wish::StopContainers { containers } => self.find_containers(containers),
+        }
+    }
+
+    fn check(&self, _: At<'_>, task: &Task) -> Result<Ready, Error> {
+        match task {
+            Task::StopContainer(planned) => {
+                let docker = self.docker(planned)?;
+                let Some(container) = docker.container(&planned.id)? else {
+                    return Err(outdated("this container is not there any more"));
+                };
+                let now = task_of(&docker, &container);
+                if (&now.name, &now.image) != (&planned.name, &planned.image)
+                    || (now.is_removed, now.comes_back) != (planned.is_removed, planned.comes_back)
+                {
+                    return Err(outdated("this container was changed since it was planned"));
+                }
+                Ok(match container.is_running {
+                    true => Ready::Yes,
+                    false => Ready::Already,
+                })
+            }
+        }
+    }
+
+    fn carry_out(&self, _: At<'_>, task: &Task, tell: &mut Tell<'_>) -> Result<(), Error> {
+        match task {
+            Task::StopContainer(planned) => {
+                let docker = self.docker(planned)?;
+                docker.stop(&planned.id, planned.patience_s, &mut || {
+                    tell(Progress {
+                        at: Some(planned.name.clone()),
+                        ..Progress::default()
+                    });
+                })
+            }
+        }
+    }
+
+    fn is_done(&self, _: At<'_>, task: &Task) -> Result<bool, Error> {
+        match task {
+            Task::StopContainer(planned) => {
+                let container = self.docker(planned)?.container(&planned.id)?;
+                Ok(container.is_none_or(|container| !container.is_running))
+            }
+        }
+    }
+}
+
+impl System<'_> {
+    /// Only the Docker of the plan.
+    fn docker(&self, planned: &ContainerTask) -> Result<Docker, Error> {
+        let docker = Docker::find(self.home)?;
+        if docker.endpoint == planned.endpoint && docker.engine == planned.engine {
+            return Ok(docker);
+        }
+        Err(outdated(
+            "docker uses another Docker now than when this was planned",
+        ))
+    }
+
+    fn find_containers(&self, wanted: &[String]) -> Result<Found, Error> {
+        if !(1..=MAX_STEPS).contains(&wanted.len()) {
+            let message = format!("name at least one container, and at most {MAX_STEPS}");
+            return Err(Error::new(ErrorCode::InvalidValue, message));
+        }
+        let docker = Docker::find(self.home)?;
+        let all = docker.containers()?;
+        let (mut found, mut seen) = (Found::default(), Vec::new());
+        for what in wanted {
+            match pick(&all, what) {
+                Ok(container) if seen.contains(&&container.id) => {}
+                Ok(container) => {
+                    seen.push(&container.id);
+                    let task = task_of(&docker, container);
+                    found.steps.push(Task::StopContainer(task));
+                }
+                Err(error) => found.refused.push(Refused {
+                    what: what.clone(),
+                    error,
+                }),
+            }
+        }
+        Ok(found)
+    }
+}
+
+fn outdated(message: &str) -> Error {
+    Error::new(ErrorCode::OutdatedPlan, message)
+}
+
+fn task_of(docker: &Docker, container: &Container) -> ContainerTask {
+    let patience = match container.patience_s.unwrap_or(PATIENCE_S) {
+        ..0 => MAX_PATIENCE_S,
+        seconds => seconds.min(MAX_PATIENCE_S),
+    };
+    ContainerTask {
+        endpoint: docker.endpoint.clone(),
+        engine: docker.engine.clone(),
+        id: container.id.clone(),
+        name: container.name.clone(),
+        image: container.image.clone(),
+        is_removed: container.is_removed,
+        // With `unless-stopped` it stays as somebody left it.
+        comes_back: container.restart == "always",
+        patience_s: patience as u32,
+    }
+}
+
+/// The only container with this name, or with an ID that starts like this.
+fn pick<'a>(all: &'a [Container], what: &str) -> Result<&'a Container, Error> {
+    let mut fitting = all
+        .iter()
+        .filter(|one| one.name == what || is_id_of(what, &one.id));
+    let refuse = |code, message: String| Err(Error::new(code, message));
+    match (fitting.next(), fitting.next()) {
+        (Some(one), None) => Ok(one),
+        (None, _) => {
+            let message = format!(
+                "there is no container with the name {}; an ID needs at least 12 characters",
+                quoted(what)
+            );
+            refuse(ErrorCode::InvalidValue, message)
+        }
+        (Some(one), Some(other)) => {
+            let message = format!(
+                "{} can be the container {} or {}",
+                quoted(what),
+                quoted(&one.name),
+                quoted(&other.name)
+            );
+            refuse(ErrorCode::NameConflict, message)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn container(id: &str, name: &str) -> Container {
+        Container {
+            id: id.repeat(16),
+            name: name.into(),
+            image: "example/web:1".into(),
+            is_running: true,
+            is_removed: false,
+            restart: "no".into(),
+            patience_s: None,
+        }
+    }
+
+    #[test]
+    fn a_container_is_only_picked_if_there_is_no_doubt() {
+        let all = [
+            container("abcd", "web"),
+            container("abce", "abcdabcdabcd"),
+            container("0123", "web-1"),
+        ];
+        let name = |what: &str| pick(&all, what).map(|one| &*one.name).map_err(|e| e.code);
+        assert_eq!(name("web"), Ok("web"));
+        assert_eq!(name(&"0123".repeat(16)), Ok("web-1"));
+        assert_eq!(name("012301230123"), Ok("web-1"));
+        assert_eq!(name("abcdabcdabcd"), Err(ErrorCode::NameConflict));
+        for what in ["", "we", "01230123012", "0123012301239", "WEB", "/web"] {
+            assert_eq!(name(what), Err(ErrorCode::InvalidValue), "{what}");
+        }
+    }
+
+    #[test]
+    fn a_container_gets_the_time_that_it_wants_with_an_end() {
+        let docker = Docker::fake("unix:///run/docker.sock", "engine");
+        for (wants, gets) in [
+            (None, 10),
+            (Some(0), 0),
+            (Some(90), 90),
+            (Some(-1), 600),
+            (Some(i64::MAX), 600),
+        ] {
+            let mut one = container("abcd", "web");
+            one.patience_s = wants;
+            assert_eq!(task_of(&docker, &one).patience_s, gets);
+        }
+    }
+}

@@ -13,8 +13,10 @@ use crate::error::{Error, ErrorCode};
 use crate::inspect::{RunReport, untold};
 use crate::look::{Progress, Question, Seen};
 use crate::model::{
-    Agreement, Code, Digest, Exchange, Grant, Nonce, Paired, Purpose, RunId, TargetId, Wanted,
+    Agreement, Approval, Code, Digest, Exchange, Grant, Nonce, OperationReport, Paired, Proposal,
+    Purpose, RunId, TargetId, Wanted, Wish,
 };
+use crate::operate;
 use crate::plan::{Answer, Ask, random};
 use crate::status::Status;
 
@@ -167,20 +169,35 @@ impl<R: Read, W: Write> Client<R, W> {
     pub fn look(
         &mut self,
         question: &Question,
-        mut heard: impl FnMut(Progress),
+        heard: impl FnMut(Progress),
     ) -> Result<Seen, Error> {
         let request = Request::Look {
             question: question.clone(),
         };
         self.request(&request)?;
+        self.hear(heard, |reply| match reply {
+            Reply::Seen(seen) if seen.answers(question) => Some(*seen),
+            _ => None,
+        })?
+    }
+
+    /// The answer to a request that can take long, after any number of progress.
+    fn hear<T>(
+        &mut self,
+        mut heard: impl FnMut(Progress),
+        wanted: impl Fn(Reply) -> Option<T>,
+    ) -> Result<Result<T, Error>, Error> {
         loop {
             let answer = self.answer(|reply| match reply {
                 Reply::Progress(progress) => Some(Err(progress)),
-                Reply::Seen(seen) if seen.answers(question) => Some(Ok(*seen)),
-                _ => None,
+                reply => wanted(reply).map(Ok),
             })?;
-            match answer? {
-                Ok(seen) => return Ok(seen),
+            let answer = match answer {
+                Ok(answer) => answer,
+                Err(e) => return Ok(Err(e)),
+            };
+            match answer {
+                Ok(answer) => return Ok(Ok(answer)),
                 Err(progress) => {
                     // The answer itself is still to come.
                     self.is_over = true;
@@ -284,6 +301,52 @@ impl<R: Read, W: Write> Client<R, W> {
             _ => None,
         });
         answer.map_err(|e| untold(run, &e))?
+    }
+
+    /// Lets the worker look up what this means there and make a plan for it. The caller
+    /// has to check the answer.
+    pub fn propose_operation(&mut self, wish: &Wish) -> Result<Proposal, Error> {
+        let wish = Box::new(wish.clone());
+        self.ask(&Request::ProposeOperation { wish }, |reply| match reply {
+            Reply::Proposed(proposal) => Some(*proposal),
+            _ => None,
+        })?
+    }
+
+    /// Lets the worker carry out what this allows. The errors mean the same as those
+    /// of `apply`. `heard` is called while it goes on.
+    pub fn operate(
+        &mut self,
+        approval: &Approval,
+        heard: impl FnMut(Progress),
+    ) -> Result<OperationReport, Error> {
+        let approval = approval.clone();
+        let run = approval.run.clone();
+        self.request(&Request::Operate { approval })?;
+        let answer = self.hear(heard, |reply| match reply {
+            Reply::Operation(report) if report.operation.run == run => Some(*report),
+            _ => None,
+        });
+        answer.map_err(|e| operate::untold(&run, &e))?
+    }
+
+    pub fn inspect_operation(&mut self, run: &RunId) -> Result<OperationReport, Error> {
+        self.operation(run, &Request::InspectOperation { run: run.clone() })?
+    }
+
+    pub fn settle_operation(&mut self, run: &RunId) -> Result<OperationReport, Error> {
+        self.operation(run, &Request::SettleOperation { run: run.clone() })?
+    }
+
+    fn operation(
+        &mut self,
+        run: &RunId,
+        request: &Request,
+    ) -> Result<Result<OperationReport, Error>, Error> {
+        self.ask(request, |reply| match reply {
+            Reply::Operation(report) if report.operation.run == *run => Some(*report),
+            _ => None,
+        })
     }
 
     /// The outer error means that nobody knows what the worker did, and the inner

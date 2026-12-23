@@ -22,14 +22,18 @@ These are all the requests. None of them holds a command or an option, or says w
 | `objects` | `stored`: takes those contents, which follow the request |
 | `apply` | `ended`: carries out a stored plan for which the request brings the approval, like [`fleet apply`](apply.md). Says how the run ended, and whether that was `now` or `before` |
 | `reconcile` | `ended`: finishes one run or puts everything back, like [`fleet reconcile`](recovery.md) |
+| `propose-operation` | `proposed`: looks up what is asked for, such as stopping a container by its name, and stores a plan for [the operation](operations.md) here |
+| `operate` | `operation`: carries out that plan if the request brings an approval for it, and says how each step ended. Before it any number of `progress` can come |
+| `inspect-operation` | `operation`: what is written down about it |
+| `settle-operation` | `operation`: finds out how it ended if it was stopped halfway, or takes it back if it did not begin |
 
 Everything after `authenticate` works only with it, and only while [the pairing](pairing.md) is there. Without that the worker tells its version, platform and clock, and nothing else. A `hello` with a known pairing also gets the name and random ID of this computer.
 
-The worker opens no port and uses no network. It starts no other program, except for `look`: some questions need a program of the operating system, and those that Fleet starts are [a fixed list](readers.md#programs-that-fleet-starts). A request can never name one. `observe` and `inspect` change no file and hold no lock. `look` changes nothing that it looks at. `pair` uses up an offer and stores the pairing, or counts a wrong code; without an offer it changes nothing. No request makes the state folder. When the worker ends, nothing else stays behind.
+The worker opens no port and uses no network. It starts no other program, except for `look` and for operations: some need a program such as `docker`, and those that Fleet starts are [a fixed list](readers.md#programs-that-fleet-starts). A request can never name one. `observe`, `inspect` and `inspect-operation` change no file and hold no lock. `look` changes nothing that it looks at. `pair` uses up an offer and stores the pairing, or counts a wrong code; without an offer it changes nothing. No request makes the state folder. When the worker ends, nothing else stays behind.
 
 ## What a controller can change
 
-The last six requests are for changes. The worker trusts nothing in them:
+`propose` and all requests after it in the table are for changes, except `inspect-operation`. The first six of them are about skills. The worker trusts nothing in them:
 
 - **Where something goes** is only in the pairing. A request names a product, and the worker takes the folder that you offered for it. A run about another folder, for example one that you made on this computer yourself, is refused with `not-permitted`.
 - **What is wanted** has to be one skill with everything it requires and nothing else. It is checked like a lock file: paths, sizes, digests and names.
@@ -38,7 +42,9 @@ The last six requests are for changes. The worker trusts nothing in them:
 
 A request for a change and [`fleet pair revoke`](pairing.md#take-it-back) wait for each other. So a run that was going on is finished when `revoke` returns, and nothing starts after it. The worker never makes `revoke` wait for the other computer.
 
-**If the connection breaks during a run, the worker still finishes that run**, and then ends.
+**An operation** is what [the page about it](operations.md) says. A request can only name what it is about, such as a container, and this computer finds out what that is. The approval is for the digest of exactly that plan. For what cannot be undone it says that a person confirmed it, and the worker cannot check that. An operation can take minutes, so `revoke` does not wait for it: the step that is going on is finished, and no other one begins.
+
+**If the connection breaks during a run, the worker still finishes that run**, or that operation, and then ends.
 
 **This is not a wall around the computer.** Whoever can start the worker is logged in as you, and can read the same without it.
 
@@ -66,10 +72,10 @@ The documents follow [the contracts](contracts.md#json-documents). Requests are 
 - All these digits are lowercase hexadecimal. [How the proofs are made](pairing.md#the-conversation).
 - `session` is `null` if the controller is not paired yet, and `paired` is `null` if the worker does not know the pairing.
 - `pair` has `controller`, `nonce` and `proof`. `paired` has `enrolment`, the fields of a `fleet.enrolment`, and `proof`.
-- `propose` has `ask`, with `target`, `product` and `skill`, and `desired`, with `owner`, the digests `config` and `lock`, and `packages`, each like in a plan. `apply` has `run` and `grant`. `objects` has `run` and `list`. The other requests for changes only have `run`.
+- `propose` has `ask`, with `target`, `product` and `skill`, and `desired`, with `owner`, the digests `config` and `lock`, and `packages`, each like in a plan. `apply` has `run` and `grant`. `objects` has `run` and `list`. `propose-operation` has `wish`, for example `{"stop-containers":{"containers":["web"]}}`, and `operate` has `approval`, with `run`, the digest `operation`, `is_confirmed` and `given_at_ms`. The other requests for changes only have `run`.
 - `plan-answer` holds the fields of a `fleet.plan-answer`, `missing` is a list of digests, and `ended` has `applied` and `report`. In a plan that a controller asked for, `sources` is `null`.
-- `status` holds the fields of a `fleet.status` document and `run-report` those of a `fleet.run-report`.
-- `progress` has `items`, `bytes` and `at`, which is `null` or what the worker is looking at. It is only there to show, and it can hold any character. It comes at least every ten seconds while a question takes that long, so silence means that something is wrong. It belongs to the `look` that is being answered, and `seen` or `error` still follows.
+- `status` holds the fields of a `fleet.status` document and `run-report` those of a `fleet.run-report`. `proposed` holds those of a `fleet.proposal`, and `operation` those of a `fleet.operation-report`.
+- `progress` has `items`, `bytes` and `at`, which is `null` or what the worker is looking at. It is only there to show, and it can hold any character. It comes at least every ten seconds while a question takes that long, so silence means that something is wrong. It belongs to the `look` or `operate` that is being answered, and that answer or an `error` still follows.
 - `program` is the version of the program that speaks. It is only shown to people.
 - Any request can get `{"error":{"code":"...","message":"..."}}` instead, with the fields of a `fleet.error`.
 - Answers come in the order of the requests. You may send the next request before you have the answer, but keep reading meanwhile: if nobody reads the answers, the worker stops reading too, and both sides wait forever.
@@ -97,7 +103,7 @@ Only messages go to standard output. The reason for exit codes 1 to 3 is on stan
 
 ## The side that asks
 
-`fleet::worker::Client` holds the same conversation from the other side, over any two streams. It has the same limits and trusts the worker as little. `connect` says hello to a worker that is not paired yet, and `open` returns only after both sides have proved who they are. It stops with an error if something else than a worker answers, such as the text of a login script, or if the answer is about another run. After an answer that is missing or wrong, it refuses to go on. If that was the answer to `apply` or `reconcile`, the error is `outcome-unknown`. With any other error from these two, the run was not started.
+`fleet::worker::Client` holds the same conversation from the other side, over any two streams. It has the same limits and trusts the worker as little. `connect` says hello to a worker that is not paired yet, and `open` returns only after both sides have proved who they are. It stops with an error if something else than a worker answers, such as the text of a login script, or if the answer is about another run. After an answer that is missing or wrong, it refuses to go on. If that was the answer to `apply`, `reconcile` or `operate`, the error is `outcome-unknown`. With any other error from these three, nothing was started.
 
 It does not judge a plan. Whoever shows one for approval has to check first that it is what was asked for.
 

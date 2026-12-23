@@ -4,7 +4,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::{Digest, MAX_CLOCK_SKEW_MS, Millis, RunId};
+use super::{Digest, MAX_CLOCK_SKEW_MS, Millis, Route, RunId, Target};
 use crate::contract::{self, Message};
 use crate::error::{Error, ErrorCode};
 
@@ -28,6 +28,27 @@ pub enum Wish {
         /// Names or whole IDs.
         containers: Vec<String>,
     },
+}
+
+impl Wish {
+    /// Whether this is something that was asked for, as far as another computer can
+    /// tell.
+    pub fn covers(&self, task: &Task) -> bool {
+        match (self, task) {
+            (Self::StopContainers { containers }, Task::StopContainer(task)) => containers
+                .iter()
+                .any(|what| *what == task.name || is_id_of(what, &task.id)),
+        }
+    }
+}
+
+/// The fewest characters that stand for a container by its ID. Fewer could be the name
+/// of something else.
+const MIN_CONTAINER_ID: usize = 12;
+
+/// Whether this is enough of the ID to mean this container.
+pub fn is_id_of(what: &str, id: &str) -> bool {
+    what.len() >= MIN_CONTAINER_ID && id.starts_with(what)
 }
 
 /// What can be done about it afterwards.
@@ -482,6 +503,20 @@ fn outcome(course: Option<&Course>) -> Outcome {
     }
 }
 
+/// An operation on another computer, and the way to it. Stored before it can be
+/// carried out there.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SentOperation {
+    pub route: Route,
+    pub target: Target,
+    pub operation: Operation,
+}
+
+impl Message for SentOperation {
+    const SCHEMA: &'static str = "fleet.sent-operation";
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -513,6 +548,18 @@ mod tests {
         );
         let worst = operation(vec![stop.clone(), lose, stop]);
         assert_eq!(worst.body.recovery, Recovery::Irreversible);
+    }
+
+    #[test]
+    fn another_computer_cannot_plan_something_else_than_was_asked() {
+        let covers = |containers: &[&str]| {
+            let containers = containers.iter().map(|what| what.to_string()).collect();
+            Wish::StopContainers { containers }.covers(&container(false))
+        };
+        assert!(covers(&["db", "example-web"]) && covers(&[&"a".repeat(12)]));
+        for other in [&["db"][..], &["example"], &["b"], &[""], &[]] {
+            assert!(!covers(other), "{other:?}");
+        }
     }
 
     #[test]

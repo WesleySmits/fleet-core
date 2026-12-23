@@ -278,6 +278,35 @@ fn the_other_messages_have_these_names() {
             r#"{"apply":{"grant":{"actions":["apply"],"#.to_owned(),
         ),
         (
+            Request::ProposeOperation {
+                wish: Box::new(Wish::StopContainers {
+                    containers: vec!["web".into()],
+                }),
+            },
+            r#"{"propose-operation":{"wish":{"stop-containers":{"containers":["web"]}}}}"#.to_owned(),
+        ),
+        (
+            Request::Operate {
+                approval: Approval {
+                    run: id.clone(),
+                    operation: digest.clone(),
+                    is_confirmed: false,
+                    given_at_ms: 7,
+                },
+            },
+            format!(
+                r#"{{"operate":{{"approval":{{"given_at_ms":7,"is_confirmed":false,"operation":"{digest}","run":"{run}"}}}}}}"#
+            ),
+        ),
+        (
+            Request::InspectOperation { run: id.clone() },
+            format!(r#"{{"inspect-operation":{{"run":"{run}"}}}}"#),
+        ),
+        (
+            Request::SettleOperation { run: id.clone() },
+            format!(r#"{{"settle-operation":{{"run":"{run}"}}}}"#),
+        ),
+        (
             Request::Reconcile { run: id },
             format!(r#"{{"reconcile":{{"run":"{run}"}}}}"#),
         ),

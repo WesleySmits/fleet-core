@@ -8,11 +8,13 @@ mod config;
 mod explain;
 mod inspect;
 mod look;
+mod operate;
 mod overview;
 mod pair;
 mod plan;
 mod reconcile;
 mod rollback;
+mod services;
 mod status;
 mod sync;
 mod terminal;
@@ -45,7 +47,7 @@ Commands:
   config pin [--config PATH]      Bring the lock file in line with the folders of the skills
   explain TARGET skill:NAME [--product ID] [--config PATH]
                                   Say why a skill is or is not there
-  inspect RUN                     Say what a run did and what is there now
+  inspect RUN                     Say what a run or operation did and what is there now
   pair offer --target ID --owner ID [--product NAME=FOLDER]...
                                   Let another computer manage this one, and show the code for it
   pair accept TARGET [--config PATH]
@@ -53,8 +55,11 @@ Commands:
   pair revoke                     End what 'pair offer' on this computer began
   plan --target ID --select skill:NAME [--product ID] [--config PATH]
                                   Show and store what installing a skill would change
-  reconcile RUN                   Finish a run that stopped halfway, or put everything back
+  reconcile RUN                   Finish a run that stopped halfway, or put everything back.
+                                  Of an operation it finds out how it ended
   rollback RUN                    Put back what a run or a whole sync changed
+  services stop NAME... [--target ID [--config PATH]] [--dry-run]
+                                  Stop these Docker containers, and no others
   status [--target ID [--config PATH]] [--refresh]
                                   Show processor, memory and disk use; --refresh measures first
   status --all [--config PATH] [--refresh]
@@ -170,6 +175,7 @@ fn run(mut args: Vec<OsString>, json: bool) -> Result<Reply, Error> {
         Some("plan") => plan::run(args),
         Some("reconcile") => reconcile::run(args),
         Some("rollback") => rollback::run(args),
+        Some("services") => services::run(args, json),
         Some("status") => status::run(args, json),
         Some("sync") => sync::run(args),
         Some("version") => version::run(args),

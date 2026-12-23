@@ -10,11 +10,14 @@ use super::{Reply, not_paired, read_contents};
 use crate::apply::{self, Applied, ready, stored};
 use crate::contract;
 use crate::error::{Error, ErrorCode};
+use crate::hands::System;
 use crate::inspect::{RunReport, inspect, report, untold};
 use crate::measure::clock;
 use crate::model::{
-    Actor, Digest, Grant, Millis, Pairing, PairingId, Plan, Platform, RunId, Wanted,
+    Actor, Approval, Digest, Grant, Millis, Pairing, PairingId, Plan, Platform, RunId, Task,
+    Wanted, Wish,
 };
+use crate::operate::{self, At, Found, Hands, Ready, Tell};
 use crate::pair;
 use crate::plan::{self, Ask, Outcome};
 use crate::rollback;
@@ -99,8 +102,65 @@ impl Work<'_> {
         })
     }
 
+    pub fn propose_operation(&self, home: Option<&Path>, wish: &Wish) -> Result<Reply, Error> {
+        self.act(|store, _| {
+            let proposal = operate::propose(store, &System { home }, wish, &clock)?;
+            Ok(Reply::Proposed(Box::new(proposal)))
+        })
+    }
+
+    /// An operation can take minutes, so the pairing can be taken back in the
+    /// meantime. Then no other step begins.
+    pub fn operate(
+        &self,
+        home: Option<&Path>,
+        approval: &Approval,
+        tell: &mut Tell<'_>,
+    ) -> Result<Reply, Error> {
+        self.act(|_, _| Ok(()))?;
+        let store = Store::open_existing(self.root)?.ok_or_else(not_paired)?;
+        let hands = WhilePaired {
+            work: self,
+            hands: System { home },
+        };
+        let report = operate::carry_out(&store, &hands, approval, &clock, tell)?;
+        Ok(Reply::Operation(Box::new(report)))
+    }
+
+    pub fn settle_operation(&self, home: Option<&Path>, run: &RunId) -> Result<Reply, Error> {
+        self.act(|store, _| {
+            let report = operate::settle(store, &System { home }, run, &clock)?;
+            Ok(Reply::Operation(Box::new(report)))
+        })
+    }
+
     fn act<T>(&self, work: impl FnOnce(&Store, &Pairing) -> Result<T, Error>) -> Result<T, Error> {
         pair::act(self.root, self.pairing, work)?.ok_or_else(not_paired)
+    }
+}
+
+/// Looks up the pairing again before each step.
+struct WhilePaired<'a> {
+    work: &'a Work<'a>,
+    hands: System<'a>,
+}
+
+impl Hands for WhilePaired<'_> {
+    fn find(&self, wish: &Wish) -> Result<Found, Error> {
+        self.hands.find(wish)
+    }
+
+    fn check(&self, at: At<'_>, task: &Task) -> Result<Ready, Error> {
+        pair::find(self.work.root, self.work.pairing)?.ok_or_else(not_paired)?;
+        self.hands.check(at, task)
+    }
+
+    fn carry_out(&self, at: At<'_>, task: &Task, tell: &mut Tell<'_>) -> Result<(), Error> {
+        self.hands.carry_out(at, task, tell)
+    }
+
+    fn is_done(&self, at: At<'_>, task: &Task) -> Result<bool, Error> {
+        self.hands.is_done(at, task)
     }
 }
 

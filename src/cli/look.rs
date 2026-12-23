@@ -10,7 +10,7 @@ use std::path::Path;
 use fleet::error::{Error, quoted};
 use fleet::look::{Here, Progress, Question, Seen, answer, paced};
 use fleet::measure::clock;
-use fleet::model::{Problem, Source, SourceState, TargetId};
+use fleet::model::{Desired, Problem, Source, SourceState, TargetId};
 use fleet::plan;
 use fleet::remote::{self, LIMIT};
 use fleet::store::state_root;
@@ -38,61 +38,77 @@ impl Place {
     }
 }
 
-/// Asks this computer or the target, and makes a reply of the answer. If the
-/// configuration cannot be used, the reply says that instead.
+/// The computer that a command is about.
+pub enum Spot<'a> {
+    Here,
+    There(&'a Desired, &'a TargetId),
+}
+
+impl Place {
+    /// Does the work for the right computer. It gets the state folder of this one, and
+    /// the first line of a text. If the configuration cannot be used, the reply says
+    /// that instead.
+    pub fn find(
+        self,
+        work: impl FnOnce(&Path, Spot<'_>, &str) -> Result<Reply, Error>,
+    ) -> Result<Reply, Error> {
+        let root = state_root(|name| var_os(name))?;
+        let Some(target) = self.target else {
+            if self.config.is_some() {
+                return Err(usage("--config is only for --target"));
+            }
+            return work(&root, Spot::Here, "");
+        };
+        let checked = config::load(self.config)?;
+        let Some(desired) = &checked.desired else {
+            return config::reply(&checked);
+        };
+        let title = format!("Target: {target}\n");
+        if plan::target(desired, &target)?.route.is_some() {
+            return work(&root, Spot::There(desired, &target), &title);
+        }
+        plan::is_here(&root, desired, &target)?;
+        work(&root, Spot::Here, &title)
+    }
+}
+
+/// Asks this computer or the target, and makes a reply of the answer.
 pub fn ask(
     place: Place,
     question: &Question,
     json: bool,
     reply: impl FnOnce(Seen, &str) -> Result<Reply, Error>,
 ) -> Result<Reply, Error> {
-    let root = state_root(|name| var_os(name))?;
-    let mut line = Line::new(json);
-    let mut title = String::new();
-    if let Some(target) = place.target {
-        let checked = config::load(place.config)?;
-        let Some(desired) = &checked.desired else {
-            return config::reply(&checked);
-        };
-        title = format!("Target: {target}\n");
-        if plan::target(desired, &target)?.route.is_some() {
-            let seen = {
-                // Another computer can say as much as it likes.
-                let mut show = paced(|progress| {
-                    line.show(&progress);
+    place.find(|root, spot, title| {
+        let mut line = Line::new(json);
+        let seen = match spot {
+            Spot::There(desired, target) => {
+                let mut heard = line.heard();
+                remote::look(root, desired, target, question, LIMIT, &mut heard)
+            }
+            Spot::Here => {
+                let home = var_os("HOME");
+                let here = Here {
+                    root,
+                    home: home.as_deref().map(Path::new),
+                    clock,
+                };
+                let mut show = line.heard();
+                let mut show = |progress| {
+                    show(progress);
                     Ok(())
-                });
-                remote::look(&root, desired, &target, question, LIMIT, |progress| {
-                    let _ = show(progress);
-                })
-            };
-            line.clear();
-            return reply(seen?, &title);
-        }
-        plan::is_here(&root, desired, &target)?;
-    } else if place.config.is_some() {
-        return Err(usage("--config is only for --target"));
-    }
-    let home = var_os("HOME");
-    let here = Here {
-        root: &root,
-        home: home.as_deref().map(Path::new),
-        clock,
-    };
-    let seen = {
-        let mut show = paced(|progress| {
-            line.show(&progress);
-            Ok(())
-        });
-        answer(question, &here, &mut show)
-    };
-    line.clear();
-    reply(seen?, &title)
+                };
+                answer(question, &here, &mut show)
+            }
+        };
+        line.clear();
+        reply(seen?, title)
+    })
 }
 
 /// How far it is, on one line that is written over each time. Only for a person at
 /// a terminal who gets text.
-struct Line {
+pub struct Line {
     is_wanted: bool,
     is_shown: bool,
 }
@@ -114,7 +130,7 @@ fn end_of(text: &str, most: usize) -> &str {
 }
 
 impl Line {
-    fn new(json: bool) -> Self {
+    pub fn new(json: bool) -> Self {
         Self {
             is_wanted: !json && stderr().is_terminal(),
             is_shown: false,
@@ -125,7 +141,10 @@ impl Line {
         if !self.is_wanted {
             return;
         }
-        let mut text = format!("\r\x1b[K{} items", progress.items);
+        let mut text = "\r\x1b[K".to_owned();
+        if progress.items > 0 {
+            let _ = write!(text, "{} items", progress.items);
+        }
         if progress.bytes > 0 {
             let _ = write!(text, ", {}", size(progress.bytes));
         }
@@ -140,7 +159,18 @@ impl Line {
         self.is_shown = true;
     }
 
-    fn clear(&mut self) {
+    /// Shows it now and then. Another computer can say as much as it likes.
+    pub fn heard(&mut self) -> impl FnMut(Progress) {
+        let mut show = paced(|progress| {
+            self.show(&progress);
+            Ok(())
+        });
+        move |progress| {
+            let _ = show(progress);
+        }
+    }
+
+    pub fn clear(&mut self) {
         if self.is_shown {
             let _ = stderr().write_all(b"\r\x1b[K");
         }

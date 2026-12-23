@@ -1,0 +1,197 @@
+//! What Docker on this computer says, through its own program. Only a Docker that
+//! listens here counts: what another computer runs is not on this one.
+
+use std::ffi::OsStr;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use serde::Deserialize;
+
+use crate::error::{Error, ErrorCode, quoted};
+use crate::tool::{self, Tool};
+
+/// Below the home folder. These come first, because Docker Desktop puts it there if
+/// it may not write in a folder of the system.
+const AT_HOME: [&str; 2] = [".docker/bin/docker", ".orbstack/bin/docker"];
+const PLACES: [&str; 4] = [
+    "/usr/local/bin/docker",
+    "/opt/homebrew/bin/docker",
+    "/usr/bin/docker",
+    "/Applications/Docker.app/Contents/Resources/bin/docker",
+];
+
+/// How long Docker gets to stop a container after the container itself had its time.
+const MARGIN: Duration = Duration::from_secs(30);
+
+/// The fields that Fleet asks for, and no others: the environment and the arguments
+/// of a container can hold secrets. The last one is often not there at all.
+const FIELDS: &str = "[{{json .Id}},{{json .Name}},{{json .Config.Image}},\
+                      {{json .State.Running}},{{json .HostConfig.AutoRemove}},\
+                      {{json .HostConfig.RestartPolicy.Name}},{{json (index .Config \"StopTimeout\")}}]";
+
+/// A container as Docker knows it now.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Container {
+    /// The whole ID.
+    pub id: String,
+    pub name: String,
+    pub image: String,
+    /// Also if it is paused, or is being started again.
+    pub is_running: bool,
+    /// Docker removes it as soon as it stops.
+    pub is_removed: bool,
+    /// When Docker starts it again by itself, such as `always`.
+    pub restart: String,
+    /// How many seconds it gets to stop. Negative is without an end.
+    pub patience_s: Option<i64>,
+}
+
+#[derive(Deserialize)]
+struct Fields(String, String, String, bool, bool, String, Option<i64>);
+
+impl From<Fields> for Container {
+    fn from(f: Fields) -> Self {
+        Self {
+            id: f.0,
+            name: f.1.trim_start_matches('/').to_owned(),
+            image: f.2,
+            is_running: f.3,
+            is_removed: f.4,
+            restart: f.5,
+            patience_s: f.6,
+        }
+    }
+}
+
+/// One Docker, which every later question goes to, also if the user chooses another
+/// one in the meantime.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Docker {
+    program: PathBuf,
+    /// Where it listens.
+    pub endpoint: String,
+    /// Its own ID. Another Docker at the same place has another one.
+    pub engine: String,
+}
+
+impl Docker {
+    /// The one that `docker` uses for this user. The errors are `not-installed`,
+    /// `not-reachable` if it gives no answer, and `wrong-target` if it is on another
+    /// computer.
+    pub fn find(home: Option<&Path>) -> Result<Self, Error> {
+        let at_home = home.into_iter();
+        let mut places: Vec<_> = at_home
+            .flat_map(|home| AT_HOME.map(|place| home.join(place)))
+            .collect();
+        places.extend(PLACES.map(PathBuf::from));
+        let program = tool::first(&places)?.to_owned();
+        let format = ["--format", "{{json .Endpoints.docker.Host}}"];
+        let tool = Tool::new(&program).args(["context", "inspect"]);
+        let tool = tool.args(format).limit(Duration::from_secs(3));
+        let endpoint: String = value(&tool.run()?.success()?)?;
+        if !endpoint.starts_with("unix://") {
+            let message = format!(
+                "docker is set to use a Docker that is not on this computer, {}",
+                quoted(&endpoint)
+            );
+            return Err(Error::new(ErrorCode::WrongTarget, message));
+        }
+        let mut docker = Self {
+            program,
+            endpoint,
+            engine: String::new(),
+        };
+        let told = docker.ask(["info", "--format", "{{json .ID}}"]).run()?;
+        // Without an answer from Docker it still says something, but nothing in it.
+        let engine = value(&told.output)
+            .ok()
+            .filter(|id: &String| !id.is_empty());
+        docker.engine = engine.ok_or_else(|| {
+            let why = match told.errors.trim() {
+                "" => String::new(),
+                errors => format!(": {}", quoted(errors)),
+            };
+            let message = format!("Docker does not answer; it may not have been started{why}");
+            Error::new(ErrorCode::NotReachable, message)
+        })?;
+        Ok(docker)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn fake(endpoint: &str, engine: &str) -> Self {
+        Self {
+            program: "/nowhere/docker".into(),
+            endpoint: endpoint.into(),
+            engine: engine.into(),
+        }
+    }
+
+    /// A question to this Docker. The configuration of the user has nothing to say
+    /// any more.
+    fn ask(&self, args: impl IntoIterator<Item = impl AsRef<OsStr>>) -> Tool {
+        Tool::new(&self.program)
+            .env("DOCKER_CONFIG", "/var/empty")
+            .args(["--host", &self.endpoint])
+            .args(args)
+            .limit(Duration::from_secs(6))
+    }
+
+    /// All containers, also those that do not run.
+    pub fn containers(&self) -> Result<Vec<Container>, Error> {
+        self.those(&[])
+    }
+
+    /// The container with this whole ID, or `None` if it is not there any more.
+    pub fn container(&self, id: &str) -> Result<Option<Container>, Error> {
+        let found = self.those(&["--filter", &format!("id={id}")])?;
+        Ok(found.into_iter().find(|container| container.id == id))
+    }
+
+    fn those(&self, filter: &[&str]) -> Result<Vec<Container>, Error> {
+        let mut tries = 3;
+        loop {
+            let list = self.ask(["ps", "--all", "--no-trunc", "--quiet"]);
+            let ids = list.args(filter).run()?.success()?;
+            let ids = String::from_utf8_lossy(&ids).into_owned();
+            let ids: Vec<_> = ids.split_whitespace().collect();
+            if ids.is_empty() {
+                return Ok(Vec::new());
+            }
+            let look = self.ask(["inspect", "--type", "container", "--format", FIELDS]);
+            let told = look.args(&ids).run()?.success();
+            tries -= 1;
+            match told {
+                Ok(lines) => {
+                    let lines = lines.split(|byte| *byte == b'\n');
+                    let lines = lines.filter(|line| !line.is_empty());
+                    return lines
+                        .map(|line| value::<Fields>(line).map(Container::from))
+                        .collect();
+                }
+                // One can have gone since it was in the list.
+                Err(_) if tries > 0 => {}
+                Err(e) => return Err(e),
+            }
+        }
+    }
+
+    /// Asks this container to stop, and ends it by force after its time. `beat` is
+    /// called about every second.
+    pub fn stop(&self, id: &str, patience_s: u32, beat: &mut dyn FnMut()) -> Result<(), Error> {
+        let limit = Duration::from_secs(patience_s.into()) + MARGIN;
+        let seconds = patience_s.to_string();
+        let stop = self.ask(["stop", "-t", &seconds, id]).limit(limit);
+        let told = stop.run_while(&mut || {
+            beat();
+            Ok(())
+        })?;
+        told.success().map(drop)
+    }
+}
+
+fn value<T: for<'a> Deserialize<'a>>(output: &[u8]) -> Result<T, Error> {
+    serde_json::from_slice(output).map_err(|e| {
+        let message = format!("docker gave an answer that Fleet does not understand: {e}");
+        Error::new(ErrorCode::Internal, message)
+    })
+}

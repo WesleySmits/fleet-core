@@ -2,6 +2,7 @@
 //! is, and changing its skills. `docs/pairing.md` and `docs/remote.md` explain it
 //! for people.
 
+mod operation;
 mod run;
 
 use std::path::Path;
@@ -21,6 +22,7 @@ use crate::status::{self, Refreshed, Status};
 use crate::store::Store;
 use crate::worker::Client;
 
+pub use operation::{inspect_operation, operate, sent_operation, settle_operation};
 pub use run::{
     Done, Ended, Finished, MOMENT, apply, inspect, install, install_all, plan, reconcile, rollback,
     rollback_all, sent,

@@ -203,6 +203,12 @@ impl Store {
         self.find_in(prefix, MIN_PREFIX, &["plans", "sent"])
     }
 
+    /// The same for a command that can tell about an [operation](crate::operate) too.
+    pub fn find_run_or_operation(&self, prefix: &str) -> Result<RunId, Error> {
+        let folders = ["plans", "sent", "operations/plans", "operations/sent"];
+        self.find_in(prefix, MIN_PREFIX, &folders)
+    }
+
     /// The same for a command that asks nothing. It can also be the ID of a sync.
     pub fn find_run_or_sync(&self, prefix: &str) -> Result<RunId, Error> {
         self.find_in(prefix, MIN_PREFIX_UNASKED, &["plans", "sent", "syncs"])

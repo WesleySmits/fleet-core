@@ -333,7 +333,7 @@ fn may_ask(store: &Store, sent: &Sent, paired: &Paired) -> Result<(), Error> {
 
 /// One conversation. An error other than `OutcomeUnknown` means that it changed
 /// nothing there. The run that it is about can have done so before.
-fn with<T>(
+pub(super) fn with<T>(
     store: &Store,
     route: &Route,
     paired: &Paired,
@@ -377,12 +377,12 @@ fn converse<T>(
     })
 }
 
-struct Talk<'a> {
-    client: Client<&'a Connection, &'a Connection>,
-    connection: &'a Connection,
-    store: &'a Store,
-    route: &'a Route,
-    there: &'a Enrolment,
+pub(super) struct Talk<'a> {
+    pub client: Client<&'a Connection, &'a Connection>,
+    pub connection: &'a Connection,
+    pub store: &'a Store,
+    pub route: &'a Route,
+    pub there: &'a Enrolment,
     /// What its clock said.
     said_ms: Millis,
     /// Before it said that, so that a plan it made since is never from the future.
@@ -391,7 +391,7 @@ struct Talk<'a> {
 
 impl Talk<'_> {
     /// Its clock, so that two clocks that differ do no harm.
-    fn now(&self) -> Millis {
+    pub fn now(&self) -> Millis {
         let passed = self.started.elapsed().as_millis() as Millis;
         self.said_ms.saturating_add(passed)
     }
@@ -410,7 +410,7 @@ impl Talk<'_> {
                 let now = self.now();
                 self.there
                     .check_install(plan, desired, product, &ask.skill, now)?;
-                self.is_new(plan)?;
+                self.is_new(&plan.run)?;
                 plan.sources = Some(sources.into());
             }
             Outcome::Unchanged(packages) => {
@@ -432,14 +432,14 @@ impl Talk<'_> {
         )?;
         if let Outcome::Planned(plan) = &answer.outcome {
             self.there.check_rollback(plan, undone, self.now())?;
-            self.is_new(plan)?;
+            self.is_new(&plan.run)?;
         }
         Ok(answer)
     }
 
     /// Otherwise a command about one run could do something to another one.
-    fn is_new(&self, plan: &Plan) -> Result<(), Error> {
-        match self.store.find_run(plan.run.as_str()) {
+    pub fn is_new(&self, run: &RunId) -> Result<(), Error> {
+        match self.store.find_run_or_operation(run.as_str()) {
             Err(e) if e.code == ErrorCode::UnknownRun => Ok(()),
             Err(e) => Err(e),
             Ok(run) => {
