@@ -35,6 +35,8 @@ use fleet::look::{PACE, Question, answer};
 use fleet::measure::clock;
 use fleet::model::SourceState;
 use fleet::worker::Request;
+#[cfg(target_os = "macos")]
+use image::Image;
 use route::{Two, perform, replace_fleet, run, test_program};
 use rustix::fs::{FlockOperation, flock};
 use rustix::process::{Pid, Signal, kill_process};
@@ -341,7 +343,7 @@ fn another_disk_is_told_and_left_out() {
     let at = top.join("in/disk");
     fs::create_dir_all(&at).unwrap();
     let expected = counted(&top);
-    let image = image::Image::new(&world, &at);
+    let image = Image::new(&world, &at);
     write(&at.join("large"), 3_000_000);
 
     let disk = scanned(&world, &top);
@@ -376,7 +378,7 @@ fn another_disk_is_told_and_left_out() {
     let work = || scanned(&world, &world.path("work"));
     assert_eq!(scan_of(&work()).suggestions.largest.len(), 1);
     fs::remove_file(world.path("disk.dmg")).unwrap();
-    let image = image::Image::new(&world, &inside);
+    let image = Image::new(&world, &inside);
     let disk = work();
     assert!(scan_of(&disk).suggestions.largest.is_empty());
     assert_eq!(scan_of(&disk).caches.largest.len(), 1);
@@ -966,7 +968,7 @@ fn deleting_a_suggestion_frees_at_least_what_it_says() {
     let world = World::new();
     let at = world.path("disk");
     fs::create_dir(&at).unwrap();
-    let image = image::Image::new(&world, &at);
+    let image = Image::new(&world, &at);
     let modules = at.join("app/node_modules");
     packages(&at.join("app"));
     write(&modules.join("own"), 3_500_000);
@@ -1036,4 +1038,35 @@ fn clients_can_rely_on_this_document() {
         all
     });
     assert_eq!(now, promised);
+}
+
+/// Nothing there is as it was tried on a Mac, so there is not even a plan.
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn on_linux_nothing_can_be_deleted() {
+    let two = Two::new();
+    two.pair();
+    for world in [&two.desk, &two.laptop] {
+        packages(&world.path("private/code/site"));
+    }
+    let here = two.desk.path("private/code/site/node_modules");
+    let there = two.laptop.path("private/code/site/node_modules");
+    let args = ["disk", "clean", here.to_str().unwrap(), "--json"];
+    let far = [
+        "disk",
+        "clean",
+        there.to_str().unwrap(),
+        "--json",
+        "--target",
+        "laptop",
+    ];
+    for args in [&args[..], &far] {
+        for args in [args, &[args, &["--dry-run"]].concat()] {
+            let out = two.fleet(&two.desk, args);
+            let error: Error = decode(&out.stdout).unwrap();
+            assert_eq!(error.code, ErrorCode::WrongTarget, "{out:?}");
+            assert!(error.to_string().contains("only on a Mac"), "{error}");
+        }
+    }
+    assert!(here.join("a/index.js").exists() && there.join("a/index.js").exists());
 }

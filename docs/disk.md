@@ -26,7 +26,7 @@ Can be made or downloaded again
               changed 3 weeks ago, build again, at least 8.1 GiB becomes free
 ```
 
-`--refresh` scans, which can take minutes. It shows how far it is, and Ctrl-C stops it. Without `--refresh` you see the last result at once, with its age. The disks at the top are always from this moment. `fleet disk` deletes nothing, and it opens no file.
+`--refresh` scans, which can take minutes. It shows how far it is, and Ctrl-C stops it. Without `--refresh` you see the last result at once, with its age. The disks at the top are always from this moment. `fleet disk` itself deletes nothing, and it opens no file. [`fleet disk clean`](#delete-some-of-it) deletes the folders that you name.
 
 With `--target` [a paired computer](pairing.md) scans itself and keeps the result. If you stop the command, the scan there stops within a few seconds.
 
@@ -92,7 +92,7 @@ The scan also lists folders that a program can make again. A name alone is never
 
 Except for the first, these are in `caches`, so that you do see how large they are.
 
-The scan does not ask Git whether it keeps a file in such a folder, because that would take a question for each one.
+The scan does not ask Git whether it keeps a file in such a folder, because that would take a question for each one. `fleet disk clean` does ask.
 
 The rest of the table is in `suggestions`. **A suggestion is not a promise that you can do without.** Somebody can have put a file of their own in such a folder, or be offline when the download is needed. Look at `changed_at_ms`: what changed today is probably in use.
 
@@ -102,9 +102,56 @@ All other folders in `~/Library/Caches` and `~/.cache` are in `caches`, with the
 - **Its `total` is as if nothing else was scanned.** A file with a name in two suggestions is in both sizes. `linked_elsewhere_bytes` is the part with a name outside this one, so that stays if you delete only this one. With pnpm that is often almost everything.
 - **A file that changes during the scan** and has two names in a suggestion counts there as it was at the first one.
 - **`at_least_freed_bytes` leaves out everything that something else has too**: a file with another name outside, and the blocks of a clone. More can become free, for example if you delete both sides. It is `null` if the disk does not tell what is shared, as on Linux.
-- **A snapshot can hold on to all of it.** `snapshots` says how many there are of the disks that were scanned, or `null` if the system does not tell, or if one of those disks was left out. The space becomes free when they are gone. macOS removes those of Time Machine by itself, mostly within a day.
+- **A snapshot can hold on to all of it.** `snapshots` says how many there are of the disks that were scanned, or `null` if the system does not tell, or if one of those disks was left out. The space becomes free when they are gone. macOS removes those of Time Machine by itself, mostly within a day. [`fleet snapshots`](snapshots.md) shows and removes them.
 
 What is not told: `dist`, `build` and other names that a project can also have in Git, the build cache of Docker, a cache that you moved to another place and packages that are gone from where they came from. Fleet cannot know either what you put by hand in `node_modules` or `target`.
+
+## Delete some of it
+
+```sh
+fleet disk clean ~/Code/app/target --dry-run
+fleet disk clean ~/Code/app/target ~/Code/site/node_modules
+fleet disk clean /Users/example/Code/app/target --target laptop
+```
+
+**This cannot be undone.** The files do not go to the Trash. You see each folder with its real path, and what it is, its size, how much surely becomes free, its newest change and how to get it back. Then you have to type `yes`. No option leaves that out, so a program or a script cannot do this for you. `--dry-run` shows the same and deletes nothing.
+
+It is an [operation](operations.md) with one step for each folder, at most 200. If one folder is refused, nothing is deleted at all. A [paired computer](pairing.md#what-the-target-allows) looks and deletes itself, and only if its owner allowed that.
+
+**Only on a Mac, and only on a disk with APFS.** On Linux Fleet refuses it, for the plan too.
+
+### What it refuses
+
+Fleet does not use the last scan for this. It looks at everything in the folder at that moment, once for the plan and again directly before it deletes. One of these is enough to leave the whole folder:
+
+- **It is no suggestion** by [the rules above](#what-can-be-made-or-downloaded-again), or it is a part of one. A folder from `caches` is refused too.
+- **It is a link**, or another disk begins there or in it.
+- **Git keeps something in it.** Fleet asks every repository around the folder. It also refuses if one of them cannot answer, and if there is one of Mercurial, Jujutsu or Subversion, because Fleet cannot ask those.
+- **It is in use**: something in it changed or came there less than 10 minutes ago, or Cargo is building in it. As long as Fleet is busy with it, Cargo waits.
+- **Something in it cannot go**: it is locked, it belongs to another user, it has special access rights, or Fleet may not read or change it. Fleet finds that out before it deletes the first file.
+- **Your home folder, the state or configuration of Fleet, or the program itself is in it.**
+- **Something is not as it was in the plan**: another folder with that name, or any file that came, went or changed. Give the command again to see what is there now.
+- It has more than 2,000,000 files and folders, or a path in it is longer than 1000 bytes.
+
+### What happens during the deletion
+
+- **Links are not followed.** A link in the folder goes, and what it leads to stays. A file that also has a name somewhere else stays there.
+- **Everything is compared again directly before it goes.** If something is new or changed, or a folder was moved or replaced, Fleet stops there. The step is `failed`, and says how much is gone and where it stopped. What is new is never deleted by force.
+- **The files by which Fleet knows the folder go last.** So if Fleet is stopped, by Ctrl-C, a crash or a loss of power, the same command deletes the rest. Only at the very end so little can be left, such as an empty folder, that Fleet does not know it any more. It says so, and you can delete that yourself.
+- **If the connection to a paired computer is lost**, that computer goes on with what you approved. `fleet reconcile RUN` tells later how it ended.
+- **It is `done` if that one folder is not on its disk any more**, wherever somebody moved it. If the disk is not connected, the step is `unknown`.
+
+`fleet disk` shows the folder until the next `--refresh`.
+
+### What you cannot rely on
+
+- **What Fleet cannot see is gone.** That is a file of your own that you put by hand in `node_modules` or `target` and that is in no repository, and a package that is no longer where it came from. Fleet cannot find these. Look at the folder first if you are not sure.
+- **A repository that has its files somewhere else.** Fleet finds a repository by a `.git` in one of the folders around it. If you use Git with another folder for that, Fleet does not know.
+- **There is a moment between the last look at a file and its deletion**, of some microseconds. Another program that puts a new file under the same name exactly then loses it.
+- **Space that becomes free.** Fleet says "at least" only for what nothing else has. If the disk has [snapshots](snapshots.md), nothing has to become free before those are gone, and the plan says so. Fleet does not measure afterwards how much it was, because other programs use the disk too.
+- **Two folders that share files.** If you delete both in one command, the second one can be `blocked`, because a file in it changed when its other name went. Give the command again.
+
+With `--json` you get the same documents as for [stopping a container](services.md#json). A step is `{"clean-folder":{…}}` with `asked`, `path`, `category`, `way_back`, `files`, `folders`, `disk_bytes`, `at_least_freed_bytes`, `snapshots` and `changed_at_ms`, which mean the same as above. `volume` is the ID of the disk, and `contents` a digest of which files there are and when each one changed.
 
 ## What could not be read
 

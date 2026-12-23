@@ -374,6 +374,32 @@ impl Git {
         })?)
     }
 
+    /// The first file in the folder `below` this repository that Git keeps. `is_it` says
+    /// whether a path from the repository leads to that folder. Only the disk knows: Git
+    /// can have written the same name with other capitals, or its accents in another way.
+    pub fn first_kept(
+        &self,
+        folder: &Path,
+        below: &Path,
+        is_it: impl Fn(&Path) -> bool,
+    ) -> Result<Option<String>, Error> {
+        // What Git finds by itself is this much of the path.
+        let plain = below.iter().take_while(|part| part.is_ascii());
+        let mut wanted = OsString::from(":(top,icase,literal)");
+        wanted.push(plain.collect::<PathBuf>());
+        let tool = self.tool(folder, &["ls-files", "-z", "--cached", "--"]);
+        // The repository can say that its files are in another folder.
+        let told = self.run(&tool.args([wanted]).env("GIT_WORK_TREE", folder))?;
+        let (output, depth) = (success(told)?, below.iter().count());
+        let mut seen = BTreeSet::new();
+        let first = output.split(|b| *b == 0).find(|name| {
+            let start = Path::new(OsStr::from_bytes(name)).iter().take(depth);
+            let start: PathBuf = start.collect();
+            start.iter().count() == depth && seen.insert(start.clone()) && is_it(&start)
+        });
+        Ok(first.map(|name| String::from_utf8_lossy(name).into_owned()))
+    }
+
     /// When these commits were made. One that is not there is left out.
     pub fn commit_times(
         &self,

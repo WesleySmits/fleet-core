@@ -61,6 +61,7 @@ Without asking on the target again, the controller may:
 - [stop the Docker containers](services.md#stop-a-docker-container) that somebody names there. One that was made to be removed when it stops is gone then
 - [remove the local snapshots of Time Machine](snapshots.md#remove-snapshots) that somebody names there. They are gone then
 - [let macOS remove such snapshots](snapshots.md#let-macos-choose-free) to make room. macOS chooses which ones, and they are gone then
+- [delete the build folders and caches](disk.md#delete-some-of-it) that somebody names there, if Fleet on the target finds that they can be made or downloaded again. They are gone then. Only a Mac does this
 
 The offer names each kind before you type `yes`, and the pairing keeps that list. A pairing without it, also one from before this existed, refuses such a change with `not-permitted`. If a later version of Fleet can do something new, an old pairing does not allow it. To add or take away the permission, make a new offer and accept it.
 

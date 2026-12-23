@@ -102,12 +102,20 @@ impl Work<'_> {
         })
     }
 
-    pub fn propose_operation(&self, home: Option<&Path>, wish: &Wish) -> Result<Reply, Error> {
-        self.act(|store, pairing| {
-            pairing.allows(wish.change())?;
-            let proposal = operate::propose(store, &System::new(home), wish, &clock)?;
-            Ok(Reply::Proposed(Box::new(proposal)))
-        })
+    /// Looking can take minutes too, so the pairing can be taken back in the meantime.
+    pub fn propose_operation(
+        &self,
+        home: Option<&Path>,
+        wish: &Wish,
+        tell: &mut operate::Ask<'_>,
+    ) -> Result<Reply, Error> {
+        let may = || self.act(|_, pairing| pairing.allows(wish.change()));
+        may()?;
+        let store = Store::open_existing(self.root)?.ok_or_else(not_paired)?;
+        let hands = System::new(home, self.root);
+        let proposal = operate::propose(&store, &hands, wish, &clock, tell)?;
+        may()?;
+        Ok(Reply::Proposed(Box::new(proposal)))
     }
 
     /// An operation can take minutes, so the pairing can be taken back in the
@@ -125,7 +133,7 @@ impl Work<'_> {
         let store = Store::open_existing(self.root)?.ok_or_else(not_paired)?;
         let hands = WhilePaired {
             work: self,
-            hands: System::new(home),
+            hands: System::new(home, self.root),
         };
         let report = operate::carry_out(&store, &hands, approval, &clock, tell)?;
         Ok(Reply::Operation(Box::new(report)))
@@ -138,7 +146,7 @@ impl Work<'_> {
             if known.course.is_none() {
                 allows_all(pairing, &known.operation)?;
             }
-            let report = operate::settle(store, &System::new(home), run, &clock)?;
+            let report = operate::settle(store, &System::new(home, self.root), run, &clock)?;
             Ok(Reply::Operation(Box::new(report)))
         })
     }
@@ -155,14 +163,14 @@ struct WhilePaired<'a> {
 }
 
 impl Hands for WhilePaired<'_> {
-    fn find(&self, wish: &Wish) -> Result<Found, Error> {
-        self.hands.find(wish)
+    fn find(&self, wish: &Wish, tell: &mut operate::Ask<'_>) -> Result<Found, Error> {
+        self.hands.find(wish, tell)
     }
 
-    fn check(&self, at: At<'_>, task: &Task) -> Result<Ready, Error> {
+    fn check(&self, at: At<'_>, task: &Task, tell: &mut Tell<'_>) -> Result<Ready, Error> {
         let is_paired = || pair::find(self.work.root, self.work.pairing)?.ok_or_else(not_paired);
         is_paired()?;
-        let ready = self.hands.check(at, task)?;
+        let ready = self.hands.check(at, task, tell)?;
         // That can take seconds if Docker is slow.
         is_paired()?;
         Ok(ready)

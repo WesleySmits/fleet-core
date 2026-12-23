@@ -2,18 +2,19 @@
 #![allow(unsafe_code)]
 
 use std::collections::BTreeSet;
-use std::ffi::{CStr, c_int, c_void};
+use std::ffi::{CStr, CString, OsStr, OsString, c_int, c_void};
 use std::ops::ControlFlow;
-use std::os::fd::{AsRawFd as _, BorrowedFd};
+use std::os::fd::{AsRawFd as _, BorrowedFd, OwnedFd};
+use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
 use std::path::{Path, PathBuf};
 use std::ptr::null_mut;
 
 use libc::attrgroup_t;
-use rustix::fs::{AtFlags, CWD, Mode, OFlags, openat, statat, statfs};
-use rustix::io::Errno;
+use rustix::fs::{AtFlags, CWD, Mode, OFlags, fstatfs, getpath, openat, statat, statfs};
+use rustix::io::{Errno, retry_on_intr};
 
-use super::entry::{Entry, Kind, millis};
-use super::volumes::Volume;
+use super::entry::{Entry, Kind, device, millis, nanos};
+use super::volumes::{Disk, Volume};
 use crate::error::{Error, ErrorCode};
 
 unsafe extern "C" {
@@ -57,14 +58,27 @@ const COMMON: attrgroup_t = libc::ATTR_CMN_RETURNED_ATTRS
     | libc::ATTR_CMN_OBJTYPE
     | libc::ATTR_CMN_MODTIME
     | libc::ATTR_CMN_CHGTIME
+    | libc::ATTR_CMN_OWNERID
     | libc::ATTR_CMN_FLAGS
     | libc::ATTR_CMN_FILEID;
+/// Not everything has these.
+const RIGHTS: attrgroup_t = libc::ATTR_CMN_EXTENDED_SECURITY;
+const ADDED: attrgroup_t = libc::ATTR_CMN_ADDEDTIME;
 /// The blocks are of all parts of a file, also of a resource fork. The length is only
 /// of its contents, as every other program shows it.
 const FILE: attrgroup_t =
     libc::ATTR_FILE_LINKCOUNT | libc::ATTR_FILE_ALLOCSIZE | libc::ATTR_FILE_DATALENGTH;
 /// Set for something of which only the name is on this disk.
 const DATALESS: u32 = 0x4000_0000;
+/// Each of these keeps something from being changed or deleted, or needs a permission
+/// of the system for it. The last two are `UF_DATAVAULT` and `SF_RESTRICTED`.
+const LOCKED: u32 = libc::UF_IMMUTABLE
+    | libc::UF_APPEND
+    | libc::SF_IMMUTABLE
+    | libc::SF_APPEND
+    | 0x0010_0000 // SF_NOUNLINK
+    | 0x80
+    | 0x0008_0000;
 /// The number of a folder and a file in the list of types.
 const FOLDER: u32 = 2;
 const REGULAR: u32 = 1;
@@ -86,7 +100,7 @@ pub fn list(
     let mut wanted = libc::attrlist {
         bitmapcount: libc::ATTR_BIT_MAP_COUNT,
         reserved: 0,
-        commonattr: COMMON,
+        commonattr: COMMON | RIGHTS | ADDED,
         volattr: 0,
         dirattr: libc::ATTR_DIR_MOUNTSTATUS,
         fileattr: FILE,
@@ -184,10 +198,13 @@ fn parse(record: &[u8]) -> Option<Found<'_>> {
         return Some(Found::Error(Errno::from_raw_os_error(error as i32)));
     }
     let kind = fields.short()?;
-    let mut time = || Some(millis(fields.long()? as i64, fields.long()? as i64));
-    let (changed_at_ms, touched_at_ms) = (time()?, time()?);
+    let (seconds, nanos_of) = (fields.long()? as i64, fields.long()? as i64);
+    let (changed, changed_nanos) = (fields.long()? as i64, fields.long()? as i64);
+    let owner = fields.short()?;
     let flags = fields.short()?;
+    let _rights = fields.long()?;
     let inode = fields.long()?;
+    let (added, added_nanos) = (fields.long()? as i64, fields.long()? as i64);
     let is_folder = kind == FOLDER;
     let (mut mount, mut links, mut sizes) = (0, 1, [0; 2]);
     if is_folder {
@@ -217,16 +234,126 @@ fn parse(record: &[u8]) -> Option<Found<'_>> {
         disk_bytes: sizes[0],
         apparent_bytes: sizes[1],
         private_bytes: (extended & libc::ATTR_CMNEXT_PRIVATESIZE != 0).then_some(private),
-        changed_at_ms,
-        touched_at_ms,
+        changed_at_ms: millis(seconds, nanos_of),
         is_cloud: flags & DATALESS != 0,
         is_mount: mount != 0,
+        owner,
+        is_locked: flags & LOCKED != 0,
+        has_rights: common & RIGHTS != 0,
+        written: nanos(seconds, nanos_of),
+        touched: nanos(changed, changed_nanos),
+        added_at_ms: (common & ADDED != 0).then(|| millis(added, added_nanos)),
     }))
 }
 
 /// The folder in which everything of the disk of this folder is.
 pub fn disk_of(folder: &Path) -> Option<PathBuf> {
     Some(text(&statfs(folder).ok()?.f_mntonname).into())
+}
+
+/// Opens a folder by its whole path, and follows no link in any part of it.
+pub fn open_exactly(path: &Path) -> Result<OwnedFd, Errno> {
+    let flags = OFlags::DIRECTORY | OFlags::NOFOLLOW_ANY | OFlags::CLOEXEC;
+    retry_on_intr(|| openat(CWD, path, flags, Mode::empty()))
+}
+
+/// Whether macOS lets this user delete it from this folder. Nothing is tried.
+pub fn may_delete(above: BorrowedFd<'_>, name: &OsStr) -> bool {
+    // `_DELETE_OK`, which looks at the rights and flags of both.
+    const DELETE: c_int = 1 << 12;
+    let Ok(name) = CString::new(name.as_bytes()) else {
+        return false;
+    };
+    // SAFETY: the name ends with a zero byte, and the call only reads it.
+    unsafe {
+        let how = libc::AT_EACCESS | libc::AT_SYMLINK_NOFOLLOW;
+        libc::faccessat(above.as_raw_fd(), name.as_ptr(), DELETE, how) == 0
+    }
+}
+
+/// Where this folder is now, also if it was moved after it was opened.
+pub fn path_of(folder: BorrowedFd<'_>) -> Result<PathBuf, Errno> {
+    let path = getpath(folder)?;
+    Ok(OsString::from_vec(path.into_bytes()).into())
+}
+
+pub fn disk(folder: BorrowedFd<'_>) -> Result<Disk, Errno> {
+    let stat = fstatfs(folder)?;
+    let at = text(&stat.f_mntonname);
+    Ok(Disk {
+        id: id_of(&at)?,
+        kind: text(&stat.f_fstypename),
+        is_read_only: stat.f_flags & libc::MNT_RDONLY as u32 != 0,
+        path: at,
+    })
+}
+
+/// The ID that a disk got when it was made. It stays when the disk is connected again.
+fn id_of(at: &str) -> Result<String, Errno> {
+    let mut wanted = libc::attrlist {
+        bitmapcount: libc::ATTR_BIT_MAP_COUNT,
+        reserved: 0,
+        commonattr: 0,
+        volattr: libc::ATTR_VOL_INFO | libc::ATTR_VOL_UUID,
+        dirattr: 0,
+        fileattr: 0,
+        forkattr: 0,
+    };
+    let at = CString::new(at).map_err(|_| Errno::INVAL)?;
+    // The length of the answer comes first.
+    let mut answer = [0_u8; 4 + 16];
+    // SAFETY: the path ends with a zero byte, and the call writes at most as much as
+    // fits in the answer.
+    let result = unsafe {
+        libc::getattrlist(
+            at.as_ptr(),
+            (&raw mut wanted).cast(),
+            answer.as_mut_ptr().cast(),
+            answer.len(),
+            0,
+        )
+    };
+    if result != 0 {
+        let error = std::io::Error::last_os_error();
+        return Err(Errno::from_io_error(&error).unwrap_or(Errno::IO));
+    }
+    if answer[..4] != (answer.len() as u32).to_ne_bytes() {
+        return Err(Errno::NOTSUP);
+    }
+    Ok(answer[4..].iter().map(|b| format!("{b:02x}")).collect())
+}
+
+/// The number that the disk with this ID has now. `None` if it is not connected.
+/// `before` is its number when somebody looked last: a snapshot of a disk has the same
+/// ID, so with more than one only that one is certain.
+pub fn device_of(id: &str, before: u64) -> Result<Option<u64>, Errno> {
+    let mut devices = BTreeSet::new();
+    for one in mounted()? {
+        if text(&one.f_fstypename) != "apfs" {
+            continue;
+        }
+        let at = text(&one.f_mntonname);
+        // One of the others says nothing about this one.
+        if id_of(&at).is_ok_and(|other| other == id) {
+            devices.insert(device(&statat(CWD, &*at, AtFlags::SYMLINK_NOFOLLOW)?));
+        }
+    }
+    match devices.len() {
+        _ if devices.contains(&before) => Ok(Some(before)),
+        0 | 1 => Ok(devices.pop_first()),
+        _ => Err(Errno::MLINK),
+    }
+}
+
+/// Whether something with this number is on the disk, whatever its path is now. APFS
+/// never uses a number again.
+pub fn is_there(device: u64, inode: u64) -> Result<bool, Errno> {
+    let path = format!("/.vol/{device}/{inode}");
+    match statat(CWD, path, AtFlags::SYMLINK_NOFOLLOW) {
+        Ok(_) => Ok(true),
+        Err(Errno::NOENT) => Ok(false),
+        Err(e) => Err(e),
+    }
 }
 
 /// Of all disks with these folders together.
@@ -273,8 +400,7 @@ fn snapshots_of(at: &[u8]) -> Option<u64> {
     }
 }
 
-/// What is mounted, except what the system keeps out of sight.
-pub fn volumes() -> Result<Vec<Volume>, Error> {
+fn mounted() -> Result<Vec<libc::statfs>, Errno> {
     // SAFETY: without a place to write to it only counts.
     let count = unsafe { libc::getfsstat(null_mut(), 0, libc::MNT_NOWAIT) };
     // Something can be mounted in between.
@@ -289,9 +415,18 @@ pub fn volumes() -> Result<Vec<Volume>, Error> {
         count
     };
     if count < 0 {
-        let message = "macOS does not say which volumes there are";
-        return Err(Error::new(ErrorCode::Internal, message));
+        let error = std::io::Error::last_os_error();
+        return Err(Errno::from_io_error(&error).unwrap_or(Errno::IO));
     }
+    Ok(all)
+}
+
+/// What is mounted, except what the system keeps out of sight.
+pub fn volumes() -> Result<Vec<Volume>, Error> {
+    let all = mounted().map_err(|e| {
+        let message = format!("macOS does not say which volumes there are: {e}");
+        Error::new(ErrorCode::Internal, message)
+    })?;
     let hidden = libc::MNT_DONTBROWSE as u32;
     let shown = all.iter().filter(|one| one.f_flags & hidden == 0);
     let volume = |one: &libc::statfs| {

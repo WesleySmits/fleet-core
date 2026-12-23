@@ -59,7 +59,7 @@ target/release/fleet status --refresh
 
 [`fleet projects --refresh`](docs/projects.md) finds your Git projects with all their checkouts, and shows which have work that is not committed or pushed, or a T3 Code task that waits for you. `fleet projects` shows the last result at once. [`fleet projects park`, `hide`, `pin` and `prefer`](docs/projects.md#choose-what-you-see) say what you want to see of a project, and `fleet projects undo` takes the last one back.
 
-[`fleet disk --refresh`](docs/disk.md) finds out what takes the space on your disks and what of it can be made or downloaded again, and `fleet disk` shows the last result. It deletes nothing.
+[`fleet disk --refresh`](docs/disk.md) finds out what takes the space on your disks and what of it can be made or downloaded again, and `fleet disk` shows the last result. [`fleet disk clean PATH`](docs/disk.md#delete-some-of-it) deletes such a folder for good, on a Mac: it looks at every file again, shows what goes, and asks for a `yes`.
 
 [`fleet worktrees --refresh`](docs/worktrees.md) says which old Git worktrees can go, how much space they take, and why the others have to stay. It removes nothing.
 

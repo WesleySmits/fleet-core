@@ -304,10 +304,15 @@ impl<R: Read, W: Write> Client<R, W> {
     }
 
     /// Lets the worker look up what this means there and make a plan for it. The caller
-    /// has to check the answer.
-    pub fn propose_operation(&mut self, wish: &Wish) -> Result<Proposal, Error> {
+    /// has to check the answer. `heard` is called while it looks.
+    pub fn propose_operation(
+        &mut self,
+        wish: &Wish,
+        heard: impl FnMut(Progress),
+    ) -> Result<Proposal, Error> {
         let wish = Box::new(wish.clone());
-        self.ask(&Request::ProposeOperation { wish }, |reply| match reply {
+        self.request(&Request::ProposeOperation { wish })?;
+        self.hear(heard, |reply| match reply {
             Reply::Proposed(proposal) => Some(*proposal),
             _ => None,
         })?

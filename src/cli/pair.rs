@@ -118,6 +118,10 @@ fn allowed(change: Change) -> &'static str {
             "let macOS remove local snapshots of Time Machine to make room. macOS chooses which \
              ones, and that CANNOT BE UNDONE"
         }
+        Change::CleanFolders => {
+            "delete the build folders and caches that are named over there, if Fleet here finds \
+             that they can be made or downloaded again. That CANNOT BE UNDONE"
+        }
     }
 }
 

@@ -25,6 +25,7 @@ For programs that show or use what Fleet knows, such as a desktop app. Start `fl
 | `fleet snapshots delete UUID... --json` or `fleet snapshots free SIZE --json`, also with `--target ID` | [`fleet.proposal`](snapshots.md#the-answer-as-json). Without a terminal nothing is removed, so an app can only use `--dry-run` | Mostly within a second, at most 25. With `--target` at most a minute |
 | `fleet worktrees --json`, or with `--target ID` | [`fleet.worktrees`](worktrees.md): what is stored about old worktrees. Do not remove one because of it | At once. With `--target` at most a minute |
 | `fleet worktrees --refresh --json`, or with `--target ID` | [`fleet.worktrees`](worktrees.md), after looking | Minutes, without a limit |
+| `fleet disk clean PATH... --dry-run --json`, or with `--target ID` | [`fleet.proposal`](disk.md#delete-some-of-it). An app cannot go further than this: only a person at a terminal can say `yes` | Seconds to minutes, without a limit |
 
 The 5 seconds are for one call. With many computers, a second call at the same time can already make both take longer, because all answers wait for the same disk. [An example](limits.md#what-it-does-not-say). More than about ten computers behind one host need [a setting there](status.md#all-computers-at-once).
 

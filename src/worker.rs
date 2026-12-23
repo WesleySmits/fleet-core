@@ -155,7 +155,8 @@ pub enum Reply {
     },
     Authenticated,
     Status(Box<Status>),
-    /// Comes any number of times before the answer to `look` or `operate`.
+    /// Comes any number of times before the answer to `look`, `propose-operation` or
+    /// `operate`.
     Progress(Progress),
     Seen(Box<Seen>),
     RunReport(Box<RunReport>),
@@ -332,7 +333,9 @@ fn answer(
                 Request::Objects { run, list } => work.receive(&run, list, input),
                 Request::Apply { run, grant } => work.apply(&run, &grant),
                 Request::Reconcile { run } => work.reconcile(&run),
-                Request::ProposeOperation { wish } => work.propose_operation(home, &wish),
+                Request::ProposeOperation { wish } => {
+                    work.propose_operation(home, &wish, &mut telling(root, pairing, output))
+                }
                 Request::Operate { approval } => {
                     let mut tell = telling(root, pairing, output);
                     work.operate(home, &approval, &mut |progress| {

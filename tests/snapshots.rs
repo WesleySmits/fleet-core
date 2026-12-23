@@ -293,15 +293,14 @@ impl Mac {
         }
     }
 
-    fn hands(&self) -> System<'static> {
-        System {
-            home: None,
-            disks: self.stand.disks(),
-        }
+    fn hands(&self) -> System<'_> {
+        let mut hands = System::new(None, self.store.path());
+        hands.disks = self.stand.disks();
+        hands
     }
 
     fn propose(&self, wish: &Wish) -> Proposal {
-        propose(&self.store, &self.hands(), wish, &clock).unwrap()
+        propose(&self.store, &self.hands(), wish, &clock, &mut |_| Ok(())).unwrap()
     }
 
     fn planned(&self, wish: &Wish) -> Operation {
@@ -693,7 +692,7 @@ fn free_names_the_list_and_blocks_if_it_got_longer() {
 fn without_the_programs_of_a_mac_it_is_not_installed() {
     let mac = Mac::new();
     let code = |wish: &Wish| {
-        let result = propose(&mac.store, &mac.hands(), wish, &clock);
+        let result = propose(&mac.store, &mac.hands(), wish, &clock, &mut |_| Ok(()));
         result.unwrap_err().code
     };
     fs::remove_file(mac.stand.disks().tmutil).unwrap();
@@ -740,7 +739,7 @@ fn a_pairing_without_these_changes_is_refused() {
     two.pair();
     let file = two.laptop.root().join("pairing.json");
     let text = fs::read_to_string(&file).unwrap();
-    let old = text.replace(r#","delete-snapshots","thin-snapshots"]"#, "]");
+    let old = text.replace(r#","delete-snapshots","thin-snapshots""#, "");
     assert_ne!(old, text);
     fs::write(&file, old).unwrap();
     let one = uuid(1);

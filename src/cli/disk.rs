@@ -5,23 +5,48 @@ use std::path::PathBuf;
 use fleet::disk::{Ask, Branch, Disk, Listed, Scan, Suggestions, Total, WayBack};
 use fleet::error::{Error, printable};
 use fleet::look::{Question, Seen, mixed_up};
-use fleet::model::{Source, SourceState};
+use fleet::model::{Source, SourceState, Wish};
 use lexopt::Arg;
 
 use super::look::{Place, ask, since, size, state};
+use super::operate::carry_out;
 use super::{Reply, usage};
+
+/// `fleet disk clean`.
+fn clean(mut args: lexopt::Parser, json: bool) -> Result<Reply, Error> {
+    let (mut place, mut is_dry_run, mut paths) = (Place::default(), false, Vec::new());
+    while let Some(arg) = args.next().map_err(usage)? {
+        match arg {
+            Arg::Long("target") => place.target(&mut args)?,
+            Arg::Long("config") => place.config(&mut args)?,
+            Arg::Long("dry-run") => is_dry_run = true,
+            Arg::Value(path) => paths.push(path),
+            other => return Err(usage(other.unexpected())),
+        }
+    }
+    if paths.is_empty() {
+        return Err(usage("expected 'fleet disk clean PATH...'"));
+    }
+    let is_here = !place.has_target();
+    let paths = paths.into_iter().map(|path| absolute(path, is_here));
+    let paths = paths.collect::<Result<_, _>>()?;
+    carry_out(place, &Wish::CleanFolders { paths }, is_dry_run, json)
+}
 
 /// `fleet disk`. The exit code is 1 if a source as a whole could not be read.
 pub fn run(mut args: lexopt::Parser, json: bool) -> Result<Reply, Error> {
     let (mut place, mut paths, mut refresh) = (Place::default(), Vec::new(), false);
+    let mut is_first = true;
     while let Some(arg) = args.next().map_err(usage)? {
         match arg {
+            Arg::Value(action) if action == "clean" && is_first => return clean(args, json),
             Arg::Long("refresh") if !refresh => refresh = true,
             Arg::Long("path") => paths.push(args.value().map_err(usage)?),
             Arg::Long("target") => place.target(&mut args)?,
             Arg::Long("config") => place.config(&mut args)?,
             other => return Err(usage(other.unexpected())),
         }
+        is_first = false;
     }
     let is_here = !place.has_target();
     let paths = paths.into_iter().map(|path| absolute(path, is_here));

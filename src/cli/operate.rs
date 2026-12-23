@@ -6,19 +6,20 @@ use std::env::var_os;
 use std::fmt::Write as _;
 use std::path::Path;
 
+use fleet::disk::WayBack;
 use fleet::error::{Error, ErrorCode, printable, quoted};
 use fleet::hands::System;
 use fleet::inspect::untold;
 use fleet::measure::clock;
 use fleet::model::{
-    Approval, Millis, NamedSnapshot, OPERATION_MS, Operation, OperationReport, Outcome, Proposal,
-    Recovery, RunId, StepRecord, StepState, Task, VolumeAt, Wish,
+    Approval, FolderTask, Millis, NamedSnapshot, OPERATION_MS, Operation, OperationReport, Outcome,
+    Proposal, Recovery, RunId, StepRecord, StepState, Task, VolumeAt, Wish,
 };
 use fleet::operate::{self, Answered};
 use fleet::remote::{self, LIMIT};
 use fleet::store::Store;
 
-use super::look::{Line, Place, Spot, size};
+use super::look::{Line, Place, Spot, since, size};
 use super::{Reply, plan, terminal};
 
 /// Plans what is wished for and carries it out. If any part of it is refused, or for
@@ -60,9 +61,15 @@ fn here(
     line: &mut Line,
 ) -> Result<Answered, Error> {
     let home = var_os("HOME");
-    let hands = System::new(home.as_deref().map(Path::new));
+    let hands = System::new(home.as_deref().map(Path::new), root);
     let store = Store::open(root)?;
-    let proposal = operate::propose(&store, &hands, wish, &clock)?;
+    let mut heard = line.heard();
+    let proposal = operate::propose(&store, &hands, wish, &clock, &mut |progress| {
+        heard(progress);
+        Ok(())
+    })?;
+    drop(heard);
+    line.clear();
     let Some(approval) = approve(&proposal, &clock)? else {
         return Ok(Answered::Proposal(proposal));
     };
@@ -96,7 +103,7 @@ pub fn inspect(store: &Store, run: &RunId) -> Result<Option<Reply>, Error> {
 /// `fleet reconcile` for an operation.
 pub fn reconcile(store: &Store, run: &RunId) -> Result<Option<Reply>, Error> {
     let home = var_os("HOME");
-    let hands = System::new(home.as_deref().map(Path::new));
+    let hands = System::new(home.as_deref().map(Path::new), store.path());
     find(
         store,
         run,
@@ -146,7 +153,7 @@ fn proposed(proposal: &Proposal, title: &str) -> Result<Reply, Error> {
 fn describe(operation: &Operation) -> String {
     let mut text = String::from("This is what Fleet would do:\n");
     for task in &operation.body.steps {
-        text += &describe_task(task);
+        text += &describe_task(task, operation.body.made_at_ms);
     }
     let _ = match operation.body.recovery {
         Recovery::Reversible => writeln!(text, "\nFleet can put this back."),
@@ -164,7 +171,7 @@ fn describe(operation: &Operation) -> String {
 }
 
 /// What it does, in one line, and then exactly what it is about.
-fn describe_task(task: &Task) -> String {
+fn describe_task(task: &Task, now: Millis) -> String {
     let mut text = format!("  {}\n", name(task));
     match task {
         Task::StopContainer(task) => {
@@ -196,6 +203,7 @@ fn describe_task(task: &Task) -> String {
             text += "    macOS itself chooses which of the snapshots below go. It can be all of \
                      them, or none.\n";
         }
+        Task::CleanFolder(task) => text += &describe_folder(task, now),
     }
     text
 }
@@ -211,6 +219,7 @@ fn name(task: &Task) -> String {
             "Let macOS remove Time Machine snapshots to free {}",
             size(task.bytes)
         ),
+        Task::CleanFolder(task) => format!("Delete the folder {}", quoted(&task.path)),
     }
 }
 
@@ -223,7 +232,7 @@ fn volume(volume: &VolumeAt) -> String {
     )
 }
 
-/// Exactly what is gone then, or can be.
+/// Exactly what is gone then, or can be, if the name of the step does not say it.
 fn lost(task: &Task) -> String {
     let id = |id: &str| format!("    ID:    {}\n", printable(id));
     match task {
@@ -234,6 +243,7 @@ fn lost(task: &Task) -> String {
             task.snapshots.iter().for_each(|one| text += &listed(one));
             text
         }
+        Task::CleanFolder(_) => String::new(),
     }
 }
 
@@ -263,13 +273,53 @@ fn chosen(task: &Task, step: &StepRecord) -> String {
     text
 }
 
+/// `now` is the clock of the computer that has the folder.
+fn describe_folder(task: &FolderTask, now: Millis) -> String {
+    let back = match task.way_back {
+        WayBack::Download => "download it again",
+        _ => "build it again",
+    };
+    let freed = match (task.at_least_freed_bytes, task.snapshots) {
+        (None, _) | (_, None) => "nobody can tell how much".into(),
+        (Some(bytes), Some(0)) => format!("at least {}", size(bytes)),
+        (Some(bytes), Some(snapshots)) => format!(
+            "at least {}, but not before {snapshots} snapshots of this disk are gone. macOS \
+             removes its own, mostly within a day",
+            size(bytes)
+        ),
+    };
+    let lines = [
+        ("What", task.category.why().to_owned()),
+        (
+            "Size",
+            format!(
+                "{} in {} files and {} folders",
+                size(task.disk_bytes),
+                task.files,
+                task.folders
+            ),
+        ),
+        ("Frees", freed),
+        ("Changed", since(now, task.changed_at_ms)),
+        ("Back", back.into()),
+        ("Git", "no repository around it keeps a file in it".into()),
+        ("Named", quoted(&task.asked)),
+    ];
+    let is_shown = |(name, _): &(&str, String)| *name != "Named" || task.asked != task.path;
+    let line = |(name, value): (&str, String)| format!("    {:<8} {value}\n", format!("{name}:"));
+    lines.into_iter().filter(is_shown).map(line).collect()
+}
+
 /// How to make good what was done, if that is one command.
 fn remedy(task: &Task) -> Option<String> {
     match task {
         Task::StopContainer(task) if !task.is_removed => {
             Some(format!("docker start {}", task.id.get(..12)?))
         }
-        Task::StopContainer(_) | Task::DeleteSnapshot(_) | Task::ThinSnapshots(_) => None,
+        Task::StopContainer(_)
+        | Task::DeleteSnapshot(_)
+        | Task::ThinSnapshots(_)
+        | Task::CleanFolder(_) => None,
     }
 }
 

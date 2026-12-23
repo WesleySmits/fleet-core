@@ -54,6 +54,9 @@ Commands:
   disk [--refresh] [--path PATH]... [--target ID [--config PATH]]
                                   Show what takes space on the disks, as it was at the last
                                   scan; --refresh scans first, which can take minutes
+  disk clean PATH... [--target ID [--config PATH]] [--dry-run]
+                                  Delete these build folders and caches, which cannot be
+                                  undone. It shows them and asks first
   explain TARGET skill:NAME [--product ID] [--config PATH]
                                   Say why a skill is or is not there
   inspect RUN                     Say what a run or operation did and what is there now

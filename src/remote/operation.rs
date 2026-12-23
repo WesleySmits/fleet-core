@@ -58,8 +58,14 @@ pub fn operate(
     let store = Store::open_existing(root)?.ok_or_else(|| unknown(id))?;
     let (paired, _) = known(&store, desired, id)?;
     with(&store, route, &paired, limit, None, |talk| {
-        talk.connection.more_time();
-        let proposal = talk.client.propose_operation(wish)?;
+        let connection = talk.connection;
+        // It gets that time again each time that it says how far it is.
+        let mut heard = |progress| {
+            connection.more_time();
+            heard(progress);
+        };
+        connection.more_time();
+        let proposal = talk.client.propose_operation(wish, &mut heard)?;
         check(talk, wish, &proposal)?;
         let approval = approve(&proposal, &|| talk.now())?;
         let (Some(operation), Some(approval)) = (&proposal.operation, approval) else {
@@ -72,12 +78,8 @@ pub fn operate(
         };
         // From here on this computer can ask about it, whatever happens.
         talk.store.create(&path(&operation.run), &encode(&sent)?)?;
-        let connection = talk.connection;
         connection.more_time();
-        let report = talk.client.operate(&approval, |progress| {
-            connection.more_time();
-            heard(progress);
-        })?;
+        let report = talk.client.operate(&approval, &mut heard)?;
         ended(operation, report).map(Answered::Report)
     })
 }

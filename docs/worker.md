@@ -22,7 +22,7 @@ These are all the requests. None of them holds a command or an option, or says w
 | `objects` | `stored`: takes those contents, which follow the request |
 | `apply` | `ended`: carries out a stored plan for which the request brings the approval, like [`fleet apply`](apply.md). Says how the run ended, and whether that was `now` or `before` |
 | `reconcile` | `ended`: finishes one run or puts everything back, like [`fleet reconcile`](recovery.md) |
-| `propose-operation` | `proposed`: looks up what is asked for, such as stopping a container by its name, and stores a plan for [the operation](operations.md) here |
+| `propose-operation` | `proposed`: looks up what is asked for, such as stopping a container by its name, and stores a plan for [the operation](operations.md) here. Before it any number of `progress` can come |
 | `operate` | `operation`: carries out that plan if the request brings an approval for it, and says how each step ended. Before it any number of `progress` can come |
 | `inspect-operation` | `operation`: what is written down about it |
 | `settle-operation` | `operation`: finds out how it ended if it was stopped halfway, or takes it back if it did not begin |
@@ -75,7 +75,7 @@ The documents follow [the contracts](contracts.md#json-documents). Requests are 
 - `propose` has `ask`, with `target`, `product` and `skill`, and `desired`, with `owner`, the digests `config` and `lock`, and `packages`, each like in a plan. `apply` has `run` and `grant`. `objects` has `run` and `list`. `propose-operation` has `wish`, for example `{"stop-containers":{"containers":["web"]}}`, `{"delete-snapshots":{"snapshots":["…"]}}` with whole UUIDs or `{"thin-snapshots":{"bytes":20000000000}}`, and `operate` has `approval`, with `run`, the digest `operation`, `is_confirmed` and `given_at_ms`. The other requests for changes only have `run`.
 - `plan-answer` holds the fields of a `fleet.plan-answer`, `missing` is a list of digests, and `ended` has `applied` and `report`. In a plan that a controller asked for, `sources` is `null`.
 - `status` holds the fields of a `fleet.status` document and `run-report` those of a `fleet.run-report`. `proposed` holds those of a `fleet.proposal`, and `operation` those of a `fleet.operation-report`.
-- `progress` has `items`, `bytes` and `at`, which is `null` or what the worker is looking at. It is only there to show, and it can hold any character. It comes at least every ten seconds while a question takes that long, so silence means that something is wrong. It belongs to the `look` or `operate` that is being answered, and that answer or an `error` still follows.
+- `progress` has `items`, `bytes` and `at`, which is `null` or what the worker is looking at. It is only there to show, and it can hold any character. It comes at least every ten seconds while a question takes that long, so silence means that something is wrong. It belongs to the `look`, `propose-operation` or `operate` that is being answered, and that answer or an `error` still follows.
 - `program` is the version of the program that speaks. It is only shown to people.
 - Any request can get `{"error":{"code":"...","message":"..."}}` instead, with the fields of a `fleet.error`.
 - Answers come in the order of the requests. You may send the next request before you have the answer, but keep reading meanwhile: if nobody reads the answers, the worker stops reading too, and both sides wait forever.

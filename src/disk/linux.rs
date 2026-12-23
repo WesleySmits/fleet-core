@@ -1,8 +1,9 @@
 //! The same from Linux. It does not tell which blocks a file shares.
 
+use std::ffi::OsStr;
 use std::mem::MaybeUninit;
 use std::ops::ControlFlow;
-use std::os::fd::BorrowedFd;
+use std::os::fd::{BorrowedFd, OwnedFd};
 use std::path::{Path, PathBuf};
 
 use rustix::fs::{
@@ -10,8 +11,8 @@ use rustix::fs::{
 };
 use rustix::io::Errno;
 
-use super::entry::{Entry, Kind, millis};
-use super::volumes::{Volume, mounted};
+use super::entry::{Entry, Kind, millis, nanos};
+use super::volumes::{Disk, Volume, mounted};
 use crate::error::{Error, ErrorCode};
 
 /// Linux downloads nothing by itself and has no permission dialogs.
@@ -61,10 +62,17 @@ pub fn list(
                 apparent_bytes: stat.stx_size,
                 private_bytes: None,
                 changed_at_ms: millis(stat.stx_mtime.tv_sec, stat.stx_mtime.tv_nsec.into()),
-                touched_at_ms: millis(stat.stx_ctime.tv_sec, stat.stx_ctime.tv_nsec.into()),
                 is_cloud: false,
                 is_mount: (stat.stx_dev_major, stat.stx_dev_minor) != device
                     || stat.stx_attributes.contains(StatxAttributes::MOUNT_ROOT),
+                owner: stat.stx_uid,
+                is_locked: stat
+                    .stx_attributes
+                    .intersects(StatxAttributes::IMMUTABLE | StatxAttributes::APPEND),
+                has_rights: true,
+                written: nanos(stat.stx_mtime.tv_sec, stat.stx_mtime.tv_nsec.into()),
+                touched: nanos(stat.stx_ctime.tv_sec, stat.stx_ctime.tv_nsec.into()),
+                added_at_ms: None,
             }
         });
         if each(entry).is_break() {
@@ -78,6 +86,31 @@ pub fn list(
 /// disk begins.
 pub fn disk_of(_: &Path) -> Option<PathBuf> {
     None
+}
+
+/// Nothing is deleted there yet, so this is never asked. `ENOSYS` says so.
+pub fn open_exactly(_: &Path) -> Result<OwnedFd, Errno> {
+    Err(Errno::NOSYS)
+}
+
+pub fn may_delete(_: BorrowedFd<'_>, _: &OsStr) -> bool {
+    false
+}
+
+pub fn path_of(_: BorrowedFd<'_>) -> Result<PathBuf, Errno> {
+    Err(Errno::NOSYS)
+}
+
+pub fn disk(_: BorrowedFd<'_>) -> Result<Disk, Errno> {
+    Err(Errno::NOSYS)
+}
+
+pub fn device_of(_: &str, _: u64) -> Result<Option<u64>, Errno> {
+    Err(Errno::NOSYS)
+}
+
+pub fn is_there(_: u64, _: u64) -> Result<bool, Errno> {
+    Err(Errno::NOSYS)
 }
 
 /// Each file system has its own way, or none.

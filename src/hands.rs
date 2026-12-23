@@ -1,12 +1,14 @@
 //! What really changes this computer in an [operation](crate::operate).
 
+use std::cell::RefCell;
 use std::path::Path;
 
+use crate::disk::clean;
 use crate::docker::{Container, Docker};
 use crate::error::{Error, ErrorCode, quoted};
 use crate::look::Progress;
 use crate::model::{ContainerTask, MAX_STEPS, Refused, Task, Wish, is_id_of};
-use crate::operate::{After, At, Found, Hands, Ready, Tell};
+use crate::operate::{After, Ask, At, Found, Hands, Ready, Tell};
 use crate::snapshots::Disks;
 
 /// What Docker does if the container says nothing about it.
@@ -15,29 +17,43 @@ const PATIENCE_S: i64 = 10;
 const MAX_PATIENCE_S: i64 = 600;
 
 pub struct System<'a> {
-    pub home: Option<&'a Path>,
+    home: Option<&'a Path>,
+    /// The state folder.
+    root: &'a Path,
     pub disks: Disks,
+    /// What the last check found. The step that follows deletes only that.
+    held: RefCell<Option<clean::Held>>,
 }
 
 impl<'a> System<'a> {
-    pub fn new(home: Option<&'a Path>) -> Self {
+    pub fn new(home: Option<&'a Path>, root: &'a Path) -> Self {
         Self {
             home,
+            root,
             disks: Disks::default(),
+            held: RefCell::default(),
+        }
+    }
+
+    fn places(&self) -> clean::Places<'a> {
+        clean::Places {
+            home: self.home,
+            root: self.root,
         }
     }
 }
 
 impl Hands for System<'_> {
-    fn find(&self, wish: &Wish) -> Result<Found, Error> {
+    fn find(&self, wish: &Wish, tell: &mut Ask<'_>) -> Result<Found, Error> {
         match wish {
             Wish::StopContainers { containers } => self.find_containers(containers),
             Wish::DeleteSnapshots { snapshots } => self.disks.find(snapshots),
             Wish::ThinSnapshots { bytes } => self.disks.find_room(*bytes),
+            Wish::CleanFolders { paths } => clean::find(self.places(), paths, tell),
         }
     }
 
-    fn check(&self, _: At<'_>, task: &Task) -> Result<Ready, Error> {
+    fn check(&self, _: At<'_>, task: &Task, tell: &mut Tell<'_>) -> Result<Ready, Error> {
         match task {
             Task::StopContainer(planned) => {
                 let docker = self.docker(planned)?;
@@ -55,6 +71,12 @@ impl Hands for System<'_> {
             }
             Task::DeleteSnapshot(planned) => self.disks.check_delete(planned),
             Task::ThinSnapshots(planned) => self.disks.check_thin(planned),
+            Task::CleanFolder(planned) => {
+                let held = clean::check(self.places(), planned, tell)?;
+                let ready = held.as_ref().map_or(Ready::Already, |_| Ready::Yes);
+                self.held.replace(held);
+                Ok(ready)
+            }
         }
     }
 
@@ -84,6 +106,10 @@ impl Hands for System<'_> {
                 let at = &planned.volume.mount_point;
                 self.disks.thin(planned, &mut || beat(at)).map(Some)
             }
+            Task::CleanFolder(planned) => match self.held.take() {
+                Some(held) => clean::remove(held, planned, tell).map(|()| None),
+                None => Err(outdated("nobody looked at this folder first")),
+            },
         }
     }
 
@@ -95,6 +121,7 @@ impl Hands for System<'_> {
             }
             Task::DeleteSnapshot(planned) => self.disks.is_deleted(planned).map(After::from),
             Task::ThinSnapshots(planned) => self.disks.is_thinned(planned, ended_well),
+            Task::CleanFolder(planned) => clean::is_gone(planned).map(After::from),
         }
     }
 }

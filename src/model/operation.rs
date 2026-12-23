@@ -6,7 +6,9 @@ use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
 
-use super::{Digest, MAX_CLOCK_SKEW_MS, Millis, Route, RunId, SnapshotTask, Target, ThinTask};
+use super::{
+    Digest, FolderTask, MAX_CLOCK_SKEW_MS, Millis, Route, RunId, SnapshotTask, Target, ThinTask,
+};
 use crate::contract::{self, Message};
 use crate::error::{Error, ErrorCode, quoted};
 
@@ -36,6 +38,10 @@ pub enum Wish {
     },
     /// macOS itself chooses which ones of Time Machine go.
     ThinSnapshots { bytes: u64 },
+    CleanFolders {
+        /// Whole paths.
+        paths: Vec<String>,
+    },
 }
 
 /// The kinds of changes that the owner of a computer can let another one ask for.
@@ -45,13 +51,15 @@ pub enum Change {
     StopContainers,
     DeleteSnapshots,
     ThinSnapshots,
+    CleanFolders,
 }
 
 impl Change {
-    pub const ALL: [Self; 3] = [
+    pub const ALL: [Self; 4] = [
         Self::StopContainers,
         Self::DeleteSnapshots,
         Self::ThinSnapshots,
+        Self::CleanFolders,
     ];
 }
 
@@ -61,6 +69,7 @@ impl Wish {
             Self::StopContainers { .. } => Change::StopContainers,
             Self::DeleteSnapshots { .. } => Change::DeleteSnapshots,
             Self::ThinSnapshots { .. } => Change::ThinSnapshots,
+            Self::CleanFolders { .. } => Change::CleanFolders,
         }
     }
 
@@ -82,6 +91,10 @@ impl Wish {
                 is_answered(what, Self::DeleteSnapshots { snapshots })
             }),
             Self::ThinSnapshots { .. } => steps.len() + proposal.refused.len() == 1,
+            Self::CleanFolders { paths } => paths.iter().all(|what| {
+                let paths = vec![what.clone()];
+                is_answered(what, Self::CleanFolders { paths })
+            }),
         };
         let message = match is_whole {
             _ if !steps.iter().all(|task| self.covers(task)) => {
@@ -104,6 +117,7 @@ impl Wish {
                 .iter()
                 .any(|what| what.eq_ignore_ascii_case(&task.uuid)),
             (Self::ThinSnapshots { bytes }, Task::ThinSnapshots(task)) => *bytes == task.bytes,
+            (Self::CleanFolders { paths }, Task::CleanFolder(task)) => paths.contains(&task.asked),
             _ => false,
         }
     }
@@ -140,6 +154,7 @@ pub enum Task {
     StopContainer(ContainerTask),
     DeleteSnapshot(SnapshotTask),
     ThinSnapshots(ThinTask),
+    CleanFolder(FolderTask),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -185,6 +200,7 @@ impl Task {
             }
             Self::DeleteSnapshot(step) => step.check(),
             Self::ThinSnapshots(step) => step.check(),
+            Self::CleanFolder(step) => step.check(),
         }
     }
 
@@ -193,6 +209,7 @@ impl Task {
             Self::StopContainer(_) => Change::StopContainers,
             Self::DeleteSnapshot(_) => Change::DeleteSnapshots,
             Self::ThinSnapshots(_) => Change::ThinSnapshots,
+            Self::CleanFolder(_) => Change::CleanFolders,
         }
     }
 
@@ -200,7 +217,9 @@ impl Task {
         match self {
             Self::StopContainer(step) if step.is_removed => Recovery::Irreversible,
             Self::StopContainer(_) => Recovery::Compensable,
-            Self::DeleteSnapshot(_) | Self::ThinSnapshots(_) => Recovery::Irreversible,
+            Self::DeleteSnapshot(_) | Self::ThinSnapshots(_) | Self::CleanFolder(_) => {
+                Recovery::Irreversible
+            }
         }
     }
 
@@ -211,6 +230,7 @@ impl Task {
             Self::StopContainer(step) => &step.id,
             Self::DeleteSnapshot(step) => &step.uuid,
             Self::ThinSnapshots(step) => &step.volume.uuid,
+            Self::CleanFolder(step) => &step.path,
         }
     }
 
@@ -243,6 +263,8 @@ impl Task {
             // The program goes on without Fleet, and macOS can go on without the program.
             // Twice the time that the program gets.
             Self::DeleteSnapshot(_) | Self::ThinSnapshots(_) => 2 * SNAPSHOT_MS,
+            // Fleet does this itself, so it stops with Fleet.
+            Self::CleanFolder(_) => 0,
         }
     }
 
@@ -257,6 +279,8 @@ impl Task {
                 use ErrorCode::{Interrupted, MessageTooLarge, TimedOut};
                 matches!(e.code, TimedOut | Interrupted | MessageTooLarge)
             }),
+            // Fleet did it itself, and it ended.
+            Self::CleanFolder(_) => false,
         }
     }
 }
@@ -601,7 +625,8 @@ pub fn judge(
             (StepState::Unknown, Some(error))
         }
         (Ok(false), None) => {
-            let message = "Fleet was stopped while it did this. It is not done, or only in part";
+            let message = "Fleet was stopped while it did this. It is not done, or only in part; \
+                           the same command does the rest";
             failed(Error::new(ErrorCode::Interrupted, message))
         }
         (Err(e), Some(Err(first))) if first != e => {

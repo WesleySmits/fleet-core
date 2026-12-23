@@ -1,6 +1,7 @@
 //! Where the space on the disks of this computer goes. Reading a whole disk takes
 //! long, so the last result is stored. `docs/disk.md` says what each number means.
 
+pub mod clean;
 mod entry;
 mod find;
 mod item;

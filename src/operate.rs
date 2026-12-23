@@ -54,14 +54,20 @@ pub enum Ready {
 /// Hears how far a step is. It cannot stop it.
 pub type Tell<'a> = dyn FnMut(Progress) + 'a;
 
+/// The same before anything is changed. An error means that nobody waits for the plan
+/// any more, and ends it.
+pub type Ask<'a> = dyn FnMut(Progress) -> Result<(), Error> + 'a;
+
 /// What really looks at this computer and changes it.
 pub trait Hands {
-    /// Looks up what is asked for. It changes nothing.
-    fn find(&self, wish: &Wish) -> Result<Found, Error>;
+    /// Looks up what is asked for. It changes nothing. If it takes long, it tells
+    /// something at least every ten seconds.
+    fn find(&self, wish: &Wish, tell: &mut Ask<'_>) -> Result<Found, Error>;
 
     /// Looks again, directly before the step. An error means that it is not what
     /// was planned any more, or that nobody can tell, and then nothing is done.
-    fn check(&self, at: At<'_>, task: &Task) -> Result<Ready, Error>;
+    /// This can take long too.
+    fn check(&self, at: At<'_>, task: &Task, tell: &mut Tell<'_>) -> Result<Ready, Error>;
 
     /// Takes the step. It has to protect itself against what changes at the same
     /// moment. If a step takes long, it tells something at least every ten seconds.
@@ -118,8 +124,9 @@ pub fn propose(
     hands: &dyn Hands,
     wish: &Wish,
     clock: &dyn Fn() -> Millis,
+    tell: &mut Ask<'_>,
 ) -> Result<Proposal, Error> {
-    let Found { steps, refused } = hands.find(wish)?;
+    let Found { steps, refused } = hands.find(wish, tell)?;
     if steps.is_empty() {
         return Ok(Proposal {
             operation: None,
@@ -206,15 +213,11 @@ fn steps(
 ) -> Result<(), Error> {
     for (index, task) in operation.body.steps.iter().enumerate() {
         let at = at(operation, index);
-        // Looking can take a while too.
-        let mut alive = || {
-            tell(Progress {
-                items: index as u64,
-                ..Progress::default()
-            });
-        };
-        alive();
-        let record = match hands.check(at, task) {
+        tell(Progress {
+            items: index as u64,
+            ..Progress::default()
+        });
+        let record = match hands.check(at, task, tell) {
             Ok(Ready::Already) => StepRecord::new(StepState::Already, clock(), None),
             Err(e) => StepRecord::new(StepState::Blocked, clock(), Some(e)),
             Ok(Ready::Yes) => {

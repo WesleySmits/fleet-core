@@ -90,7 +90,7 @@ fn scan_as(
 
 /// Every thread keeps the folders above its own one open. macOS gives a program
 /// only 256 at first.
-fn allow_open_folders() {
+pub fn allow_open_folders() {
     let most = 8192;
     let now = getrlimit(Resource::Nofile);
     if now.current.is_some_and(|current| current < most) {
@@ -284,7 +284,7 @@ fn last(path: &[u8]) -> &[u8] {
 }
 
 /// Whether one of the folders of this path is sealed, or the last one itself.
-fn seals(path: &[u8]) -> bool {
+pub fn seals(path: &[u8]) -> bool {
     let mut above = Cow::default();
     path.split(|byte| *byte == b'/').any(|name| {
         let name = String::from_utf8_lossy(name);

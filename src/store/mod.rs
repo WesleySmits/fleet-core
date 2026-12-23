@@ -88,6 +88,11 @@ impl Store {
         }
     }
 
+    /// Where the state folder is.
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
     fn checked(root: &Path, opened: Result<OwnedFd, Errno>) -> Result<Self, Error> {
         let at = root.display();
         let failed = |e| failed(&format!("the state folder {at}"), e);

@@ -1,0 +1,1029 @@
+//! `fleet disk clean` deletes for good, so each test looks at everything that has to
+//! stay too. All of it happens in folders and on disks that the test made.
+#![cfg(target_os = "macos")]
+
+#[path = "support/image.rs"]
+mod image;
+#[allow(dead_code)]
+#[path = "support/repository.rs"]
+mod repository;
+#[allow(dead_code)]
+#[path = "support/route.rs"]
+mod route;
+#[allow(dead_code)]
+mod support;
+#[allow(dead_code)]
+#[path = "support/talk.rs"]
+mod talk;
+#[allow(dead_code)]
+#[path = "support/terminal.rs"]
+mod terminal;
+#[allow(dead_code)]
+#[path = "support/world.rs"]
+mod world;
+
+use std::collections::BTreeMap;
+use std::ffi::{CString, c_void};
+use std::fs::{self, File};
+use std::os::unix::ffi::OsStrExt as _;
+use std::os::unix::fs::{MetadataExt as _, symlink};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+use fleet::contract::decode;
+use fleet::disk::Category;
+use fleet::error::ErrorCode;
+use fleet::model::{OperationReport, Outcome, Proposal, Recovery, StepState, Task};
+use image::Image;
+use repository::{commit, git};
+use route::{Two, perform, run};
+use rustix::fs::{AtFlags, CWD, FlockOperation, Timespec, Timestamps, flock, utimensat};
+use terminal::{Done, QUESTION, Terminal, answered};
+use world::*;
+
+const HOUR: i64 = 3600;
+
+/// What a script of the route starts. A normal run of the tests has no job.
+#[test]
+fn other_process() {
+    perform();
+}
+
+fn write(path: &Path, bytes: usize) {
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, vec![7; bytes]).unwrap();
+}
+
+fn text(path: &Path) -> &str {
+    path.to_str().unwrap()
+}
+
+/// As if this file or folder, with everything in it, came here two hours ago.
+fn age(path: &Path) {
+    if path.is_dir() && !path.is_symlink() {
+        for entry in fs::read_dir(path).unwrap() {
+            age(&entry.unwrap().path());
+        }
+    }
+    let now = fleet::measure::clock() as i64 / 1000;
+    let old = Timespec {
+        tv_sec: now - 2 * HOUR,
+        tv_nsec: 0,
+    };
+    let times = Timestamps {
+        last_access: old,
+        last_modification: old,
+    };
+    utimensat(CWD, path, &times, AtFlags::SYMLINK_NOFOLLOW).unwrap();
+    let mut wanted = libc::attrlist {
+        bitmapcount: libc::ATTR_BIT_MAP_COUNT,
+        reserved: 0,
+        commonattr: libc::ATTR_CMN_ADDEDTIME,
+        volattr: 0,
+        dirattr: 0,
+        fileattr: 0,
+        forkattr: 0,
+    };
+    let name = CString::new(path.as_os_str().as_bytes()).unwrap();
+    let mut time = [old.tv_sec, 0];
+    // SAFETY: the name ends with a zero byte, and the call only reads both others.
+    #[allow(unsafe_code)]
+    let result = unsafe {
+        libc::setattrlist(
+            name.as_ptr(),
+            (&raw mut wanted).cast::<c_void>(),
+            time.as_mut_ptr().cast(),
+            size_of_val(&time),
+            libc::FSOPT_NOFOLLOW,
+        )
+    };
+    assert_eq!(result, 0, "{path:?}");
+}
+
+/// What Cargo built for the project in this folder.
+fn built(project: &Path) -> PathBuf {
+    write(&project.join("Cargo.toml"), 10);
+    write(&project.join("src/main.rs"), 10);
+    let target = project.join("target");
+    write(&target.join("CACHEDIR.TAG"), 10);
+    write(&target.join(".rustc_info.json"), 10);
+    write(&target.join("debug/.cargo-lock"), 0);
+    write(&target.join("debug/deps/lib"), 300_000);
+    write(&target.join("debug/deps/main"), 200_000);
+    age(&target);
+    target
+}
+
+/// What npm installed for the project in this folder.
+fn installed(project: &Path) -> PathBuf {
+    write(&project.join("package.json"), 10);
+    write(&project.join("package-lock.json"), 10);
+    let modules = project.join("node_modules");
+    write(&modules.join(".package-lock.json"), 10);
+    write(&modules.join("a/index.js"), 100_000);
+    age(&modules);
+    modules
+}
+
+/// Otherwise nothing can take this folder away after the test.
+fn unlock(folder: &Path) {
+    let mut unlock = Command::new("/usr/bin/chflags");
+    // It says so if it may not read something, and that has no lock.
+    let _ = unlock.args(["-R", "nouchg", text(folder)]).output();
+}
+
+/// Everything in this folder but what Fleet keeps, what is in `gone` and how old
+/// folders are.
+fn kept(folder: &Path, gone: &[&Path]) -> BTreeMap<PathBuf, (u32, i64, Vec<u8>)> {
+    let mut all = BTreeMap::new();
+    let mut left = vec![folder.to_owned()];
+    while let Some(path) = left.pop() {
+        let is_state = path.ends_with("private/fleet") || path.ends_with("disk.dmg");
+        if is_state || gone.contains(&&*path) {
+            continue;
+        }
+        let stat = path.symlink_metadata().unwrap();
+        let (mut time, mut contents) = (stat.mtime_nsec() + stat.mtime(), Vec::new());
+        if stat.is_dir() {
+            time = 0;
+            let below = fs::read_dir(&path).into_iter().flatten();
+            left.extend(below.map(|entry| entry.unwrap().path()));
+        } else if stat.is_symlink() {
+            contents = fs::read_link(&path).unwrap().as_os_str().as_bytes().into();
+        } else {
+            contents = fs::read(&path).unwrap_or_default();
+        }
+        all.insert(path, (stat.mode(), time, contents));
+    }
+    all
+}
+
+fn clean<'a>(paths: &[&'a Path], more: &[&'a str]) -> Vec<&'a str> {
+    let paths = paths.iter().map(|path| text(path));
+    let args = ["disk", "clean"].into_iter().chain(paths);
+    args.chain(more.iter().copied()).collect()
+}
+
+/// With `yes` to the question.
+fn cleaned(world: &World, paths: &[&Path]) -> Done {
+    answered(world.command(&clean(paths, &["--json"])), "yes\n")
+}
+
+fn report(done: &Done) -> OperationReport {
+    let report: OperationReport =
+        decode(&done.stdout).unwrap_or_else(|e| panic!("{e}: {}", done.text()));
+    report.check(&report.operation).unwrap();
+    report
+}
+
+fn planned(out: &Output) -> Proposal {
+    decode(&out.stdout).unwrap_or_else(|e| panic!("{e}: {out:?}"))
+}
+
+/// How the only step ended, and why.
+fn ended(done: &Done) -> (StepState, String) {
+    let report = report(done);
+    let [step] = &report.course.as_ref().unwrap().steps[..] else {
+        panic!("{report:?}")
+    };
+    let error = step.error.as_ref().map(|error| error.to_string());
+    (step.state, error.unwrap_or_default())
+}
+
+#[test]
+fn it_deletes_what_was_named_and_nothing_around_it() {
+    let world = World::new();
+    let home = world.path("private");
+    let target = built(&home.join("code/app"));
+    let modules = installed(&home.join("code/site"));
+    built(&home.join("code/other"));
+    let outside = home.join("outside");
+    write(&outside.join("in/file"), 50_000);
+    // Three ways out of the folder.
+    fs::hard_link(outside.join("in/file"), target.join("debug/linked")).unwrap();
+    symlink(&outside, target.join("debug/out")).unwrap();
+    symlink(outside.join("in/file"), modules.join("a/link")).unwrap();
+    symlink("/nowhere", modules.join("a/dead")).unwrap();
+    // Names that a program has to be careful with.
+    for name in ["-rf", "a\nb", "e\u{301}", "\u{e9}t\u{e9}", " "] {
+        write(&modules.join("a").join(name), 10);
+    }
+    age(&target);
+    age(&modules);
+    let before = kept(&home, &[&target, &modules]);
+    let all = kept(&home, &[]);
+
+    let paths = [&*target, &modules];
+    let (shown, out) = world.both(&clean(&paths, &["--dry-run"]));
+    let plan = planned(&out).operation.unwrap().body;
+    assert_eq!(plan.recovery, Recovery::Irreversible);
+    let [Task::CleanFolder(first), Task::CleanFolder(second)] = &plan.steps[..] else {
+        panic!("{plan:?}")
+    };
+    assert_eq!((first.files, first.folders), (6 + 1, 3));
+    assert_eq!(first.category, Category::RustTarget);
+    assert_eq!((second.files, second.folders), (9, 2));
+    // The file with a name outside does not become free.
+    let linked = fs::metadata(outside.join("in/file")).unwrap().blocks() * 512;
+    assert_eq!(first.at_least_freed_bytes, Some(first.disk_bytes - linked));
+    for part in [
+        "CANNOT BE UNDONE",
+        text(&target),
+        text(&modules),
+        "in 7 files and 3 folders",
+        "at least",
+        "2 h ago",
+        "build it again",
+        "download it again",
+        "no repository around it keeps a file in it",
+        "Nothing was changed.",
+    ] {
+        assert!(shown.contains(part), "{part}: {shown}");
+    }
+    assert_eq!(kept(&home, &[]), all);
+
+    // Anything but the whole word changes nothing.
+    for answer in ["\n", "y\n", "YES!\n", "no\n"] {
+        let done = answered(world.command(&clean(&paths, &["--json"])), answer);
+        assert_ne!(done.exit, Some(0), "{answer:?}");
+        assert_eq!(kept(&home, &[]), all, "{answer:?}");
+    }
+    // A program cannot say it.
+    let out = world.fleet(&clean(&paths, &["--json"]));
+    assert_eq!(
+        out.status.code(),
+        Some(ErrorCode::ApprovalRequired.exit_code().into())
+    );
+    assert_eq!(kept(&home, &[]), all);
+
+    let done = cleaned(&world, &paths);
+    assert_eq!(report(&done).outcome, Outcome::Done, "{}", done.text());
+    assert!(!target.exists() && !modules.exists());
+    assert_eq!(kept(&home, &[]), before);
+
+    let out = world.fleet(&clean(&[&target], &["--json"]));
+    let refused = planned(&out).refused;
+    assert_eq!(refused[0].error.code, ErrorCode::MissingFile);
+}
+
+/// A path through a link, with other capitals and with a slash at the end is still
+/// that one folder.
+#[test]
+fn a_folder_is_shown_by_its_real_path() {
+    let world = World::new();
+    let home = world.path("private");
+    let target = built(&home.join("code/app"));
+    symlink(home.join("code"), home.join("short")).unwrap();
+    let other = home.join("SHORT/App/TARGET/");
+    let out = world.fleet(&clean(&[&other], &["--dry-run", "--json"]));
+    let plan = planned(&out).operation.unwrap().body;
+    let [Task::CleanFolder(task)] = &plan.steps[..] else {
+        panic!("{plan:?}")
+    };
+    assert_eq!(task.path, text(&target));
+    let out = world.fleet(&clean(&[&other, &target], &["--dry-run", "--json"]));
+    assert_eq!(planned(&out).refused[0].error.code, ErrorCode::NameConflict);
+    assert_eq!(report(&cleaned(&world, &[&other])).outcome, Outcome::Done);
+    assert!(!target.exists() && home.join("code/app/Cargo.toml").exists());
+}
+
+/// Asks for a plan, and expects this one reason why not.
+fn is_refused(world: &World, path: &Path, code: ErrorCode, reason: &str) {
+    is_refused_as(world.command(&clean(&[path], &["--json"])), code, reason);
+}
+
+fn is_refused_as(mut command: Command, code: ErrorCode, reason: &str) {
+    let out = command.output().unwrap();
+    let plan = planned(&out);
+    assert!(plan.operation.is_none(), "{plan:?}");
+    let [refused] = &plan.refused[..] else {
+        panic!("{plan:?}")
+    };
+    let error = refused.error.to_string();
+    assert_eq!(refused.error.code, code, "{error}");
+    assert!(error.contains(reason), "{reason:?} is not in {error:?}");
+    assert_eq!(out.status.code(), Some(code.exit_code().into()));
+}
+
+#[test]
+fn what_is_not_a_suggestion_is_refused() {
+    use ErrorCode::*;
+    let world = World::new();
+    let home = world.path("private");
+    let refused = |path: &Path, code, reason| is_refused(&world, path, code, reason);
+
+    let target = built(&home.join("code/app"));
+    let before = kept(&home, &[]);
+    refused(Path::new("/"), NotPermitted, "whole computer");
+    refused(&home, NotPermitted, "your home folder is in it");
+    refused(&home.join("code/app"), NotPermitted, "does not know that");
+    refused(&target.join("debug"), NotPermitted, "goes as a whole");
+    refused(&target.join("CACHEDIR.TAG"), InvalidValue, "no folder");
+    refused(&home.join("code/gone"), MissingFile, "not there");
+    assert_eq!(kept(&home, &[]), before);
+
+    let link = home.join("code/link");
+    symlink(&target, &link).unwrap();
+    refused(&link, UnsafePath, "it is a link");
+    // Nobody knows who made it, or whether its project is still there.
+    let notes = home.join("code/notes/target");
+    write(&notes.join("plan"), 100_000);
+    refused(&notes, NotPermitted, "does not know that");
+    fs::rename(
+        home.join("code/app/Cargo.toml"),
+        home.join("code/app/Cargo"),
+    )
+    .unwrap();
+    refused(&target, NotPermitted, "whether it can be missed");
+    let cache = home.join(".cache/thing");
+    write(&cache.join("data"), 100_000);
+    refused(&cache, NotPermitted, "whether it can be missed");
+    // Packages in packages, in a program, and without the lock file next to them.
+    let modules = installed(&home.join("code/site"));
+    let below = installed(&modules.join("b"));
+    refused(&below, NotPermitted, "goes as a whole");
+    let part = installed(&home.join("Applications/Example.app/Contents/app"));
+    refused(&part, NotPermitted, "part of a program");
+    fs::rename(
+        home.join("code/site/package-lock.json"),
+        home.join("code/package-lock.json"),
+    )
+    .unwrap();
+    refused(&modules, NotPermitted, "does not know that");
+}
+
+#[test]
+fn one_thing_in_it_can_be_enough_to_leave_all_of_it() {
+    use ErrorCode::*;
+    let world = World::new();
+    let home = world.path("private");
+    let mut number = 0;
+    let mut refused = |code, reason: &str, act: &dyn Fn(&Path)| {
+        number += 1;
+        let modules = installed(&home.join(format!("code/{number}")));
+        act(&modules);
+        let before = kept(&home, &[]);
+        is_refused(&world, &modules, code, reason);
+        let after = kept(&home, &[]);
+        unlock(&modules);
+        assert_eq!(after, before, "{reason}");
+    };
+    // Written just now, or old and only brought here just now.
+    let new = |path: &Path| write(&path.join("a/new"), 10);
+    refused(Busy, "10 minutes ago", &new);
+    refused(Busy, "10 minutes ago", &|path| {
+        let from = path.parent().unwrap().join("old");
+        write(&from, 10);
+        age(&from);
+        fs::rename(from, path.join("a/old")).unwrap();
+    });
+    refused(NotPermitted, "is locked", &|path| {
+        run(
+            "/usr/bin/chflags",
+            &["uchg", text(&path.join("a/index.js"))],
+        );
+    });
+    refused(NotPermitted, "special access rights", &|path| {
+        let file = path.join("a/index.js");
+        run("/bin/chmod", &["+a", "everyone deny delete", text(&file)]);
+    });
+    refused(Unreadable, "may not read", &|path| {
+        chmod(&path.join("a"), 0o000);
+    });
+    refused(NotPermitted, "may not change", &|path| {
+        chmod(&path.join("a"), 0o500);
+    });
+    refused(NotPermitted, "may not delete this folder", &|path| {
+        chmod(path.parent().unwrap(), 0o500);
+    });
+    for name in [".git/HEAD", ".hg/requires", ".jj/repo", ".svn/entries"] {
+        refused(NotPermitted, "repository", &|path| {
+            write(&path.join("a").join(name), 10);
+            age(path);
+        });
+    }
+    let target = built(&home.join("code/app"));
+    write(&target.join("criterion/one/base"), 10);
+    age(&target);
+    is_refused(&world, &target, NotPermitted, "nobody can make again");
+}
+
+#[test]
+fn another_disk_is_never_a_part_of_it() {
+    use ErrorCode::*;
+    let world = World::new();
+    let modules = installed(&world.path("private/code/site"));
+    let inside = modules.join("a/disk");
+    fs::create_dir(&inside).unwrap();
+    age(&modules);
+    let image = Image::new(&world, &inside);
+    write(&inside.join("photo"), 10);
+    is_refused(&world, &modules, NotPermitted, "another disk is mounted");
+    assert!(inside.join("photo").exists());
+    drop(image);
+    // The disk itself, with everything that packages have.
+    let at = world.path("private/code/disk/node_modules");
+    fs::create_dir_all(&at).unwrap();
+    let _image = Image::attach(&world, &at);
+    installed(&world.path("private/code/disk"));
+    is_refused(&world, &at, NotPermitted, "where a disk begins");
+}
+
+#[test]
+fn what_git_keeps_stays() {
+    use ErrorCode::*;
+    let world = World::new();
+    let home = world.path("private");
+    let site = home.join("code/site");
+    let modules = installed(&site);
+    let refused = |code, reason| is_refused(&world, &modules, code, reason);
+    git(&site, &["init", "--quiet"]);
+    // In a repository, and not in Git.
+    fs::write(site.join(".gitignore"), "node_modules\n").unwrap();
+    commit(&site);
+    let is_planned = || {
+        let out = world.fleet(&clean(&[&modules], &["--dry-run", "--json"]));
+        planned(&out).operation.is_some()
+    };
+    assert!(is_planned());
+    // In the index is enough, also of a repository that is further up.
+    git(&site, &["add", "--force", "node_modules/a/index.js"]);
+    refused(NotPermitted, "keeps something in it");
+    git(&site, &["rm", "--quiet", "--cached", "-r", "node_modules"]);
+    assert!(is_planned());
+    git(&home, &["init", "--quiet"]);
+    fs::rename(site.join(".git"), home.join("aside")).unwrap();
+    git(&home, &["add", "--force", "code/site"]);
+    refused(NotPermitted, "keeps something in it");
+    // Git can have another idea of capitals than the disk.
+    git(&home, &["rm", "--quiet", "--cached", "-r", "code"]);
+    assert!(is_planned());
+    let blob = git(
+        &home,
+        &["hash-object", "-w", text(&site.join("package.json"))],
+    );
+    let entry = format!("100644,{blob},Code/SITE/Node_Modules/a/index.js");
+    git(&home, &["update-index", "--add", "--cacheinfo", &entry]);
+    refused(NotPermitted, "keeps something in it");
+    fs::remove_dir_all(home.join(".git")).unwrap();
+    // A program that the repository names is never started.
+    fs::rename(home.join("aside"), site.join(".git")).unwrap();
+    let trap = home.join("trap");
+    fs::write(&trap, format!("#!/bin/sh\ntouch {}/ran\n", home.display())).unwrap();
+    chmod(&trap, 0o755);
+    git(&site, &["config", "core.fsmonitor", text(&trap)]);
+    git(&site, &["config", "core.hooksPath", text(&home)]);
+    assert!(is_planned());
+    assert!(!home.join("ran").exists());
+    // One that cannot answer, and one that Fleet cannot ask.
+    fs::write(site.join(".git/index"), "broken").unwrap();
+    refused(Internal, "Git cannot tell");
+    fs::remove_dir_all(site.join(".git")).unwrap();
+    fs::write(site.join(".git"), "gitdir: /nowhere\n").unwrap();
+    refused(Internal, "Git cannot tell");
+    fs::remove_file(site.join(".git")).unwrap();
+    fs::create_dir(site.join(".hg")).unwrap();
+    refused(NotPermitted, "Mercurial can keep something");
+    assert!(modules.join("a/index.js").exists());
+}
+
+#[test]
+fn a_folder_that_is_in_use_or_that_fleet_needs_is_left() {
+    use ErrorCode::*;
+    let world = World::new();
+    let target = built(&world.path("private/code/app"));
+    let refused = |code, reason| is_refused(&world, &target, code, reason);
+    let lock = File::open(target.join("debug/.cargo-lock")).unwrap();
+    flock(&lock, FlockOperation::NonBlockingLockShared).unwrap();
+    refused(Busy, "Cargo is building");
+    drop(lock);
+
+    let here = |variable: &str, below: &str| {
+        let mut command = world.command(&clean(&[&target], &["--json"]));
+        command.env(variable, target.join("debug").join(below));
+        command
+    };
+    fs::create_dir(target.join("debug/state")).unwrap();
+    chmod(&target.join("debug/state"), 0o700);
+    is_refused_as(here("FLEET_HOME", "state"), NotPermitted, "state of Fleet");
+    is_refused_as(here("HOME", "deps"), NotPermitted, "home folder");
+    fs::copy(world.path("fleet.toml"), target.join("debug/fleet.toml")).unwrap();
+    is_refused_as(
+        here("FLEET_CONFIG", "fleet.toml"),
+        NotPermitted,
+        "configuration of Fleet",
+    );
+    // A Fleet that Cargo just built, and that starts itself there.
+    let program = target.join("debug/fleet");
+    run("/bin/cp", &[env!("CARGO_BIN_EXE_fleet"), text(&program)]);
+    age(&target);
+    let mut command = Command::new(&program);
+    command
+        .args(clean(&[&target], &["--json"]))
+        .env_clear()
+        .env("HOME", world.path("private"))
+        .env("FLEET_HOME", world.root());
+    is_refused_as(command, NotPermitted, "Fleet itself");
+    assert!(program.exists());
+}
+
+#[test]
+fn if_one_folder_is_refused_all_of_them_stay() {
+    let world = World::new();
+    let home = world.path("private");
+    let target = built(&home.join("code/app"));
+    let other = home.join("code/other");
+    write(&other.join("file"), 10);
+    let before = kept(&home, &[]);
+    let done = cleaned(&world, &[&target, &other]);
+    assert!(!done.screen.contains(QUESTION), "{}", done.screen);
+    let plan: Proposal = decode(&done.stdout).unwrap();
+    assert_eq!(plan.refused[0].what, text(&other));
+    assert_eq!(kept(&home, &[]), before);
+}
+
+/// What somebody can do between the plan and the `yes`, and what Fleet says of it.
+type Act = (&'static str, fn(&World, &Path));
+
+const ACTS: [Act; 13] = [
+    ("another folder came in its place", |_, target| {
+        let aside = target.with_file_name("aside");
+        fs::rename(target, &aside).unwrap();
+        run("/bin/cp", &["-Rp", text(&aside), text(target)]);
+        age(target);
+    }),
+    ("a link or something else", |_, target| {
+        let aside = target.with_file_name("aside");
+        fs::rename(target, &aside).unwrap();
+        symlink(aside, target).unwrap();
+    }),
+    ("a link or something else", |world, _| {
+        let code = world.path("private/code");
+        fs::rename(&code, world.path("private/aside")).unwrap();
+        symlink("aside", code).unwrap();
+    }),
+    ("it is not there", |world, _| {
+        let code = world.path("private/code");
+        fs::rename(&code, world.path("private/aside")).unwrap();
+    }),
+    ("something came, went or changed", |_, target| {
+        write(&target.join("debug/notes"), 10);
+        age(&target.join("debug/notes"));
+    }),
+    ("something came, went or changed", |_, target| {
+        fs::remove_file(target.join("debug/deps/lib")).unwrap();
+    }),
+    ("something in it changed", |_, target| {
+        // As large and as old as it was.
+        fs::write(target.join("debug/deps/lib"), vec![8; 300_000]).unwrap();
+        age(&target.join("debug/deps/lib"));
+    }),
+    ("changed less than 10 minutes ago", |_, target| {
+        fs::write(target.join("debug/deps/lib"), "new").unwrap();
+    }),
+    ("whether it can be missed", |_, target| {
+        fs::remove_file(target.with_file_name("Cargo.toml")).unwrap();
+    }),
+    ("nobody can make again", |_, target| {
+        fs::create_dir(target.join("debug/.git")).unwrap();
+        age(&target.join("debug/.git"));
+    }),
+    ("keeps something in it", |_, target| {
+        let project = target.parent().unwrap();
+        git(project, &["init", "--quiet"]);
+        git(project, &["add", "--force", "target/debug/deps/lib"]);
+    }),
+    ("something in it is locked", |_, target| {
+        run("/usr/bin/chflags", &["uchg", text(&target.join("debug"))]);
+    }),
+    ("something in it changed", |world, target| {
+        fs::hard_link(target.join("debug/deps/lib"), world.path("private/kept")).unwrap();
+    }),
+];
+
+#[test]
+fn what_changes_before_the_yes_stops_it() {
+    terminal::each(&ACTS, |(reason, act)| {
+        let world = World::new();
+        let home = world.path("private");
+        let target = built(&home.join("code/app"));
+        let terminal = Terminal::start(world.command(&clean(&[&target], &["--json"])));
+        assert!(terminal.wait());
+        act(&world, &target);
+        let before = kept(&home, &[]);
+        terminal.answer("yes\n");
+        let done = terminal.end();
+        let after = kept(&home, &[]);
+        unlock(&home);
+        let (state, error) = ended(&done);
+        assert_eq!(state, StepState::Blocked, "{reason}: {error}");
+        assert!(error.contains(reason), "{reason:?} is not in {error:?}");
+        assert_eq!(after, before, "{reason}");
+    });
+}
+
+#[test]
+fn a_disk_or_a_build_that_comes_before_the_yes_stops_it_too() {
+    let world = World::new();
+    let home = world.path("private");
+    let target = built(&home.join("code/app"));
+    fs::create_dir(target.join("disk")).unwrap();
+    age(&target);
+    let started = || {
+        let terminal = Terminal::start(world.command(&clean(&[&target], &["--json"])));
+        assert!(terminal.wait());
+        terminal
+    };
+    let is_blocked = |terminal: Terminal, reason: &str| {
+        terminal.answer("yes\n");
+        let (state, error) = ended(&terminal.end());
+        assert_eq!(state, StepState::Blocked);
+        assert!(error.contains(reason), "{error}");
+        assert!(target.join("debug/deps/lib").exists());
+    };
+    let terminal = started();
+    let lock = File::open(target.join("debug/.cargo-lock")).unwrap();
+    flock(&lock, FlockOperation::NonBlockingLockExclusive).unwrap();
+    is_blocked(terminal, "Cargo is building");
+    drop(lock);
+    let terminal = started();
+    let image = Image::new(&world, &target.join("disk"));
+    write(&target.join("disk/photo"), 10);
+    is_blocked(terminal, "another disk is mounted");
+    assert!(target.join("disk/photo").exists());
+    drop(image);
+    // Somebody else did it already, which is what this was for.
+    let terminal = started();
+    fs::remove_dir_all(&target).unwrap();
+    terminal.answer("yes\n");
+    assert_eq!(ended(&terminal.end()).0, StepState::Already);
+}
+
+/// The other computer decides whether this may be asked for, and does all of the work.
+#[test]
+fn another_computer_deletes_its_own_folder_if_its_owner_allows_that() {
+    let two = Two::new();
+    two.pair();
+    let here = built(&two.desk.path("private/code/app"));
+    let there = built(&two.laptop.path("private/code/app"));
+    let home = two.laptop.path("private");
+    let before = kept(&home, &[&there]);
+    let args = clean(&[&there], &["--target", "laptop", "--json"]);
+    let out = two.fleet(&two.desk, &args);
+    assert_eq!(
+        out.status.code(),
+        Some(ErrorCode::ApprovalRequired.exit_code().into())
+    );
+    assert!(there.exists());
+
+    // An older pairing does not allow it.
+    let file = two.laptop.root().join("pairing.json");
+    let pairing = fs::read_to_string(&file).unwrap();
+    let older = pairing.replace(r#","clean-folders""#, "");
+    assert_ne!(pairing, older);
+    fs::write(&file, older).unwrap();
+    let done = two.typed(&two.desk, &args, "yes\n");
+    assert_eq!(done.error(), ErrorCode::NotPermitted);
+    assert!(there.exists());
+    fs::write(&file, pairing).unwrap();
+
+    let done = two.typed(&two.desk, &args, "yes\n");
+    assert_eq!(report(&done).outcome, Outcome::Done, "{}", done.text());
+    assert!(!there.exists() && here.exists());
+    assert_eq!(kept(&home, &[]), before);
+    let run = report(&done).operation.run;
+    let out = two.fleet(&two.desk, &["reconcile", run.as_str(), "--json"]);
+    let again: OperationReport = decode(&out.stdout).unwrap();
+    assert_eq!(again, report(&done));
+}
+
+/// What was approved goes on there. Who asked for it finds out later how it ended.
+#[test]
+fn a_lost_connection_does_not_leave_half_of_it() {
+    let two = Two::new();
+    two.pair();
+    let there = built(&two.laptop.path("private/code/app"));
+    let many = there.join("debug/many");
+    for number in 0..5000 {
+        write(&many.join(number.to_string()), 1);
+    }
+    age(&there);
+    let home = two.laptop.path("private");
+    let before = kept(&home, &[&there]);
+    let args = clean(&[&there], &["--target", "laptop", "--json"]);
+    let mut terminal = Terminal::start(two.desk.command(&args));
+    assert!(terminal.wait());
+    terminal.answer("yes\n");
+    let left = || fs::read_dir(&many).map_or(0, |all| all.count());
+    while left() == 5000 {
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    terminal.child.kill().unwrap();
+    assert!(left() > 0, "it was too fast for this test");
+    drop(terminal.end());
+    two.is_quiet();
+    assert!(!there.exists());
+    assert_eq!(kept(&home, &[]), before);
+
+    let sent = fs::read_dir(two.desk.root().join("operations/sent")).unwrap();
+    let names: Vec<_> = sent.map(|one| one.unwrap().file_name()).collect();
+    let run = names[0].to_str().unwrap().trim_end_matches(".json");
+    let out = two.fleet(&two.desk, &["reconcile", run, "--json"]);
+    let report: OperationReport = decode(&out.stdout).unwrap();
+    assert_eq!(report.outcome, Outcome::Done);
+}
+
+/// Somebody else is at work in the folder while Fleet deletes it, or Fleet is killed.
+#[cfg(feature = "crash-test")]
+mod interrupted {
+    use super::*;
+    use terminal::{each, quickly};
+
+    const POINT: &str = "before something is deleted";
+
+    /// A build with three ways to things outside of it.
+    fn start() -> (World, PathBuf) {
+        let world = World::new();
+        let home = world.path("private");
+        let target = built(&home.join("code/app"));
+        write(&home.join("outside/in/file"), 50_000);
+        let linked = target.join("debug/deps/linked");
+        fs::hard_link(home.join("outside/in/file"), linked).unwrap();
+        symlink(home.join("outside"), target.join("debug/out")).unwrap();
+        age(&target);
+        (world, target)
+    }
+
+    fn command(world: &World, target: &Path) -> Command {
+        world.command(&clean(&[target], &["--json"]))
+    }
+
+    /// Does this directly before the thing with this number is deleted. `None` if
+    /// there are not that many.
+    fn disturbed(world: &World, target: &Path, at: usize, act: impl FnOnce()) -> Option<Done> {
+        let terminal = quickly(
+            command(world, target),
+            &[("FLEET_PAUSE_AT", "1-".to_owned())],
+        );
+        let (mut act, mut reached) = (Some(act), 0);
+        while let Some(name) = terminal.pause() {
+            if name == POINT {
+                reached += 1;
+                if reached == at {
+                    act.take().unwrap()();
+                }
+            }
+            terminal.answer("\n");
+        }
+        let done = terminal.end();
+        act.is_none().then_some(done)
+    }
+
+    const NEW: &str = "alice made this just now";
+
+    fn new(path: PathBuf) {
+        // The folder that it goes in can be gone already.
+        let _ = fs::write(path, NEW);
+    }
+
+    /// Puts something else in the place of this one, if it is still there.
+    fn swap(path: &Path, make: impl FnOnce(&Path)) {
+        let home = path.ancestors().find(|above| above.ends_with("private"));
+        if path.exists() {
+            fs::rename(path, home.unwrap().join("aside")).unwrap();
+            make(path);
+        }
+    }
+
+    /// What somebody does, with its name.
+    type Act = (&'static str, fn(&Path));
+
+    const ACTS: [Act; 10] = [
+        ("new", |target| new(target.join("new"))),
+        ("new below", |target| new(target.join("debug/deps/new"))),
+        ("edited", |target| {
+            let file = target.join("debug/deps/lib");
+            if file.exists() {
+                new(file);
+            }
+        }),
+        ("edited sign", |target| {
+            let file = target.join("CACHEDIR.TAG");
+            if file.exists() {
+                new(file);
+            }
+        }),
+        ("replaced file", |target| {
+            let file = target.join("debug/deps/main");
+            if fs::remove_file(&file).is_ok() {
+                new(file);
+            }
+        }),
+        ("link", |target| {
+            let home = target.ancestors().nth(3).unwrap();
+            let link = |path: &Path| symlink(home.join("outside"), path).unwrap();
+            swap(&target.join("debug"), link);
+        }),
+        ("link below", |target| {
+            let home = target.ancestors().nth(3).unwrap();
+            let link = |path: &Path| symlink(home.join("outside/in"), path).unwrap();
+            swap(&target.join("debug/deps"), link);
+        }),
+        ("folder", |target| {
+            swap(&target.join("debug/deps"), |path| {
+                fs::create_dir(path).unwrap();
+                new(path.join("lib"));
+            });
+        }),
+        ("moved", |target| {
+            swap(target, |path| {
+                fs::create_dir(path).unwrap();
+                new(path.join("CACHEDIR.TAG"));
+            });
+        }),
+        ("moved above", |target| {
+            swap(target.parent().unwrap(), |path| {
+                fs::create_dir_all(path.join("target")).unwrap();
+                new(path.join("target/CACHEDIR.TAG"));
+            });
+        }),
+    ];
+
+    /// Every file in here that somebody made during the deletion.
+    fn news(folder: &Path) -> usize {
+        let all = kept(folder, &[]);
+        let is_new = |(_, _, contents): &&(u32, i64, Vec<u8>)| contents == NEW.as_bytes();
+        all.values().filter(is_new).count()
+    }
+
+    #[test]
+    fn what_somebody_does_during_the_deletion_is_never_undone() {
+        let work: Vec<_> = (0..ACTS.len())
+            .flat_map(|act| (1..=9).map(move |at| (act, at)))
+            .collect();
+        each(&work, |&(act, at)| {
+            let ((name, act), (world, target)) = (ACTS[act], start());
+            let home = world.path("private");
+            let outside = kept(&home.join("outside"), &[]);
+            let mut made = 0;
+            let done = disturbed(&world, &target, at, || {
+                act(&target);
+                made = news(&home);
+            });
+            let done = done.unwrap_or_else(|| panic!("nothing has the number {at}"));
+            let (state, error) = ended(&done);
+            println!("{name} {at}: {state:?} {error}");
+            assert_eq!(kept(&home.join("outside"), &[]), outside, "{name} {at}");
+            assert_eq!(news(&home), made, "{name} {at}");
+            // Before it looks what is in there.
+            if (name, at) == ("folder", 1) {
+                assert!(error.contains("another folder came in"), "{error}");
+            }
+            // It is only done if nothing is left of it, wherever it is now.
+            match state {
+                StepState::Done => assert!(!target.exists() && made == 0, "{name} {at}"),
+                StepState::Failed => assert!(error.contains("so Fleet stopped"), "{error}"),
+                other => panic!("{name} {at}: {other:?} {error}"),
+            }
+        });
+    }
+
+    fn last_run(world: &World) -> String {
+        let plans = world.store().list("operations/plans").unwrap();
+        plans[0].strip_suffix(".json").unwrap().to_owned()
+    }
+
+    #[test]
+    fn after_a_crash_at_any_point_the_same_command_does_the_rest() {
+        let numbers: Vec<usize> = (1..=70).collect();
+        let killed = std::sync::Mutex::new((0, 0));
+        each(&numbers, |&at| {
+            let (world, target) = start();
+            let home = world.path("private");
+            let before = kept(&home, &[&target]);
+            let all = kept(&target, &[]).len();
+            let kill = [("FLEET_CRASH_AT", at.to_string())];
+            let done = quickly(command(&world, &target), &kill).end();
+            let left = kept(&home, &[]).len() - before.len();
+            if done.signal.is_none() {
+                assert_eq!((report(&done).outcome, left), (Outcome::Done, 0));
+                return;
+            }
+            let mut count = killed.lock().unwrap();
+            count.0 += 1;
+            count.1 += usize::from((1..all).contains(&left));
+            drop(count);
+
+            let store = world.store();
+            let is_begun = !store.list("operations/plans").unwrap().is_empty();
+            if is_begun {
+                let out = world.fleet(&["reconcile", &last_run(&world), "--json"]);
+                let report: OperationReport = decode(&out.stdout).unwrap();
+                let states = report.course.iter().flat_map(|course| &course.steps);
+                for step in states {
+                    let error = step.error.as_ref().map(|error| error.to_string());
+                    match step.state {
+                        StepState::Done => assert_eq!(left, 0),
+                        StepState::Failed => {
+                            assert!(left > 0);
+                            assert!(error.unwrap().contains("the same command does the rest"));
+                        }
+                        StepState::Blocked | StepState::Waiting => assert_eq!(left, all),
+                        other => panic!("{at}: {other:?} {error:?}"),
+                    }
+                }
+            }
+            if left > 0 {
+                let again = cleaned(&world, &[&target]);
+                match decode::<OperationReport>(&again.stdout) {
+                    Ok(report) => assert_eq!(report.outcome, Outcome::Done),
+                    // Too little to know what it was, and it says so.
+                    Err(_) => {
+                        let plan: Proposal = decode(&again.stdout).unwrap();
+                        let error = plan.refused[0].error.to_string();
+                        assert!(left <= 2 && error.contains("almost nothing"), "{error}");
+                        fs::remove_dir_all(&target).unwrap();
+                    }
+                }
+            }
+            assert_eq!(kept(&home, &[]), before, "{at}");
+        });
+        // The numbers go on until after the end, and enough of them are in the middle.
+        let (killed, halfway) = *killed.lock().unwrap();
+        println!("{killed} killed, of which {halfway} halfway");
+        assert!(killed < numbers.len() && halfway >= 5);
+    }
+
+    #[test]
+    fn what_a_disk_that_is_gone_had_is_unknown_until_it_is_back() {
+        let world = World::new();
+        let at = world.path("private/disk");
+        fs::create_dir(&at).unwrap();
+        let image = Image::new(&world, &at);
+        let target = built(&at.join("app"));
+        let terminal = quickly(
+            command(&world, &target),
+            &[("FLEET_PAUSE_AT", "1-".to_owned())],
+        );
+        let mut reached = 0;
+        while reached < 3 {
+            reached += usize::from(terminal.pause().unwrap() == POINT);
+            if reached < 3 {
+                terminal.answer("\n");
+            }
+        }
+        // Dropped before its answer, so it is killed there.
+        drop(terminal);
+        let run = last_run(&world);
+        let state = || {
+            let out = world.fleet(&["reconcile", &run, "--json"]);
+            let report: OperationReport = decode(&out.stdout).unwrap();
+            let step = &report.course.unwrap().steps[0];
+            let error = step.error.as_ref().map(|error| error.to_string());
+            (step.state, error.unwrap_or_default())
+        };
+        drop(image);
+        let (now, error) = state();
+        assert_eq!(now, StepState::Unknown, "{error}");
+        assert!(error.contains("not connected now"), "{error}");
+        // Another number, and still the same disk.
+        let _image = Image::attach(&world, &at);
+        assert_eq!(state().0, StepState::Failed);
+        assert_eq!(report(&cleaned(&world, &[&target])).outcome, Outcome::Done);
+        assert!(!target.exists() && at.join("app/Cargo.toml").exists());
+    }
+
+    /// The program on the other computer is killed, not the connection.
+    #[test]
+    fn a_worker_that_is_killed_halfway_leaves_what_can_be_finished() {
+        let two = Two::new();
+        two.pair();
+        let target = built(&two.laptop.path("private/code/app"));
+        let home = two.laptop.path("private");
+        let (before, all) = (kept(&home, &[&target]), kept(&target, &[]).len());
+        let args = clean(&[&target], &["--target", "laptop", "--json"]);
+        let left = || kept(&home, &[]).len() - before.len();
+        let mut at = 10;
+        while left() == all {
+            two.serve(&[("FLEET_CRASH_AT", at.to_string())]);
+            let done = two.typed(&two.desk, &args, "yes\n");
+            assert_ne!(done.exit, Some(0), "{}", done.text());
+            at += 1;
+        }
+        assert!(left() > 0);
+        two.serve(&[]);
+        let sent = two.desk.store().list("operations/sent").unwrap();
+        let mut states = Vec::new();
+        for name in &sent {
+            let run = name.strip_suffix(".json").unwrap();
+            let out = two.fleet(&two.desk, &["reconcile", run, "--json"]);
+            let report: OperationReport = decode(&out.stdout).unwrap();
+            states.extend(report.course.map(|course| course.steps[0].state));
+        }
+        assert!(states.contains(&StepState::Failed), "{states:?}");
+        assert!(!states.contains(&StepState::Done), "{states:?}");
+        let done = two.typed(&two.desk, &args, "yes\n");
+        assert_eq!(report(&done).outcome, Outcome::Done, "{}", done.text());
+        assert_eq!(kept(&home, &[]), before);
+    }
+}

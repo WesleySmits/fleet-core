@@ -267,9 +267,14 @@ mod tests {
             apparent_bytes: 90,
             private_bytes: private,
             changed_at_ms: inode,
-            touched_at_ms: 0,
             is_cloud: false,
             is_mount: false,
+            owner: 1,
+            is_locked: false,
+            has_rights: false,
+            written: 0,
+            touched: 0,
+            added_at_ms: None,
         }
     }
 

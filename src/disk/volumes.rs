@@ -39,6 +39,17 @@ impl Volume {
     }
 }
 
+/// The disk that a folder is on.
+#[derive(Debug)]
+pub struct Disk {
+    /// It got this when it was made, and keeps it when it is connected again.
+    pub id: String,
+    pub kind: String,
+    pub is_read_only: bool,
+    /// Where it is mounted.
+    pub path: String,
+}
+
 /// More than anybody has, and they fit in a message.
 const MOST_VOLUMES: usize = 50;
 

@@ -13,7 +13,9 @@ use std::path::{Path, PathBuf};
 use fleet::contract::{Message, decode, encode};
 use fleet::error::{Error, ErrorCode};
 use fleet::model::*;
-use fleet::operate::{After, At, Found, Hands, Ready, Tell, carry_out, propose, report, settle};
+use fleet::operate::{
+    After, Ask, At, Found, Hands, Ready, Tell, carry_out, propose, report, settle,
+};
 use fleet::store::Store;
 use support::{code, empty_store};
 
@@ -62,7 +64,7 @@ impl Files {
 }
 
 impl Hands for Files {
-    fn find(&self, wish: &Wish) -> Result<Found, Error> {
+    fn find(&self, wish: &Wish, _: &mut Ask<'_>) -> Result<Found, Error> {
         let Wish::StopContainers { containers } = wish else {
             panic!()
         };
@@ -79,7 +81,7 @@ impl Hands for Files {
         Ok(found)
     }
 
-    fn check(&self, _: At<'_>, task: &Task) -> Result<Ready, Error> {
+    fn check(&self, _: At<'_>, task: &Task, _: &mut Tell<'_>) -> Result<Ready, Error> {
         let Task::StopContainer(container) = task else {
             panic!()
         };
@@ -147,7 +149,7 @@ fn wish(names: &[&str]) -> Wish {
 /// Runs all of these and plans to stop them.
 fn planned(store: &Store, files: &Files, names: &[&str]) -> Operation {
     names.iter().for_each(|name| files.add(name));
-    let proposal = propose(store, files, &wish(names), &|| NOW).unwrap();
+    let proposal = propose(store, files, &wish(names), &|| NOW, &mut |_| Ok(())).unwrap();
     proposal.operation.unwrap()
 }
 
@@ -197,7 +199,14 @@ fn a_plan_changes_nothing_and_says_what_is_refused() {
     let (_scratch, root, store) = empty_store();
     let files = Files::new(&root);
     files.add("web");
-    let proposal = propose(&store, &files, &wish(&["web", "gone"]), &|| NOW).unwrap();
+    let proposal = propose(
+        &store,
+        &files,
+        &wish(&["web", "gone"]),
+        &|| NOW,
+        &mut |_| Ok(()),
+    )
+    .unwrap();
     assert_eq!(proposal.refused[0].what, "gone");
     let operation = proposal.operation.unwrap();
     assert_eq!(operation.body.steps, [container("web")]);
@@ -207,7 +216,7 @@ fn a_plan_changes_nothing_and_says_what_is_refused() {
 
     // Nothing to do is no plan.
     let before = store.list("operations/plans").unwrap();
-    let nothing = propose(&store, &files, &wish(&["gone"]), &|| NOW).unwrap();
+    let nothing = propose(&store, &files, &wish(&["gone"]), &|| NOW, &mut |_| Ok(())).unwrap();
     assert_eq!((nothing.operation, nothing.refused.len()), (None, 1));
     assert_eq!(store.list("operations/plans").unwrap(), before);
 }
@@ -440,7 +449,7 @@ fn old_plans_that_nobody_carried_out_do_not_pile_up() {
     // One that cannot be read is in nobody's way.
     let broken = format!("{}.json", "0".repeat(32));
     fs::write(root.join("operations/plans").join(&broken), "{}").unwrap();
-    propose(&store, &files, &wish(&["new"]), &|| later).unwrap();
+    propose(&store, &files, &wish(&["new"]), &|| later, &mut |_| Ok(())).unwrap();
     assert_eq!(code(report(&store, &old.run)), ErrorCode::UnknownRun);
     assert_eq!(report(&store, &done.run).unwrap().outcome, Outcome::Done);
     let left = store.list("operations/plans").unwrap();

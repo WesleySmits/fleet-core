@@ -3,6 +3,7 @@
 
 mod desired;
 mod digest;
+mod folder;
 mod grant;
 mod history;
 mod id;
@@ -28,6 +29,7 @@ pub mod worktree;
 pub use desired::{Desired, DesiredTarget, Platform, Route, Selection, Wanted};
 pub(crate) use desired::{link_clashes, walk};
 pub use digest::Digest;
+pub use folder::FolderTask;
 pub use grant::{
     Action, Grant, MAX_CLOCK_SKEW_MS, MAX_GRANT_MS, Request, Resource, ResourceKind, authorize,
 };
