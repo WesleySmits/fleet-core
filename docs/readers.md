@@ -57,6 +57,7 @@ These are the programs:
 | `docker` | [Containers](services.md#if-docker-does-not-answer) |
 | `/usr/bin/git` | [Projects](projects.md#how-it-asks-git) and [whether work is merged](worktrees.md#is-the-work-merged) |
 | `/usr/bin/sqlite3` | [Tasks of the T3 Code app](projects.md#tasks-of-t3-code) |
+| `/usr/sbin/lsof`, on a Mac | [Which programs use a worktree](worktrees.md#programs) |
 | `/usr/bin/xcode-select`, on a Mac | Whether Git is there, without opening a window that offers to install it |
 | `/usr/sbin/diskutil` | [The snapshots of a Mac](snapshots.md#where-it-comes-from), also to remove one |
 | `/usr/bin/tmutil` | [Letting macOS remove snapshots](snapshots.md#let-macos-choose-free) |

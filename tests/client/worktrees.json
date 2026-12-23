@@ -1,0 +1,114 @@
+{
+  "schema": "fleet.worktrees",
+  "version": {"major": 1, "minor": 0},
+  "data": {
+    "now_ms": 1767225600000,
+    "worktrees": {
+      "state": "complete",
+      "read_at_ms": 1767225480000,
+      "data": {
+        "projects_read_at_ms": 1767225000000,
+        "took_ms": 42000,
+        "removable": 1,
+        "removable_size": {"disk_bytes": 734003200, "shared_bytes": null, "is_at_least": false},
+        "worktrees": [
+          {
+            "id": "9c2b7a10d4e5",
+            "path": "/home/example/worktrees/shop/pay",
+            "project": "4f0c1f9a7be2",
+            "project_name": "shop",
+            "branch": "pay",
+            "head": "0123456789abcdef0123456789abcdef01234567",
+            "verdict": {"state": "removable"},
+            "facts": {
+              "place": "linked",
+              "is_locked": false,
+              "tasks": {"tasks": 1, "running": 0, "waiting": 0, "last_active_ms": 1766000000000},
+              "processes": {"count": 0, "names": []},
+              "last_change_ms": 1766000000000,
+              "changes": {"changed": 0, "staged": 0, "untracked": 0, "conflicted": 0},
+              "operation": "no",
+              "local_files": {"count": 0, "first": []},
+              "hidden_files": {"count": 0, "first": []},
+              "merge": {
+                "state": "same-result",
+                "into": "refs/remotes/origin/main",
+                "own_commits": 3,
+                "is_unused": false,
+                "problem": null
+              },
+              "only_here": 0,
+              "submodules": {"count": 0, "first": []},
+              "repositories": {"count": 0, "first": []},
+              "mount_points": {"count": 0, "first": []},
+              "is_whole": true
+            },
+            "size": {"disk_bytes": 734003200, "shared_bytes": null, "is_at_least": false},
+            "problems": []
+          },
+          {
+            "id": "1d2e3f405162",
+            "path": "/home/example/worktrees/shop/cart",
+            "project": "4f0c1f9a7be2",
+            "project_name": "shop",
+            "branch": null,
+            "head": "0123456789abcdef0123456789abcdef01234567",
+            "verdict": {
+              "state": "protected",
+              "reasons": ["in-use", "operation-in-progress", "local-files", "merge-unknown", "activity-unknown", "incomplete"]
+            },
+            "facts": {
+              "place": "linked",
+              "is_locked": false,
+              "tasks": null,
+              "processes": {"count": 2, "names": ["node"]},
+              "last_change_ms": 1766000000000,
+              "changes": {"changed": 0, "staged": 0, "untracked": 0, "conflicted": 0},
+              "operation": {"in": "bisect"},
+              "local_files": {"count": 1, "first": [".env"]},
+              "hidden_files": {"count": 0, "first": []},
+              "merge": {
+                "state": "unknown",
+                "into": null,
+                "own_commits": null,
+                "is_unused": null,
+                "problem": {"code": "missing-file", "message": "there is no origin/HEAD"}
+              },
+              "only_here": null,
+              "submodules": {"count": 0, "first": []},
+              "repositories": {"count": 0, "first": []},
+              "mount_points": {"count": 0, "first": []},
+              "is_whole": false
+            },
+            "size": {"disk_bytes": 1048576, "shared_bytes": 0, "is_at_least": true},
+            "problems": [{"code": "not-permitted", "message": "a folder cannot be read"}]
+          }
+        ],
+        "left_out": 0
+      },
+      "problems": []
+    },
+    "tasks": {
+      "state": "failed",
+      "read_at_ms": 1767225480000,
+      "data": null,
+      "problems": [
+        {
+          "error": {"code": "unsupported-version", "message": "this version of the app is not known"},
+          "count": 1
+        }
+      ]
+    },
+    "processes": {
+      "state": "partial",
+      "read_at_ms": 1767225480000,
+      "data": 412,
+      "problems": [
+        {
+          "error": {"code": "not-permitted", "message": "macOS does not tell what the programs of other users have open"},
+          "count": 1
+        }
+      ]
+    }
+  }
+}

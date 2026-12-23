@@ -1,0 +1,740 @@
+//! `fleet worktrees`: each reason to keep one, with real repositories. In each case the
+//! worktree could go before, and only one thing changes.
+
+#[allow(dead_code)]
+#[path = "support/app.rs"]
+mod app;
+#[cfg(target_os = "macos")]
+#[path = "support/image.rs"]
+mod image;
+#[allow(dead_code)]
+#[path = "support/repository.rs"]
+mod repository;
+#[allow(dead_code)]
+#[path = "support/route.rs"]
+mod route;
+#[allow(dead_code)]
+mod support;
+#[allow(dead_code)]
+#[path = "support/talk.rs"]
+mod talk;
+#[allow(dead_code)]
+#[path = "support/terminal.rs"]
+mod terminal;
+#[allow(dead_code)]
+#[path = "support/world.rs"]
+mod world;
+
+use std::fs;
+use std::io::Write as _;
+use std::os::unix::fs::symlink;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+
+use app::App;
+use fleet::contract::{decode, encode};
+use fleet::error::{Error, ErrorCode};
+use fleet::look::Here;
+use fleet::measure::clock;
+use fleet::model::worktree::{Paths, Place, Reason, Verdict, Worktree};
+use fleet::model::{CheckoutId, MergeState, Millis, SourceState};
+use fleet::worktrees::{List, Worktrees, answer, examine};
+use repository::{commit, git, repository};
+use route::{Two, perform};
+use world::*;
+
+const RESULT: &str = "worktrees/this-computer.json";
+
+/// What a script of the route starts. A normal run of the tests has no job.
+#[test]
+fn other_process() {
+    perform();
+}
+
+/// Everything in a test happened just now. So look at it as somebody will in three
+/// days, when it is quiet for long enough.
+fn later() -> Millis {
+    clock() + 3 * 24 * 60 * 60 * 1000
+}
+
+/// A repository `origin` and a clone of it in the folder with projects.
+struct Shop {
+    world: World,
+    origin: PathBuf,
+    main: PathBuf,
+}
+
+fn shop() -> Shop {
+    let world = World::new();
+    fs::remove_file(world.path("fleet.toml")).unwrap();
+    let (origin, main) = (world.path("origin"), world.path("private/Projects/shop"));
+    repository(&origin);
+    fs::write(origin.join(".gitignore"), ".env*\nnode_modules\ndist\n").unwrap();
+    fs::write(origin.join("package.json"), "{}").unwrap();
+    commit(&origin);
+    fs::create_dir_all(main.parent().unwrap()).unwrap();
+    let (from, to) = (origin.to_str().unwrap(), main.to_str().unwrap());
+    git(&world.path(""), &["clone", "--quiet", from, to]);
+    Shop {
+        world,
+        origin,
+        main,
+    }
+}
+
+impl Shop {
+    /// A new worktree with a branch of the same name.
+    fn add(&self, name: &str) -> PathBuf {
+        let path = self.world.path(name);
+        let add = ["worktree", "add", "--quiet", "-b", name];
+        git(&self.main, &[&add[..], &[path.to_str().unwrap()]].concat());
+        path
+    }
+
+    fn with<T>(&self, clock: fn() -> Millis, read: impl FnOnce(&Here<'_>) -> T) -> T {
+        read(&Here {
+            root: &self.world.root(),
+            home: Some(&self.world.path("private")),
+            clock,
+        })
+    }
+
+    fn try_examine(&self, path: &Path) -> Result<Worktree, Error> {
+        self.with(later, |here| examine(here, path, &mut |_| Ok(())))
+    }
+
+    fn examine(&self, path: &Path) -> Worktree {
+        self.try_examine(path).unwrap()
+    }
+
+    fn refresh(&self) -> Worktrees {
+        self.with(later, |here| answer(here, true, &[], &mut |_| Ok(())))
+            .unwrap()
+    }
+
+    fn reasons(&self, path: &Path) -> Vec<Reason> {
+        reasons(&self.examine(path))
+    }
+
+    /// Checks that it could go before the change, and not after it because of this.
+    fn only(&self, path: &Path, change: impl FnOnce(&Path), reason: Reason) -> Worktree {
+        assert_eq!(self.reasons(path), [], "before {reason:?}");
+        change(path);
+        let found = self.examine(path);
+        assert_eq!(reasons(&found), [reason], "{found:?}");
+        found
+    }
+}
+
+fn reasons(found: &Worktree) -> Vec<Reason> {
+    match &found.verdict {
+        Verdict::Removable => Vec::new(),
+        Verdict::Protected { reasons } => reasons.clone(),
+    }
+}
+
+fn list(seen: &Worktrees) -> &List {
+    seen.worktrees.as_ref().unwrap().data().unwrap()
+}
+
+/// The folder that the repository keeps for this worktree.
+fn own(path: &Path) -> PathBuf {
+    git(path, &["rev-parse", "--absolute-git-dir"]).into()
+}
+
+#[test]
+fn each_reason_that_git_knows_keeps_a_worktree() {
+    type Case = (&'static str, fn(&Path), Reason);
+    let cases: [Case; 16] = [
+        (
+            "locked",
+            |at| drop(git(at, &["worktree", "lock", "."])),
+            Reason::Locked,
+        ),
+        (
+            "changed",
+            |at| fs::write(at.join("a"), "b\n").unwrap(),
+            Reason::Uncommitted,
+        ),
+        (
+            "gone",
+            |at| fs::remove_file(at.join("a")).unwrap(),
+            Reason::Uncommitted,
+        ),
+        (
+            "staged",
+            |at| {
+                fs::write(at.join("a"), "b\n").unwrap();
+                git(at, &["add", "a"]);
+            },
+            Reason::Staged,
+        ),
+        (
+            "untracked",
+            |at| fs::write(at.join("new"), "").unwrap(),
+            Reason::Untracked,
+        ),
+        ("conflicted", conflict, Reason::Conflicted),
+        (
+            "bisect",
+            |at| drop(git(at, &["bisect", "start"])),
+            Reason::OperationInProgress,
+        ),
+        (
+            "local",
+            |at| fs::write(at.join(".env.test"), "TOKEN=secret").unwrap(),
+            Reason::LocalFiles,
+        ),
+        (
+            "skipped",
+            |at| hide(at, "--skip-worktree"),
+            Reason::HiddenChanges,
+        ),
+        (
+            "assumed",
+            |at| hide(at, "--assume-unchanged"),
+            Reason::HiddenChanges,
+        ),
+        (
+            "left",
+            |at| {
+                // A commit that was made and left again. Only the log still has it.
+                git(at, &["checkout", "--quiet", "--detach"]);
+                fs::write(at.join("a"), "b\n").unwrap();
+                commit(at);
+                git(at, &["checkout", "--quiet", "left"]);
+            },
+            Reason::OnlyHere,
+        ),
+        (
+            "work",
+            |at| {
+                fs::write(at.join("a"), "b\n").unwrap();
+                commit(at);
+            },
+            Reason::NotMerged,
+        ),
+        (
+            "modules",
+            |at| fs::create_dir_all(own(at).join("modules/part")).unwrap(),
+            Reason::Submodules,
+        ),
+        (
+            "nested",
+            |at| repository(&at.join("node_modules/part")),
+            Reason::NestedRepository,
+        ),
+        (
+            "bare",
+            |at| {
+                let part = at.join("node_modules/part");
+                fs::create_dir_all(&part).unwrap();
+                git(&part, &["init", "--quiet", "--bare"]);
+            },
+            Reason::NestedRepository,
+        ),
+        (
+            "unread",
+            |at| {
+                fs::create_dir_all(at.join("node_modules/part")).unwrap();
+                chmod(&at.join("node_modules/part"), 0);
+            },
+            Reason::Incomplete,
+        ),
+    ];
+    let shop = shop();
+    // Git makes one at a time. Looking at each of them takes longest.
+    let cases = cases.map(|case| (shop.add(case.0), case));
+    let shop = &shop;
+    std::thread::scope(|scope| {
+        for some in cases.chunks(4) {
+            scope.spawn(move || {
+                for (path, (name, change, reason)) in some {
+                    check(name, &shop.only(path, change, *reason));
+                }
+            });
+        }
+    });
+    chmod(&shop.world.path("unread/node_modules/part"), 0o755);
+}
+
+/// The worktree also says where to look.
+fn check(name: &str, found: &Worktree) {
+    let at = |paths: &Option<Paths>| paths.clone().unwrap().first;
+    match name {
+        "local" => {
+            assert_eq!(at(&found.facts.local_files), [".env.test"]);
+            assert!(!format!("{found:?}").contains("secret"));
+        }
+        "skipped" | "assumed" => assert_eq!(at(&found.facts.hidden_files), ["a"]),
+        "nested" | "bare" => assert_eq!(at(&found.facts.repositories), ["node_modules/part"]),
+        "unread" => assert!(!found.problems.is_empty() && found.size.unwrap().is_at_least),
+        _ => {}
+    }
+}
+
+/// Git does not say any more that this file changed.
+fn hide(at: &Path, how: &str) {
+    git(at, &["update-index", how, "a"]);
+    fs::write(at.join("a"), "hidden\n").unwrap();
+}
+
+/// A file with two versions in the index, and no merge that goes on.
+fn conflict(at: &Path) {
+    let blob = git(at, &["rev-parse", "HEAD:a"]);
+    git(at, &["update-index", "--force-remove", "a"]);
+    let mut git = Command::new("/usr/bin/git");
+    git.arg("-C").arg(at).args(["update-index", "--index-info"]);
+    let mut git = git.stdin(Stdio::piped()).spawn().unwrap();
+    let lines = [1, 2, 3].map(|stage| format!("100644 {blob} {stage}\ta\n"));
+    let mut input = git.stdin.take().unwrap();
+    input.write_all(lines.concat().as_bytes()).unwrap();
+    drop(input);
+    assert!(git.wait().unwrap().success());
+}
+
+#[test]
+fn what_can_be_made_again_does_not_keep_a_worktree() {
+    let shop = shop();
+    let side = shop.add("side");
+    for folder in ["node_modules/x", "dist"] {
+        fs::create_dir_all(side.join(folder)).unwrap();
+        fs::write(side.join(folder).join("made"), vec![1; 50_000]).unwrap();
+    }
+    // What a link leads to stays.
+    fs::write(shop.world.path("secret"), "").unwrap();
+    symlink(shop.world.path("secret"), side.join(".env")).unwrap();
+    let found = shop.examine(&side);
+    assert_eq!(reasons(&found), []);
+    assert!(found.size.unwrap().disk_bytes > 100_000);
+    assert_eq!(found.facts.place, Place::Linked);
+    assert_eq!(found.facts.merge.is_unused, Some(true));
+
+    // The same names say nothing if nothing is there to make them from.
+    fs::create_dir(side.join("docs")).unwrap();
+    fs::create_dir(side.join("docs/dist")).unwrap();
+    fs::write(side.join("docs/dist/only"), "").unwrap();
+    let found = shop.examine(&side);
+    assert_eq!(reasons(&found), [Reason::LocalFiles]);
+    assert_eq!(found.facts.local_files.unwrap().first, ["docs/dist/"]);
+}
+
+#[test]
+fn merged_work_can_go_and_without_a_default_branch_nobody_knows() {
+    let shop = shop();
+    let side = shop.add("side");
+    fs::write(side.join("b"), "b\n").unwrap();
+    commit(&side);
+    fs::write(side.join("b"), "b\nc\n").unwrap();
+    commit(&side);
+    assert_eq!(shop.reasons(&side), [Reason::NotMerged]);
+    git(&side, &["push", "--quiet", "origin", "side"]);
+    git(&shop.origin, &["merge", "--quiet", "--squash", "side"]);
+    commit(&shop.origin);
+    git(&shop.main, &["fetch", "--quiet"]);
+    let found = shop.examine(&side);
+    assert_eq!(reasons(&found), []);
+    assert_eq!(found.facts.merge.state, MergeState::SameResult);
+
+    let no_default = |_: &Path| {
+        git(&shop.main, &["remote", "set-head", "origin", "--delete"]);
+    };
+    shop.only(&side, no_default, Reason::MergeUnknown);
+}
+
+#[test]
+fn a_submodule_keeps_every_worktree_that_has_it() {
+    let shop = shop();
+    let side = shop.add("side");
+    let with_module = |side: &Path| {
+        let part = git(&shop.origin, &["rev-parse", "HEAD"]);
+        let entry = format!("160000,{part},part");
+        git(
+            &shop.origin,
+            &["update-index", "--add", "--cacheinfo", &entry],
+        );
+        git(
+            &shop.origin,
+            &["commit", "--quiet", "--message", "add a part"],
+        );
+        git(&shop.main, &["fetch", "--quiet"]);
+        git(side, &["merge", "--quiet", "--ff-only", "origin/main"]);
+    };
+    let found = shop.only(&side, with_module, Reason::Submodules);
+    assert_eq!(found.facts.submodules.unwrap().first, ["part"]);
+}
+
+#[test]
+fn something_that_happened_a_short_time_ago_keeps_a_worktree() {
+    let shop = shop();
+    let side = shop.add("side");
+    assert_eq!(shop.reasons(&side), []);
+    let now = |clock| {
+        let found = shop.with(clock, |here| examine(here, &side, &mut |_| Ok(())));
+        reasons(&found.unwrap())
+    };
+    assert_eq!(now(clock), [Reason::RecentlyActive]);
+    // This clock was wrong at one of the two moments.
+    assert_eq!(now(|| 1_000_000_000_000), [Reason::RecentlyActive]);
+
+    // An old time that somebody gives a file does not hide that it is new.
+    fs::create_dir_all(side.join("node_modules")).unwrap();
+    let file = side.join("node_modules/old");
+    fs::write(&file, "").unwrap();
+    let old = std::time::SystemTime::UNIX_EPOCH;
+    let opened = fs::File::options().write(true).open(&file).unwrap();
+    opened.set_modified(old).unwrap();
+    let last = shop.examine(&side).facts.last_change_ms.unwrap();
+    assert!(last.abs_diff(clock()) < 60_000, "{last}");
+}
+
+/// A program of this test, which always ends with it.
+struct Program(Child);
+
+impl Drop for Program {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+#[test]
+fn a_program_that_uses_a_worktree_keeps_it() {
+    let shop = shop();
+    let start = |command: &mut Command| {
+        let command = command.stdin(Stdio::null()).stdout(Stdio::null());
+        Program(command.spawn().unwrap())
+    };
+    // A name that `lsof` writes in another way.
+    let side = shop.world.path("side ü");
+    git(
+        &shop.main,
+        &[
+            "worktree",
+            "add",
+            "--quiet",
+            "-b",
+            "side",
+            side.to_str().unwrap(),
+        ],
+    );
+    let mut works = None;
+    let work = |side: &Path| {
+        let mut sleep = Command::new("/bin/sleep");
+        works = Some(start(sleep.args(["600"]).current_dir(side)));
+    };
+    let found = shop.only(&side, work, Reason::InUse);
+    let used = found.facts.processes.unwrap();
+    assert_eq!(
+        (used.count, &used.names[..]),
+        (1, &["sleep".to_owned()][..])
+    );
+    // Not what it was started with.
+    assert!(!format!("{:?}", shop.examine(&side)).contains("600"));
+    drop(works.take());
+
+    let open = |side: &Path| {
+        let mut tail = Command::new("/usr/bin/tail");
+        works = Some(start(tail.arg("-f").arg(side.join("a")).current_dir("/")));
+    };
+    shop.only(&side, open, Reason::InUse);
+    drop(works);
+    assert_eq!(shop.reasons(&side), []);
+}
+
+#[test]
+fn a_task_that_is_at_work_or_unknown_keeps_a_worktree() {
+    let shop = shop();
+    let side = shop.add("side");
+    // Without the app there is nothing to know.
+    assert_eq!(shop.reasons(&side), []);
+    let mut app = App::new(&shop.world);
+    // One that is ready, in a folder of the worktree.
+    app.task("a", Some(&side.join("deep/er")), "null", "null");
+    let found = shop.examine(&side);
+    assert_eq!(reasons(&found), []);
+    assert_eq!(found.facts.tasks.unwrap().tasks, 1);
+    assert!(!format!("{found:?}").contains("private title"));
+
+    let runs = "orchestration_v2_projection_runs";
+    let asks = "orchestration_v2_projection_runtime_requests";
+    for (table, state) in [(runs, "running"), (runs, "queued"), (asks, "pending")] {
+        let work = |_: &Path| app.does(&format!("insert into {table} values ('a', '{state}');"));
+        shop.only(&side, work, Reason::TaskActive);
+        app.does(&format!("delete from {table};"));
+    }
+    let recent = |_: &Path| {
+        app.does(
+            "update orchestration_v2_projection_threads
+             set updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '+3 days', '-1 hour');",
+        );
+    };
+    shop.only(&side, recent, Reason::RecentlyActive);
+    app.does("update orchestration_v2_projection_threads set updated_at = '2026-01-01T00:00:00Z';");
+    let other_form = |_: &Path| app.does(&format!("drop table {runs};"));
+    shop.only(&side, other_form, Reason::ActivityUnknown);
+}
+
+#[test]
+fn only_what_the_repository_means_is_a_worktree() {
+    let shop = shop();
+    let side = shop.add("side");
+    let main = shop.examine(&shop.main);
+    assert_eq!(reasons(&main), [Reason::MainCheckout]);
+
+    // A copy looks the same, and shares everything that Git keeps for the real one.
+    let copy = shop.world.path("copy");
+    let copied = Command::new("/bin/cp")
+        .arg("-R")
+        .args([&side, &copy])
+        .status();
+    assert!(copied.unwrap().success());
+    let refused = shop.try_examine(&copy).unwrap_err();
+    assert_eq!(refused.code, ErrorCode::ContentMismatch, "{refused}");
+    assert_eq!(shop.reasons(&side), []);
+    // Now the copy is where the worktree was, and that is as good.
+    fs::remove_dir_all(&side).unwrap();
+    fs::rename(&copy, &side).unwrap();
+    assert_eq!(shop.reasons(&side), []);
+
+    // Moved without Git: it does not know this one, and misses the other one.
+    fs::rename(&side, &copy).unwrap();
+    let refused = shop.try_examine(&copy).unwrap_err();
+    assert_eq!(refused.code, ErrorCode::ContentMismatch, "{refused}");
+    let refused = shop.try_examine(&side).unwrap_err();
+    assert_eq!(refused.code, ErrorCode::MissingFile, "{refused}");
+    let seen = shop.refresh();
+    let missing = &list(&seen).worktrees[0];
+    assert_eq!(reasons(missing), [Reason::FolderMissing]);
+    assert_eq!((missing.size, &missing.problems[..]), (None, &[][..]));
+
+    // Only the files are left, for example after something cleaned up a folder.
+    fs::create_dir(&side).unwrap();
+    fs::write(side.join("a"), "a\n").unwrap();
+    let seen = shop.refresh();
+    let rest = &list(&seen).worktrees[0];
+    assert!(reasons(rest).contains(&Reason::Incomplete), "{rest:?}");
+    assert_eq!(rest.problems.len(), 1, "{rest:?}");
+    fs::remove_dir_all(&side).unwrap();
+
+    // Another repository in its place.
+    repository(&side);
+    let seen = shop.refresh();
+    let other = &list(&seen).worktrees[0];
+    assert!(reasons(other).contains(&Reason::Incomplete), "{other:?}");
+    assert_eq!(other.problems[0].code, ErrorCode::ContentMismatch);
+
+    let elsewhere = shop.world.path("private");
+    assert!(shop.try_examine(&elsewhere).is_err());
+    let link = shop.world.path("link");
+    let next = shop.add("next");
+    symlink(&next, &link).unwrap();
+    assert_eq!(shop.examine(&link).path, next.to_str().unwrap());
+}
+
+#[test]
+#[cfg(target_os = "macos")]
+fn another_disk_in_a_worktree_keeps_it() {
+    let shop = shop();
+    let side = shop.add("side");
+    let at = side.join("node_modules/disk");
+    fs::create_dir_all(&at).unwrap();
+    let mut image = None;
+    let attach = |_: &Path| image = Some(image::Image::new(&shop.world, &at));
+    let found = shop.only(&side, attach, Reason::OtherDisk);
+    let first = found.facts.mount_points.unwrap().first;
+    assert_eq!(first, ["node_modules/disk"]);
+}
+
+/// Everything that a repository can say to start a program.
+#[test]
+fn a_hostile_repository_starts_nothing_and_nothing_in_it_changes() {
+    let shop = shop();
+    let (side, ran) = (shop.add("side"), shop.world.path("ran"));
+    let program = shop.world.path("program");
+    let script = format!("#!/bin/sh\necho x >> {:?}\ncat\n", ran.to_str().unwrap());
+    fs::write(&program, script).unwrap();
+    chmod(&program, 0o755);
+    fs::write(side.join("b"), "b\n").unwrap();
+    commit(&side);
+    let hooks = shop.main.join(".git/hooks");
+    fs::create_dir_all(&hooks).unwrap();
+    for hook in ["post-index-change", "reference-transaction"] {
+        fs::copy(&program, hooks.join(hook)).unwrap();
+    }
+    let program = program.to_str().unwrap();
+    for name in [
+        "core.fsmonitor",
+        "core.pager",
+        "core.sshCommand",
+        "diff.external",
+        "diff.evil.command",
+        "diff.evil.textconv",
+        "filter.evil.clean",
+        "filter.evil.smudge",
+        "filter.evil.process",
+        "merge.evil.driver",
+    ] {
+        git(&shop.main, &["config", name, program]);
+    }
+    let attributes = "* filter=evil diff=evil merge=evil\n";
+    fs::write(shop.main.join(".git/info/attributes"), attributes).unwrap();
+    // The same contents with a new time, so that Git wants to read it again.
+    fs::write(side.join("a"), "a\n").unwrap();
+    let _ = fs::remove_file(&ran);
+
+    let all = || [&shop.main, &side, &shop.origin].map(|folder| snapshot(folder));
+    let before = all();
+    let found = shop.examine(&side);
+    let seen = shop.refresh();
+    assert!(!ran.exists(), "a program of the repository ran");
+    for (now, before) in all().iter().flatten().zip(before.iter().flatten()) {
+        assert!(now == before, "{now:.200} {before:.200}");
+    }
+    assert!(reasons(&found).contains(&Reason::NotMerged), "{found:?}");
+    assert_eq!(list(&seen).worktrees[0].verdict, found.verdict);
+}
+
+#[test]
+fn the_list_has_every_worktree_and_shows_what_was_stored() {
+    let shop = shop();
+    let names = ["small", "large", "stays", "gone"];
+    let [small, large, stays, gone] = names.map(|name| shop.add(name));
+    for (path, bytes) in [(&small, 20_000), (&large, 200_000)] {
+        fs::create_dir(path.join("dist")).unwrap();
+        fs::write(path.join("dist/made"), vec![1; bytes]).unwrap();
+    }
+    fs::write(stays.join("new"), "").unwrap();
+    fs::remove_dir_all(&gone).unwrap();
+
+    let (text, out) = shop.world.both(&["worktrees"]);
+    assert!(
+        text.contains("Nobody looked at the worktrees yet"),
+        "{text}"
+    );
+    let none: Worktrees = decode(&out.stdout).unwrap();
+    assert!(none.worktrees.is_none() && !shop.world.root().exists());
+
+    let all = || [&shop.main, &small, &large, &stays].map(|folder| snapshot(folder));
+    let before = all();
+    let seen = shop.refresh();
+    assert!(all() == before, "looking changed something");
+    let source = seen.worktrees.as_ref().unwrap();
+    assert_eq!(source.state(), SourceState::Complete, "{source:?}");
+    assert_eq!(seen.tasks.as_ref().unwrap().state(), SourceState::Absent);
+    let found = list(&seen);
+    let paths: Vec<_> = found.worktrees.iter().map(|w| Path::new(&w.path)).collect();
+    assert_eq!(paths, [&large, &small, &stays, &gone]);
+    let sizes: Vec<_> = found.worktrees.iter().map(|w| w.size).collect();
+    let free = sizes[0].unwrap().disk_bytes + sizes[1].unwrap().disk_bytes;
+    assert_eq!(
+        (found.removable, found.removable_size.disk_bytes),
+        (2, free)
+    );
+    let one = &found.worktrees[2];
+    assert_eq!(one.id, CheckoutId::of(stays.to_str().unwrap()));
+    assert_eq!(
+        (&*one.project_name, one.branch.as_deref()),
+        ("shop", Some("stays"))
+    );
+    // One at a time gives the same as all together.
+    for one in &found.worktrees[..3] {
+        assert_eq!(shop.examine(Path::new(&one.path)), *one);
+    }
+
+    // The stored result is a view: it does not know what happened after.
+    fs::write(large.join("new"), "").unwrap();
+    let (text, out) = shop.world.both(&["worktrees"]);
+    let stored: Worktrees = decode(&out.stdout).unwrap();
+    assert_eq!(stored.worktrees, seen.worktrees);
+    let at = |name: &str| text.find(name).unwrap_or_else(|| panic!("{name}: {text}"));
+    let order = [
+        "Can go",
+        large.to_str().unwrap(),
+        small.to_str().unwrap(),
+        "Stays",
+        stays.to_str().unwrap(),
+        gone.to_str().unwrap(),
+        "2 can go. Together they take ",
+    ];
+    assert!(order.is_sorted_by_key(|name| at(name)), "{text}");
+    assert!(text.contains("never used"), "{text}");
+    assert!(
+        text.contains("untracked") && text.contains("folder missing"),
+        "{text}"
+    );
+    assert_eq!(shop.reasons(&large), [Reason::Untracked]);
+}
+
+#[test]
+fn a_damaged_or_busy_result_is_told() {
+    let shop = shop();
+    shop.add("side");
+    shop.refresh();
+    let store = shop.world.store();
+    store.replace(RESULT, b"{\"schema\":").unwrap();
+    let (text, _) = shop.world.both(&["worktrees"]);
+    assert!(text.contains("fleet worktrees --refresh"), "{text}");
+    assert_eq!(list(&shop.refresh()).worktrees.len(), 1);
+    // One of a newer Fleet stays.
+    let newer = br#"{"data":{},"schema":"fleet.worktrees","version":{"major":2,"minor":0}}"#;
+    store.replace(RESULT, newer).unwrap();
+    let args = ["worktrees", "--refresh"];
+    assert_eq!(shop.world.error(&args).0, ErrorCode::UnsupportedVersion);
+    assert_eq!(store.read(RESULT).unwrap().unwrap(), newer);
+
+    let _lock = store.lock("worktrees").unwrap();
+    assert_eq!(shop.world.error(&args).0, ErrorCode::Busy);
+}
+
+#[test]
+fn a_repository_that_is_gone_hides_no_other_and_the_list_says_so() {
+    let shop = shop();
+    shop.add("side");
+    let other = shop.world.path("private/Projects/other");
+    repository(&other);
+    shop.refresh();
+    fs::remove_dir_all(&other).unwrap();
+    let seen = shop.refresh();
+    let source = seen.worktrees.as_ref().unwrap();
+    assert_eq!(source.state(), SourceState::Partial);
+    assert!(source.problems()[0].error.to_string().contains("other"));
+    assert_eq!(list(&seen).worktrees.len(), 1);
+}
+
+#[test]
+fn a_paired_computer_judges_its_own_worktrees() {
+    let two = Two::new();
+    two.pair();
+    let main = two.laptop.path("private/Projects/shop");
+    repository(&main);
+    let side = two.laptop.path("side");
+    let add = ["worktree", "add", "--quiet", side.to_str().unwrap()];
+    git(&main, &add);
+    let before = two.desk.state();
+    let read = |args: &[&str]| {
+        let args = [&["worktrees", "--target", "laptop", "--json"], args].concat();
+        let out = two.fleet(&two.desk, &args);
+        assert_eq!(out.status.code(), Some(0), "{out:?}");
+        decode::<Worktrees>(&out.stdout).unwrap()
+    };
+    assert_eq!(read(&[]).worktrees, None);
+    let seen = read(&["--refresh"]);
+    let found = &list(&seen).worktrees[0];
+    assert_eq!(Path::new(&found.path), side);
+    // It is new, and this repository has no remote.
+    let expected = [Reason::RecentlyActive, Reason::MergeUnknown];
+    assert_eq!(reasons(found), expected);
+    assert_eq!(read(&[]).worktrees, seen.worktrees);
+    assert_eq!(two.desk.state(), before);
+}
+
+/// The fields and values that a client can count on, and no others.
+#[test]
+fn clients_can_rely_on_this_document() {
+    let promised = include_bytes!("client/worktrees.json");
+    let read: Worktrees = decode(promised).unwrap();
+    let [now, promised] = [&encode(&read).unwrap()[..], promised]
+        .map(|bytes| serde_json::from_slice::<serde_json::Value>(bytes).unwrap());
+    assert_eq!(now, promised);
+}

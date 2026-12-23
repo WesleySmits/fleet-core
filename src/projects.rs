@@ -4,14 +4,14 @@
 
 mod find;
 pub mod prefer;
-mod tasks;
+pub(crate) mod tasks;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::os::unix::fs::MetadataExt as _;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
-use std::sync::{Arc, mpsc};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::thread;
 use std::time::Duration;
 
@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize};
 use crate::contract::{self, Message, Room};
 use crate::error::{Error, ErrorCode};
 use crate::git::{self, Git, Worktree};
-use crate::look::{Here, PACE, Progress};
+use crate::look::{Here, Progress, each};
 use crate::model::{
     Checkout, CheckoutId, CheckoutState, Found, Listing, Millis, Problems, Project, ProjectId,
     Root, Source, Tasks, attention, remote_name,
@@ -34,12 +34,9 @@ const FILE: &str = "projects/this-computer.json";
 /// The most time for one checkout, and for listing those of one project.
 pub const LIMIT: Duration = Duration::from_secs(10);
 
-/// How many checkouts are read at the same moment.
-const AT_ONCE: usize = 4;
-
 /// After this many checkouts of one project gave no answer in time, the rest of it
 /// is not tried. Otherwise a project with hundreds would hold up all others.
-const PATIENCE: u32 = 2;
+pub(crate) const PATIENCE: u32 = 2;
 
 /// The most folders to look in. As many as the configuration can have.
 pub const MAX_ROOTS: usize = 20;
@@ -275,9 +272,9 @@ struct Listed {
     is_whole: bool,
 }
 
-struct Tree {
-    is_main: bool,
-    tree: Worktree,
+pub(crate) struct Tree {
+    pub is_main: bool,
+    pub tree: Worktree,
 }
 
 impl Look {
@@ -313,7 +310,8 @@ impl Look {
                 at: at.map(str::to_owned),
             })
         };
-        let listed = self.each(
+        let listed = each(
+            &self.stop,
             &repositories,
             |repository| self.list(repository),
             |repository| progress(repository.map(|r| r.git_dir.as_str())),
@@ -329,7 +327,8 @@ impl Look {
             .collect();
         work.sort();
         let late: Vec<_> = listed.iter().map(|_| AtomicU32::new(0)).collect();
-        let checkouts = self.each(
+        let checkouts = each(
+            &self.stop,
             &work,
             |&(tree, index)| {
                 self.checkout(&listed[index], &listed[index].trees[tree], &late[index])
@@ -351,53 +350,6 @@ impl Look {
             half_listed,
         };
         Ok((found, places.problems))
-    }
-
-    /// Does the same work for each item, some at the same moment. `done` is called
-    /// after each one, and now and then without one. If it gives an error,
-    /// everything stops.
-    fn each<T: Sync, R: Send>(
-        &self,
-        items: &[T],
-        work: impl Fn(&T) -> R + Sync,
-        mut done: impl FnMut(Option<&T>) -> Result<(), Error>,
-    ) -> Result<Vec<R>, Error> {
-        let next = AtomicUsize::new(0);
-        let mut results: Vec<_> = items.iter().map(|_| None).collect();
-        let (sender, receiver) = mpsc::channel();
-        let ended = thread::scope(|scope| {
-            for _ in 0..AT_ONCE.min(items.len()) {
-                let sender = sender.clone();
-                scope.spawn(|| {
-                    let sender = sender;
-                    while !self.stop.load(Ordering::Relaxed) {
-                        let index = next.fetch_add(1, Ordering::Relaxed);
-                        let Some(item) = items.get(index) else { break };
-                        if sender.send((index, work(item))).is_err() {
-                            break;
-                        }
-                    }
-                });
-            }
-            drop(sender);
-            loop {
-                let told = match receiver.recv_timeout(PACE) {
-                    Ok((index, result)) => {
-                        results[index] = Some(result);
-                        done(items.get(index))
-                    }
-                    Err(mpsc::RecvTimeoutError::Timeout) => done(None),
-                    Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(()),
-                };
-                if told.is_err() {
-                    self.stop.store(true, Ordering::Relaxed);
-                    return told;
-                }
-            }
-        });
-        ended?;
-        let missing = || Error::new(ErrorCode::Internal, "a part of the work was not done");
-        results.into_iter().map(|r| r.ok_or_else(missing)).collect()
     }
 
     fn list(&self, repository: &Repository) -> Listed {
@@ -577,12 +529,12 @@ impl Look {
     }
 }
 
-fn text(path: &Path) -> Result<String, Error> {
+pub(crate) fn text(path: &Path) -> Result<String, Error> {
     let error = || Error::new(ErrorCode::InvalidValue, "its path is not UTF-8");
     path.to_str().map(str::to_owned).ok_or_else(error)
 }
 
-fn is_missing(path: &Path) -> bool {
+pub(crate) fn is_missing(path: &Path) -> bool {
     fs::metadata(path).is_err_and(|e| {
         matches!(
             e.kind(),
@@ -616,7 +568,7 @@ fn unread(path: &str, why: Error) -> Checkout {
 /// The checkouts with canonical paths. Git derives the path of the main one from
 /// where the repository is, which is wrong if that is somewhere else. Then it is
 /// where Fleet found it.
-fn known_paths(found: Vec<Worktree>, git_dir: &str, places: &[String]) -> Vec<Tree> {
+pub(crate) fn known_paths(found: Vec<Worktree>, git_dir: &str, places: &[String]) -> Vec<Tree> {
     let is_main = |path: &str| {
         let dirs = git::dirs(Path::new(path));
         dirs.is_ok_and(|dirs| dirs.own == dirs.shared && dirs.own == Path::new(git_dir))
@@ -646,7 +598,7 @@ fn known_paths(found: Vec<Worktree>, git_dir: &str, places: &[String]) -> Vec<Tr
 
 /// The name of the folder that people know: that of the main checkout, or that of
 /// the repository without `.git`.
-fn name(main: Option<&str>, git_dir: &str) -> String {
+pub(crate) fn name(main: Option<&str>, git_dir: &str) -> String {
     let last = |path: &Path| {
         path.file_name()
             .map(|name| name.to_string_lossy().into_owned())

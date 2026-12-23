@@ -61,6 +61,8 @@ target/release/fleet status --refresh
 
 [`fleet disk --refresh`](docs/disk.md) finds out what takes the space on your disks and what of it can be made or downloaded again, and `fleet disk` shows the last result. It deletes nothing.
 
+[`fleet worktrees --refresh`](docs/worktrees.md) says which old Git worktrees can go, how much space they take, and why the others have to stay. It removes nothing.
+
 ## Use a second computer
 
 [Pair it](docs/pairing.md) once, and `fleet status --target laptop --refresh` measures that one over your own SSH connection. [`fleet worker`](docs/worker.md) is what answers there: a fixed list of questions, only for the computer that it is paired with.

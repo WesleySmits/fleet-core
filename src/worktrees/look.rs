@@ -1,0 +1,430 @@
+//! Gathers the facts about one worktree. What cannot be read stays unknown, and the
+//! worktree says why.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs::{self, Metadata};
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::time::Duration;
+
+use super::made::can_be_made_again;
+use super::processes;
+use crate::config::unreadable;
+use crate::disk;
+use crate::error::{Error, ErrorCode};
+use crate::git::{self, Git, GitDirs};
+use crate::look::{Progress, each};
+use crate::merged::{Head, Work};
+use crate::model::worktree::{
+    Changes, Facts, Halfway, Paths, Place, Processes, Size, Tasks, Verdict, Worktree,
+};
+use crate::model::{CheckoutId, Merge, Millis, Problems, ProjectId, Source};
+use crate::projects::{PATIENCE, is_missing, known_paths, name, tasks};
+use crate::store::Store;
+
+/// The most time that Git gets for all its questions about one worktree.
+const LIMIT: Duration = Duration::from_secs(30);
+
+/// What it takes to look.
+pub struct Look<'a> {
+    pub git: Git,
+    pub store: &'a Store,
+    pub home: Option<&'a Path>,
+    pub stop: &'a AtomicBool,
+}
+
+/// What the repository says about one of its checkouts.
+pub struct Known {
+    /// Canonical, if it is there.
+    pub path: String,
+    pub git_dir: String,
+    pub project_name: String,
+    pub is_main: bool,
+    is_locked: bool,
+    branch: Option<String>,
+    head: Option<String>,
+}
+
+/// What other programs do in a set of folders.
+pub struct Around {
+    pub tasks: Source<u32>,
+    pub processes: Source<u32>,
+    by_tasks: Option<BTreeMap<PathBuf, Tasks>>,
+    by_processes: Option<BTreeMap<PathBuf, Processes>>,
+}
+
+impl Look<'_> {
+    /// All checkouts of the repository, and how many have a path that is no text.
+    /// `places` are those that Fleet found itself.
+    pub fn list(
+        &self,
+        git_dir: &str,
+        project_name: Option<&str>,
+        places: &[String],
+    ) -> Result<(Vec<Known>, u32), Error> {
+        let git::Worktrees { all, unnamed, .. } =
+            self.git.within(LIMIT).worktrees(Path::new(git_dir))?;
+        let trees = known_paths(all, git_dir, places);
+        let main = trees.iter().find(|tree| tree.is_main);
+        let own_name = || name(main.map(|main| main.tree.path.as_str()), git_dir);
+        let project_name = project_name.map_or_else(own_name, str::to_owned);
+        let known = trees.into_iter().map(|tree| Known {
+            path: tree.tree.path,
+            git_dir: git_dir.into(),
+            project_name: project_name.clone(),
+            is_main: tree.is_main,
+            is_locked: tree.tree.is_locked,
+            branch: tree.tree.branch,
+            head: tree.tree.head,
+        });
+        Ok((known.collect(), unnamed))
+    }
+
+    /// All that Git knows. `late` counts how often it gave no answer in time for this
+    /// repository.
+    pub fn ask_git(&self, known: &Known, late: &AtomicU32) -> Worktree {
+        let nobody = Error::new(ErrorCode::Internal, "Git was not asked");
+        let mut found = Worktree {
+            id: CheckoutId::of(&known.path),
+            path: known.path.clone(),
+            project: ProjectId::of(&known.git_dir),
+            project_name: known.project_name.clone(),
+            branch: known.branch.clone(),
+            head: known.head.clone(),
+            verdict: Verdict::Protected {
+                reasons: Vec::new(),
+            },
+            facts: Facts::unknown(nobody),
+            size: None,
+            problems: Vec::new(),
+        };
+        let path = Path::new(&known.path);
+        if is_missing(path) {
+            if path.parent().is_some_and(Path::is_dir) {
+                found.facts.place = Place::Missing;
+                found.facts.is_locked = Some(known.is_locked);
+            } else {
+                let message = "it is not there, and neither is the folder around it; is its \
+                               disk there?";
+                let error = Error::new(ErrorCode::MissingFile, message);
+                found.problems.push(error);
+            }
+            return found;
+        }
+        let asked = match late.load(Ordering::Relaxed) >= PATIENCE {
+            true => {
+                let message = "not tried, because other worktrees of this project gave no \
+                               answer in time";
+                Err(Error::new(ErrorCode::TimedOut, message))
+            }
+            false => self.state(&mut found, Path::new(&known.git_dir)),
+        };
+        if let Err(e) = asked {
+            if e.code == ErrorCode::TimedOut {
+                late.fetch_add(1, Ordering::Relaxed);
+            }
+            found.facts.merge = Merge::unknown(e.clone());
+            found.problems.push(e);
+        }
+        found
+    }
+
+    /// Fills in what Git knows. An error means that all the rest stays unknown.
+    fn state(&self, found: &mut Worktree, git_dir: &Path) -> Result<(), Error> {
+        let path = PathBuf::from(&found.path);
+        let git = self.git.within(LIMIT);
+        let dirs = git::dirs(&path)?;
+        let place = place(&path, &dirs, git_dir)?;
+        let facts = &mut found.facts;
+        facts.place = place;
+        let locked = dirs.own.join("locked");
+        facts.is_locked = Some(locked.try_exists().map_err(|e| cannot_read(&locked, &e))?);
+
+        let (status, ignored) = git.status_with_ignored(&path)?;
+        facts.changes = Some(Changes {
+            changed: status.changed,
+            staged: status.staged,
+            untracked: status.untracked,
+            conflicted: status.conflicted,
+        });
+        facts.operation = Some(git::operation(&dirs.own).map_or(Halfway::No, Halfway::In));
+        facts.local_files = Some(local_files(&path, &ignored)?);
+        let quiet = git.quiet_files(&path)?;
+        facts.hidden_files = Some(there(&path, &quiet.hidden)?);
+        let mut submodules = Paths::default();
+        for one in &quiet.submodules {
+            submodules.add(|| one.to_string_lossy().into_owned());
+        }
+        // What was checked out here before can still be in the folder of the worktree.
+        if place != Place::Main && dirs.own.join("modules").exists() {
+            submodules.add(|| ".git/modules".into());
+        }
+        facts.submodules = Some(submodules);
+
+        (found.branch, found.head) = (status.branch, status.head);
+        let commit = found
+            .head
+            .as_deref()
+            .ok_or_else(|| Error::new(ErrorCode::MissingFile, "there is no commit in it yet"))?;
+        let work = Work {
+            git: &git,
+            folder: &path,
+            head: Head {
+                commit,
+                branch: found.branch.as_deref(),
+            },
+            store: self.store,
+        };
+        facts.merge = work.merge();
+        // A reason of its own, so what is known already stays.
+        match work.only_here() {
+            Ok(count) => facts.only_here = Some(count),
+            Err(e) => found.problems.push(e),
+        }
+        Ok(())
+    }
+
+    /// Reads all names in the worktree, for its size and for what Git does not tell.
+    /// This comes after Git was asked: what changes in the meantime has a new time
+    /// then. Gives an error only if `tell` does.
+    pub fn read_contents(
+        &self,
+        found: &mut Worktree,
+        tell: &mut dyn FnMut(Progress) -> Result<(), Error>,
+    ) -> Result<(), Error> {
+        if found.facts.place == Place::Missing || is_missing(Path::new(&found.path)) {
+            return Ok(());
+        }
+        let mut stopped = None;
+        let read = disk::contents(&found.path, self.home, &mut |progress| {
+            tell(progress).inspect_err(|e| stopped = Some(e.clone()))
+        });
+        if let Some(e) = stopped {
+            return Err(e);
+        }
+        let (contents, problems) = match read {
+            Ok(read) => read,
+            Err(e) => {
+                found.problems.push(e);
+                return Ok(());
+            }
+        };
+        let reasons = Source::new(0, (), problems);
+        let reasons = reasons
+            .problems()
+            .iter()
+            .map(|problem| problem.error.clone());
+        found.problems.extend(reasons);
+        found.size = Some(Size {
+            disk_bytes: contents.total.disk_bytes,
+            shared_bytes: contents.total.shared_bytes,
+            is_at_least: contents.total.is_at_least,
+        });
+        found.facts.is_whole = contents.is_whole;
+        found.facts.repositories = Some(below(&found.path, &contents.repositories));
+        found.facts.mount_points = Some(below(&found.path, &contents.mount_points));
+        match self.last_change(found, contents.newest_ms) {
+            Ok(at) => found.facts.last_change_ms = Some(at),
+            // Git can have failed for the same reason.
+            Err(e) if found.problems.contains(&e) => {}
+            Err(e) => found.problems.push(e),
+        }
+        Ok(())
+    }
+
+    /// The last moment that Git did something here, or that a file changed.
+    fn last_change(&self, found: &Worktree, newest_ms: Millis) -> Result<Millis, Error> {
+        let path = Path::new(&found.path);
+        let mut newest = newest_ms.max(newest_of(&git::dirs(path)?.own)?);
+        if let Some(head) = found.head.as_deref() {
+            let git = self.git.within(LIMIT);
+            let times = git.commit_times(path, &BTreeSet::from([head]))?;
+            newest = newest.max(times.values().copied().max().unwrap_or(0));
+        }
+        Ok(newest)
+    }
+
+    /// Asks once what happens in all these folders at this moment.
+    pub fn around(
+        &self,
+        folders: &BTreeSet<PathBuf>,
+        read_at_ms: Millis,
+        tell: &mut dyn FnMut(Progress) -> Result<(), Error>,
+    ) -> Result<Around, Error> {
+        enum Asked {
+            Tasks(Result<Vec<tasks::Folder>, Error>),
+            Processes(Result<processes::Seen, Error>),
+        }
+        let ask = |is_tasks: &bool| match is_tasks {
+            true => Asked::Tasks(tasks::read(self.home, self.stop)),
+            false => Asked::Processes(processes::read(folders, self.stop)),
+        };
+        let asked = each(
+            self.stop,
+            &[true, false],
+            ask,
+            |_| tell(Progress::default()),
+        )?;
+        let nobody = || Error::new(ErrorCode::Internal, "nobody looked");
+        let mut around = Around {
+            tasks: Source::failed(read_at_ms, nobody()),
+            processes: Source::failed(read_at_ms, nobody()),
+            by_tasks: None,
+            by_processes: None,
+        };
+        for asked in asked {
+            match asked {
+                Asked::Tasks(Ok(all)) => {
+                    let count = u32::try_from(all.len()).unwrap_or(u32::MAX);
+                    let mut problems = Problems::default();
+                    // What is not in a part of the list can be anywhere.
+                    match all.len() > tasks::MAX_FOLDERS {
+                        true => problems.add(Error::new(
+                            ErrorCode::MessageTooLarge,
+                            "there are too many folders with tasks to know them all",
+                        )),
+                        false => around.by_tasks = Some(tasks_in(folders, &all)),
+                    }
+                    around.tasks = Source::new(read_at_ms, count, problems);
+                }
+                Asked::Tasks(Err(e)) => {
+                    // Without the app there are no tasks, and that is known.
+                    let is_absent = e.code == ErrorCode::NotInstalled;
+                    around.by_tasks = is_absent.then(BTreeMap::new);
+                    around.tasks = Source::without(read_at_ms, e);
+                }
+                Asked::Processes(Ok(seen)) => {
+                    around.by_processes = Some(seen.inside);
+                    around.processes = Source::new(read_at_ms, seen.count, seen.problems);
+                }
+                Asked::Processes(Err(e)) => {
+                    // A Mac without this program is a problem and no choice.
+                    around.processes = Source::failed(read_at_ms, e);
+                }
+            }
+        }
+        Ok(around)
+    }
+}
+
+impl Around {
+    pub fn add_to(&self, found: &mut Worktree) {
+        let path = Path::new(&found.path);
+        let tasks = self.by_tasks.as_ref();
+        found.facts.tasks = tasks.map(|all| all.get(path).copied().unwrap_or_default());
+        let processes = self.by_processes.as_ref();
+        found.facts.processes = processes.map(|all| all.get(path).cloned().unwrap_or_default());
+    }
+}
+
+/// Whether this folder is the worktree that the repository means. A copy of one, or
+/// what another repository put in its place, is not.
+fn place(path: &Path, dirs: &GitDirs, git_dir: &Path) -> Result<Place, Error> {
+    let other = |message: &str| Err(Error::new(ErrorCode::ContentMismatch, message));
+    if dirs.shared != git_dir {
+        return other("this folder belongs to another repository now");
+    }
+    if dirs.own == dirs.shared {
+        return Ok(Place::Main);
+    }
+    let file = dirs.own.join("gitdir");
+    let back = fs::read_to_string(&file).map_err(|e| cannot_read(&file, &e))?;
+    let back = dirs.own.join(back.trim_end_matches(['\r', '\n']));
+    let real = back.canonicalize().map_err(|e| cannot_read(&back, &e))?;
+    match real.parent() == Some(path) {
+        true => Ok(Place::Linked),
+        false => other("this folder is a copy; the repository means another one"),
+    }
+}
+
+fn cannot_read(path: &Path, e: &std::io::Error) -> Error {
+    let (code, reason) = unreadable(e);
+    Error::new(code, format!("{} {reason}", path.display()))
+}
+
+/// `None` if there is nothing.
+fn at(path: &Path) -> Result<Option<Metadata>, Error> {
+    match fs::symlink_metadata(path) {
+        Ok(found) => Ok(Some(found)),
+        Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => Ok(None),
+        Err(e) => Err(cannot_read(path, &e)),
+    }
+}
+
+/// Which ignored files would be lost. A link is not, because what it leads to stays.
+fn local_files(folder: &Path, ignored: &[PathBuf]) -> Result<Paths, Error> {
+    let mut found = Paths::default();
+    for path in ignored {
+        // Git ends the name of a folder with a slash.
+        let whole: PathBuf = folder.join(path).components().collect();
+        let Some(stat) = at(&whole)?.filter(|stat| !stat.is_symlink()) else {
+            continue;
+        };
+        if !can_be_made_again(&whole, stat.is_dir()) {
+            found.add(|| path.to_string_lossy().into_owned());
+        }
+    }
+    Ok(found)
+}
+
+/// Those that exist. A part of the files that is not checked out has nothing to hide.
+fn there(folder: &Path, paths: &[PathBuf]) -> Result<Paths, Error> {
+    let mut found = Paths::default();
+    for path in paths {
+        if at(&folder.join(path))?.is_some() {
+            found.add(|| path.to_string_lossy().into_owned());
+        }
+    }
+    Ok(found)
+}
+
+fn below(folder: &str, listed: &disk::Listed) -> Paths {
+    let mut found = Paths::default();
+    for path in &listed.paths {
+        let inside = Path::new(path).strip_prefix(folder);
+        found.add(|| inside.map_or(path.clone(), |inside| inside.display().to_string()));
+    }
+    found.count += listed.others;
+    found
+}
+
+/// The newest file in the folder that Git keeps for one worktree, such as its index
+/// and its log.
+fn newest_of(own: &Path) -> Result<Millis, Error> {
+    let mut paths = vec![own.to_owned(), own.join("logs/HEAD")];
+    for entry in fs::read_dir(own).map_err(|e| cannot_read(own, &e))? {
+        let entry = entry.map_err(|e| cannot_read(own, &e))?;
+        // Git sets the time of this one when it only reads it, also for Fleet.
+        if !entry
+            .file_name()
+            .to_string_lossy()
+            .starts_with("sharedindex.")
+        {
+            paths.push(entry.path());
+        }
+    }
+    let mut newest = 0;
+    for path in paths {
+        if let Some(stat) = at(&path)? {
+            newest = newest.max(disk::active_at_ms(&stat));
+        }
+    }
+    Ok(newest)
+}
+
+/// A task belongs to each of these folders that it is in.
+fn tasks_in(folders: &BTreeSet<PathBuf>, all: &[tasks::Folder]) -> BTreeMap<PathBuf, Tasks> {
+    let mut found: BTreeMap<PathBuf, Tasks> = BTreeMap::new();
+    for one in all {
+        let path = tasks::real(Path::new(&one.path));
+        for folder in path.ancestors().filter_map(|path| folders.get(path)) {
+            let sum = found.entry(folder.clone()).or_default();
+            sum.tasks = sum.tasks.saturating_add(one.tasks);
+            sum.running = sum.running.saturating_add(one.running);
+            sum.waiting = sum.waiting.saturating_add(one.waiting);
+            sum.last_active_ms = sum.last_active_ms.max(Some(one.last_active_ms));
+        }
+    }
+    found
+}

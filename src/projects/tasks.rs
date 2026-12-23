@@ -22,7 +22,7 @@ const OLD_DATABASE: &str = "state.sqlite";
 const LIMIT: Duration = Duration::from_secs(5);
 
 /// The most folders with tasks.
-const MAX_FOLDERS: usize = 5000;
+pub const MAX_FOLDERS: usize = 5000;
 
 /// The first line says how much there is that this query does not know. After that
 /// there is one line for each folder. It asks for no title and no message.
@@ -64,11 +64,11 @@ group by folder order by max(is_running or is_waiting) desc, max(active) desc li
 /// One folder as the app wrote it, with the tasks in it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Folder {
-    path: String,
-    tasks: u32,
-    running: u32,
-    waiting: u32,
-    last_active_ms: Millis,
+    pub path: String,
+    pub tasks: u32,
+    pub running: u32,
+    pub waiting: u32,
+    pub last_active_ms: Millis,
 }
 
 /// All folders with tasks. The error is `not-installed` if the app is not used
@@ -214,7 +214,7 @@ pub fn link(folders: Vec<Folder>, listing: &Listing, problems: &mut Problems) ->
 
 /// The path without links, as far as it exists. A checkout can be gone while its
 /// tasks are still there.
-fn real(path: &Path) -> PathBuf {
+pub fn real(path: &Path) -> PathBuf {
     for around in path.ancestors() {
         if let (Ok(real), Ok(rest)) = (around.canonicalize(), path.strip_prefix(around)) {
             // Joining nothing would add a slash.

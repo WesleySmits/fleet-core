@@ -3,6 +3,9 @@
 //! `docs/readers.md` says what every reader has to keep to.
 
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::mpsc;
+use std::thread;
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
@@ -15,6 +18,7 @@ use crate::processes::{self, Processes};
 use crate::projects::{self, Projects};
 use crate::services::{self, Services};
 use crate::snapshots::{self, Disks, Snapshots};
+use crate::worktrees::{self, Worktrees};
 
 /// Everything that can be asked. It is a closed list, and none of it holds a
 /// command, a program or an option of one.
@@ -34,6 +38,9 @@ pub enum Question {
     Disk(disk::Ask),
     /// The snapshots of its volumes.
     Snapshots,
+    /// Which worktrees can go. If the projects are not known yet, `refresh` looks for
+    /// them in these folders first.
+    Worktrees { refresh: bool, roots: Vec<String> },
 }
 
 /// The answer to the question with the same name.
@@ -48,6 +55,7 @@ pub enum Seen {
     Projects(Projects),
     Disk(Disk),
     Snapshots(Snapshots),
+    Worktrees(Worktrees),
 }
 
 impl Seen {
@@ -60,6 +68,7 @@ impl Seen {
                 | (Question::Projects { .. }, Self::Projects(_))
                 | (Question::Disk(_), Self::Disk(_))
                 | (Question::Snapshots, Self::Snapshots(_))
+                | (Question::Worktrees { .. }, Self::Worktrees(_))
         )
     }
 }
@@ -72,7 +81,7 @@ impl Question {
         match self {
             Self::Computer | Self::Processes | Self::Services | Self::Snapshots => false,
             // What is stored is there at once.
-            Self::Projects { refresh, .. } => *refresh,
+            Self::Projects { refresh, .. } | Self::Worktrees { refresh, .. } => *refresh,
             Self::Disk(ask) => ask.refresh,
         }
     }
@@ -121,7 +130,60 @@ pub fn answer(
             let seen = snapshots::read(&Disks::default(), here.clock);
             Ok(Seen::Snapshots(seen))
         }
+        Question::Worktrees { refresh, roots } => {
+            worktrees::answer(here, *refresh, roots, tell).map(Seen::Worktrees)
+        }
     }
+}
+
+/// How many things a reader does at the same moment.
+const AT_ONCE: usize = 4;
+
+/// Does the same work for each item, some at the same moment. `done` is called after
+/// each one, and now and then without one. If it gives an error, `stop` becomes true
+/// and everything ends.
+pub(crate) fn each<T: Sync, R: Send>(
+    stop: &AtomicBool,
+    items: &[T],
+    work: impl Fn(&T) -> R + Sync,
+    mut done: impl FnMut(Option<&T>) -> Result<(), Error>,
+) -> Result<Vec<R>, Error> {
+    let next = AtomicUsize::new(0);
+    let mut results: Vec<_> = items.iter().map(|_| None).collect();
+    let (sender, receiver) = mpsc::channel();
+    let ended = thread::scope(|scope| {
+        for _ in 0..AT_ONCE.min(items.len()) {
+            let sender = sender.clone();
+            scope.spawn(|| {
+                let sender = sender;
+                while !stop.load(Ordering::Relaxed) {
+                    let index = next.fetch_add(1, Ordering::Relaxed);
+                    let Some(item) = items.get(index) else { break };
+                    if sender.send((index, work(item))).is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+        drop(sender);
+        loop {
+            let told = match receiver.recv_timeout(PACE) {
+                Ok((index, result)) => {
+                    results[index] = Some(result);
+                    done(items.get(index))
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => done(None),
+                Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(()),
+            };
+            if told.is_err() {
+                stop.store(true, Ordering::Relaxed);
+                return told;
+            }
+        }
+    });
+    ended?;
+    let missing = || Error::new(ErrorCode::Internal, "a part of the work was not done");
+    results.into_iter().map(|r| r.ok_or_else(missing)).collect()
 }
 
 /// How often it helps to hear about progress.

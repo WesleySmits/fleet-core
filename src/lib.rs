@@ -38,3 +38,4 @@ pub mod sync;
 pub mod tool;
 pub mod version;
 pub mod worker;
+pub mod worktrees;

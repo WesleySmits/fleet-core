@@ -1,0 +1,163 @@
+use std::fmt::Write as _;
+
+use fleet::error::{Error, printable};
+use fleet::look::{Question, Seen, mixed_up};
+use fleet::model::worktree::{Reason, Size, Verdict, Worktree};
+use fleet::model::{Merge, MergeState, SourceState};
+use fleet::worktrees::{List, Worktrees};
+use lexopt::Arg;
+use serde_json::Value;
+
+use super::look::{Place, fit, look, since, size, state};
+use super::projects::configured;
+use super::{Reply, config, usage};
+
+/// `fleet worktrees` only shows what is stored. With `--refresh` it looks first. The
+/// exit code is 1 if a source as a whole could not be read.
+pub fn run(mut args: lexopt::Parser, json: bool) -> Result<Reply, Error> {
+    let (mut place, mut refresh) = (Place::default(), false);
+    while let Some(arg) = args.next().map_err(usage)? {
+        match arg {
+            Arg::Long("refresh") if !refresh => refresh = true,
+            Arg::Long("target") => place.target(&mut args)?,
+            Arg::Long("config") => place.config(&mut args)?,
+            other => return Err(usage(other.unexpected())),
+        }
+    }
+    let mut own = Vec::new();
+    if refresh && !place.has_target() {
+        own = match configured()? {
+            Ok(folders) => folders,
+            Err(checked) => return config::reply(&checked),
+        };
+    }
+    let question = |target: Option<&fleet::model::DesiredTarget>| Question::Worktrees {
+        refresh,
+        roots: match (refresh, target) {
+            (true, Some(target)) => target.projects.clone(),
+            _ => own,
+        },
+    };
+    place.find(|root, spot, title| {
+        let Seen::Worktrees(seen) = look(root, &spot, question, json)? else {
+            return Err(mixed_up());
+        };
+        let mut reply = Reply::new(&seen, title.to_owned() + &text(&seen))?;
+        let has_failed = seen.worktrees.as_ref().is_some_and(|s| s.has_failed())
+            || [&seen.tasks, &seen.processes]
+                .into_iter()
+                .flatten()
+                .any(|source| source.has_failed());
+        reply.exit = u8::from(has_failed);
+        Ok(reply)
+    })
+}
+
+fn text(seen: &Worktrees) -> String {
+    let Some(source) = &seen.worktrees else {
+        return "Nobody looked at the worktrees yet. Add --refresh to do that.\n".into();
+    };
+    let mut text = String::new();
+    if let Some(list) = source.data() {
+        text += &table(list, seen.now_ms, source.read_at_ms());
+    }
+    text += &state("\nWorktrees", source);
+    // Most people do not have this app, and that is nothing to tell each time.
+    let tasks = seen.tasks.as_ref();
+    if let Some(tasks) = tasks.filter(|tasks| tasks.state() != SourceState::Absent) {
+        text += &state("\nTasks", tasks);
+    }
+    if let Some(processes) = &seen.processes {
+        text += &state("\nPrograms", processes);
+    }
+    text
+}
+
+fn table(list: &List, now_ms: u64, read_at_ms: u64) -> String {
+    let count = list.worktrees.len() + list.left_out as usize;
+    let worktrees = if count == 1 { "worktree" } else { "worktrees" };
+    let mut text = format!(
+        "{count} {worktrees}, seen {}, of the projects of {}\n",
+        since(now_ms, read_at_ms),
+        since(now_ms, list.projects_read_at_ms)
+    );
+    let (free, kept): (Vec<_>, Vec<_>) = list
+        .worktrees
+        .iter()
+        .partition(|one| one.verdict.is_removable());
+    for (title, rows) in [("Can go", free), ("Stays", kept)] {
+        if rows.is_empty() {
+            continue;
+        }
+        let _ = writeln!(
+            text,
+            "\n{:<12}  {:>10}  {:<16}  {:<20}  {title}",
+            "ID", "Size", "Project", "Branch"
+        );
+        rows.iter().for_each(|one| text += &row(one));
+    }
+    if list.removable > 0 {
+        let Size {
+            disk_bytes,
+            shared_bytes,
+            is_at_least,
+        } = list.removable_size;
+        let at_least = if is_at_least { "at least " } else { "" };
+        let _ = write!(
+            text,
+            "\n{} can go. Together they take {at_least}{}",
+            list.removable,
+            size(disk_bytes)
+        );
+        if let Some(shared) = shared_bytes.filter(|shared| *shared > 0) {
+            let alone = disk_bytes.saturating_sub(shared);
+            let _ = write!(text, ", of which {} is not shared with a copy", size(alone));
+        }
+        text.push_str(".\n");
+    }
+    text
+}
+
+fn row(one: &Worktree) -> String {
+    let bytes = one.size.map_or("?".into(), |bytes| size(bytes.disk_bytes));
+    let branch = match (&one.branch, &one.head) {
+        (Some(branch), _) => printable(branch),
+        (None, Some(_)) => "(detached)".into(),
+        (None, None) => "?".into(),
+    };
+    let note = match &one.verdict {
+        Verdict::Removable => merged(&one.facts.merge).into(),
+        Verdict::Protected { reasons } => short(reasons),
+    };
+    let line = format!(
+        "{:<12}  {bytes:>10}  {}  {}  {note}",
+        one.id,
+        fit(&printable(&one.project_name), 16),
+        fit(&branch, 20),
+    );
+    format!("{}\n{:>14}{}\n", line.trim_end(), "", printable(&one.path))
+}
+
+/// Why it is known that the work is somewhere else.
+fn merged(merge: &Merge) -> &'static str {
+    match (merge.state, merge.is_unused) {
+        (MergeState::Ancestor, Some(true)) => "never used",
+        (MergeState::SameResult, _) => "merged, as other commits",
+        _ => "merged",
+    }
+}
+
+/// The most reasons on one line. JSON has all of them.
+const MOST: usize = 4;
+
+fn short(reasons: &[Reason]) -> String {
+    let name = |reason: &Reason| match serde_json::to_value(reason) {
+        Ok(Value::String(name)) => name.replace('-', " "),
+        _ => "?".into(),
+    };
+    let mut names: Vec<_> = reasons.iter().take(MOST).map(name).collect();
+    if reasons.len() > MOST {
+        names.push(format!("{} more", reasons.len() - MOST));
+    }
+    names.join(", ")
+}

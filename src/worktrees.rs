@@ -1,0 +1,339 @@
+//! The worktrees of all known projects, and which of them can go. This part gathers
+//! the facts; [`judge`] decides. `docs/worktrees.md` explains it for people.
+
+mod look;
+mod made;
+mod processes;
+
+use std::cmp::Reverse;
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU32};
+use std::time::Instant;
+
+use serde::{Deserialize, Serialize};
+
+use crate::contract::{self, Message, Room};
+use crate::error::{Error, ErrorCode};
+use crate::git::{self, Git};
+use crate::look::{Here, Progress, each};
+use crate::model::worktree::{Size, Worktree, judge};
+use crate::model::{Listing, Millis, Problems, Project, Source};
+use crate::projects;
+use crate::status::{is_damage, load, usable};
+use crate::store::Store;
+use look::Look;
+
+const FILE: &str = "worktrees/this-computer.json";
+
+/// The answer to `fleet worktrees`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Worktrees {
+    /// The clock of the computer that this is about, like all times in it.
+    pub now_ms: Millis,
+    /// `None` if nobody looked yet. This and the next two are.
+    pub worktrees: Option<Source<List>>,
+    /// In how many folders T3 Code has tasks.
+    pub tasks: Option<Source<u32>>,
+    /// How many programs showed what they use.
+    pub processes: Option<Source<u32>>,
+}
+
+impl Message for Worktrees {
+    const SCHEMA: &'static str = "fleet.worktrees";
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct List {
+    /// When `fleet projects` looked for them. A project that is newer is not in here.
+    pub projects_read_at_ms: Millis,
+    pub took_ms: Millis,
+    /// How many can go, and what they take. Also those that did not fit in the list.
+    pub removable: u32,
+    pub removable_size: Size,
+    /// First those that can go. In each group the largest comes first.
+    pub worktrees: Vec<Worktree>,
+    /// How many there are next to these.
+    pub left_out: u32,
+}
+
+/// The stored result, or a new one that is stored. `roots` are only used if nobody
+/// looked for projects yet, see [`projects::answer`].
+pub fn answer(
+    here: &Here<'_>,
+    refresh: bool,
+    roots: &[String],
+    tell: &mut dyn FnMut(Progress) -> Result<(), Error>,
+) -> Result<Worktrees, Error> {
+    match refresh {
+        true => self::refresh(here, roots, tell),
+        false => stored(here),
+    }
+}
+
+fn stored(here: &Here<'_>) -> Result<Worktrees, Error> {
+    let advise = |e: Error| match is_damage(e.code) {
+        true => {
+            let message = format!("{e}; 'fleet worktrees --refresh' looks again and replaces it");
+            Error::new(e.code, message)
+        }
+        false => e,
+    };
+    let known = match Store::open_existing(here.root)? {
+        Some(store) => load::<Worktrees>(&store, FILE).map_err(advise)?,
+        None => None,
+    };
+    let mut known = known.unwrap_or(Worktrees {
+        now_ms: 0,
+        worktrees: None,
+        tasks: None,
+        processes: None,
+    });
+    known.now_ms = (here.clock)();
+    Ok(known)
+}
+
+/// Looks at one worktree at this moment, without anything that is stored. `path` can
+/// lead to it over a link. Whoever is going to change it has to do this directly
+/// before, and to look at the verdict of this answer.
+///
+/// An error means that Git knows no such worktree, or that nobody can tell.
+pub fn examine(
+    here: &Here<'_>,
+    path: &Path,
+    tell: &mut dyn FnMut(Progress) -> Result<(), Error>,
+) -> Result<Worktree, Error> {
+    let now_ms = (here.clock)();
+    let stop = Arc::new(AtomicBool::new(false));
+    let store = Store::open(here.root)?;
+    let look = Look {
+        git: Git::find(stop.clone())?,
+        store: &store,
+        home: here.home,
+        stop: &stop,
+    };
+    let missing = |e| Error::new(ErrorCode::MissingFile, format!("{}: {e}", path.display()));
+    let real = projects::text(&path.canonicalize().map_err(missing)?)?;
+    let git_dir = projects::text(&git::dirs(Path::new(&real))?.shared)?;
+    let (all, _) = look.list(&git_dir, None, std::slice::from_ref(&real))?;
+    let known = all.into_iter().find(|known| known.path == real);
+    let known = known.ok_or_else(|| {
+        let message = format!("{real} is no checkout that its repository knows");
+        Error::new(ErrorCode::ContentMismatch, message)
+    })?;
+    // Git can take a while, and somebody can stop waiting for it.
+    let mut found = each(
+        &stop,
+        &[known],
+        |known| look.ask_git(known, &AtomicU32::new(0)),
+        |_| tell(Progress::default()),
+    )?
+    .remove(0);
+    look.read_contents(&mut found, tell)?;
+    // The last things to look at are those that can begin at any moment.
+    let folders = BTreeSet::from([PathBuf::from(&found.path)]);
+    let around = look.around(&folders, now_ms, tell)?;
+    around.add_to(&mut found);
+    found.verdict = judge(&found.facts, now_ms);
+    Ok(found)
+}
+
+fn refresh(
+    here: &Here<'_>,
+    roots: &[String],
+    tell: &mut dyn FnMut(Progress) -> Result<(), Error>,
+) -> Result<Worktrees, Error> {
+    let store = Store::open(here.root)?;
+    // Two of these at once only make each other slow.
+    let _lock = store.try_lock("worktrees").map_err(|e| match e.code {
+        ErrorCode::Busy => Error::new(e.code, "somebody looks at the worktrees already"),
+        _ => e,
+    })?;
+    // A file of a newer Fleet has to stay, so find that out before the work.
+    usable(load::<Worktrees>(&store, FILE))?;
+    let mut known = projects::answer(here, false, roots, tell)?;
+    if known.projects.is_none() {
+        known = projects::answer(here, true, roots, tell)?;
+    }
+    let (read_at_ms, began) = ((here.clock)(), Instant::now());
+    let nothing = |why| Worktrees {
+        now_ms: (here.clock)(),
+        worktrees: Some(Source::without(read_at_ms, why)),
+        tasks: None,
+        processes: None,
+    };
+    let projects = known.projects.as_ref();
+    let Some(listing) = projects.and_then(Source::data) else {
+        let first = projects.and_then(|source| source.problems().first());
+        let why = first.map(|problem| problem.error.clone());
+        let unknown = || Error::new(ErrorCode::Internal, "the projects are not known");
+        return Ok(nothing(why.unwrap_or_else(unknown)));
+    };
+    let stop = Arc::new(AtomicBool::new(false));
+    let git = match Git::find(stop.clone()) {
+        Ok(git) => git,
+        Err(e) => return Ok(nothing(e)),
+    };
+    let look = Look {
+        git,
+        store: &store,
+        home: here.home,
+        stop: &stop,
+    };
+    let mut problems = Problems::default();
+    let worktrees = look_at_all(&look, listing, read_at_ms, &mut problems, tell)?;
+    let (worktrees, tasks, processes) = worktrees;
+    let mut list = List {
+        projects_read_at_ms: projects.map_or(0, Source::read_at_ms),
+        took_ms: began.elapsed().as_millis() as Millis,
+        removable: 0,
+        removable_size: Size {
+            shared_bytes: Some(0),
+            ..Size::default()
+        },
+        worktrees,
+        left_out: 0,
+    };
+    list.finish(&mut problems)?;
+    let mut result = Worktrees {
+        now_ms: (here.clock)(),
+        worktrees: Some(Source::new(read_at_ms, list, problems)),
+        tasks: Some(tasks),
+        processes: Some(processes),
+    };
+    let kept = contract::encode(&result).and_then(|bytes| store.replace(FILE, &bytes));
+    if let Err(e) = kept {
+        // A full disk is a likely reason to ask, and then this fails.
+        let message = format!("this result could not be stored as it should: {e}");
+        let source = result.worktrees.take();
+        result.worktrees = source.map(|source| source.with(Error::new(e.code, message)));
+    }
+    Ok(result)
+}
+
+type All = (Vec<Worktree>, Source<u32>, Source<u32>);
+
+fn look_at_all(
+    look: &Look<'_>,
+    listing: &Listing,
+    read_at_ms: Millis,
+    problems: &mut Problems,
+    tell: &mut dyn FnMut(Progress) -> Result<(), Error>,
+) -> Result<All, Error> {
+    let mut items = 0;
+    let mut progress = |at: Option<String>| {
+        items += u64::from(at.is_some());
+        tell(Progress {
+            items,
+            bytes: 0,
+            at,
+        })
+    };
+    if listing.left_out() != (0, 0) {
+        let message = "there are more projects or checkouts than 'fleet projects' can list";
+        problems.add(Error::new(ErrorCode::MessageTooLarge, message));
+    }
+    let list = |project: &Project| {
+        let places: Vec<_> = project.checkouts.iter().map(|c| c.path.clone()).collect();
+        look.list(&project.git_dir, Some(&project.name), &places)
+    };
+    let lists = each(look.stop, &listing.projects, list, |project| {
+        progress(project.map(|project| project.git_dir.clone()))
+    })?;
+    let mut work = Vec::new();
+    for (index, (project, list)) in listing.projects.iter().zip(lists).enumerate() {
+        match list {
+            Ok((known, unnamed)) => {
+                if unnamed > 0 {
+                    let message = format!("{unnamed} checkouts have a path that is not UTF-8");
+                    problems.add(Error::new(ErrorCode::InvalidValue, message));
+                }
+                let known = known.into_iter().filter(|known| !known.is_main);
+                work.extend(
+                    known
+                        .enumerate()
+                        .map(|(number, known)| (number, index, known)),
+                );
+            }
+            Err(e) => {
+                let message = format!(
+                    "the worktrees of {} are not known: {e}; 'fleet projects --refresh' looks \
+                     whether it is still there",
+                    project.name
+                );
+                problems.add(Error::new(e.code, message));
+            }
+        }
+    }
+    // What is at work at this moment. All that begins later shows as a change.
+    let folders = work.iter().map(|(.., known)| PathBuf::from(&known.path));
+    let around = look.around(&folders.collect(), read_at_ms, &mut |_| progress(None))?;
+
+    // The first of each project, then the second of each, and so on. So a project that
+    // is slow does not take all places at once.
+    work.sort_by_key(|(number, index, _)| (*number, *index));
+    let late: Vec<_> = listing.projects.iter().map(|_| AtomicU32::new(0)).collect();
+    let mut found = each(
+        look.stop,
+        &work,
+        |(_, index, known)| look.ask_git(known, &late[*index]),
+        |done| progress(done.map(|(.., known)| known.path.clone())),
+    )?;
+    let (mut items, mut bytes) = (items, 0);
+    for one in &mut found {
+        let mut last = (0, 0);
+        look.read_contents(one, &mut |now| {
+            last = (now.items, now.bytes);
+            tell(Progress {
+                items: items + now.items,
+                bytes: bytes + now.bytes,
+                at: now.at,
+            })
+        })?;
+        (items, bytes) = (items + last.0, bytes + last.1);
+        around.add_to(one);
+        one.verdict = judge(&one.facts, read_at_ms);
+        for e in &one.problems {
+            let message = "a worktree could not be read completely, and says why itself";
+            problems.add(Error::new(e.code, message));
+        }
+    }
+    Ok((found, around.tasks, around.processes))
+}
+
+impl List {
+    /// Adds up, sorts, and leaves out what does not fit.
+    fn finish(&mut self, problems: &mut Problems) -> Result<(), Error> {
+        let sum = &mut self.removable_size;
+        for one in self.worktrees.iter().filter(|w| w.verdict.is_removable()) {
+            self.removable += 1;
+            let Some(size) = one.size else {
+                sum.is_at_least = true;
+                continue;
+            };
+            sum.disk_bytes += size.disk_bytes;
+            sum.shared_bytes = sum.shared_bytes.zip(size.shared_bytes).map(|(a, b)| a + b);
+            sum.is_at_least |= size.is_at_least;
+        }
+        self.worktrees.sort_by_cached_key(|one| {
+            let bytes = one.size.map(|size| size.disk_bytes);
+            (
+                !one.verdict.is_removable(),
+                Reverse(bytes),
+                one.path.clone(),
+            )
+        });
+        self.left_out = Room::default().fit(&mut self.worktrees)?;
+        if self.left_out > 0 {
+            let message = format!(
+                "there are {} more worktrees, which do not fit in one answer",
+                self.left_out
+            );
+            problems.add(Error::new(ErrorCode::MessageTooLarge, message));
+        }
+        Ok(())
+    }
+}

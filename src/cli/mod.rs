@@ -25,6 +25,7 @@ mod sync;
 mod terminal;
 mod version;
 mod worker;
+mod worktrees;
 
 use std::ffi::OsString;
 use std::io::Write;
@@ -98,6 +99,9 @@ Commands:
   version                         Show the program version, protocol version and platform
   worker                          Answer another Fleet program over standard input and output.
                                   It has no --json: every answer is a document already
+  worktrees [--refresh] [--target ID [--config PATH]]
+                                  Show which worktrees can go and why others stay, with their
+                                  size; --refresh looks first
 ";
 
 #[derive(Serialize, Deserialize)]
@@ -211,6 +215,7 @@ fn run(mut args: Vec<OsString>, json: bool) -> Result<Reply, Error> {
         Some("status") => status::run(args, json),
         Some("sync") => sync::run(args),
         Some("version") => version::run(args),
+        Some("worktrees") => worktrees::run(args, json),
         _ => Err(usage(format!(
             "unknown command {:?}",
             command.to_string_lossy()

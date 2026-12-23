@@ -23,6 +23,7 @@ mod snapshot;
 mod source;
 mod status;
 mod task;
+pub mod worktree;
 
 pub use desired::{Desired, DesiredTarget, Platform, Route, Selection, Wanted};
 pub(crate) use desired::{link_clashes, walk};

@@ -1,6 +1,119 @@
 # Old worktrees
 
-A worktree is a checkout that `git worktree add` made. This page is about how Fleet finds out whether one is still needed. No command shows it yet.
+A worktree is a checkout that `git worktree add` made. `fleet worktrees` shows all of them, in every project that [`fleet projects`](projects.md) found, and says of each one whether it can go or why it has to stay.
+
+```sh
+fleet worktrees --refresh
+```
+
+```text
+3 worktrees, seen 0 s ago, of the projects of 8 min ago
+
+ID                  Size  Project           Branch                Can go
+9c2b7a10d4e5   700.0 MiB  shop              pay                   merged, as other commits
+              /home/example/worktrees/shop/pay
+77ab01c2d3e4    12.4 MiB  notes             try                   never used
+              /home/example/worktrees/notes/try
+
+ID                  Size  Project           Branch                Stays
+1d2e3f405162     1.1 GiB  shop              cart                  untracked, local files, not merged
+              /home/example/worktrees/shop/cart
+
+2 can go. Together they take 712.4 MiB.
+```
+
+**Fleet only looks. It removes nothing.** Without `--refresh` you see the last result at once. With `--target ID` you see the worktrees of a paired computer, which looks itself.
+
+**A stored result is only a view.** A minute later somebody can work in a worktree that could go before. Nothing in Fleet may act on a stored verdict: what removes a worktree has to look at that one again, directly before.
+
+Looking takes minutes, because all names in all worktrees are read for the size. The list of projects is the one of the last `fleet projects --refresh`, and its age is in the answer. Only if there is none does Fleet look for projects first, in the folders of the configuration.
+
+## When one can go
+
+If none of the reasons below is there. **What Fleet could not find out always keeps a worktree.** JSON has all reasons and the facts behind them, the table at most four.
+
+| Reason | Meaning |
+|---|---|
+| `main-checkout` | It is what the repository was made with, and no worktree. The list leaves these out |
+| `folder-missing` | Git knows it, but the folder is gone. There is nothing left to win. `git worktree prune` makes Git forget it |
+| `locked` | Somebody used `git worktree lock` |
+| `task-active` | A task of T3 Code in it is at work or waits for you |
+| `in-use` | A program has it as its current folder, or has a file in it open |
+| `recently-active` | Something happened in the last [24 hours](#when-something-last-happened) |
+| `conflicted`, `uncommitted`, `staged`, `untracked` | Changes that are in no commit |
+| `operation-in-progress` | Git stopped in the middle of something, such as a rebase or a bisect |
+| `local-files` | Files that Git ignores and that [nothing can make again](#files-that-git-ignores), such as `.env` |
+| `hidden-changes` | Git was told not to look at some files (`skip-worktree` or `assume-unchanged`), so it does not say whether they changed. Those of a part that is not checked out do not count |
+| `only-here` | [Commits that only the worktree knows](#commits-that-only-the-worktree-knows) |
+| `not-merged`, `merge-unknown` | See [Is the work merged?](#is-the-work-merged) |
+| `submodules` | It has submodules, or had them. They can hold work of their own |
+| `nested-repository` | There is another repository or checkout in it |
+| `other-disk` | Another disk begins in it |
+| `activity-unknown` | It is not known whether something happens in it, for example because the tasks could not be read |
+| `incomplete` | Something else could not be read. `problems` says what |
+
+A worktree that is on a disk that is away is `incomplete`, and not `folder-missing`. So is a folder that is no longer what Git means, for example because another repository is there now. A copy that was made without Git is not in the list.
+
+## When something last happened
+
+This is the newest of:
+
+- the times of all files and folders in it, also of those that Git ignores
+- what Git keeps for this worktree, such as its index and its log
+- the last commit
+- the last activity of a T3 Code task in it
+
+The time of a file is when its contents or its settings changed. So a file that was unpacked or copied with an old time is still new. For a file that has more names (a hard link) only the time of its contents counts. Some package managers share files between projects like that, and one more project would make all others look new.
+
+24 hours is long enough for work that somebody leaves in the evening and goes on with the next day. A time in the future keeps a worktree too, because then one of the clocks was wrong.
+
+### Programs
+
+On a Mac Fleet asks `lsof`, and on Linux it reads `/proc`. It keeps the names of at most five programs for each worktree, and never what they were started with.
+
+The system does not tell what the programs of **other users** have open. Fleet says so each time under the list. It does not keep each worktree because of this: then none could ever go. A program of another user that changes something shows itself with a new time. One that only reads does not.
+
+Tasks and programs are looked at once, at the beginning. All that starts after that and changes a file has a new time.
+
+## Files that Git ignores
+
+Git does not say anything about these when you remove a worktree. An `.env` with passwords can be the only one there is. So each ignored file keeps the worktree, except what a program can make again:
+
+| What | If |
+|---|---|
+| `node_modules`, `dist`, `build`, `coverage`, `.next`, `.nuxt`, `.output`, `.svelte-kit`, `.astro`, `.turbo`, `.parcel-cache`, `storybook-static` | `package.json` is next to it |
+| `target` | `Cargo.toml` or `pom.xml` is next to it |
+| `.build`, `Pods`, `vendor` | `Package.swift`, `Podfile` or `composer.json` is next to it |
+| `.dart_tool`, `build` | `pubspec.yaml` is next to it |
+| `venv`, `.venv` | `pyvenv.cfg` is in it |
+| `__pycache__`, `.pytest_cache`, `.mypy_cache`, `.ruff_cache` | Always |
+| Any folder | It has a valid [`CACHEDIR.TAG`](https://bford.info/cachedir/) |
+| `.DS_Store`, `.eslintcache`, `.stylelintcache`, `*.pyc`, `*.pyo`, `*.tsbuildinfo` | Always |
+| A link | Always. What it leads to stays |
+
+This only counts if Git ignores it. A `dist` that is not ignored is `untracked`. **Fleet does not look inside these folders.** If you keep something of your own in an ignored `dist`, this list is wrong for you.
+
+You see how many files there are and the names of the first five, and never what is in them.
+
+## Size
+
+This is what [`fleet disk`](disk.md) says about the folder, with [the same limits](disk.md). What becomes free can be less: a clone or a hard link takes no space of its own, and two worktrees can both count the same one. `shared_bytes` is the part that can belong to a clone. What Git keeps for all worktrees together is not in it.
+
+## JSON
+
+`--json` gives [`fleet.worktrees`](../tests/client/worktrees.json). `worktrees`, `tasks` and `processes` are [sources](readers.md), and `null` if nobody looked yet. In `worktrees.data`:
+
+| Field | Meaning |
+|---|---|
+| `projects_read_at_ms` | When somebody looked for the projects |
+| `removable`, `removable_size` | How many can go, and their sizes added up |
+| `worktrees[].verdict` | `state` is `removable`, or `protected` with all `reasons` |
+| `worktrees[].facts` | What the verdict comes from. `null` means that nobody knows |
+| `worktrees[].size` | `null` if it was not measured |
+| `worktrees[].problems` | What could not be read |
+| `left_out` | How many did not fit. They do count in `removable` |
+
+The exit code is 1 if one of the three sources failed completely.
 
 ## Is the work merged?
 
@@ -38,6 +151,6 @@ Commits on a branch stay when a worktree is removed. That is different for a wor
 
 ### It changes nothing
 
-Git gets the same settings as for [`fleet projects`](projects.md#how-it-asks-git), so the repository cannot make it start a program or use a network. Replaced commits (`git replace`) do not count.
+Fleet writes nothing in a project. Git gets the same settings as for [`fleet projects`](projects.md#how-it-asks-git), so the repository cannot make it start a program or use a network. Replaced commits (`git replace`) do not count.
 
 Git can also merge two commits without changing a file, but it then writes in the repository. So Fleet does not use that. Files that it has to compare are for a moment in Fleet's own folder, in [`scratch-<number>`](storage.md).

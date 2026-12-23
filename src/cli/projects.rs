@@ -67,7 +67,7 @@ pub fn run(mut args: lexopt::Parser, json: bool) -> Result<Reply, Error> {
 
 /// The folders that the configuration has for this computer, if there is one. With
 /// problems in it nobody can tell, and looking elsewhere would forget projects.
-fn configured() -> Result<Result<Vec<String>, Box<Checked>>, Error> {
+pub fn configured() -> Result<Result<Vec<String>, Box<Checked>>, Error> {
     if !std::path::Path::new(&config::locate(None)?.path).exists() {
         return Ok(Ok(Vec::new()));
     }
