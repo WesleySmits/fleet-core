@@ -25,7 +25,7 @@ You type on one computer, the **controller**. The skill goes to another one, the
    fleet rollback 65e814b7
    ```
 
-   `rollback` shows a plan too, and asks for a `yes`.
+   `rollback` asks nothing.
 
 To look at a plan first and carry it out within 15 minutes, use two commands:
 

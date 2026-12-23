@@ -43,7 +43,7 @@ You can run it as often as you like, also after it was killed itself. A run that
 fleet rollback 65e814b7
 ```
 
-This makes a new plan that puts back every link as it was before that run, shows it and asks for a `yes`, [like `apply`](apply.md#approval). Any other answer leaves nothing behind, apart from the plan on [another computer](remote.md). The rollback is a run of its own: `inspect` and `reconcile` work for it, and it can be rolled back too.
+This makes a new plan that puts back every link as it was before that run, and carries it out at once. It asks nothing and needs no terminal, and it says what it did. The rollback is a run of its own: `inspect` and `reconcile` work for it, and it can be rolled back too.
 
 Fleet refuses all of it, with every reason, if one thing is not as the run left it:
 
@@ -57,7 +57,7 @@ Fleet refuses all of it, with every reason, if one thing is not as the run left 
 | `damaged-journal`, `damaged-plan` | A file of a later run is damaged or gone, so Fleet cannot tell whose link it is |
 | `unsettled-run` | This or another run has to be finished first, with `reconcile` |
 
-If every link is as it was before the run already, Fleet says so and gives 0. The exit code is 6 for `unsettled-run` and 5 for the others. A damaged record in `owners/` gives 3, because then Fleet cannot tell what else is installed. After the `yes`, the exit codes are those of `apply`.
+If every link is as it was before the run already, Fleet says so and gives 0. The exit code is 6 for `unsettled-run` and 5 for the others. A damaged record in `owners/` gives 3, because then Fleet cannot tell what else is installed. Once the rollback has started, the exit codes are those of `apply`.
 
 To go back several versions, start with the last run and undo them one by one. A run that you have rolled back does not count any more. A later run that ended as `conflict` cannot be rolled back, and stays in the way of the earlier ones.
 

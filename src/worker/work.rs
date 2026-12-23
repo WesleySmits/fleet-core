@@ -16,7 +16,7 @@ use crate::model::{
     Actor, Digest, Grant, Millis, Pairing, PairingId, Plan, Platform, RunId, Wanted,
 };
 use crate::pair;
-use crate::plan::{self, Ask, Outcome, keep};
+use crate::plan::{self, Ask, Outcome};
 use crate::rollback;
 use crate::store::Store;
 use crate::version::platform;
@@ -44,15 +44,12 @@ impl Work<'_> {
         })
     }
 
-    /// The same as `fleet rollback` asks for on this computer, but stored at once:
-    /// the approval comes with a later request.
+    /// The same as `fleet rollback` on this computer makes. The grant comes with a
+    /// later request.
     pub fn propose_rollback(&self, run: &RunId) -> Result<Reply, Error> {
         self.act(|store, pairing| {
             allowed(store, pairing, run)?;
             let answer = rollback::propose(store, self.root, run, clock)?;
-            if let Outcome::Planned(plan) = &answer.outcome {
-                keep(store, plan)?;
-            }
             Ok(Reply::PlanAnswer(Box::new(answer)))
         })
     }

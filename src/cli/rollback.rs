@@ -1,41 +1,43 @@
-use fleet::apply::apply;
+use std::path::Path;
+
+use fleet::apply::{carry_out, granted};
 use fleet::error::{Error, ErrorCode};
 use fleet::measure::clock;
 use fleet::model::{Route, RunId};
-use fleet::plan::{Answer, Outcome, keep};
+use fleet::plan::{Answer, Outcome};
 use fleet::remote::{self, Finished, LIMIT};
 use fleet::rollback::propose;
+use fleet::store::Store;
 
-use super::apply::{ask, tell, there};
+use super::apply::there;
 use super::{Reply, find, plan};
 
-/// `fleet rollback`. Like `plan` and `apply` in one: it is stored only after
-/// somebody typed `yes`.
+/// `fleet rollback`. Like `plan` and `apply` in one, and it asks nothing: whoever
+/// gives this command wants to go back.
 pub fn run(args: lexopt::Parser) -> Result<Reply, Error> {
     let (root, store, run) = find(args, "fleet rollback RUN")?;
-    if let Some(sent) = remote::sent(&store, &run)? {
-        let route = &sent.route;
-        return match remote::rollback(&store, &sent, LIMIT, ask(Some(route), false))? {
-            Finished::Not(answer) => not_now(&answer, &run, Some(route)),
-            Finished::Run(done) => there(*done, route),
-        };
-    }
-    let answer = propose(&store, &root, &run, clock)?;
-    let Outcome::Planned(plan) = &answer.outcome else {
-        return not_now(&answer, &run, None);
+    let sent = remote::sent(&store, &run)?;
+    let route = sent.as_ref().map(|sent| &sent.route);
+    let finished = match &sent {
+        Some(sent) => remote::rollback(&store, sent, LIMIT, |plan, clock| granted(plan, clock()))?,
+        None => here(&root, &store, &run)?,
     };
-    let grant = ask(None, false)(plan, &clock)?;
-    keep(&store, plan)?;
-    let applied = apply(&store, &root, &plan.run, &grant, &grant.granted_to, clock);
-    let applied = applied.map_err(|e| match e.code {
+    match finished {
+        Finished::Not(answer) => not_now(&answer, &run, route),
+        Finished::Run(done) => there(*done, route),
+    }
+}
+
+fn here(root: &Path, store: &Store, run: &RunId) -> Result<Finished, Error> {
+    let answer = propose(store, root, run, clock)?;
+    carry_out(store, root, answer).map_err(|e| match e.code {
         ErrorCode::OutcomeUnknown => e,
-        _ => {
-            let new = &plan.run;
-            let message = format!("{e}; nothing was changed. 'fleet apply {new}' tries it again");
-            Error::new(e.code, message)
+        code => {
+            let message =
+                format!("{e}; nothing was changed. 'fleet rollback {run}' tries it again");
+            Error::new(code, message)
         }
-    })?;
-    tell(&store, &plan.run, applied)
+    })
 }
 
 fn not_now(answer: &Answer, run: &RunId, route: Option<&Route>) -> Result<Reply, Error> {

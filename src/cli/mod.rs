@@ -48,7 +48,7 @@ Commands:
   plan --target ID --select skill:NAME [--product ID] [--config PATH]
                                   Show and store what installing a skill would change
   reconcile RUN                   Finish a run that stopped halfway, or put everything back
-  rollback RUN                    Put back what a run changed, after approval
+  rollback RUN                    Put back what a run changed
   status [--target ID [--config PATH]] [--refresh]
                                   Show processor, memory and disk use; --refresh measures first
   status --all [--config PATH] [--refresh]

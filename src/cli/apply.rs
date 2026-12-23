@@ -1,11 +1,10 @@
-use std::collections::BTreeSet;
 use std::path::Path;
 
-use fleet::apply::{Applied, action, apply, ready};
+use fleet::apply::{Applied, apply, granted, ready};
 use fleet::error::{Error, ErrorCode};
 use fleet::inspect::{RunReport, report, untold};
 use fleet::measure::clock;
-use fleet::model::{Actor, Grant, Millis, Plan, Route, RunId, RunState};
+use fleet::model::{Grant, Millis, Plan, Route, RunId, RunState};
 use fleet::plan::{Outcome, propose, target};
 use fleet::remote::{self, Done, Finished, LIMIT};
 use fleet::store::Store;
@@ -22,7 +21,7 @@ pub fn run(args: lexopt::Parser) -> Result<Reply, Error> {
             None => here(&root, &store, &run),
             Some(sent) => {
                 let ask = ask(Some(&sent.route), true);
-                there(remote::apply(&store, &sent, LIMIT, ask)?, &sent.route)
+                there(remote::apply(&store, &sent, LIMIT, ask)?, Some(&sent.route))
             }
         };
     }
@@ -38,7 +37,7 @@ pub fn run(args: lexopt::Parser) -> Result<Reply, Error> {
         let ask = ask(Some(route), false);
         match remote::install(root, desired, &sources, question, LIMIT, ask)? {
             Finished::Not(answer) => plan::reply(&answer, Some(route)),
-            Finished::Run(done) => there(*done, route),
+            Finished::Run(done) => there(*done, Some(route)),
         }
     })
 }
@@ -53,15 +52,15 @@ fn here(root: &Path, store: &Store, run: &RunId) -> Result<Reply, Error> {
     tell(store, run, applied)
 }
 
-pub fn tell(store: &Store, run: &RunId, applied: Applied) -> Result<Reply, Error> {
+fn tell(store: &Store, run: &RunId, applied: Applied) -> Result<Reply, Error> {
     show(run, applied, report(store, run), None, exit)
 }
 
-/// What was done on another computer.
-pub fn there(done: Done, route: &Route) -> Result<Reply, Error> {
+/// What was done, on another computer if there is a route.
+pub fn there(done: Done, route: Option<&Route>) -> Result<Reply, Error> {
     let run = done.plan.run.clone();
     let found = Ok((done.plan, done.report));
-    show(&run, done.applied, found, Some(route), exit)
+    show(&run, done.applied, found, route, exit)
 }
 
 /// The text and exit code of a run that has ended, now or before.
@@ -102,26 +101,13 @@ fn exit(report: &RunReport) -> u8 {
 
 /// Shows a plan and waits for a `yes` in a terminal. The clock is that of the
 /// computer that will carry it out.
-pub fn ask(
+fn ask(
     route: Option<&Route>,
     is_stored: bool,
 ) -> impl Fn(&Plan, &dyn Fn() -> Millis) -> Result<Grant, Error> {
     move |plan, clock| {
-        let (body, owner) = (&plan.body, &plan.body.owner);
-        let text = plan::there(&body.target.id, route) + &plan::describe(plan, is_stored);
+        let text = plan::there(&plan.body.target.id, route) + &plan::describe(plan, is_stored);
         terminal::approve(&text, "carry out this plan")?;
-        let now = clock();
-        let person = Actor::person(owner)?;
-        Ok(Grant {
-            run: plan.run.clone(),
-            plan: plan.digest.clone(),
-            owner: owner.clone(),
-            target: body.target.clone(),
-            actions: BTreeSet::from([action(&body.action)]),
-            granted_to: person.clone(),
-            granted_by: person,
-            granted_at_ms: now,
-            expires_at_ms: plan.valid_until(now)?,
-        })
+        granted(plan, clock())
     }
 }

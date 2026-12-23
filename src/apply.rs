@@ -3,6 +3,7 @@
 
 mod recover;
 
+use std::collections::BTreeSet;
 use std::os::fd::OwnedFd;
 use std::path::Path;
 
@@ -12,7 +13,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::contract::encode;
 use crate::error::{Error, ErrorCode};
+use crate::inspect::{report, untold};
 use crate::link::{self, Failed};
+use crate::measure::clock;
 use crate::model::{
     Action, Actor, ChangeState, Digest, Direction, Event, Folder, Grant, History, Identity,
     IntactLink, LeftAlone, LinkChange, Millis, Observed, OwnerRecord, Package, Place, Plan,
@@ -20,9 +23,10 @@ use crate::model::{
     authorize, release_path,
 };
 use crate::plan::{
-    IDENTITY, observe, open_folder, owner_path, plan_path, read_identity, read_owner, read_plan,
-    real_root, settled,
+    Answer, IDENTITY, Outcome, observe, open_folder, owner_path, plan_path, read_identity,
+    read_owner, read_plan, real_root, settled,
 };
+use crate::remote::{Done, Finished};
 use crate::rollback;
 use crate::store::{ADVICE, Journal, Lock, STORE_LOCK, Store, sync};
 
@@ -169,6 +173,41 @@ pub fn action(action: &PlanAction) -> Action {
         PlanAction::Install => Action::Apply,
         PlanAction::Rollback { .. } => Action::Rollback,
     }
+}
+
+/// The permission of the owner for exactly this plan. Make it only after the owner
+/// said so: by typing `yes`, by what is in the configuration, or by asking to undo
+/// something. `now` is on the clock of the computer that will carry it out.
+pub fn granted(plan: &Plan, now: Millis) -> Result<Grant, Error> {
+    let body = &plan.body;
+    let person = Actor::person(&body.owner)?;
+    Ok(Grant {
+        run: plan.run.clone(),
+        plan: plan.digest.clone(),
+        owner: body.owner.clone(),
+        target: body.target.clone(),
+        actions: BTreeSet::from([action(&body.action)]),
+        granted_to: person.clone(),
+        granted_by: person,
+        granted_at_ms: now,
+        expires_at_ms: plan.valid_until(now)?,
+    })
+}
+
+/// Carries out the plan in this answer, if there is one, on this computer and
+/// without a question.
+pub fn carry_out(store: &Store, root: &Path, answer: Answer) -> Result<Finished, Error> {
+    let Outcome::Planned(plan) = &answer.outcome else {
+        return Ok(Finished::Not(answer));
+    };
+    let (run, grant) = (&plan.run, granted(plan, clock())?);
+    let applied = apply(store, root, run, &grant, &grant.granted_to, clock)?;
+    let (plan, report) = report(store, run).map_err(|e| untold(run, &e))?;
+    Ok(Finished::Run(Box::new(Done {
+        applied,
+        plan,
+        report,
+    })))
 }
 
 /// The skills folder of the plan, for this process alone as long as it is open:

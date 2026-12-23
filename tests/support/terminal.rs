@@ -17,8 +17,9 @@ use fleet::error::{Error, ErrorCode};
 use fleet::inspect::RunReport;
 use fleet::measure::clock;
 use fleet::model::*;
-use fleet::plan::{Outcome, keep, read_owner};
+use fleet::plan::{Outcome, read_owner};
 use fleet::rollback::propose;
+use fleet::store::{Journal, STORE_LOCK};
 use rustix::io::{FdFlags, fcntl_setfd};
 use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
 use rustix::termios::{Termios, tcgetattr};
@@ -366,8 +367,26 @@ pub fn go_back(world: &World) -> (Plan, Plan) {
     let Outcome::Planned(back) = answer.outcome else {
         panic!("{answer:?}")
     };
-    keep(&store, &back).unwrap();
     (first, *back)
+}
+
+/// A run as a process leaves it that was killed right after it claimed the ID.
+pub fn claimed(world: &World, plan: &Plan) {
+    let store = world.store();
+    let lock = store.lock(STORE_LOCK).unwrap();
+    let run = Run {
+        id: plan.run.clone(),
+        plan: plan.digest.clone(),
+        owner: plan.body.owner.clone(),
+        target: plan.body.target.clone(),
+        actor: Actor {
+            kind: ActorKind::Human,
+            id: "alice".parse().unwrap(),
+        },
+        state: RunState::Authorized,
+        changed_at_ms: clock(),
+    };
+    drop(Journal::start(&store, &lock, run).unwrap());
 }
 
 /// What a user does. The number is that of a change in the plan.

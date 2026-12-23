@@ -870,16 +870,17 @@ fn a_skill_goes_to_the_other_computer_and_back() {
 
     // Back, and back again. The sources are not needed for it.
     fs::rename(desk.path("src"), desk.path("away")).unwrap();
-    let done = two.typed(desk, &["rollback", short], "yes\n");
-    assert_eq!(done.exit, Some(0), "{done:?}");
-    assert!(done.text().contains("Plan to roll back run"), "{done:?}");
+    let out = two.fleet(desk, &["rollback", short]);
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    assert!(stdout(&out).contains(", to roll back run "), "{out:?}");
     assert_eq!(versions(&two), both_at("1.0.0"));
     let out = two.fleet(desk, &["rollback", short]);
     assert!(stdout(&out).contains("Nothing to change"), "{out:?}");
     let runs = laptop.store().runs().unwrap();
     let back = owner(laptop, "other").unwrap().run;
-    let done = two.typed(desk, &["rollback", back.as_str(), "--json"], "yes\n");
-    assert_eq!(done.report().state, Some(RunState::Committed), "{done:?}");
+    let out = two.fleet(desk, &["rollback", back.as_str(), "--json"]);
+    let report: RunReport = decode(&out.stdout).unwrap();
+    assert_eq!(report.state, Some(RunState::Committed), "{out:?}");
     assert_eq!(versions(&two), both_at("2.0.0"));
     fs::rename(desk.path("away"), desk.path("src")).unwrap();
 

@@ -11,12 +11,11 @@ use crate::model::{
     Decision, Identity, LinkName, Maker, Millis, Observed, OwnerRecord, Package, Plan, PlanAction,
     RunId, RunState, recorded_in, reverse,
 };
-use crate::plan::{Answer, Outcome, observe, random, settled};
+use crate::plan::{Answer, Outcome, keep, observe, random, settled};
 use crate::store::{ADVICE, Store, unfinished};
 
-/// Looks what it takes to undo this run. It stores nothing: give the plan to
-/// [`keep`](crate::plan::keep) once somebody has approved it, and then to
-/// [`apply`](crate::apply::apply), which checks all of this again.
+/// Makes and stores a plan that undoes this run, if that can be done.
+/// [`apply`](crate::apply::apply) checks all of this again.
 pub fn propose(
     store: &Store,
     root: &Path,
@@ -57,6 +56,9 @@ pub fn propose(
         outcome,
     };
     encode(&answer)?;
+    if let Outcome::Planned(plan) = &answer.outcome {
+        keep(store, plan)?;
+    }
     Ok(answer)
 }
 

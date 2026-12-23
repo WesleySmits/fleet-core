@@ -21,7 +21,7 @@ use fleet::inspect::RunReport;
 use fleet::measure::clock;
 use fleet::model::*;
 use fleet::plan::{Answer, Outcome, keep, owner_path};
-use fleet::store::{Journal, STORE_LOCK};
+use fleet::store::STORE_LOCK;
 use terminal::*;
 use world::*;
 
@@ -51,18 +51,18 @@ fn rolling_back(world: &World, run: &RunId) -> std::process::Command {
     world.command(&["rollback", run.as_str(), "--json"])
 }
 
-/// Says `yes`, and it works.
+/// It works, without a terminal and without a question.
 fn rolled_back(world: &World, run: &RunId) -> RunReport {
-    let done = answered(rolling_back(world, run), "yes\n");
-    let report = done.report();
-    assert_eq!(report.state, Some(RunState::Committed), "{done:?}");
-    assert_eq!(done.exit, Some(0));
+    let out = rolling_back(world, run).output().unwrap();
+    let report: RunReport = decode(&out.stdout).unwrap_or_else(|e| panic!("{e}: {out:?}"));
+    assert_eq!(report.state, Some(RunState::Committed), "{out:?}");
+    assert_eq!(out.status.code(), Some(0));
     let reverses = run.clone();
     assert_eq!(report.action, PlanAction::Rollback { reverses });
     report
 }
 
-/// Every reason why a rollback is refused. Nothing was asked or written.
+/// Every reason why a rollback is refused. Nothing was written.
 fn refused(world: &World, run: &RunId) -> Vec<(ErrorCode, String)> {
     let before = (world.state(), world.untouched());
     let (text, out) = world.both(&["rollback", run.as_str()]);
@@ -117,25 +117,6 @@ fn is_busy(world: &World, run: &RunId) {
 fn state_of(world: &World, run: &RunId) -> Option<RunState> {
     let history = world.store().read_run(run).unwrap();
     history.map(|history| history.run().state)
-}
-
-/// A run as a process leaves it that was killed right after it claimed the ID.
-fn claimed(world: &World, plan: &Plan) {
-    let store = world.store();
-    let lock = store.lock(STORE_LOCK).unwrap();
-    let run = Run {
-        id: plan.run.clone(),
-        plan: plan.digest.clone(),
-        owner: plan.body.owner.clone(),
-        target: plan.body.target.clone(),
-        actor: Actor {
-            kind: ActorKind::Human,
-            id: "alice".parse().unwrap(),
-        },
-        state: RunState::Authorized,
-        changed_at_ms: clock(),
-    };
-    drop(Journal::start(&store, &lock, run).unwrap());
 }
 
 /// The skill `other` alone, installed by a run of its own.
@@ -491,14 +472,8 @@ fn a_rollback_never_leaves_a_skill_without_what_it_requires() {
     applied(&world);
     world.pin_each("2.0.0", "1.0.0");
     let update = applied(&world);
-    let terminal = Terminal::start(rolling_back(&world, &update.run));
-    assert!(terminal.wait());
     fs::remove_file(world.skill("other")).unwrap();
-    terminal.answer("yes\n");
-    let report = terminal.end().report();
-    assert_eq!(report.state, Some(RunState::Abandoned));
     let named = [world.skill("other").to_str().unwrap().to_owned()];
-    assert_eq!(report.left_alone.paths, named);
     let found = refused(&world, &update.run);
     assert_eq!(found[0].0, ErrorCode::StillRequired, "{found:?}");
     symlink(world.release("other"), world.skill("other")).unwrap();
@@ -525,24 +500,45 @@ fn only_a_whole_rollback_is_carried_out() {
     assert_eq!(world.untouched(), before);
 }
 
-/// The answer can take minutes. What was true before it is checked again.
+/// Something can happen after the plan was made. What was true then is checked again.
+#[cfg(feature = "crash-test")]
 #[test]
-fn a_rollback_looks_again_after_the_answer() {
+fn a_rollback_looks_again_before_it_changes_something() {
     type Meanwhile = fn(&World);
-    let cases: [(Meanwhile, ErrorCode); 2] = [
+    // The two that go, or an update of one of them while the other stays.
+    let cases: [(bool, Meanwhile, ErrorCode); 3] = [
         // Another skill that needs it was installed.
-        (|w| w.install("format-note"), ErrorCode::StillRequired),
+        (
+            false,
+            |w| w.install("format-note"),
+            ErrorCode::StillRequired,
+        ),
         // Another run made the same link, and nobody can tell when.
         (
+            false,
             |w| w.write_record(&w.record("other"), "other"),
             ErrorCode::DamagedJournal,
         ),
+        // One that stays is a part of the plan.
+        (
+            true,
+            |w| fs::remove_file(w.skill("other")).unwrap(),
+            ErrorCode::OutdatedPlan,
+        ),
     ];
-    for (meanwhile, expected) in cases {
+    for (is_update, meanwhile, expected) in cases {
         let world = World::new();
-        let run = applied_other(&world).run;
-        let terminal = Terminal::start(rolling_back(&world, &run));
-        assert!(terminal.wait());
+        let run = if is_update {
+            applied(&world);
+            world.pin_each("2.0.0", "1.0.0");
+            applied(&world).run
+        } else {
+            applied_other(&world).run
+        };
+        // The first step is storing the plan.
+        let pause = [("FLEET_PAUSE_AT", "1".to_owned())];
+        let terminal = quickly(rolling_back(&world, &run), &pause);
+        assert!(terminal.pauses());
         // The identity of this record has to be the real one.
         let real = owner(&world, "other").unwrap().target;
         meanwhile(&world);
@@ -553,39 +549,37 @@ fn a_rollback_looks_again_after_the_answer() {
             }
         }
         let before = world.untouched();
-        terminal.answer("yes\n");
+        terminal.answer("\n");
         let done = terminal.end();
         let report = done.report();
         assert_eq!(report.state, Some(RunState::Abandoned), "{report:?}");
         assert_eq!(report.reason.unwrap().code, expected);
+        if is_update {
+            let named = [world.skill("other").to_str().unwrap().to_owned()];
+            assert_eq!(report.left_alone.paths, named);
+        }
         assert_eq!(done.exit, Some(5));
         assert_eq!(world.untouched(), before);
     }
 }
 
 #[test]
-fn only_a_yes_in_a_terminal_starts_a_rollback() {
+fn a_rollback_asks_nothing_and_says_what_it_did() {
     let (world, first, _) = before_going_back();
-    let before = (world.state(), world.untouched());
-    let run = first.run.as_str();
-    assert_eq!(
-        world.error(&["rollback", run]).0,
-        ErrorCode::ApprovalRequired
-    );
-    for answer in ["no\n", "y\n", "\n", "YES\n", "\u{4}"] {
-        let done = answered(rolling_back(&world, &first.run), answer);
-        assert_eq!(done.error(), ErrorCode::NotApproved);
-        for part in [
-            &format!("Plan to roll back run {run}, which was about example/format-note"),
-            "    then: nothing",
-            "Packages that come back:",
-        ] {
-            assert!(done.screen.contains(part), "{part}: {}", done.screen);
-        }
-        assert!(!done.screen.contains("sources:"), "{}", done.screen);
-        // Not even a plan stays behind.
-        assert_eq!((world.state(), world.untouched()), before);
+    let out = world.fleet(&["rollback", first.run.as_str()]);
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    let text = stdout(&out);
+    for part in [
+        &format!(
+            "to roll back run {}, which was about example/format-note",
+            first.run
+        ),
+        "Outcome: committed.",
+        "    planned: nothing",
+    ] {
+        assert!(text.contains(part), "{part}: {text}");
     }
+    assert!(!text.contains("Type yes"), "{text}");
 }
 
 #[test]

@@ -36,7 +36,7 @@ pub enum Finished {
     Run(Box<Done>),
 }
 
-/// Asks a person for approval. It gets the clock of the other computer, because
+/// Makes the grant, or asks a person first. It gets the clock of the other computer, because
 /// that one judges how long the grant lasts.
 pub trait Approve: FnOnce(&Plan, &dyn Fn() -> Millis) -> Result<Grant, Error> {}
 impl<F: FnOnce(&Plan, &dyn Fn() -> Millis) -> Result<Grant, Error>> Approve for F {}
@@ -135,7 +135,7 @@ pub fn apply(
     })
 }
 
-/// Undoes a run there, after approval.
+/// Undoes a run there. `approve` makes the grant.
 pub fn rollback(
     store: &Store,
     sent: &Sent,
