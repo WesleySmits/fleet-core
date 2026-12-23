@@ -7,7 +7,7 @@ use fleet::measure;
 use fleet::model::{Attempt, Millis, Observation, TargetId, Usage};
 use fleet::plan;
 use fleet::remote::{self, STATUS_LIMIT};
-use fleet::status::{self, Shown, Status};
+use fleet::status::{self, Refreshed, Shown, Status};
 use fleet::store::{Store, state_root};
 use lexopt::{Arg, ValueExt as _};
 
@@ -44,39 +44,61 @@ pub fn run(mut args: lexopt::Parser, json: bool) -> Result<Reply, Error> {
         if option.is_some() {
             return Err(usage("--config is only for --target and --all"));
         }
-        return reply(&here(&root, refresh)?, refresh, None);
+        return reply(here(&root, refresh)?, refresh, None);
     };
     let checked = config::load(option)?;
     let Some(desired) = &checked.desired else {
         return config::reply(&checked);
     };
-    let status = if plan::target(desired, &target)?.route.is_none() {
+    let known = if plan::target(desired, &target)?.route.is_none() {
         plan::is_here(&root, desired, &target)?;
         here(&root, refresh)?
     } else if refresh {
-        remote::refresh(&root, desired, &target, STATUS_LIMIT, measure::clock)?
+        remote::refresh(&root, desired, &target, STATUS_LIMIT, measure::clock)?.into()
     } else {
-        remote::stored(&root, desired, &target, measure::clock)?
+        remote::stored(&root, desired, &target, measure::clock)?.into()
     };
-    reply(&status, refresh, Some(&target))
+    reply(known, refresh, Some(&target))
 }
 
-fn here(root: &Path, refresh: bool) -> Result<Status, Error> {
+/// What to show, and why the history did not get this measurement, if it did not.
+struct Known(Status, Option<Error>);
+
+impl From<Status> for Known {
+    fn from(stored: Status) -> Self {
+        Self(stored, None)
+    }
+}
+
+impl From<Refreshed> for Known {
+    fn from(refreshed: Refreshed) -> Self {
+        Self(refreshed.status, refreshed.history.err())
+    }
+}
+
+fn here(root: &Path, refresh: bool) -> Result<Known, Error> {
     if refresh {
-        return status::refresh(&Store::open(root)?, None, measure, measure::clock);
+        let store = Store::open(root)?;
+        return Ok(status::refresh(&store, None, measure, measure::clock)?.into());
     }
-    match Store::open_existing(root)? {
-        Some(store) => status::stored(&store, None, measure::clock),
-        None => Ok(Status::new(Observation::NEVER, None, measure::clock())),
-    }
+    let stored = match Store::open_existing(root)? {
+        Some(store) => status::stored(&store, None, measure::clock)?,
+        None => Status::new(Observation::NEVER, None, measure::clock()),
+    };
+    Ok(stored.into())
 }
 
 pub fn measure() -> Attempt {
     measure::this_computer(var_os("HOME").as_deref().map(Path::new))
 }
 
-fn reply(status: &Status, refresh: bool, target: Option<&TargetId>) -> Result<Reply, Error> {
-    let mut reply = Reply::new(status, text(status, target))?;
+fn reply(known: Known, refresh: bool, target: Option<&TargetId>) -> Result<Reply, Error> {
+    let Known(status, unkept) = known;
+    let mut text = text(&status, target);
+    if let Some(error) = unkept {
+        let _ = writeln!(text, "The history did not get this measurement: {error}");
+    }
+    let mut reply = Reply::new(&status, text)?;
     reply.exit = u8::from(refresh && status.has_failure());
     Ok(reply)
 }

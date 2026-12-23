@@ -15,7 +15,7 @@ use crate::error::{Error, ErrorCode};
 use crate::model::{Attempt, BasisPoints, Desired, Millis, Observation, Reading, TargetId, Usage};
 use crate::plan::is_here;
 use crate::remote;
-use crate::status::{self, Status};
+use crate::status;
 use crate::store::Store;
 
 /// The answer to `fleet status --all`.
@@ -262,7 +262,7 @@ fn ask(
     measure: Option<impl FnOnce() -> Attempt>,
     clock: impl Fn() -> Millis,
 ) -> Found {
-    let asked: Result<Status, Error> = match (&who.refused, measure, &who.target) {
+    let asked = match (&who.refused, measure, &who.target) {
         (Some(_), ..) => return look(root, who),
         (None, Some(measure), _) => {
             Store::open(root).and_then(|store| status::refresh(&store, None, measure, clock))
@@ -271,8 +271,8 @@ fn ask(
         (None, None, None) => return look(root, who),
     };
     match asked {
-        Ok(status) => {
-            let (values, lost) = status.into_known();
+        Ok(refreshed) => {
+            let (values, lost) = refreshed.status.into_known();
             Found {
                 lost,
                 ..Found::new(who, None, values)

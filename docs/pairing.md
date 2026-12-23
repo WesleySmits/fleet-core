@@ -56,7 +56,7 @@ Without asking on the target again, the controller may:
 - read what earlier runs did, see [`fleet inspect`](apply.md)
 - carry out plans that the owner approves on the controller, only in the folders of the offer. See [what a controller can change](worker.md#what-a-controller-can-change). Leave out `--product` if you do not want that; the configuration then has no products for this target either
 
-A target has one controller. A new pairing replaces the old one. A pairing belongs to one user on the target.
+A target has one controller. A new pairing replaces the old one. The controller then forgets what it measured under that name before. A pairing belongs to one user on the target.
 
 ## Take it back
 
@@ -68,7 +68,7 @@ fleet pair revoke
 
 This removes the pairing and an open offer, also if they are damaged. A conversation that is going on gets no further answers either, also not to a question from before. Only an answer that is being sent at that moment can still arrive.
 
-What stays on the controller is useless for a connection: `paired/laptop.json` and the last measurement in `status/targets/laptop.json`, both in [the state folder](storage.md). You can delete them. The name and owner that the target got stay there in `identity.json`, as after a first plan.
+What stays on the controller is useless for a connection: `paired/laptop.json`, the last measurement in `status/targets/laptop.json` and [the last day](status.md#the-last-day) in `history/targets/laptop.json`, all in [the state folder](storage.md). You can delete them. The name and owner that the target got stay there in `identity.json`, as after a first plan.
 
 ## What is stored
 

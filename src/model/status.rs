@@ -4,7 +4,7 @@ use super::Millis;
 use crate::error::{Error, ErrorCode};
 
 /// A part of a whole in steps of 0.01%, from 0 to 10000.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(try_from = "u16", into = "u16")]
 pub struct BasisPoints(u16);
 
@@ -14,7 +14,7 @@ impl TryFrom<u16> for BasisPoints {
     fn try_from(value: u16) -> Result<Self, Error> {
         match value {
             0..=10_000 => Ok(Self(value)),
-            _ => Err(implausible("more than 100% of the processor is in use")),
+            _ => Err(implausible("more than 100% is in use")),
         }
     }
 }
@@ -94,6 +94,13 @@ impl Usage {
 
     pub fn total_bytes(self) -> u64 {
         self.total_bytes
+    }
+
+    /// The part that is in use, rounded down.
+    pub fn share(self) -> BasisPoints {
+        let part = u128::from(self.used_bytes) * 10_000 / u128::from(self.total_bytes);
+        // At most 10000, because no more is in use than there is.
+        BasisPoints(part as u16)
     }
 }
 
@@ -185,6 +192,7 @@ impl<T> Reading<T> {
 }
 
 /// One attempt to measure everything.
+#[derive(Clone)]
 pub struct Attempt {
     pub at_ms: Millis,
     pub cpu: Result<BasisPoints, Error>,
