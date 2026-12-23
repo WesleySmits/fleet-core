@@ -29,7 +29,7 @@ const SETTINGS: [&str; 5] = [
     "protocol.allow=never",
 ];
 
-const VARIABLES: [(&str, &str); 5] = [
+const VARIABLES: [(&str, &str); 7] = [
     ("GIT_CONFIG_NOSYSTEM", "1"),
     ("GIT_TERMINAL_PROMPT", "0"),
     // Some repositories leave out contents and fetch them when they are needed.
@@ -38,6 +38,10 @@ const VARIABLES: [(&str, &str); 5] = [
     ("GIT_NO_LAZY_FETCH", "1"),
     ("GIT_ALLOW_PROTOCOL", "none"),
     ("GIT_SSH_COMMAND", "false"),
+    // Somebody can tell Git to show another history than the one that there is.
+    ("GIT_NO_REPLACE_OBJECTS", "1"),
+    // No such file. Git warns about each one that is there, also an empty one.
+    ("GIT_GRAFT_FILE", "/dev/null/none"),
 ];
 
 /// The most output of one question. Four are asked at the same time.
@@ -294,7 +298,7 @@ fn find_developer_tools() -> Result<(), Error> {
 }
 
 /// The output, or what the error of Git means.
-fn success(told: Told) -> Result<Vec<u8>, Error> {
+pub(crate) fn success(told: Told) -> Result<Vec<u8>, Error> {
     if told.errors.contains("dubious ownership") {
         let message = "Git does not read it, because the folder belongs to another user";
         return Err(Error::new(ErrorCode::NotPermitted, message));
@@ -490,7 +494,7 @@ fn worktrees(output: &[u8]) -> Result<Worktrees, Error> {
 }
 
 /// `None` before the first commit, which Git writes in more than one way.
-fn commit(value: &[u8]) -> Option<String> {
+pub(crate) fn commit(value: &[u8]) -> Option<String> {
     let is_commit = value.iter().all(u8::is_ascii_hexdigit) && value.iter().any(|b| *b != b'0');
     is_commit.then(|| String::from_utf8_lossy(value).into_owned())
 }

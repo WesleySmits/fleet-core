@@ -8,6 +8,7 @@ mod history;
 mod id;
 mod journal;
 mod listing;
+mod merge;
 mod operation;
 mod package;
 mod pairing;
@@ -39,6 +40,7 @@ pub use journal::{
     Step,
 };
 pub use listing::{Found, Listing, Root};
+pub use merge::{Merge, MergeState};
 pub use operation::{
     Approval, Change, ContainerTask, Course, MAX_STEPS, OPERATION_MS, Operation, OperationBody,
     OperationReport, Outcome, Proposal, Recovery, Refused, SNAPSHOT_MS, SentOperation, StepRecord,

@@ -118,6 +118,7 @@ A repository can hold settings that start programs. Fleet asks in a way that doe
 - Hooks, the file system monitor and checks of signatures are off, and so are all filters.
 - Nothing is fetched, also not in a repository that leaves out contents until they are needed.
 - Git does not refresh its index file on the way.
+- Another history that somebody put in the place of the real one (`git replace`) does not count.
 - What a checkout says about where its files are does not count: Git looks in the checkout itself.
 - If Git warns about anything, such as a folder that it cannot open, the state is not known.
 - Submodules are not opened. One only counts as changed if it is on another commit.

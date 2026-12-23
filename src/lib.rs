@@ -18,6 +18,7 @@ pub mod inspect;
 pub mod link;
 pub mod look;
 pub mod measure;
+pub mod merged;
 pub mod model;
 pub mod operate;
 pub mod overview;

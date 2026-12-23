@@ -33,6 +33,7 @@ Fleet makes the folder and any missing folder above it. Folders get mode 0700 an
 | `objects/<2 digits>/<62 digits>` | The contents of one file, under its SHA-256 |
 | `releases/<tree digest>/` | A complete package folder, read-only |
 | `staging/<run>/` | Work in progress of one run |
+| `scratch-<number>/` | Files that a program such as Git has to compare. Removed at once, and after an interruption by the next command that needs one. Never read as data |
 | `.lock-<name>` | Locks. Never delete them while Fleet runs: two processes could then hold the same lock. They stay behind, also one `.lock-status-<target>` for each name that a target ever had. `fleet sync` and the undo of one hold `.lock-sync` from start to end, an operation `.lock-operations`, and `fleet disk --refresh` `.lock-disk` |
 | `.tmp-<process>-<number>` | A write that was interrupted. Never read as data. Safe to delete while Fleet does not run |
 

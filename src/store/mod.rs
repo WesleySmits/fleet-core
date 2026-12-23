@@ -4,6 +4,7 @@
 pub(crate) mod dir;
 mod journal;
 mod packages;
+mod scratch;
 
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
@@ -22,6 +23,7 @@ pub(crate) use dir::sync;
 pub(crate) use journal::unfinished;
 pub use journal::{BrokenJournal, Journal};
 pub use packages::{Difference, DifferenceKind};
+pub use scratch::Scratch;
 
 /// Where Fleet keeps its state. `env` looks up an environment variable.
 pub fn state_root(env: impl Fn(&str) -> Option<OsString>) -> Result<PathBuf, Error> {
