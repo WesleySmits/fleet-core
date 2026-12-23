@@ -100,6 +100,12 @@ impl<R: Read, W: Write> Client<R, W> {
         Ok((client, welcome))
     }
 
+    /// Whether an answer was missing or wrong. After an error that the worker gave
+    /// as its answer this is `false`.
+    pub(crate) fn is_over(&self) -> bool {
+        self.is_over
+    }
+
     /// Accepts the offer that this code belongs to. `welcome` is the answer to
     /// the hello of this conversation. The code itself is not sent.
     pub fn pair(

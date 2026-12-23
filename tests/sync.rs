@@ -1,0 +1,439 @@
+//! `fleet sync` and the way back, with the real program and the real `ssh`. No test
+//! here has a terminal.
+
+#[allow(dead_code)]
+#[path = "support/route.rs"]
+mod route;
+#[allow(dead_code)]
+mod support;
+#[allow(dead_code)]
+#[path = "support/talk.rs"]
+mod talk;
+#[allow(dead_code)]
+#[path = "support/terminal.rs"]
+mod terminal;
+#[allow(dead_code)]
+#[path = "support/world.rs"]
+mod world;
+
+use std::fs;
+use std::io::{self, Write};
+use std::path::Path;
+use std::process::{Command, Output, Stdio};
+use std::thread;
+
+use Outcome::{Changed, Refused, Unchanged};
+use fleet::contract::decode;
+use fleet::error::ErrorCode;
+use fleet::model::*;
+use fleet::sync::{Outcome, Synced};
+use fleet::worker::Reply;
+use route::*;
+use talk::{answers, next};
+use terminal::{bystanders, bystanders_now, claimed, names};
+use world::*;
+
+/// The profile asks for both skills, which are apart from each other here.
+const BOTH: (&str, &str) = ("note\"]", "note\", \"example/other\"]");
+
+fn one() -> World {
+    let world = World::new();
+    world.pin_alone("1.0.0");
+    world.configure(&[BOTH]);
+    bystanders(&world);
+    world
+}
+
+/// `desk`, which also has skills of its own, and `laptop`.
+fn two() -> Two {
+    let two = Two::new();
+    two.pair();
+    two.desk.pin_alone("1.0.0");
+    configure(&two, "fleet");
+    two
+}
+
+fn configure(two: &Two, program: &str) {
+    let desk = format!(
+        "[targets.desk]\nplatform = \"{}\"\ntransport = \"local\"\nprofiles = [\"work\"]\n\
+         [targets.desk.products.codex]\nskills = \"{}\"\n\n[profiles.work]",
+        fleet::version::platform(),
+        two.desk.path("skills").display()
+    );
+    let program = format!("ssh/{program}\"");
+    two.configure(&[BOTH, ("[profiles.work]", &desk), ("ssh/fleet\"", &program)]);
+}
+
+fn read(out: &Output) -> (Option<i32>, Synced) {
+    let synced = decode(&out.stdout).unwrap_or_else(|e| panic!("{e}: {out:?}"));
+    (out.status.code(), synced)
+}
+
+fn sync(world: &World) -> (Option<i32>, Synced) {
+    read(&world.fleet(&["sync", "--json"]))
+}
+
+fn undo(world: &World, id: &Option<RunId>) -> (Option<i32>, Synced) {
+    read(&world.fleet(&["rollback", id.as_ref().unwrap().as_str(), "--json"]))
+}
+
+/// How each skill ended, of all computers one after another.
+fn outcomes(synced: &Synced) -> Vec<Outcome> {
+    let skills = synced.computers.iter().flat_map(|c| &c.skills);
+    skills.map(|skill| skill.outcome).collect()
+}
+
+fn versions(world: &World) -> [Option<String>; 2] {
+    ["format-note", "other"].map(|name| {
+        let text = fs::read_to_string(world.skill(name).join("SKILL.md")).ok()?;
+        text.split(' ').nth(1).map(Into::into)
+    })
+}
+
+fn all_at(version: &str) -> [Option<String>; 2] {
+    [Some(version.into()), Some(version.into())]
+}
+
+/// Hands on what the worker says, until it says how a run ended. Then the
+/// connection is gone.
+#[test]
+#[allow(clippy::zombie_processes)]
+fn other_process() {
+    perform();
+    let Ok(folder) = std::env::var("TEST_LOSES") else {
+        return;
+    };
+    let folder = Path::new(&folder);
+    let mut worker = Command::new(folder.join("fleet"));
+    let worker = worker
+        .arg("worker")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped());
+    let mut worker = worker.spawn().unwrap();
+    let (mut input, mut output) = (worker.stdin.take().unwrap(), worker.stdout.take().unwrap());
+    thread::spawn(move || io::copy(&mut io::stdin(), &mut input));
+    let mut there = third();
+    loop {
+        let frame = next(&mut output);
+        if matches!(&answers(&frame)[0], Reply::Ended { .. }) {
+            let pid = fs::read_to_string(folder.join("pid")).unwrap();
+            run("/bin/kill", &["-9", &pid]);
+            std::process::exit(1);
+        }
+        there.write_all(&frame).unwrap();
+    }
+}
+
+#[test]
+fn one_command_places_everything_and_the_next_one_nothing() {
+    let world = one();
+    let mine = bystanders_now(&world.path("skills"));
+    let out = world.fleet(&["sync"]);
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    let text = stdout(&out);
+    let expected = "desk\n  placed: example/format-note for codex\n  \
+                    placed: example/other for codex\nTo undo all of this: fleet rollback ";
+    assert!(text.starts_with(expected), "{text}");
+    assert_eq!(versions(&world), all_at("1.0.0"));
+
+    let before = world.untouched();
+    let (text, out) = world.both(&["sync"]);
+    let expected = "desk\n  right already: 2\nEverything is as the configuration says. Nothing \
+                    was changed.\n";
+    assert_eq!(text, expected);
+    let (exit, synced) = read(&out);
+    assert_eq!((exit, synced.id.clone()), (Some(0), None));
+    assert_eq!(outcomes(&synced), [Unchanged, Unchanged]);
+    assert_eq!(world.untouched(), before);
+    assert_eq!(world.store().list("syncs").unwrap().len(), 1);
+
+    // An edited skill comes in the place of the old one. The way back is one command
+    // too, and it can be undone like any other.
+    world.pin_alone("2.0.0");
+    let (exit, second) = sync(&world);
+    assert_eq!((exit, outcomes(&second)), (Some(0), vec![Changed, Changed]));
+    assert_eq!(versions(&world), all_at("2.0.0"));
+    let (exit, back) = undo(&world, &second.id);
+    assert_eq!((exit, outcomes(&back)), (Some(0), vec![Changed, Changed]));
+    assert_eq!(versions(&world), all_at("1.0.0"));
+    // The newest run went first.
+    assert_eq!(back.computers[0].skills[0].skill.as_str(), "example/other");
+    let (text, out) = world.both(&["rollback", second.id.unwrap().as_str()]);
+    assert_eq!((out.status.code(), read(&out).1.id), (Some(0), None));
+    assert!(text.contains("Everything is as it was before."), "{text}");
+    undo(&world, &back.id);
+    assert_eq!(versions(&world), all_at("2.0.0"));
+    assert_eq!(bystanders_now(&world.path("skills")), mine);
+}
+
+#[test]
+fn what_is_not_of_fleet_stays_and_the_rest_goes_on() {
+    let world = one();
+    let mine = world.skill("format-note");
+    fs::write(&mine, "mine").unwrap();
+    let (text, out) = world.both(&["sync"]);
+    let refused = format!(
+        "  refused: example/format-note for codex\n    not-managed: {}: ",
+        mine.display()
+    );
+    assert!(text.contains(&refused), "{text}");
+    // The first of these two commands placed the other one.
+    let (exit, synced) = read(&out);
+    assert_eq!(
+        (exit, outcomes(&synced)),
+        (Some(5), vec![Refused, Unchanged])
+    );
+    assert_eq!(synced.computers[0].skills[0].run, None);
+    assert_eq!(fs::read_to_string(&mine).unwrap(), "mine");
+    assert_eq!(world.store().runs().unwrap().len(), 1);
+    // A sync with a refusal can be undone as well.
+    let id = world.store().list("syncs").unwrap().remove(0);
+    let (exit, back) = undo(&world, &Some(id.trim_end_matches(".json").parse().unwrap()));
+    assert_eq!((exit, outcomes(&back)), (Some(0), vec![Changed]));
+    assert_eq!(fs::read_to_string(&mine).unwrap(), "mine");
+    assert!(!world.skill("other").exists());
+}
+
+#[test]
+fn two_computers_go_forward_and_back_with_one_connection_each_time() {
+    let two = two();
+    let mine = names(&two.laptop.path("skills"));
+    let connections = two.wire().len();
+    let (exit, synced) = sync(&two.desk);
+    assert_eq!(
+        (exit, outcomes(&synced)),
+        (Some(0), vec![Changed; 4]),
+        "{synced:?}"
+    );
+    assert_eq!(two.wire().len(), connections + 1);
+    assert_eq!(
+        [&two.desk, &two.laptop].map(versions),
+        [all_at("1.0.0"), all_at("1.0.0")]
+    );
+    let (exit, again) = sync(&two.desk);
+    assert_eq!((exit, outcomes(&again)), (Some(0), vec![Unchanged; 4]));
+
+    // One that cannot go back does not hold up the others.
+    let edited = two.desk.skill("other");
+    fs::remove_file(&edited).unwrap();
+    fs::write(&edited, "mine").unwrap();
+    let connections = two.wire().len();
+    let (exit, back) = undo(&two.desk, &synced.id);
+    assert_eq!(two.wire().len(), connections + 1);
+    let expected = vec![Refused, Changed, Changed, Changed];
+    assert_eq!((exit, outcomes(&back)), (Some(5), expected), "{back:?}");
+    assert_eq!(names(&two.laptop.path("skills")), mine);
+    assert_eq!(names(&two.desk.path("skills")), ["other"]);
+}
+
+#[test]
+fn a_computer_that_is_off_is_an_error_there_only() {
+    let two = two();
+    two.script("proxy", "exit 1");
+    let (exit, synced) = sync(&two.desk);
+    assert_eq!((exit, outcomes(&synced)), (Some(5), vec![Changed, Changed]));
+    let laptop = &synced.computers[1];
+    assert_eq!(laptop.error.as_ref().unwrap().code, ErrorCode::NotReachable);
+    assert_eq!(
+        (laptop.not_tried, versions(&two.desk)),
+        (2, all_at("1.0.0"))
+    );
+    // The other one alone is fine.
+    let out = two.desk.fleet(&["sync", "--target", "desk", "--json"]);
+    assert_eq!(read(&out).0, Some(0));
+}
+
+/// The other computer ends the conversation after an error about one skill.
+#[test]
+fn an_error_about_one_skill_does_not_stop_the_next() {
+    let two = two();
+    // As long as before, but not what the lock file promises.
+    let source = two.desk.path("src/format-note/SKILL.md");
+    let text = fs::read_to_string(&source).unwrap();
+    fs::write(&source, text.to_uppercase()).unwrap();
+    let (exit, synced) = sync(&two.desk);
+    let expected = vec![Refused, Changed, Refused, Changed];
+    assert_eq!((exit, outcomes(&synced)), (Some(5), expected), "{synced:?}");
+    let reason = synced.computers[1].skills[0].reason.as_ref().unwrap();
+    assert_eq!(reason.code, ErrorCode::ContentMismatch);
+    assert_eq!(versions(&two.laptop), [None, Some("1.0.0".into())]);
+}
+
+#[test]
+fn nothing_follows_a_run_of_which_the_outcome_is_lost() {
+    let two = two();
+    let folder = two.ssh("");
+    let folder = folder.display();
+    let line = format!(
+        "TEST_LOSES={folder} exec {} --skip {folder}",
+        test_program()
+    );
+    two.script("loses", &line);
+    configure(&two, "loses");
+    let out = two.fleet(&two.desk, &["sync", "--target", "laptop"]);
+    let text = stdout(&out);
+    assert_eq!(out.status.code(), Some(6), "{out:?}");
+    let runs = two.laptop.store().runs().unwrap();
+    let [run] = &runs[..] else { panic!("{runs:?}") };
+    for part in [
+        &format!("  unknown: example/format-note for codex, run {run}\n    outcome-unknown: "),
+        &format!("'fleet inspect {run}' tells"),
+        "  not tried: 1\n",
+    ] {
+        assert!(text.contains(part), "{part}: {text}");
+    }
+    // It did work, which the next one sees.
+    two.script("loses", &format!("exec {folder}/fleet worker >&3"));
+    let (exit, synced) = sync(&two.desk);
+    let expected = vec![Changed, Changed, Unchanged, Changed];
+    assert_eq!((exit, outcomes(&synced)), (Some(0), expected));
+    // And the unknown one can be undone like the others.
+    let ids = two.desk.store().list("syncs").unwrap();
+    let ids = ids.iter().map(|id| id.trim_end_matches(".json"));
+    let old = ids.filter(|id| *id != synced.id.as_ref().unwrap().as_str());
+    let old: Vec<RunId> = old.map(|id| id.parse().unwrap()).collect();
+    let (exit, back) = undo(&two.desk, &old.first().cloned());
+    assert_eq!((exit, outcomes(&back)), (Some(0), vec![Changed]));
+    assert_eq!(versions(&two.laptop), [None, Some("1.0.0".into())]);
+}
+
+#[test]
+fn an_unfinished_run_is_told_with_what_solves_it() {
+    let two = two();
+    let plan = two.desk.planned();
+    claimed(&two.desk, &plan);
+    let (exit, synced) = sync(&two.desk);
+    assert_eq!((exit, outcomes(&synced)), (Some(6), vec![Changed, Changed]));
+    let [desk, _] = &synced.computers[..] else {
+        panic!("{synced:?}")
+    };
+    let error = desk.error.as_ref().unwrap();
+    assert_eq!((error.code, desk.not_tried), (ErrorCode::UnsettledRun, 2));
+    let next = format!("run 'fleet reconcile {}' first", plan.run);
+    assert!(error.to_string().contains(&next), "{error}");
+    two.desk.fleet(&["reconcile", plan.run.as_str()]);
+    assert_eq!(sync(&two.desk).0, Some(0));
+
+    // The same on the other computer.
+    two.desk.pin_alone("2.0.0");
+    let args = [
+        "plan",
+        "--target",
+        "laptop",
+        "--select",
+        "skill:example/other",
+    ];
+    two.desk.fleet(&args);
+    let sent = two.desk.store().list("sent").unwrap();
+    let mut sent = sent
+        .iter()
+        .map(|name| name.trim_end_matches(".json").parse().unwrap());
+    let is_open = |run: &RunId| two.laptop.store().read_run(run).unwrap().is_none();
+    let run = sent.find(is_open).unwrap();
+    let sent = fleet::remote::sent(&two.desk.store(), &run)
+        .unwrap()
+        .unwrap();
+    claimed(&two.laptop, &sent.plan);
+    let (exit, synced) = sync(&two.desk);
+    let error = synced.computers[1].error.as_ref().unwrap();
+    assert_eq!((exit, error.code), (Some(6), ErrorCode::UnsettledRun));
+    assert_eq!(outcomes(&synced), [Changed, Changed]);
+    assert_eq!(
+        two.desk.fleet(&["reconcile", run.as_str()]).status.code(),
+        Some(0)
+    );
+    assert_eq!(sync(&two.desk).0, Some(0));
+    assert_eq!(versions(&two.laptop), all_at("2.0.0"));
+}
+
+#[test]
+fn two_at_the_same_time_do_the_work_once() {
+    let two = two();
+    for version in ["1.0.0", "2.0.0", "3.0.0"] {
+        two.desk.pin_alone(version);
+        let start = || {
+            let mut command = two.desk.command(&["sync", "--json"]);
+            command.stdout(Stdio::piped()).spawn().unwrap()
+        };
+        let mut both = [start(), start(), start()].map(|child| {
+            let (exit, synced) = read(&child.wait_with_output().unwrap());
+            assert_eq!(exit, Some(0), "{synced:?}");
+            outcomes(&synced)
+        });
+        for at in 0..4 {
+            let mut each = both.each_mut().map(|outcomes| outcomes[at]);
+            each.sort_by_key(|outcome| *outcome == Unchanged);
+            assert_eq!(each, [Changed, Unchanged, Unchanged]);
+        }
+        assert_eq!(
+            [&two.desk, &two.laptop].map(versions),
+            [all_at(version), all_at(version)]
+        );
+    }
+    for world in [&two.desk, &two.laptop] {
+        assert_eq!(world.store().runs().unwrap().len(), 6);
+    }
+}
+
+#[test]
+fn nobody_guesses_which_computer_or_which_id_is_meant() {
+    let world = one();
+    let desk = fs::read_to_string(world.path("fleet.toml")).unwrap();
+    let (start, rest) = desk.split_once("[targets.desk]").unwrap();
+    let (target, end) = rest.split_once("[profiles").unwrap();
+    let couch = target.replace(".desk.", ".couch.");
+    let both = format!("{start}[targets.desk]{target}[targets.couch]{couch}[profiles{end}");
+    fs::write(world.path("fleet.toml"), both).unwrap();
+    let (exit, synced) = sync(&world);
+    assert_eq!(exit, Some(5));
+    for computer in &synced.computers {
+        let error = computer.error.as_ref().unwrap();
+        assert_eq!(error.code, ErrorCode::WrongTarget);
+        assert!(error.to_string().contains("--target ID"), "{error}");
+    }
+    let out = world.fleet(&["sync", "--target", "desk", "--json"]);
+    assert_eq!(read(&out).0, Some(0));
+    assert_eq!(
+        world.error(&["sync", "--target", "sofa"]),
+        (ErrorCode::InvalidValue, Some(3))
+    );
+    assert_eq!(world.error(&["sync", "desk"]), (ErrorCode::Usage, Some(2)));
+
+    let run = world.store().runs().unwrap().remove(0);
+    let (start, last) = run.as_str().split_at(31);
+    let id = format!("{start}{}", if last == "0" { "1" } else { "0" });
+    world
+        .store()
+        .create(&format!("syncs/{id}.json"), b"")
+        .unwrap();
+    assert_eq!(
+        world.error(&["rollback", start]),
+        (ErrorCode::AmbiguousRun, Some(3))
+    );
+}
+
+#[cfg(feature = "crash-test")]
+#[test]
+fn a_sync_that_was_killed_leaves_runs_that_can_be_undone() {
+    let world = one();
+    let mut command = world.command(&["sync"]);
+    command.env("FLEET_PAUSE_AT", "1-");
+    let mut terminal = terminal::Terminal::start(command);
+    let is_done = || {
+        versions(&world) == all_at("1.0.0") && { world.store().unsettled_run().unwrap().is_none() }
+    };
+    while !is_done() {
+        terminal.pause().unwrap();
+        terminal.answer("\n");
+    }
+    terminal.child.kill().unwrap();
+    terminal.end();
+    assert_eq!(world.store().list("syncs").unwrap(), [""; 0]);
+    let runs = world.store().runs().unwrap();
+    assert_eq!(runs.len(), 2);
+    for run in &runs {
+        let out = world.fleet(&["rollback", run.as_str()]);
+        assert_eq!(out.status.code(), Some(0), "{out:?}");
+    }
+    assert_eq!(versions(&world), [None, None]);
+}

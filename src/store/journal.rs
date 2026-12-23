@@ -197,12 +197,23 @@ impl Store {
     /// Finds the only run with a journal or a plan, for this computer or another
     /// one, whose ID starts with these characters.
     pub fn find_run(&self, prefix: &str) -> Result<RunId, Error> {
+        self.find_in(prefix, &["plans", "sent"])
+    }
+
+    /// The same, but it can also be the ID of a sync.
+    pub fn find_run_or_sync(&self, prefix: &str) -> Result<RunId, Error> {
+        self.find_in(prefix, &["plans", "sent", "syncs"])
+    }
+
+    fn find_in(&self, prefix: &str, folders: &[&str]) -> Result<RunId, Error> {
         if prefix.len() < MIN_PREFIX {
             let message = format!("give at least {MIN_PREFIX} characters of the run ID");
             return Err(Error::new(ErrorCode::InvalidValue, message));
         }
-        let mut plans = self.list("plans")?;
-        plans.extend(self.list("sent")?);
+        let mut plans = Vec::new();
+        for folder in folders {
+            plans.extend(self.list(folder)?);
+        }
         let plans = plans.iter().filter_map(|name| name.strip_suffix(".json"));
         let mut found = self.runs()?;
         found.extend(plans.filter_map(|id| id.parse().ok()));

@@ -21,5 +21,6 @@ pub mod rollback;
 mod ssh;
 pub mod status;
 pub mod store;
+pub mod sync;
 pub mod version;
 pub mod worker;

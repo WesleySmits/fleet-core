@@ -20,7 +20,10 @@ use crate::status::{self, Refreshed, Status};
 use crate::store::Store;
 use crate::worker::Client;
 
-pub use run::{Done, Finished, apply, inspect, install, plan, reconcile, rollback, sent};
+pub use run::{
+    Done, Ended, Finished, apply, inspect, install, install_all, plan, reconcile, rollback,
+    rollback_all, sent,
+};
 
 /// The most time to connect and prove who both are, and then again for each
 /// question.

@@ -12,6 +12,7 @@ mod plan;
 mod reconcile;
 mod rollback;
 mod status;
+mod sync;
 mod terminal;
 mod version;
 mod worker;
@@ -48,11 +49,14 @@ Commands:
   plan --target ID --select skill:NAME [--product ID] [--config PATH]
                                   Show and store what installing a skill would change
   reconcile RUN                   Finish a run that stopped halfway, or put everything back
-  rollback RUN                    Put back what a run changed
+  rollback RUN                    Put back what a run or a whole sync changed
   status [--target ID [--config PATH]] [--refresh]
                                   Show processor, memory and disk use; --refresh measures first
   status --all [--config PATH] [--refresh]
                                   The same for this computer and all targets at once
+  sync [--target ID] [--config PATH]
+                                  Make every computer as the configuration says, without a
+                                  question. It gives the ID that 'rollback' undoes it with
   version                         Show the program version, protocol version and platform
   worker                          Answer another Fleet program over standard input and output.
                                   It has no --json: every answer is a document already
@@ -144,6 +148,7 @@ fn run(mut args: Vec<OsString>, json: bool) -> Result<Reply, Error> {
         Some("reconcile") => reconcile::run(args),
         Some("rollback") => rollback::run(args),
         Some("status") => status::run(args, json),
+        Some("sync") => sync::run(args),
         Some("version") => version::run(args),
         _ => Err(usage(format!(
             "unknown command {:?}",
@@ -153,7 +158,15 @@ fn run(mut args: Vec<OsString>, json: bool) -> Result<Reply, Error> {
 }
 
 /// The state folder and the run in it that the only argument names.
-fn find(mut args: lexopt::Parser, expected: &str) -> Result<(PathBuf, Store, RunId), Error> {
+fn find(args: lexopt::Parser, expected: &str) -> Result<(PathBuf, Store, RunId), Error> {
+    find_with(args, expected, Store::find_run)
+}
+
+fn find_with(
+    mut args: lexopt::Parser,
+    expected: &str,
+    look: fn(&Store, &str) -> Result<RunId, Error>,
+) -> Result<(PathBuf, Store, RunId), Error> {
     let Some(Arg::Value(prefix)) = args.next().map_err(usage)? else {
         return Err(usage(format!("expected '{expected}'")));
     };
@@ -164,7 +177,7 @@ fn find(mut args: lexopt::Parser, expected: &str) -> Result<(PathBuf, Store, Run
         let message = format!("there is no plan or journal of a run {prefix} here");
         return Err(Error::new(ErrorCode::UnknownRun, message));
     };
-    let run = store.find_run(&prefix)?;
+    let run = look(&store, &prefix)?;
     Ok((root, store, run))
 }
 

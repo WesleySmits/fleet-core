@@ -344,7 +344,7 @@ fn time_to_store(computers: usize) -> Duration {
 
 /// Each conversation has some open files, and a Mac allows a program only 256
 /// unless it asks for more. If this fails, the computers that are too many say so.
-fn allow_many_files() {
+pub(crate) fn allow_many_files() {
     const ENOUGH: u64 = 2048;
     let now = getrlimit(Resource::Nofile);
     let most = now.maximum.map_or(ENOUGH, |most| most.min(ENOUGH));

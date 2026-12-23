@@ -8,14 +8,18 @@ use fleet::plan::{Answer, Outcome};
 use fleet::remote::{self, Finished, LIMIT};
 use fleet::rollback::propose;
 use fleet::store::Store;
+use fleet::sync::{made, undo};
 
 use super::apply::there;
-use super::{Reply, find, plan};
+use super::{Reply, find_with, plan, sync};
 
 /// `fleet rollback`. Like `plan` and `apply` in one, and it asks nothing: whoever
 /// gives this command wants to go back.
 pub fn run(args: lexopt::Parser) -> Result<Reply, Error> {
-    let (root, store, run) = find(args, "fleet rollback RUN")?;
+    let (root, store, run) = find_with(args, "fleet rollback RUN", Store::find_run_or_sync)?;
+    if let Some(made) = made(&store, &run)? {
+        return sync::reply(&undo(&root, &store, made)?, true);
+    }
     let sent = remote::sent(&store, &run)?;
     let route = sent.as_ref().map(|sent| &sent.route);
     let finished = match &sent {

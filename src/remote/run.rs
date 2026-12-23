@@ -6,14 +6,14 @@ use std::collections::BTreeSet;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use super::{advise, known, paired, route, unknown};
-use crate::apply::Applied;
+use super::{LIMIT, advise, known, paired, route, unknown};
+use crate::apply::{Applied, granted};
 use crate::contract::{decode, encode};
 use crate::error::{Error, ErrorCode};
 use crate::inspect::{RunReport, untold};
 use crate::model::{
     Desired, Digest, Enrolment, Grant, Millis, Package, Paired, Plan, PlanAction, PlanBody, Route,
-    RunId, Sent, Wanted,
+    RunId, Sent, TargetId, Wanted,
 };
 use crate::plan::{Answer, Ask, Outcome, asked};
 use crate::ssh::{Connection, PATIENCE, talk};
@@ -44,6 +44,9 @@ impl<F: FnOnce(&Plan, &dyn Fn() -> Millis) -> Result<Grant, Error>> Approve for 
 fn path(run: &RunId) -> String {
     format!("sent/{run}.json")
 }
+
+/// How it went for one of several skills. Has the run if nobody knows how it ended.
+pub type Ended = (Option<RunId>, Result<Finished, Error>);
 
 /// The plan of this run, if it is about another computer.
 pub fn sent(store: &Store, run: &RunId) -> Result<Option<Sent>, Error> {
@@ -148,6 +151,92 @@ pub fn rollback(
     })
 }
 
+/// Installs all of these on one computer without a question, because the
+/// configuration asks for them. `told` hears how each ended. An error is about the
+/// computer: nothing was done for those that `told` did not hear about.
+pub fn install_all(
+    store: &Store,
+    desired: &Desired,
+    sources: &str,
+    id: &TargetId,
+    asks: &[Ask],
+    told: impl FnMut(&Ask, Ended),
+) -> Result<(), Error> {
+    let route = route(desired, id)?;
+    let (paired, _) = known(store, desired, id)?;
+    let propose = |talk: &mut Talk, ask: &Ask| talk.propose(desired, sources, ask);
+    each(store, route, &paired, asks, propose, told)
+}
+
+/// Undoes all of these runs on one computer, in this order. The rest is the same.
+pub fn rollback_all<T>(
+    store: &Store,
+    id: &TargetId,
+    runs: &[(T, RunId)],
+    told: impl FnMut(&(T, RunId), Ended),
+) -> Result<(), Error> {
+    let find = |run: &RunId| sent(store, run)?.ok_or_else(|| gone(run));
+    let Some((_, first)) = runs.first() else {
+        return Ok(());
+    };
+    let (route, (paired, _)) = (find(first)?.route, paired(store, id)?);
+    let propose = |talk: &mut Talk, (_, run): &(T, RunId)| {
+        let sent = find(run)?;
+        may_ask(store, &sent, &paired)?;
+        talk.propose_rollback(&sent.plan)
+    };
+    each(store, &route, &paired, runs, propose, told)
+}
+
+fn gone(run: &RunId) -> Error {
+    let message = format!("the plan of run {run} is not here any more");
+    Error::new(ErrorCode::UnknownRun, message)
+}
+
+/// Does all of it in one conversation. The other computer ends that after an error,
+/// so what comes after an error about one skill gets a new one.
+fn each<T>(
+    store: &Store,
+    route: &Route,
+    paired: &Paired,
+    mut left: &[T],
+    propose: impl Fn(&mut Talk, &T) -> Result<Answer, Error>,
+    mut told: impl FnMut(&T, Ended),
+) -> Result<(), Error> {
+    while !left.is_empty() {
+        let (mut run, mut is_lost) = (None, true);
+        let result = converse(store, route, paired, LIMIT, |talk| {
+            while let [one, rest @ ..] = left {
+                let done = propose(talk, one).and_then(|answer| {
+                    talk.finish(answer, |plan, clock| {
+                        run = Some(plan.run.clone());
+                        granted(plan, clock())
+                    })
+                });
+                is_lost = talk.client.is_over();
+                told(one, (None, Ok(done?)));
+                left = rest;
+            }
+            Ok(())
+        });
+        let Err(e) = result else {
+            return Ok(());
+        };
+        match e.code {
+            // It can still be busy with it, so this is no time for another one.
+            ErrorCode::OutcomeUnknown => {
+                told(&left[0], (run, Err(e)));
+                return Ok(());
+            }
+            ErrorCode::UnsettledRun => return Err(e),
+            _ if is_lost => return Err(advise(&paired.enrolment.target.id, e)),
+            _ => told(&left[0], (None, Err(e))),
+        }
+        left = &left[1..];
+    }
+    Ok(())
+}
+
 /// What the run did, and what is there now.
 pub fn inspect(store: &Store, sent: &Sent, limit: Duration) -> Result<RunReport, Error> {
     about(store, sent, limit, |talk| talk.inspect(&sent.plan))
@@ -196,9 +285,14 @@ fn about<T>(
 ) -> Result<T, Error> {
     let plan = &sent.plan;
     let (paired, _) = paired(store, &plan.body.target.id)?;
-    plan.check(&plan.run, &paired.enrolment.identity(), Millis::MAX)
-        .map_err(|e| store.name_file(&path(&plan.run), e))?;
+    may_ask(store, sent, &paired)?;
     with(store, &sent.route, &paired, limit, Some(&plan.run), work)
+}
+
+fn may_ask(store: &Store, sent: &Sent, paired: &Paired) -> Result<(), Error> {
+    let (plan, known) = (&sent.plan, paired.enrolment.identity());
+    plan.check(&plan.run, &known, Millis::MAX)
+        .map_err(|e| store.name_file(&path(&plan.run), e))
 }
 
 /// One conversation. An error other than `OutcomeUnknown` means that it changed
@@ -212,7 +306,27 @@ fn with<T>(
     work: impl FnOnce(&mut Talk) -> Result<T, Error>,
 ) -> Result<T, Error> {
     let id = &paired.enrolment.target.id;
-    let result = talk(route, limit, PATIENCE, |connection| {
+    let result = converse(store, route, paired, limit, work);
+    result.map_err(|e| match e.code {
+        ErrorCode::OutcomeUnknown | ErrorCode::NotApproved => e,
+        code => {
+            let mut message = format!("{}; this command changed nothing on {id}", advise(id, e));
+            if let Some(run) = run {
+                message += &format!(", and does not tell what run {run} did before");
+            }
+            Error::new(code, message)
+        }
+    })
+}
+
+fn converse<T>(
+    store: &Store,
+    route: &Route,
+    paired: &Paired,
+    limit: Duration,
+    work: impl FnOnce(&mut Talk) -> Result<T, Error>,
+) -> Result<T, Error> {
+    talk(route, limit, PATIENCE, |connection| {
         let started = Instant::now();
         let (client, welcome) = Client::open(connection, connection, paired)?;
         work(&mut Talk {
@@ -224,16 +338,6 @@ fn with<T>(
             said_ms: welcome.now_ms,
             started,
         })
-    });
-    result.map_err(|e| match e.code {
-        ErrorCode::OutcomeUnknown | ErrorCode::NotApproved => e,
-        code => {
-            let mut message = format!("{}; this command changed nothing on {id}", advise(id, e));
-            if let Some(run) = run {
-                message += &format!(", and does not tell what run {run} did before");
-            }
-            Error::new(code, message)
-        }
     })
 }
 
