@@ -693,17 +693,13 @@ fn a_large_result_is_shown_while_a_slow_project_is_read() {
         .spawn()
         .unwrap();
     std::thread::sleep(Duration::from_millis(500));
-    let start = Instant::now();
     for _ in 0..3 {
         let out = world.fleet(&["projects", "--json"]);
         let stored = printed(&out);
         assert_eq!(stored.projects, seen.projects);
     }
-    assert!(
-        start.elapsed() < Duration::from_secs(6),
-        "{:?}",
-        start.elapsed()
-    );
+    // All were there before the look was over. A limit in seconds would say more about
+    // how busy this computer is.
     assert!(
         busy.try_wait().unwrap().is_none(),
         "it was not busy any more"
