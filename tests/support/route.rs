@@ -12,7 +12,7 @@ use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use fleet::contract::decode;
 use fleet::error::Error;
@@ -296,17 +296,18 @@ impl Two {
         all
     }
 
-    /// The bytes that each connection sent and got, with all that `ssh` adds.
+    /// The bytes that each connection sent and got, with all that `ssh` adds. The
+    /// oldest connection comes first.
     pub fn wire(&self) -> Vec<[u64; 2]> {
         self.is_quiet();
         let text = fs::read_to_string(self.ssh("wire")).unwrap_or_default();
         let mut all = BTreeMap::new();
         for line in text.lines() {
             let words: Vec<u64> = line.split(' ').map(|word| word.parse().unwrap()).collect();
-            let [process, side, bytes] = words[..] else {
+            let [start, process, side, bytes] = words[..] else {
                 panic!("{line}")
             };
-            all.entry(process).or_insert([0, 0])[side as usize] += bytes;
+            all.entry((start, process)).or_insert([0, 0])[side as usize] += bytes;
         }
         all.into_values().collect()
     }
@@ -393,14 +394,19 @@ pub fn connect(folder: &Path) {
     let wire = wire.unwrap();
     let mut up = client.try_clone().unwrap();
     let log = wire.try_clone().unwrap();
+    // The number of a process says nothing about its age: they start again at the
+    // bottom after the last one.
+    let start = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    let name = format!("{} {}", start.as_micros(), std::process::id());
+    let own = name.clone();
     // In bytes per second, for what goes to the target.
     let slow = fs::read_to_string(folder.join("slow")).ok();
     let slow: Option<u32> = slow.map(|slow| slow.parse().unwrap());
     thread::spawn(move || {
-        let _ = copy(&mut io::stdin(), &mut up, &log, 0, slow);
+        let _ = copy(&mut io::stdin(), &mut up, (&log, &own), 0, slow);
         let _ = up.shutdown(Shutdown::Write);
     });
-    let _ = copy(&mut { client }, &mut third(), &wire, 1, None);
+    let _ = copy(&mut { client }, &mut third(), (&wire, &name), 1, None);
     // A closed connection ends `sshd`. This process has nothing more to wait for
     // than that.
     let _ = child.wait();
@@ -437,7 +443,7 @@ pub fn own_terminal(command: &mut Command) {
 fn copy(
     from: &mut impl Read,
     to: &mut impl Write,
-    mut wire: &File,
+    (mut wire, name): (&File, &str),
     side: u8,
     slow: Option<u32>,
 ) -> io::Result<()> {
@@ -446,7 +452,7 @@ fn copy(
         match from.read(&mut part)? {
             0 => return Ok(()),
             count => {
-                let line = format!("{} {side} {count}\n", std::process::id());
+                let line = format!("{name} {side} {count}\n");
                 wire.write_all(line.as_bytes())?;
                 to.write_all(&part[..count])?;
                 if let Some(slow) = slow {
