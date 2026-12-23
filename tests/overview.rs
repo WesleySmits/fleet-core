@@ -515,7 +515,8 @@ fn the_text_shows_what_is_old_and_why() {
     assert!(block("damaged")[0].starts_with("  error: cannot use the stored"));
     assert_eq!((block("damaged").len(), block("newer").len()), (1, 1));
     let slept = block("slept");
-    assert_eq!(slept[0], format!("  CPU     5.0%{}OLD", " ".repeat(26)));
+    let start = format!("  CPU     5.0%{}OLD  ", " ".repeat(24));
+    assert!(slept[0].starts_with(&start), "{slept:?}");
     assert!(slept[1].starts_with("  Memory  4.0 of 16.0 GiB (25.0%) "));
     assert!(slept[3].starts_with("  measured ") && slept[3].ends_with(" ago"));
     let failed = block("failed");
@@ -523,13 +524,13 @@ fn the_text_shows_what_is_old_and_why() {
     let says = "failed: no connection with failed";
     assert!(failed[3].contains(" ago. The last attempt, ") && failed[3].ends_with(says));
     let broken = block("broken");
-    assert_eq!(broken[0], "  CPU     -");
+    assert!(broken[0].starts_with("  CPU     -  "));
     assert!(broken[3].starts_with("  The last attempt, ") && broken[3].ends_with(says));
     // One value has another story than the other two, so each tells its own.
     let partly = block("partly");
     assert_eq!(partly.len(), 6);
-    assert!(partly[0].ends_with("OLD") && partly[1].starts_with("    measured "));
-    assert_eq!(partly[4], "  Disk    -");
+    assert!(partly[0].contains(" OLD ") && partly[1].starts_with("    measured "));
+    assert!(partly[4].starts_with("  Disk    -  "));
     assert!(partly[5].ends_with("failed: HOME is not set"), "{partly:?}");
 }
 
@@ -540,7 +541,7 @@ fn a_clock_that_was_set_back_leaves_no_age() {
     keep(&world, None, attempt(later, 500));
     let text = stdout(&world.fleet(&STORED[..2]));
     assert!(
-        text.contains("OLD\n") && text.contains("the clock was set back"),
+        text.contains(" OLD ") && text.contains("the clock was set back"),
         "{text}"
     );
     let out = world.fleet(&REFRESH);
