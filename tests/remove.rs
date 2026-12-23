@@ -385,6 +385,11 @@ mod days_later {
         let shop = Shop::seen();
         let third = shop.world.path("third");
         shop.add("third", &third);
+        // Some package managers keep a file once, and give it a name in each project.
+        let shared = "node_modules/x/index.js";
+        fs::create_dir_all(third.join("node_modules/x")).unwrap();
+        fs::hard_link(shop.side.join(shared), third.join(shared)).unwrap();
+        fs::hard_link(shop.side.join(shared), shop.world.path("store")).unwrap();
         shop.look("worktrees");
         let ids = [text(&shop.side), text(&third), text(&shop.main)].map(CheckoutId::of);
         let other = CheckoutId::of(text(&shop.world.path("other")));
@@ -397,6 +402,30 @@ mod days_later {
         assert_eq!(report(&done).outcome, Outcome::Done, "{}", done.text());
         assert!(!shop.side.exists() && !third.exists());
         assert!(shop.world.path("other/new").exists());
+        assert_eq!(fs::read(shop.world.path("store")).unwrap(), b"made\n");
+    }
+
+    #[test]
+    fn two_that_share_a_file_with_nobody_else_go_one_after_the_other() {
+        let shop = Shop::seen();
+        let third = shop.world.path("third");
+        shop.add("third", &third);
+        let shared = "node_modules/x/index.js";
+        fs::create_dir_all(third.join("node_modules/x")).unwrap();
+        fs::hard_link(shop.side.join(shared), third.join(shared)).unwrap();
+        shop.look("worktrees");
+        let ids = [&shop.side, &third].map(|path| CheckoutId::of(text(path)));
+        let both = [&ids[0], &ids[1]];
+        let done = answered(later(shop.removal(&both, &["--json"])), "yes\n");
+        let told = report(&done);
+        assert_eq!(told.outcome, Outcome::Partly, "{}", done.text());
+        assert!(done.text().contains("changed since"), "{}", done.text());
+        assert!(!shop.side.exists());
+        assert_eq!(fs::read(third.join(shared)).unwrap(), b"made\n");
+        assert_eq!(git(&third, &["status", "--porcelain"]), "");
+        let done = answered(later(shop.removal(&both[1..], &["--json"])), "yes\n");
+        assert_eq!(report(&done).outcome, Outcome::Done, "{}", done.text());
+        assert!(!third.exists());
     }
 
     /// Stops when it is dropped.

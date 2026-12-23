@@ -101,6 +101,7 @@ It is `done` if the folder is not on its disk any more and Git does not know it.
 - **There is a moment between the last look at a file and its deletion**, of some microseconds. Another program that puts a new file under the same name exactly then loses it.
 - **An edit that hides itself.** If a file has more than one name, Fleet sees a change by the time that somebody wrote in it. After the comparison with the commit it misses one that puts the old time back.
 - **A file of your own in an ignored folder**, if [these rules](#files-that-git-ignores) say that the folder can be made again.
+- **Two worktrees that share files** which no other folder has, not even a package manager. When the first one goes, those files change in the second one, so that one is `blocked` and has to be quiet for a day again.
 - **Space that becomes free**: see [the same for folders](disk.md#what-you-cannot-rely-on).
 
 With `--json` you get the same documents as for [stopping a container](services.md#json). A step is `{"remove-worktree":{…}}`. `worktree` is the ID, `own_dir` what Git keeps for this one worktree, `volume` the ID of the disk, and `contents` a digest of which files and folders there are and when each one changed. The sizes mean the same as for [a folder](disk.md#delete-some-of-it).
