@@ -9,12 +9,12 @@ fleet projects --target laptop --refresh
 ```text
 3 projects in /home/example/Projects, seen 2 minutes ago
 
-ID            Project                   Branch            Checkouts  Needs attention
-4f0c1f9a7be2  shop                      main                     12  3 uncommitted, 1 unpushed
-b81d02c6e3aa  notes                     (detached)                1  1 detached
+ID            Project               Branch            Checkouts  Tasks  Needs attention
+4f0c1f9a7be2  shop                  main                     12      3  1 waiting for you, 3 uncom…
+b81d02c6e3aa  notes                 (detached)                1         1 detached
 
-ID            Project                   Branch            Checkouts  Nothing to do
-0a9d5e77c1f4  website                   main                      2
+ID            Project               Branch            Checkouts  Tasks  Nothing to do
+0a9d5e77c1f4  website               main                      2
 ```
 
 This shows every Git repository on a computer with all its checkouts: the main one and the ones that `git worktree add` made. For each checkout it says what is not committed or pushed, and where Git is halfway.
@@ -54,7 +54,21 @@ projects = ["/home/example/Projects", "/srv/work"]
 
 The number is in how many checkouts of the project. What weighs most comes first. A project in the lower part has nothing of all this.
 
+A project with a task that waits for you comes before all others, see [Tasks](#tasks-of-t3-code).
+
 **What is not known is not 0.** Without a branch to follow there is no number of unpushed commits. Fleet asks no server, so "unpushed" is what your computer knew after the last `git fetch` or `git push`.
+
+## Tasks of T3 Code
+
+If you use the T3 Code app on that computer, each `--refresh` also counts its tasks for each checkout: how many there are, how many are at work, how many wait for an answer of a person, and when something last happened.
+
+- **Only numbers and times.** Fleet asks for no title and no message, and shows none.
+- **Which tasks.** Those that are not archived. One that another task started is not counted as a task, but if it is at work or waits for a person, that does count. So there can be more at work than there are tasks.
+- **Where.** A task belongs to the nearest checkout around its folder. The others are in `elsewhere`.
+- **The app does not notice.** Fleet opens its database only to read, for at most five seconds. It makes and changes no files there.
+- **If the app stores its tasks in another form than Fleet knows**, this source is `failed`, and the projects are still there. Fleet does not guess. Without the app the source is `absent`, which only `--json` says.
+
+The app has to use its normal folder, `.t3` in your home folder.
 
 ## If it cannot see everything
 
@@ -88,7 +102,7 @@ The disk of a project can hang, such as a network disk without a server. Git is 
 
 ## JSON
 
-`--json` prints a `fleet.projects` document with `now_ms` and one source, `projects`. It is `null` if nobody looked yet. [An example](../tests/client/projects.json).
+`--json` prints a `fleet.projects` document with `now_ms` and two sources, `projects` and `tasks`. Both are `null` if nobody looked yet, and `tasks` also if there is no Git. [An example](../tests/client/projects.json).
 
 | Field of `projects.data` | Meaning |
 |---|---|
@@ -120,4 +134,9 @@ The disk of a project can hang, such as a network disk without a server. Git is 
 | `attention` | [The reasons](#what-needs-attention), and empty if there is nothing |
 | `problems` | Why something is not known |
 
-The exit code is 1 if nothing at all is known, and 0 if only a part is missing.
+| Field of `tasks.data` | Meaning |
+|---|---|
+| `checkouts` | For each `checkout` in this document that has any, by its `id`: `tasks`, `running`, `waiting` and `last_active_ms` |
+| `elsewhere` | How many tasks belong to no checkout in this document |
+
+The exit code is 1 if one of the two is `failed`, and 0 if only a part is missing.

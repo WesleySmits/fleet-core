@@ -98,6 +98,23 @@
         {"error": {"code": "timed-out", "message": "for people"}, "count": 1},
         {"error": {"code": "missing-file", "message": "for people"}, "count": 1}
       ]
+    },
+    "tasks": {
+      "state": "complete",
+      "read_at_ms": 1767225480000,
+      "data": {
+        "checkouts": [
+          {
+            "checkout": "9c2b7a10d4e5",
+            "tasks": 3,
+            "running": 1,
+            "waiting": 1,
+            "last_active_ms": 1767225470000
+          }
+        ],
+        "elsewhere": 2
+      },
+      "problems": []
     }
   }
 }

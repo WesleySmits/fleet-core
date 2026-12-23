@@ -20,16 +20,19 @@ mod terminal;
 mod world;
 
 use std::fs;
+use std::io::{Read as _, Write as _};
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
-use std::time::{Duration, Instant};
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant, SystemTime};
 
 use fleet::contract::{decode, encode};
 use fleet::error::{Error, ErrorCode};
 use fleet::look::Here;
 use fleet::measure::clock;
-use fleet::model::{Attention, Checkout, Listing, Problems, Project, Source, SourceState};
+use fleet::model::{
+    Attention, Checkout, CheckoutId, Listing, Problems, Project, Source, SourceState, Tasks,
+};
 use fleet::projects::{Projects, refresh};
 use repository::{commit, git, large, let_go, make_slow, repository};
 use route::{Two, perform};
@@ -677,6 +680,195 @@ fn a_paired_computer_looks_in_its_own_folders_and_stores_it_there() {
         decode::<Projects>(&there.stdout).unwrap().projects,
         seen.projects
     );
+}
+
+/// The part of the database of the T3 Code app that Fleet reads, with a folder that
+/// each task is in.
+const APP: &str = "
+    pragma journal_mode = wal;
+    create table projection_projects (project_id text primary key, workspace_root text);
+    create table orchestration_v2_projection_threads (thread_id text primary key,
+        project_id text, title text, updated_at text, archived_at text, deleted_at text,
+        payload_json text);
+    create table orchestration_v2_projection_runs (thread_id text, status text);
+    create table orchestration_v2_projection_runtime_requests (thread_id text, status text);";
+
+/// The app, which keeps its database open.
+struct App {
+    process: Child,
+    folder: PathBuf,
+}
+
+impl App {
+    fn new(world: &World) -> Self {
+        let folder = world.path("private/.t3/userdata");
+        fs::create_dir_all(&folder).unwrap();
+        let mut sqlite = Command::new("/usr/bin/sqlite3");
+        sqlite.args(["-batch", "-init", "/dev/null", "-bail"]);
+        sqlite.arg(folder.join("statev2.sqlite"));
+        let process = sqlite.stdin(Stdio::piped()).stdout(Stdio::piped());
+        let mut app = Self {
+            process: process.stderr(Stdio::null()).spawn().unwrap(),
+            folder,
+        };
+        app.does(APP);
+        app
+    }
+
+    /// Waits until it is done.
+    fn does(&mut self, sql: &str) {
+        let input = self.process.stdin.as_mut().unwrap();
+        writeln!(input, "{sql}\nselect 'done';").unwrap();
+        let output = self.process.stdout.as_mut().unwrap();
+        let mut said = Vec::new();
+        while !said.ends_with(b"done\n") {
+            let mut byte = [0];
+            output.read_exact(&mut byte).expect("the app has ended");
+            said.push(byte[0]);
+        }
+    }
+
+    fn task(&mut self, id: &str, folder: Option<&Path>, relation: &str, archived: &str) {
+        let folder = folder.map_or("null".into(), |folder| format!("{folder:?}"));
+        self.does(&format!(
+            "insert into orchestration_v2_projection_threads values ('{id}', 'p', 'private title',
+             '2026-01-01T00:00:0{}.500Z', {archived}, null, '{{\"worktreePath\": {folder},
+             \"lineage\": {{\"relationshipToParent\": {relation}}}}}');",
+            id.len()
+        ));
+    }
+
+    fn files(&self) -> Vec<(PathBuf, SystemTime, u64)> {
+        let files = fs::read_dir(&self.folder).unwrap().map(|file| {
+            let file = file.unwrap();
+            let stat = file.metadata().unwrap();
+            (file.path(), stat.modified().unwrap(), stat.len())
+        });
+        let mut files: Vec<_> = files.collect();
+        files.sort();
+        files
+    }
+
+    fn quit(mut self) {
+        drop(self.process.stdin.take());
+        assert!(self.process.wait().unwrap().success());
+    }
+}
+
+fn tasks(projects: &Projects) -> &Tasks {
+    projects.tasks.as_ref().unwrap().data().unwrap()
+}
+
+#[test]
+fn the_tasks_of_a_checkout_are_counted_without_touching_the_app() {
+    let world = world();
+    let (shop, side) = (home(&world).join("shop"), world.path("side"));
+    repository(&shop);
+    git(
+        &shop,
+        &["worktree", "add", "--quiet", side.to_str().unwrap()],
+    );
+    let absent = look(&world).tasks.unwrap();
+    assert_eq!(absent.state(), SourceState::Absent);
+
+    let mut app = App::new(&world);
+    let root = shop.to_str().unwrap();
+    app.does(&format!(
+        "insert into projection_projects values ('p', '{root}');"
+    ));
+    // One in the folder of the project, two in the linked checkout of which one was
+    // started by the other, one that is archived and one in no checkout.
+    app.task("a", None, "null", "null");
+    app.task("bb", Some(&side), "null", "null");
+    app.task("ccc", Some(&side), "\"subagent\"", "null");
+    app.task("dddd", Some(&side), "null", "'2026-01-01T00:00:00Z'");
+    app.task("eeeee", Some(Path::new("/nowhere")), "\"fork\"", "null");
+    app.does(
+        "insert into orchestration_v2_projection_runs values ('a', 'completed'),
+         ('bb', 'failed'), ('ccc', 'completed'), ('ccc', 'running'), ('dddd', 'running');
+         insert into orchestration_v2_projection_runtime_requests values ('a', 'resolved'),
+         ('ccc', 'pending');",
+    );
+    // Also while it writes.
+    app.does("begin immediate; delete from orchestration_v2_projection_runs;");
+    let before = app.files();
+    let seen = look(&world);
+    assert_eq!(app.files(), before);
+    app.does("rollback;");
+    let counted = |path: &Path| {
+        let id = CheckoutId::of(path.to_str().unwrap());
+        let mut all = tasks(&seen).checkouts.iter();
+        let found = all.find(|tasks| tasks.checkout == id).unwrap();
+        let last = found.last_active_ms - 1_767_225_600_000;
+        (found.tasks, found.running, found.waiting, last)
+    };
+    assert_eq!(counted(&shop), (1, 0, 0, 1000));
+    assert_eq!(counted(&side), (1, 1, 1, 3000));
+    assert_eq!(
+        (tasks(&seen).checkouts.len(), tasks(&seen).elsewhere),
+        (2, 1)
+    );
+    let (text, out) = world.both(&["projects"]);
+    assert!(
+        text.contains(" 2      2  1 waiting for you, 1 at"),
+        "{text}"
+    );
+    assert!(
+        !String::from_utf8(out.stdout)
+            .unwrap()
+            .contains("private title")
+    );
+
+    // The app has ended, and Fleet leaves no file next to its database.
+    app.does("pragma wal_checkpoint(truncate);");
+    let folder = app.folder.clone();
+    app.quit();
+    for name in ["statev2.sqlite-wal", "statev2.sqlite-shm"] {
+        let _ = fs::remove_file(folder.join(name));
+    }
+    assert_eq!(look(&world).tasks.unwrap().data(), Some(tasks(&seen)));
+    assert_eq!(fs::read_dir(&folder).unwrap().count(), 1);
+}
+
+#[test]
+fn a_database_of_another_form_is_a_failure_and_the_projects_are_still_there() {
+    let world = world();
+    repository(&home(&world).join("shop"));
+    let mut app = App::new(&world);
+    let has_failed = |code: ErrorCode| {
+        let (_, out) = world.both(&REFRESH);
+        assert_eq!(out.status.code(), Some(1));
+        let seen: Projects = decode(&out.stdout).unwrap();
+        assert_eq!(
+            (names(&seen), state(&seen)),
+            (vec![("shop", true)], SourceState::Complete)
+        );
+        let tasks = seen.tasks.unwrap();
+        assert_eq!(tasks.state(), SourceState::Failed);
+        assert_eq!(tasks.problems()[0].error.code, code);
+        let (text, _) = world.both(&["projects"]);
+        assert!(text.contains("Tasks") && text.contains("T3 Code"), "{text}");
+    };
+    app.does("insert into orchestration_v2_projection_runs values ('a', 'dreaming');");
+    has_failed(ErrorCode::UnsupportedVersion);
+    app.does("delete from orchestration_v2_projection_runs;");
+    assert_eq!(look(&world).tasks.unwrap().state(), SourceState::Complete);
+    app.does(
+        "insert into orchestration_v2_projection_threads (thread_id, payload_json)
+              values ('a', '{}');",
+    );
+    has_failed(ErrorCode::UnsupportedVersion);
+    app.does("drop table orchestration_v2_projection_threads;");
+    has_failed(ErrorCode::UnsupportedVersion);
+    let folder = app.folder.clone();
+    app.quit();
+    for file in fs::read_dir(&folder).unwrap() {
+        fs::remove_file(file.unwrap().path()).unwrap();
+    }
+    fs::write(folder.join("state.sqlite"), "").unwrap();
+    has_failed(ErrorCode::UnsupportedVersion);
+    fs::write(folder.join("statev2.sqlite"), "no database").unwrap();
+    has_failed(ErrorCode::UnsupportedVersion);
 }
 
 #[test]

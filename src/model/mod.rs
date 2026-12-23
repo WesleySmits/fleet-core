@@ -19,6 +19,7 @@ mod run;
 mod sent;
 mod source;
 mod status;
+mod task;
 
 pub use desired::{Desired, DesiredTarget, Platform, Route, Selection, Wanted};
 pub(crate) use desired::{link_clashes, walk};
@@ -52,6 +53,8 @@ pub use plan::{
     PLAN_MS, Place, Plan, PlanAction, PlanBody, Recorded, Refusal, decide, release_path,
 };
 pub(crate) use project::not_understood;
+#[cfg(test)]
+pub(crate) use project::tests::checkout as invented_checkout;
 pub use project::{
     Attention, Checkout, CheckoutId, CheckoutState, GitOperation, Project, ProjectId, Upstream,
     attention, remote_name,
@@ -65,6 +68,7 @@ pub use source::{Problem, Problems, Source, SourceState};
 pub use status::{
     Attempt, BasisPoints, FRESH_MS, Failure, Measured, Observation, Reading, Ticks, Usage,
 };
+pub use task::{CheckoutTasks, Tasks};
 
 /// Milliseconds since the Unix epoch, UTC. Field names end in `_ms`.
 pub type Millis = u64;

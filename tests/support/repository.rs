@@ -8,7 +8,7 @@ use std::thread;
 use std::time::Duration;
 
 use fleet::contract::Room;
-use fleet::model::{CheckoutId, Problems, Source};
+use fleet::model::{CheckoutId, Problems, Source, Tasks};
 use fleet::projects::Projects;
 
 /// Asks Git without checking how it ends.
@@ -89,10 +89,13 @@ pub fn large(seen: &Projects) -> Projects {
         more.is_main = false;
         checkouts.push(more);
     }
-    listing.fit(&mut Room::default()).unwrap();
+    listing
+        .fit(&mut Tasks::default(), &mut Room::default())
+        .unwrap();
     assert!(listing.projects[0].checkouts_left_out > 1000);
     Projects {
         now_ms: seen.now_ms,
+        tasks: seen.tasks.clone(),
         projects: Some(Source::new(
             source.read_at_ms(),
             listing,

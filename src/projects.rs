@@ -3,6 +3,7 @@
 //! explains it for people.
 
 mod find;
+mod tasks;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -21,10 +22,11 @@ use crate::git::{self, Git, Worktree};
 use crate::look::{Here, PACE, Progress};
 use crate::model::{
     Checkout, CheckoutId, CheckoutState, Found, Listing, Millis, Problems, Project, ProjectId,
-    Root, Source, attention, remote_name,
+    Root, Source, Tasks, attention, remote_name,
 };
 use crate::status::{load, usable};
 use crate::store::Store;
+use tasks::Folder;
 
 const FILE: &str = "projects/this-computer.json";
 
@@ -49,6 +51,8 @@ pub struct Projects {
     pub now_ms: Millis,
     /// `None` if nobody looked yet.
     pub projects: Option<Source<Listing>>,
+    /// What the T3 Code app does in them. `None` if nobody looked yet.
+    pub tasks: Option<Source<Tasks>>,
 }
 
 impl Message for Projects {
@@ -77,6 +81,7 @@ fn stored(here: &Here<'_>) -> Result<Projects, Error> {
     let mut known = known.unwrap_or(Projects {
         now_ms: 0,
         projects: None,
+        tasks: None,
     });
     // After the file, or what another process stored in between would seem to lie in
     // the future.
@@ -113,6 +118,7 @@ pub fn refresh(
             let nothing = Projects {
                 now_ms: (here.clock)(),
                 projects: Some(Source::without(read_at_ms, e)),
+                tasks: None,
             };
             return keep(&store, here, nothing);
         }
@@ -121,12 +127,21 @@ pub fn refresh(
     let look = Look {
         home: home.map(|home| home.dev()),
         git,
-        stop,
+        stop: stop.clone(),
         limit,
         read_at_ms,
     };
-    let (found, problems) = look.at(&roots, &known.roots, tell)?;
-    join(&store, here, read_at_ms, found, problems)
+    let (found, folders) = thread::scope(|scope| {
+        let folders = scope.spawn(|| tasks::read(here.home, &stop));
+        let found = look.at(&roots, &known.roots, tell);
+        if found.is_err() {
+            stop.store(true, Ordering::Relaxed);
+        }
+        let broken = |_| Err(Error::new(ErrorCode::Internal, "the tasks were not read"));
+        (found, folders.join().unwrap_or_else(broken))
+    });
+    let (found, problems) = found?;
+    join(&store, here, read_at_ms, found, problems, folders)
 }
 
 fn roots_or_default(here: &Here<'_>, roots: &[String]) -> Result<Vec<String>, Error> {
@@ -160,6 +175,7 @@ fn join(
     read_at_ms: Millis,
     found: Found,
     mut problems: Problems,
+    folders: Result<Vec<Folder>, Error>,
 ) -> Result<Projects, Error> {
     let _lock = store.lock("projects")?;
     let (known, lost) = usable(load::<Projects>(store, FILE))?;
@@ -185,7 +201,12 @@ fn join(
             }
         }
     }
-    listing.fit(&mut Room::default())?;
+    let mut untold = Problems::default();
+    let mut tasks = folders.map(|folders| tasks::link(folders, &listing, &mut untold));
+    listing.fit(
+        tasks.as_mut().unwrap_or(&mut Tasks::default()),
+        &mut Room::default(),
+    )?;
     let (projects, checkouts) = listing.left_out();
     if projects + checkouts > 0 {
         let message = format!(
@@ -201,6 +222,10 @@ fn join(
     let result = Projects {
         now_ms,
         projects: Some(source),
+        tasks: Some(match tasks {
+            Ok(tasks) => Source::new(read_at_ms, tasks, untold),
+            Err(e) => Source::without(read_at_ms, e),
+        }),
     };
     // A moment that is still to come means that the clock was set back.
     if known_at_ms <= read_at_ms || known_at_ms > now_ms {

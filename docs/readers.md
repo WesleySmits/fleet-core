@@ -56,4 +56,5 @@ These are the programs:
 | `/bin/launchctl`, or `systemctl` on Linux | [Services](services.md) |
 | `docker` | [Containers](services.md#if-docker-does-not-answer) |
 | `/usr/bin/git` | [Projects](projects.md#how-it-asks-git) |
+| `/usr/bin/sqlite3` | [Tasks of the T3 Code app](projects.md#tasks-of-t3-code) |
 | `/usr/bin/xcode-select`, on a Mac | Whether Git is there, without opening a window that offers to install it |

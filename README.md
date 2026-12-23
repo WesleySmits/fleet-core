@@ -57,7 +57,7 @@ target/release/fleet status --refresh
 
 [`fleet computer`](docs/computer.md) says which computer this is, with its system, model, processor and memory. This and [all other commands that look](docs/readers.md) change nothing, also work for a paired computer with `--target`, and say what they could not read.
 
-[`fleet projects --refresh`](docs/projects.md) finds your Git projects with all their checkouts, and shows which have work that is not committed or pushed. `fleet projects` shows the last result at once.
+[`fleet projects --refresh`](docs/projects.md) finds your Git projects with all their checkouts, and shows which have work that is not committed or pushed, or a T3 Code task that waits for you. `fleet projects` shows the last result at once.
 
 ## Use a second computer
 

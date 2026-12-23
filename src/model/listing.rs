@@ -7,7 +7,7 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-use super::{Attention, Checkout, Project};
+use super::{Attention, Checkout, CheckoutTasks, Project, Tasks};
 use crate::contract::Room;
 use crate::error::{Error, ErrorCode};
 
@@ -153,7 +153,8 @@ fn sort(checkouts: &mut [Checkout]) {
 impl Listing {
     /// Leaves out what does not fit, and counts it. The main checkouts stay longest,
     /// then the ones that need attention, and then the ones with the newest commit.
-    pub fn fit(&mut self, room: &mut Room) -> Result<(), Error> {
+    /// The tasks of a checkout go with it.
+    pub fn fit(&mut self, tasks: &mut Tasks, room: &mut Room) -> Result<(), Error> {
         let mut checkouts = Vec::new();
         for (index, project) in self.projects.iter_mut().enumerate() {
             checkouts.extend(
@@ -173,11 +174,27 @@ impl Listing {
         });
         let mut all = vec![0; self.projects.len()];
         checkouts.iter().for_each(|(index, _)| all[*index] += 1);
+        let count = |all: &[CheckoutTasks]| all.iter().map(|t| u64::from(t.tasks)).sum::<u64>();
+        let before = count(&tasks.checkouts);
+        let known = std::mem::take(&mut tasks.checkouts).into_iter();
+        let mut known: BTreeMap<_, _> = known.map(|t| (t.checkout.clone(), t)).collect();
+        let checkouts = checkouts.into_iter();
+        let mut checkouts: Vec<_> = checkouts
+            .map(|(index, checkout)| {
+                let tasks = known.remove(&checkout.id);
+                (index, checkout, tasks)
+            })
+            .collect();
         room.fit(&mut checkouts)?;
-        for (index, checkout) in checkouts {
+        for (index, checkout, own) in checkouts {
+            tasks.checkouts.extend(own);
             all[index] -= 1;
             self.projects[index].checkouts.push(checkout);
         }
+        tasks.checkouts.sort_by(|a, b| a.checkout.cmp(&b.checkout));
+        let gone = before.saturating_sub(count(&tasks.checkouts));
+        let gone = u32::try_from(gone).unwrap_or(u32::MAX);
+        tasks.elsewhere = tasks.elsewhere.saturating_add(gone);
         for (project, gone) in self.projects.iter_mut().zip(all) {
             project.checkouts_left_out = project.checkouts_left_out.saturating_add(gone);
             sort(&mut project.checkouts);
@@ -355,8 +372,21 @@ mod tests {
             listing.projects[1].checkouts.push(more);
         }
         let whole = listing.clone();
-        listing.fit(&mut Room::default()).unwrap();
-        assert_eq!(listing, whole);
+        let working = |path: &str, tasks| CheckoutTasks {
+            checkout: checkout(path).id,
+            tasks,
+            running: 1,
+            waiting: 0,
+            last_active_ms: 5,
+        };
+        let mut tasks = Tasks {
+            checkouts: vec![working("/tmp/01", 3), working("/tmp/07", 4)],
+            elsewhere: 2,
+        };
+        tasks.checkouts.sort_by(|a, b| a.checkout.cmp(&b.checkout));
+        let all = tasks.clone();
+        listing.fit(&mut tasks, &mut Room::default()).unwrap();
+        assert_eq!((&listing, &tasks), (&whole, &all));
 
         // With little room left.
         let filled = |bytes: usize| {
@@ -365,7 +395,9 @@ mod tests {
             assert_eq!(room.fit(&mut other), Ok(0));
             room
         };
-        listing.fit(&mut filled(5000)).unwrap();
+        listing.fit(&mut tasks, &mut filled(5000)).unwrap();
+        assert_eq!(tasks.checkouts, [working("/tmp/07", 4)]);
+        assert_eq!(tasks.elsewhere, 5);
         let two = &listing.projects[1];
         assert_eq!(two.checkouts.len() as u32 + two.checkouts_left_out, 51);
         assert_eq!(listing.left_out(), (0, two.checkouts_left_out));
@@ -375,7 +407,8 @@ mod tests {
         assert_eq!(paths[..2], ["/disk/projects/two", "/tmp/07"]);
         assert_eq!(paths.last(), Some(&"/tmp/49"));
 
-        listing.fit(&mut filled(100)).unwrap();
+        listing.fit(&mut tasks, &mut filled(100)).unwrap();
         assert_eq!(listing.left_out(), (2, 0));
+        assert_eq!((tasks.checkouts.len(), tasks.elsewhere), (0, 9));
     }
 }
