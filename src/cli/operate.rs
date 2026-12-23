@@ -13,7 +13,7 @@ use fleet::inspect::untold;
 use fleet::measure::clock;
 use fleet::model::{
     Approval, FolderTask, Millis, NamedSnapshot, OPERATION_MS, Operation, OperationReport, Outcome,
-    Proposal, Recovery, RunId, StepRecord, StepState, Task, VolumeAt, Wish,
+    Proposal, Recovery, RunId, StepRecord, StepState, Task, VolumeAt, Wish, WorktreeTask,
 };
 use fleet::operate::{self, Answered};
 use fleet::remote::{self, LIMIT};
@@ -204,6 +204,7 @@ fn describe_task(task: &Task, now: Millis) -> String {
                      them, or none.\n";
         }
         Task::CleanFolder(task) => text += &describe_folder(task, now),
+        Task::RemoveWorktree(task) => text += &describe_worktree(task, now),
     }
     text
 }
@@ -220,6 +221,7 @@ fn name(task: &Task) -> String {
             size(task.bytes)
         ),
         Task::CleanFolder(task) => format!("Delete the folder {}", quoted(&task.path)),
+        Task::RemoveWorktree(task) => format!("Remove the worktree {}", quoted(&task.path)),
     }
 }
 
@@ -243,7 +245,7 @@ fn lost(task: &Task) -> String {
             task.snapshots.iter().for_each(|one| text += &listed(one));
             text
         }
-        Task::CleanFolder(_) => String::new(),
+        Task::CleanFolder(_) | Task::RemoveWorktree(_) => String::new(),
     }
 }
 
@@ -279,15 +281,6 @@ fn describe_folder(task: &FolderTask, now: Millis) -> String {
         WayBack::Download => "download it again",
         _ => "build it again",
     };
-    let freed = match (task.at_least_freed_bytes, task.snapshots) {
-        (None, _) | (_, None) => "nobody can tell how much".into(),
-        (Some(bytes), Some(0)) => format!("at least {}", size(bytes)),
-        (Some(bytes), Some(snapshots)) => format!(
-            "at least {}, but not before {snapshots} snapshots of this disk are gone. macOS \
-             removes its own, mostly within a day",
-            size(bytes)
-        ),
-    };
     let lines = [
         ("What", task.category.why().to_owned()),
         (
@@ -299,7 +292,7 @@ fn describe_folder(task: &FolderTask, now: Millis) -> String {
                 task.folders
             ),
         ),
-        ("Frees", freed),
+        ("Frees", freed(task.at_least_freed_bytes, task.snapshots)),
         ("Changed", since(now, task.changed_at_ms)),
         ("Back", back.into()),
         ("Git", "no repository around it keeps a file in it".into()),
@@ -308,6 +301,50 @@ fn describe_folder(task: &FolderTask, now: Millis) -> String {
     let is_shown = |(name, _): &(&str, String)| *name != "Named" || task.asked != task.path;
     let line = |(name, value): (&str, String)| format!("    {:<8} {value}\n", format!("{name}:"));
     lines.into_iter().filter(is_shown).map(line).collect()
+}
+
+fn freed(at_least_bytes: Option<u64>, snapshots: Option<u64>) -> String {
+    match (at_least_bytes, snapshots) {
+        (None, _) | (_, None) => "nobody can tell how much".into(),
+        (Some(bytes), Some(0)) => format!("at least {}", size(bytes)),
+        (Some(bytes), Some(snapshots)) => format!(
+            "at least {}, but not before {snapshots} snapshots of this disk are gone. macOS \
+             removes its own, mostly within a day",
+            size(bytes)
+        ),
+    }
+}
+
+/// `now` is the clock of the computer that has the worktree.
+fn describe_worktree(task: &WorktreeTask, now: Millis) -> String {
+    let branch = match &task.branch {
+        Some(branch) => format!("{}. It stays, with all its commits", quoted(branch)),
+        None => "none. Its commit is also somewhere else, and stays".into(),
+    };
+    let lines = [
+        ("ID", task.worktree.to_string()),
+        ("Project", quoted(&task.project_name)),
+        ("Branch", branch),
+        ("Commit", printable(&task.head)),
+        (
+            "Size",
+            format!(
+                "{} in {} files and {} folders",
+                size(task.disk_bytes),
+                task.files,
+                task.folders
+            ),
+        ),
+        ("Frees", freed(task.at_least_freed_bytes, task.snapshots)),
+        ("Changed", since(now, task.last_change_ms)),
+    ];
+    let line = |(name, value): (&str, String)| format!("    {:<8} {value}\n", format!("{name}:"));
+    let mut text: String = lines.into_iter().map(line).collect();
+    text += "    Everything in it goes, also what Git ignores, such as packages and builds.\n";
+    if !task.has_other_users {
+        text += "    Fleet cannot see whether a program of another user works in it.\n";
+    }
+    text
 }
 
 /// How to make good what was done, if that is one command.
@@ -319,7 +356,8 @@ fn remedy(task: &Task) -> Option<String> {
         Task::StopContainer(_)
         | Task::DeleteSnapshot(_)
         | Task::ThinSnapshots(_)
-        | Task::CleanFolder(_) => None,
+        | Task::CleanFolder(_)
+        | Task::RemoveWorktree(_) => None,
     }
 }
 

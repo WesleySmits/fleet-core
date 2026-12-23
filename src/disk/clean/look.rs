@@ -43,6 +43,20 @@ const CARGO_LOCKS: [&[u8]; 3] = [
     b".cargo-artifact-lock",
 ];
 
+/// What is in a folder, for whoever judges whether it can go.
+pub struct Contents {
+    pub volume: String,
+    pub device: u64,
+    pub inode: u64,
+    pub files: u64,
+    pub folders: u64,
+    pub disk_bytes: u64,
+    pub at_least_freed_bytes: Option<u64>,
+    pub snapshots: Option<u64>,
+    pub changed_at_ms: Millis,
+    pub contents: Digest,
+}
+
 /// A folder that can go, held open since everything about it was found out.
 pub struct Held {
     /// The folder that it is in.
@@ -114,9 +128,9 @@ impl Stamps {
         known == stamp(kind, links, written, touched)
     }
 
-    fn digest(&self) -> Digest {
+    fn digest(&self, folders: &[(u64, Nanos)]) -> Digest {
         let mut hash = Sha256::new();
-        for (inode, stamp) in &self.0 {
+        for (inode, stamp) in self.0.iter().chain(folders) {
             hash.update(inode.to_be_bytes());
             hash.update(stamp.to_be_bytes());
         }
@@ -205,29 +219,77 @@ pub fn look(
     let disk = disk(&opened)?;
     is_nobodys_home(places, &opened)?;
     let (category, signs) = self::category(places, path, &opened.folder)?;
+    let (found, held) = read(opened, disk, Some(category), signs, tell)?;
+    // This takes longest, so it comes last.
+    git::is_free(path, (found.device, found.inode), tell)?;
+    let task = FolderTask {
+        asked: asked.into(),
+        path: path.to_string_lossy().into_owned(),
+        category,
+        way_back: category.way_back(),
+        volume: found.volume,
+        device: found.device,
+        inode: found.inode,
+        files: found.files,
+        folders: found.folders,
+        disk_bytes: found.disk_bytes,
+        at_least_freed_bytes: found.at_least_freed_bytes,
+        snapshots: found.snapshots,
+        changed_at_ms: found.changed_at_ms,
+        contents: found.contents,
+    };
+    held.is_in_place()?;
+    // All of that can take a while, and what is next to it was not in it.
+    match self::category(places, &held.path, &held.folder)? {
+        (now, _) if now == category => Ok((task, held)),
+        _ => refuse(ErrorCode::OutdatedPlan, "it became another kind of folder"),
+    }
+}
+
+/// Takes hold of a folder of which somebody else judges whether it can go. It only
+/// refuses what Fleet cannot delete safely. `last` is what goes last in it.
+pub fn hold(
+    places: Places<'_>,
+    path: &Path,
+    last: &str,
+    tell: &mut Ask<'_>,
+) -> Result<(Contents, Held), Error> {
+    allow_open_folders();
+    system::stay_local();
+    let opened = open(path)?;
+    let disk = disk(&opened)?;
+    is_nobodys_home(places, &opened)?;
+    let (found, held) = read(opened, disk, None, BTreeSet::from([last.into()]), tell)?;
+    held.is_in_place()?;
+    Ok((found, held))
+}
+
+/// Reads all of it. Without a category somebody else judges what is in it.
+fn read(
+    opened: Opened,
+    disk: Disk,
+    category: Option<Category>,
+    signs: BTreeSet<PathBuf>,
+    tell: &mut Ask<'_>,
+) -> Result<(Contents, Held), Error> {
+    let identity = (opened.device, opened.inode);
     let mut all = Inventory {
         device: opened.device,
         owner: rustix::process::geteuid().as_raw(),
         now: clock(),
-        is_cargo: category == Category::RustTarget,
-        item: Item::new(category, (opened.device, opened.inode)),
+        category,
+        item: Item::new(category.unwrap_or(Category::OtherCache), identity),
         room: LinkRoom::default(),
         stamps: Vec::new(),
+        touched: Vec::new(),
         locks: Vec::new(),
         seen: Progress::default(),
         tell,
     };
     all.everything(&opened)?;
-    // This takes longest, so it comes last.
-    git::is_free(path, (opened.device, opened.inode), all.tell)?;
     let (stamps, locks) = (Stamps(take(&mut all.stamps)), take(&mut all.locks));
-    let text = path.to_string_lossy().into_owned();
-    let found = all.item.result(text, &all.room);
-    let task = FolderTask {
-        asked: asked.into(),
-        path: found.path,
-        category,
-        way_back: category.way_back(),
+    let found = all.item.result(String::new(), &all.room);
+    let contents = Contents {
         volume: disk.id,
         device: opened.device,
         inode: opened.inode,
@@ -237,7 +299,7 @@ pub fn look(
         at_least_freed_bytes: found.at_least_freed_bytes,
         snapshots: system::snapshots(once(Path::new(&disk.path))),
         changed_at_ms: found.changed_at_ms,
-        contents: stamps.digest(),
+        contents: stamps.digest(&all.touched),
     };
     let held = Held {
         above: opened.above,
@@ -248,12 +310,7 @@ pub fn look(
         signs,
         _locks: locks,
     };
-    held.is_in_place()?;
-    // All of that can take a while, and what is next to it was not in it.
-    match self::category(places, &held.path, &held.folder)? {
-        (now, _) if now == category => Ok((task, held)),
-        _ => refuse(ErrorCode::OutdatedPlan, "it became another kind of folder"),
-    }
+    Ok((contents, held))
 }
 
 struct Opened {
@@ -453,10 +510,13 @@ struct Inventory<'a, 'b> {
     device: u64,
     owner: u32,
     now: Millis,
-    is_cargo: bool,
+    category: Option<Category>,
     item: Item,
     room: LinkRoom,
     stamps: Vec<(u64, i64)>,
+    /// When each folder changed, if somebody else judges the whole one. A part of a
+    /// cache can go before the rest, so there it says nothing.
+    touched: Vec<(u64, Nanos)>,
     locks: Vec<OwnedFd>,
     seen: Progress,
     tell: &'a mut Ask<'b>,
@@ -488,6 +548,7 @@ impl Inventory<'_, '_> {
         found.unwrap_or_else(|| unopened(Errno::NOENT, &top.path))?;
         self.folder(&top.folder, top.inode, &mut top.path.clone(), &mut buffer)?;
         self.stamps.sort_unstable();
+        self.touched.sort_unstable();
         Ok(())
     }
 
@@ -551,11 +612,14 @@ impl Inventory<'_, '_> {
     fn add(&mut self, entry: &Entry<'_>, inside: &mut Inside<'_>) -> Result<(), Error> {
         let path = || inside.path.join(OsStr::from_bytes(entry.name));
         self.is_ours(entry, &path())?;
-        if inside.lasting.is_shown_by(self.item.category(), entry) {
+        if let Some(category) = self.category
+            && inside.lasting.is_shown_by(category, entry)
+        {
             let message = "a repository or a result is in it that nobody can make again";
             return wrong(ErrorCode::NotPermitted, message, &path());
         }
-        if self.now.saturating_sub(self.newest(entry)) < QUIET_MS {
+        let is_new = self.now.saturating_sub(self.newest(entry)) < QUIET_MS;
+        if self.category.is_some() && is_new {
             let message = "something in it changed less than 10 minutes ago, so it is probably in \
                            use; try again later";
             return wrong(ErrorCode::Busy, message, &path());
@@ -572,11 +636,15 @@ impl Inventory<'_, '_> {
             (self.tell)(self.seen.clone())?;
         }
         if entry.kind == Kind::Folder {
+            if self.category.is_none() {
+                self.touched.push((entry.inode, entry.touched));
+            }
             let name = CString::new(entry.name).unwrap_or_default();
             inside.folders.push((name, entry.inode));
             return Ok(());
         }
-        if self.is_cargo && CARGO_LOCKS.contains(&entry.name) {
+        let can_be_cargo = self.category.is_none_or(|one| one == Category::RustTarget);
+        if can_be_cargo && CARGO_LOCKS.contains(&entry.name) {
             self.lock(inside.folder, entry.name, &path())?;
         }
         match entry.links {

@@ -105,6 +105,9 @@ Commands:
   worktrees [--refresh] [--target ID [--config PATH]]
                                   Show which worktrees can go and why others stay, with their
                                   size; --refresh looks first
+  worktrees remove ID... [--target ID [--config PATH]] [--dry-run]
+                                  Remove these worktrees, which cannot be undone; the branches
+                                  stay. It looks at them again, shows them and asks first
 ";
 
 #[derive(Serialize, Deserialize)]

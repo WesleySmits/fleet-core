@@ -7,7 +7,8 @@ use std::collections::BTreeSet;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    Digest, FolderTask, MAX_CLOCK_SKEW_MS, Millis, Route, RunId, SnapshotTask, Target, ThinTask,
+    CheckoutId, Digest, FolderTask, MAX_CLOCK_SKEW_MS, Millis, Route, RunId, SnapshotTask, Target,
+    ThinTask, WorktreeTask,
 };
 use crate::contract::{self, Message};
 use crate::error::{Error, ErrorCode, quoted};
@@ -37,10 +38,15 @@ pub enum Wish {
         snapshots: Vec<String>,
     },
     /// macOS itself chooses which ones of Time Machine go.
-    ThinSnapshots { bytes: u64 },
+    ThinSnapshots {
+        bytes: u64,
+    },
     CleanFolders {
         /// Whole paths.
         paths: Vec<String>,
+    },
+    RemoveWorktrees {
+        worktrees: Vec<CheckoutId>,
     },
 }
 
@@ -52,14 +58,16 @@ pub enum Change {
     DeleteSnapshots,
     ThinSnapshots,
     CleanFolders,
+    RemoveWorktrees,
 }
 
 impl Change {
-    pub const ALL: [Self; 4] = [
+    pub const ALL: [Self; 5] = [
         Self::StopContainers,
         Self::DeleteSnapshots,
         Self::ThinSnapshots,
         Self::CleanFolders,
+        Self::RemoveWorktrees,
     ];
 }
 
@@ -70,6 +78,7 @@ impl Wish {
             Self::DeleteSnapshots { .. } => Change::DeleteSnapshots,
             Self::ThinSnapshots { .. } => Change::ThinSnapshots,
             Self::CleanFolders { .. } => Change::CleanFolders,
+            Self::RemoveWorktrees { .. } => Change::RemoveWorktrees,
         }
     }
 
@@ -95,6 +104,10 @@ impl Wish {
                 let paths = vec![what.clone()];
                 is_answered(what, Self::CleanFolders { paths })
             }),
+            Self::RemoveWorktrees { worktrees } => worktrees.iter().all(|what| {
+                let worktrees = vec![what.clone()];
+                is_answered(&what.to_string(), Self::RemoveWorktrees { worktrees })
+            }),
         };
         let message = match is_whole {
             _ if !steps.iter().all(|task| self.covers(task)) => {
@@ -118,6 +131,9 @@ impl Wish {
                 .any(|what| what.eq_ignore_ascii_case(&task.uuid)),
             (Self::ThinSnapshots { bytes }, Task::ThinSnapshots(task)) => *bytes == task.bytes,
             (Self::CleanFolders { paths }, Task::CleanFolder(task)) => paths.contains(&task.asked),
+            (Self::RemoveWorktrees { worktrees }, Task::RemoveWorktree(task)) => {
+                worktrees.contains(&task.worktree)
+            }
             _ => false,
         }
     }
@@ -155,6 +171,7 @@ pub enum Task {
     DeleteSnapshot(SnapshotTask),
     ThinSnapshots(ThinTask),
     CleanFolder(FolderTask),
+    RemoveWorktree(WorktreeTask),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -201,6 +218,7 @@ impl Task {
             Self::DeleteSnapshot(step) => step.check(),
             Self::ThinSnapshots(step) => step.check(),
             Self::CleanFolder(step) => step.check(),
+            Self::RemoveWorktree(step) => step.check(),
         }
     }
 
@@ -210,6 +228,7 @@ impl Task {
             Self::DeleteSnapshot(_) => Change::DeleteSnapshots,
             Self::ThinSnapshots(_) => Change::ThinSnapshots,
             Self::CleanFolder(_) => Change::CleanFolders,
+            Self::RemoveWorktree(_) => Change::RemoveWorktrees,
         }
     }
 
@@ -217,9 +236,10 @@ impl Task {
         match self {
             Self::StopContainer(step) if step.is_removed => Recovery::Irreversible,
             Self::StopContainer(_) => Recovery::Compensable,
-            Self::DeleteSnapshot(_) | Self::ThinSnapshots(_) | Self::CleanFolder(_) => {
-                Recovery::Irreversible
-            }
+            Self::DeleteSnapshot(_)
+            | Self::ThinSnapshots(_)
+            | Self::CleanFolder(_)
+            | Self::RemoveWorktree(_) => Recovery::Irreversible,
         }
     }
 
@@ -231,6 +251,7 @@ impl Task {
             Self::DeleteSnapshot(step) => &step.uuid,
             Self::ThinSnapshots(step) => &step.volume.uuid,
             Self::CleanFolder(step) => &step.path,
+            Self::RemoveWorktree(step) => &step.path,
         }
     }
 
@@ -264,7 +285,7 @@ impl Task {
             // Twice the time that the program gets.
             Self::DeleteSnapshot(_) | Self::ThinSnapshots(_) => 2 * SNAPSHOT_MS,
             // Fleet does this itself, so it stops with Fleet.
-            Self::CleanFolder(_) => 0,
+            Self::CleanFolder(_) | Self::RemoveWorktree(_) => 0,
         }
     }
 
@@ -280,7 +301,7 @@ impl Task {
                 matches!(e.code, TimedOut | Interrupted | MessageTooLarge)
             }),
             // Fleet did it itself, and it ended.
-            Self::CleanFolder(_) => false,
+            Self::CleanFolder(_) | Self::RemoveWorktree(_) => false,
         }
     }
 }

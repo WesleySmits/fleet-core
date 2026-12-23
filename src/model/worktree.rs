@@ -1,6 +1,8 @@
 //! Whether a worktree can go. This is the only place that decides it, for a list and
 //! for what removes one. `docs/worktrees.md` explains each reason for people.
 
+use std::fmt;
+
 use serde::{Deserialize, Serialize};
 
 use super::{CheckoutId, GitOperation, Merge, MergeState, Millis, ProjectId};
@@ -144,6 +146,14 @@ pub enum Reason {
     ActivityUnknown,
     /// Something else is not known.
     Incomplete,
+}
+
+/// The same word as in JSON, for people.
+impl fmt::Display for Reason {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let name = serde_json::to_string(self).map_err(|_| fmt::Error)?;
+        f.write_str(&name.trim_matches('"').replace('-', " "))
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

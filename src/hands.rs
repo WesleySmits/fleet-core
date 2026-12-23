@@ -6,10 +6,12 @@ use std::path::Path;
 use crate::disk::clean;
 use crate::docker::{Container, Docker};
 use crate::error::{Error, ErrorCode, quoted};
-use crate::look::Progress;
-use crate::model::{ContainerTask, MAX_STEPS, Refused, Task, Wish, is_id_of};
+use crate::look::{Here, Progress};
+use crate::measure;
+use crate::model::{ContainerTask, MAX_STEPS, Millis, Refused, Task, Wish, is_id_of};
 use crate::operate::{After, Ask, At, Found, Hands, Ready, Tell};
 use crate::snapshots::Disks;
+use crate::worktrees::remove;
 
 /// What Docker does if the container says nothing about it.
 const PATIENCE_S: i64 = 10;
@@ -21,6 +23,8 @@ pub struct System<'a> {
     /// The state folder.
     root: &'a Path,
     pub disks: Disks,
+    /// A test can look at a worktree as somebody will in a few days.
+    pub clock: fn() -> Millis,
     /// What the last check found. The step that follows deletes only that.
     held: RefCell<Option<clean::Held>>,
 }
@@ -31,6 +35,7 @@ impl<'a> System<'a> {
             home,
             root,
             disks: Disks::default(),
+            clock: measure::clock,
             held: RefCell::default(),
         }
     }
@@ -39,6 +44,14 @@ impl<'a> System<'a> {
         clean::Places {
             home: self.home,
             root: self.root,
+        }
+    }
+
+    fn here(&self) -> Here<'a> {
+        Here {
+            root: self.root,
+            home: self.home,
+            clock: self.clock,
         }
     }
 }
@@ -50,6 +63,7 @@ impl Hands for System<'_> {
             Wish::DeleteSnapshots { snapshots } => self.disks.find(snapshots),
             Wish::ThinSnapshots { bytes } => self.disks.find_room(*bytes),
             Wish::CleanFolders { paths } => clean::find(self.places(), paths, tell),
+            Wish::RemoveWorktrees { worktrees } => remove::find(&self.here(), worktrees, tell),
         }
     }
 
@@ -73,6 +87,12 @@ impl Hands for System<'_> {
             Task::ThinSnapshots(planned) => self.disks.check_thin(planned),
             Task::CleanFolder(planned) => {
                 let held = clean::check(self.places(), planned, tell)?;
+                let ready = held.as_ref().map_or(Ready::Already, |_| Ready::Yes);
+                self.held.replace(held);
+                Ok(ready)
+            }
+            Task::RemoveWorktree(planned) => {
+                let held = remove::check(&self.here(), planned, tell)?;
                 let ready = held.as_ref().map_or(Ready::Already, |_| Ready::Yes);
                 self.held.replace(held);
                 Ok(ready)
@@ -110,6 +130,10 @@ impl Hands for System<'_> {
                 Some(held) => clean::remove(held, tell).map(|()| None),
                 None => Err(outdated("nobody looked at this folder first")),
             },
+            Task::RemoveWorktree(planned) => match self.held.take() {
+                Some(held) => remove::remove(held, planned, tell).map(|()| None),
+                None => Err(outdated("nobody looked at this worktree first")),
+            },
         }
     }
 
@@ -122,6 +146,7 @@ impl Hands for System<'_> {
             Task::DeleteSnapshot(planned) => self.disks.is_deleted(planned).map(After::from),
             Task::ThinSnapshots(planned) => self.disks.is_thinned(planned, ended_well),
             Task::CleanFolder(planned) => clean::is_gone(planned).map(After::from),
+            Task::RemoveWorktree(planned) => remove::is_done(planned),
         }
     }
 }

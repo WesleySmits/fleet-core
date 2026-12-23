@@ -90,13 +90,16 @@ pub struct After {
     pub is_done: bool,
     /// See [`StepRecord::gone`].
     pub gone: Vec<String>,
+    /// If it is not done: what is left, and what somebody can do about it. This is told
+    /// if Fleet was stopped, because then no error says it.
+    pub left: Option<String>,
 }
 
 impl From<bool> for After {
     fn from(is_done: bool) -> Self {
         Self {
             is_done,
-            gone: Vec::new(),
+            ..Self::default()
         }
     }
 }
@@ -296,8 +299,18 @@ fn settle_one(
         if !can_be_late && !matches!(step.state, StepState::Started | StepState::Unknown) {
             continue;
         }
-        let tried = step.error.clone().map(Err);
+        let mut tried = step.error.clone().map(Err);
         let after = hands.is_done(at(&operation, index), task, step.said.is_some());
+        if let (
+            None,
+            Ok(After {
+                left: Some(left), ..
+            }),
+        ) = (&tried, &after)
+        {
+            let message = format!("Fleet was stopped while it did this. {left}");
+            tried = Some(Err(Error::new(ErrorCode::Interrupted, message)));
+        }
         let (is_done, gone) = looked(after);
         let now = clock();
         // Counts from its start, or else from the first time that nobody could tell.

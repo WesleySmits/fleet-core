@@ -17,6 +17,7 @@ mod plan;
 mod preference;
 mod project;
 mod recovery;
+mod removal;
 mod rollback;
 mod run;
 mod sent;
@@ -71,6 +72,7 @@ pub use project::{
     attention, remote_name,
 };
 pub use recovery::{Cleanup, Held, Proof, settle};
+pub use removal::WorktreeTask;
 pub(crate) use rollback::recorded_in;
 pub use rollback::{Maker, reverse};
 pub use run::{Run, RunState};

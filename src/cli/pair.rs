@@ -122,6 +122,10 @@ fn allowed(change: Change) -> &'static str {
             "delete the build folders and caches that are named over there, if Fleet here finds \
              that they can be made or downloaded again. That CANNOT BE UNDONE"
         }
+        Change::RemoveWorktrees => {
+            "remove the Git worktrees that are named over there, if Fleet here finds that nothing \
+             in them is lost. The branches stay. That CANNOT BE UNDONE"
+        }
     }
 }
 

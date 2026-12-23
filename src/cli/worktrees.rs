@@ -3,26 +3,52 @@ use std::fmt::Write as _;
 use fleet::error::{Error, printable};
 use fleet::look::{Question, Seen, mixed_up};
 use fleet::model::worktree::{Reason, Size, Verdict, Worktree};
-use fleet::model::{Merge, MergeState, SourceState};
+use fleet::model::{Merge, MergeState, SourceState, Wish};
 use fleet::worktrees::{List, Worktrees};
-use lexopt::Arg;
-use serde_json::Value;
+use lexopt::{Arg, ValueExt as _};
 
 use super::look::{Place, fit, look, since, size, state};
+use super::operate::carry_out;
 use super::projects::configured;
 use super::{Reply, config, usage};
+
+/// `fleet worktrees remove`.
+fn remove(mut args: lexopt::Parser, json: bool) -> Result<Reply, Error> {
+    let (mut place, mut is_dry_run, mut worktrees) = (Place::default(), false, Vec::new());
+    while let Some(arg) = args.next().map_err(usage)? {
+        match arg {
+            Arg::Long("target") => place.target(&mut args)?,
+            Arg::Long("config") => place.config(&mut args)?,
+            Arg::Long("dry-run") => is_dry_run = true,
+            Arg::Value(id) => worktrees.push(id.parse().map_err(usage)?),
+            other => return Err(usage(other.unexpected())),
+        }
+    }
+    if worktrees.is_empty() {
+        return Err(usage("expected 'fleet worktrees remove ID...'"));
+    }
+    carry_out(
+        place,
+        &Wish::RemoveWorktrees { worktrees },
+        is_dry_run,
+        json,
+    )
+}
 
 /// `fleet worktrees` only shows what is stored. With `--refresh` it looks first. The
 /// exit code is 1 if a source as a whole could not be read.
 pub fn run(mut args: lexopt::Parser, json: bool) -> Result<Reply, Error> {
     let (mut place, mut refresh) = (Place::default(), false);
+    let mut is_first = true;
     while let Some(arg) = args.next().map_err(usage)? {
         match arg {
+            Arg::Value(action) if action == "remove" && is_first => return remove(args, json),
             Arg::Long("refresh") if !refresh => refresh = true,
             Arg::Long("target") => place.target(&mut args)?,
             Arg::Long("config") => place.config(&mut args)?,
             other => return Err(usage(other.unexpected())),
         }
+        is_first = false;
     }
     let mut own = Vec::new();
     if refresh && !place.has_target() {
@@ -159,11 +185,8 @@ fn merged(merge: &Merge) -> &'static str {
 const MOST: usize = 4;
 
 fn short(reasons: &[Reason]) -> String {
-    let name = |reason: &Reason| match serde_json::to_value(reason) {
-        Ok(Value::String(name)) => name.replace('-', " "),
-        _ => "?".into(),
-    };
-    let mut names: Vec<_> = reasons.iter().take(MOST).map(name).collect();
+    let names = reasons.iter().take(MOST).map(Reason::to_string);
+    let mut names: Vec<_> = names.collect();
     if reasons.len() > MOST {
         names.push(format!("{} more", reasons.len() - MOST));
     }

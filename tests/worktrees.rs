@@ -962,3 +962,19 @@ fn clients_can_rely_on_this_document() {
         .map(|bytes| serde_json::from_slice::<serde_json::Value>(bytes).unwrap());
     assert_eq!(now, promised);
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn on_linux_no_worktree_can_be_removed() {
+    let shop = shop();
+    let side = shop.add("side");
+    let id = CheckoutId::of(side.to_str().unwrap()).to_string();
+    for more in [&[][..], &["--dry-run"]] {
+        let args = [&["worktrees", "remove", &id][..], more].concat();
+        let out = shop.world.fleet(&[&args[..], &["--json"]].concat());
+        let error: Error = decode(&out.stdout).unwrap();
+        assert_eq!(error.code, ErrorCode::WrongTarget, "{out:?}");
+        assert!(error.to_string().contains("only on a Mac"), "{error}");
+    }
+    assert_eq!(shop.reasons(&side), []);
+}

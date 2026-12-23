@@ -37,7 +37,12 @@ struct Removal<'a, 'b> {
     tell: &'a mut Tell<'b>,
 }
 
-pub fn remove(held: Held, tell: &mut Tell<'_>) -> Result<(), Error> {
+/// If it has to stop, `next` says what somebody can do with what is left then.
+pub fn remove(
+    held: Held,
+    next: impl FnOnce() -> &'static str,
+    tell: &mut Tell<'_>,
+) -> Result<(), Error> {
     held.is_in_place()?;
     let mut removal = Removal {
         held: &held,
@@ -50,9 +55,9 @@ pub fn remove(held: Held, tell: &mut Tell<'_>) -> Result<(), Error> {
     result.or_else(|Stopped { why, at }| {
         // With the path last, because a long message loses its end.
         let message = format!(
-            "{why}, so Fleet stopped. It deleted {} names of files. Look at it; the same command \
-             deletes the rest, if nothing in it changed for 10 minutes: {}",
+            "{why}, so Fleet stopped. It deleted {} names of files. {}: {}",
             removal.gone,
+            next(),
             quoted(&at.to_string_lossy())
         );
         refuse(ErrorCode::OutdatedPlan, message)

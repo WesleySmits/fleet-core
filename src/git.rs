@@ -1,6 +1,8 @@
 //! Asks Git about a repository without changing it, without a network and without
 //! letting the repository start a program. `docs/projects.md` says what that takes.
 
+mod compare;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
 use std::fs;
@@ -13,9 +15,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use crate::config::unreadable;
-use crate::error::{Error, ErrorCode, quoted};
+use crate::error::{Error, ErrorCode};
 use crate::model::{GitOperation, Millis, Upstream, not_understood};
 use crate::tool::{self, Told, Tool};
+
+pub use compare::{Different, Pointer};
 
 const GIT: &str = "/usr/bin/git";
 
@@ -50,6 +54,18 @@ const VARIABLES: [(&str, &str); 7] = [
 
 /// Where a person can keep settings and attributes for Git. They can name a filter.
 const PLACES: [&str; 2] = ["XDG_CONFIG_HOME", "GIT_CONFIG_GLOBAL"];
+
+/// Then the mode of a file counts, and so does whether it is a link, whatever the
+/// repository says. A name with other capitals is always another name: a repository can
+/// come from a disk where it was not.
+const STRICT: [&str; 6] = [
+    "-c",
+    "core.fileMode=true",
+    "-c",
+    "core.symlinks=true",
+    "-c",
+    "core.ignoreCase=false",
+];
 
 /// The most output of one question. Four are asked at the same time.
 const MAX_OUTPUT: usize = 8 * 1024 * 1024;
@@ -251,6 +267,13 @@ impl Git {
         Ok(found)
     }
 
+    /// Lets Git forget one worktree of which the folder is gone. Everything else stays,
+    /// such as its branch. `path` is as Git told it. Git refuses this for one that is
+    /// locked.
+    pub fn forget(&self, shared: &Path, path: &str) -> Result<(), Error> {
+        success(self.ask(shared, &["worktree", "remove", "--", path])?).map(drop)
+    }
+
     pub fn settings(&self, folder: &Path) -> Result<Settings, Error> {
         let wanted = r"^(filter\..*\.(clean|process)|remote\..*\.url)$";
         let told = self.ask(folder, &["config", "-z", "--get-regexp", wanted])?;
@@ -276,19 +299,9 @@ impl Git {
     /// The same with the files and folders that Git ignores, below this one. A folder
     /// is there once if a rule is about the folder itself. Here it also counts if only
     /// the mode of a file changed, or a link became a file, whatever the settings say.
-    /// On a disk that cannot keep these every file can seem to be changed. A name with
-    /// other capitals is always another name: a repository can come from a disk where
-    /// it was not.
+    /// On a disk that cannot keep these every file can seem to be changed.
     pub fn status_with_ignored(&self, folder: &Path) -> Result<(Status, Vec<PathBuf>), Error> {
-        let strict = [
-            "-c",
-            "core.fileMode=true",
-            "-c",
-            "core.symlinks=true",
-            "-c",
-            "core.ignoreCase=false",
-        ];
-        self.look(folder, &strict, "--ignored=matching")
+        self.look(folder, &STRICT, "--ignored=matching")
     }
 
     fn look(
@@ -297,11 +310,6 @@ impl Git {
         settings: &[&str],
         ignored: &str,
     ) -> Result<(Status, Vec<PathBuf>), Error> {
-        let Settings { filters, .. } = self.settings(folder)?;
-        if filters.len() > MAX_FILTERS {
-            let message = format!("the repository has more than {MAX_FILTERS} filters");
-            return Err(Error::new(ErrorCode::NotPermitted, message));
-        }
         let args = [
             "status",
             "--porcelain=v2",
@@ -313,9 +321,31 @@ impl Git {
             "--ignore-submodules=dirty",
             ignored,
         ];
+        let tool = self.without_filters(folder, &[settings, &args].concat())?;
+        let mut reading = StatusLines::default();
+        let told = self.run_lines(&tool, &mut |line| reading.add(line))?;
+        compare::saw_everything(told)?;
+        let (mut found, ignored) = reading.end()?;
+        if let (Some(branch), Some(_)) = (&found.branch, &found.upstream) {
+            // The name that Git gave is a short one, and can be of either kind.
+            let branch = format!("refs/heads/{branch}");
+            let asked = ["for-each-ref", "--format=%(upstream)", &branch];
+            if success(self.ask(folder, &asked)?)?.starts_with(b"refs/heads/") {
+                found.upstream = None;
+            }
+        }
+        Ok((found, ignored))
+    }
+
+    /// A question about the files in this folder that starts no filter.
+    fn without_filters(&self, folder: &Path, args: &[&str]) -> Result<Tool, Error> {
+        let Settings { filters, .. } = self.settings(folder)?;
+        if filters.len() > MAX_FILTERS {
+            let message = format!("the repository has more than {MAX_FILTERS} filters");
+            return Err(Error::new(ErrorCode::NotPermitted, message));
+        }
         // The repository can say that its files are in another folder.
-        let args = [settings, &args].concat();
-        let mut tool = self.tool(folder, &args).env("GIT_WORK_TREE", folder);
+        let mut tool = self.tool(folder, args).env("GIT_WORK_TREE", folder);
         // Not with `-c`: the name of a filter can hold a `=`.
         let off = [("clean", ""), ("process", ""), ("required", "false")];
         let off = filters.iter().flat_map(|name| {
@@ -336,25 +366,7 @@ impl Git {
                 .env(format!("GIT_CONFIG_VALUE_{count}"), value);
             count += 1;
         }
-        let tool = tool.env("GIT_CONFIG_COUNT", count.to_string());
-        let mut reading = StatusLines::default();
-        let told = self.run_lines(&tool, &mut |line| reading.add(line))?;
-        // Git leaves out a folder that it cannot open, and still ends with 0.
-        if told.code == Some(0) && !told.errors.trim().is_empty() {
-            let message = format!("Git did not see everything: {}", quoted(told.errors.trim()));
-            return Err(Error::new(ErrorCode::Unreadable, message));
-        }
-        is_whole(told)?;
-        let (mut found, ignored) = reading.end()?;
-        if let (Some(branch), Some(_)) = (&found.branch, &found.upstream) {
-            // The name that Git gave is a short one, and can be of either kind.
-            let branch = format!("refs/heads/{branch}");
-            let asked = ["for-each-ref", "--format=%(upstream)", &branch];
-            if success(self.ask(folder, &asked)?)?.starts_with(b"refs/heads/") {
-                found.upstream = None;
-            }
-        }
-        Ok((found, ignored))
+        Ok(tool.env("GIT_CONFIG_COUNT", count.to_string()))
     }
 
     /// Gives `tell` each file that `git status` would say nothing about, and each

@@ -15,13 +15,14 @@ use macos as system;
 use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use crate::crash;
 use crate::error::{Error, ErrorCode};
 use crate::model::{Attempt, BasisPoints, Millis, Usage};
 
 /// The time now. A clock before 1970 counts as 1970.
 pub fn clock() -> Millis {
     let since = SystemTime::now().duration_since(UNIX_EPOCH);
-    since.map_or(0, |time| time.as_millis() as Millis)
+    since.map_or(0, |time| time.as_millis() as Millis) + crash::later_ms()
 }
 
 /// Takes about a second. One failure does not stop the other measurements.

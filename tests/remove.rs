@@ -1,0 +1,982 @@
+//! `fleet worktrees remove` cannot be undone, so each test looks at everything that has
+//! to stay too. All of it happens in repositories and on disks that the test made.
+#![cfg(target_os = "macos")]
+
+#[allow(dead_code)]
+#[path = "support/app.rs"]
+mod app;
+#[allow(dead_code)]
+#[path = "support/image.rs"]
+mod image;
+#[allow(dead_code)]
+#[path = "support/repository.rs"]
+mod repository;
+#[allow(dead_code)]
+#[path = "support/route.rs"]
+mod route;
+#[allow(dead_code)]
+mod support;
+#[allow(dead_code)]
+#[path = "support/talk.rs"]
+mod talk;
+#[allow(dead_code)]
+#[path = "support/terminal.rs"]
+mod terminal;
+#[allow(dead_code)]
+#[path = "support/world.rs"]
+mod world;
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::os::unix::ffi::OsStrExt as _;
+use std::os::unix::fs::{MetadataExt as _, symlink};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use fleet::contract::decode;
+use fleet::error::ErrorCode;
+use fleet::model::{CheckoutId, Proposal};
+use repository::{commit, git, repository};
+use route::perform;
+use world::*;
+
+/// What a script of the route starts. A normal run of the tests has no job.
+#[test]
+fn other_process() {
+    perform();
+}
+
+fn write(path: &Path, text: &str) {
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, text).unwrap();
+}
+
+fn text(path: &Path) -> &str {
+    path.to_str().unwrap()
+}
+
+/// A project with two worktrees. The work in `side` is merged.
+struct Shop {
+    world: World,
+    main: PathBuf,
+    side: PathBuf,
+}
+
+impl Shop {
+    fn new() -> Self {
+        let world = World::new();
+        let (main, side) = (world.path("private/Projects/shop"), world.path("side"));
+        Self::at(world, main, side)
+    }
+
+    fn at(world: World, main: PathBuf, side: PathBuf) -> Self {
+        fs::remove_file(world.path("fleet.toml")).unwrap();
+        let origin = world.path("origin");
+        repository(&origin);
+        write(&origin.join(".gitignore"), ".env*\nnode_modules\ndist\n");
+        write(&origin.join("deep/er/one"), "one\n");
+        write(&origin.join("package.json"), "{}\n");
+        commit(&origin);
+        fs::create_dir_all(main.parent().unwrap()).unwrap();
+        git(
+            &world.path(""),
+            &["clone", "--quiet", text(&origin), text(&main)],
+        );
+        let shop = Self { world, main, side };
+        shop.add("side", &shop.side);
+        shop.add("other", &shop.world.path("other"));
+
+        // Three ways out of the worktree.
+        let outside = shop.side.parent().unwrap().join("outside");
+        write(&outside.join("in/file"), "outside\n");
+        write(&shop.side.join("work"), "work\n");
+        symlink("../outside", shop.side.join("link")).unwrap();
+        commit(&shop.side);
+        git(&origin, &["pull", "--quiet", text(&shop.side), "side"]);
+        git(&shop.main, &["fetch", "--quiet"]);
+        for made in ["node_modules/x/index.js", "node_modules/y/a", "dist/app.js"] {
+            write(&shop.side.join(made), "made\n");
+        }
+        let modules = shop.side.join("node_modules");
+        fs::hard_link(outside.join("in/file"), modules.join("linked")).unwrap();
+        symlink(&outside, modules.join("out")).unwrap();
+        // What has to stay for the others.
+        write(&shop.main.join("a"), "half\n");
+        git(&shop.main, &["stash", "--quiet"]);
+        write(&shop.main.join("a"), "again half\n");
+        write(&shop.world.path("other/new"), "not merged\n");
+        shop
+    }
+
+    fn add(&self, name: &str, path: &Path) {
+        let add = ["worktree", "add", "--quiet", "-b", name, text(path)];
+        git(&self.main, &add);
+    }
+
+    fn id(&self) -> CheckoutId {
+        CheckoutId::of(text(&self.side))
+    }
+
+    /// Everything there is but what Fleet keeps.
+    fn all(&self) -> Kept {
+        kept(&self.world.path(""), &[])
+    }
+
+    fn removal(&self, ids: &[&CheckoutId], more: &[&str]) -> Command {
+        let ids: Vec<_> = ids.iter().map(|id| id.to_string()).collect();
+        let ids = ids.iter().map(String::as_str);
+        let args = ["worktrees", "remove"].into_iter().chain(ids);
+        let args: Vec<_> = args.chain(more.iter().copied()).collect();
+        self.world.command(&args)
+    }
+}
+
+/// Of each file and folder its mode, when it was written, and what is in it.
+type Kept = BTreeMap<PathBuf, (u32, i64, Vec<u8>)>;
+
+fn kept(folder: &Path, gone: &[&Path]) -> Kept {
+    let mut all = BTreeMap::new();
+    let mut left = vec![folder.to_owned()];
+    while let Some(path) = left.pop() {
+        // Git sets the time of a shared index when it only reads it.
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        let is_read = name.starts_with("sharedindex.");
+        let is_other = path.ends_with("private/fleet") || path.ends_with("disk.dmg");
+        if is_read || is_other || gone.contains(&&*path) {
+            continue;
+        }
+        let stat = path.symlink_metadata().unwrap();
+        let (mut time, mut contents) = (stat.mtime_nsec() + stat.mtime(), Vec::new());
+        if stat.is_dir() {
+            time = 0;
+            let below = fs::read_dir(&path).into_iter().flatten();
+            left.extend(below.map(|entry| entry.unwrap().path()));
+        } else if stat.is_symlink() {
+            contents = fs::read_link(&path).unwrap().as_os_str().as_bytes().into();
+        } else {
+            contents = fs::read(&path).unwrap_or_default();
+        }
+        all.insert(path, (stat.mode(), time, contents));
+    }
+    all
+}
+
+/// Says only which files are not the same.
+fn same(now: &Kept, before: &Kept, when: &str) {
+    let all = now.keys().chain(before.keys());
+    let other: Vec<_> = all
+        .filter(|path| now.get(*path) != before.get(*path))
+        .collect();
+    assert!(other.is_empty(), "{when}: {other:?}");
+}
+
+/// The reason why the only one that was named has to stay.
+fn refusal(mut command: Command) -> (ErrorCode, String) {
+    let out = command.output().unwrap();
+    let plan: Proposal = decode(&out.stdout).unwrap_or_else(|e| panic!("{e}: {out:?}"));
+    assert!(plan.operation.is_none(), "{plan:?}");
+    let [refused] = &plan.refused[..] else {
+        panic!("{plan:?}")
+    };
+    assert_eq!(
+        out.status.code(),
+        Some(refused.error.code.exit_code().into())
+    );
+    (refused.error.code, refused.error.to_string())
+}
+
+#[test]
+fn what_has_to_stay_is_refused_before_any_question() {
+    let shop = Shop::new();
+    let all = shop.all();
+    let (code, error) = refusal(shop.removal(&[&shop.id()], &["--json"]));
+    assert_eq!(code, ErrorCode::InvalidValue);
+    assert!(error.contains("fleet worktrees --refresh"), "{error}");
+
+    let out = shop.world.fleet(&["worktrees", "--refresh"]);
+    assert!(out.status.success(), "{out:?}");
+    let (code, error) = refusal(shop.removal(&[&shop.id()], &["--json"]));
+    // All of it was made just now.
+    assert_eq!(code, ErrorCode::Busy, "{error}");
+    let out = shop.world.fleet(&["projects", "--refresh"]);
+    assert!(out.status.success(), "{out:?}");
+    let main = CheckoutId::of(text(&shop.main));
+    let (code, error) = refusal(shop.removal(&[&main], &["--json"]));
+    assert_eq!(code, ErrorCode::NotPermitted);
+    assert!(error.contains("main"), "{error}");
+    for wrong in [
+        &["worktrees", "remove"][..],
+        &["worktrees", "remove", "--all"],
+        &["worktrees", "remove", "side"],
+        &["worktrees", "remove", text(&shop.side)],
+        &["worktrees", "--refresh", "remove"],
+    ] {
+        assert_eq!(shop.world.error(wrong).0, ErrorCode::Usage, "{wrong:?}");
+    }
+    same(&shop.all(), &all, "refused");
+}
+
+/// Everything in a test happened just now. So Fleet has to think that it is some days
+/// later, and only a program for tests can.
+#[cfg(feature = "crash-test")]
+mod days_later {
+    use std::any::Any;
+    use std::process::{Child, Stdio};
+
+    use super::*;
+    use app::App;
+    use fleet::model::{OperationReport, Outcome, Recovery, StepState, Task};
+    use image::Image;
+    use repository::ask;
+    use route::Two;
+    use terminal::{Done, Terminal, answered, each, quickly};
+
+    const DELETING: &str = "before something is deleted";
+
+    fn later(mut command: Command) -> Command {
+        command.env("FLEET_DAYS_LATER", "3");
+        command
+    }
+
+    impl Shop {
+        /// Fleet knows where the worktrees are.
+        fn seen() -> Self {
+            let shop = Self::new();
+            shop.look("projects");
+            shop
+        }
+
+        fn look(&self, what: &str) {
+            let out = later(self.world.command(&[what, "--refresh"])).output();
+            assert!(out.as_ref().unwrap().status.success(), "{out:?}");
+        }
+
+        fn command(&self) -> Command {
+            later(self.removal(&[&self.id()], &["--json"]))
+        }
+
+        /// With `yes` to the question.
+        fn removed(&self) -> Done {
+            answered(self.command(), "yes\n")
+        }
+
+        fn dry_run(&self) -> Command {
+            later(self.removal(&[&self.id()], &["--dry-run", "--json"]))
+        }
+
+        /// The folder that Git keeps for the worktree alone, without a link in its path.
+        fn own(&self) -> PathBuf {
+            let shared = self.main.join(".git").canonicalize().unwrap();
+            shared.join("worktrees/side")
+        }
+
+        /// Everything there is but the worktree `side` and what Git keeps for it alone.
+        fn rest(&self) -> Kept {
+            kept(&self.world.path(""), &[&self.side, &self.own()])
+        }
+
+        /// Whether it is gone, and nothing else is.
+        fn is_gone(&self, rest: &Kept) {
+            assert!(!self.side.exists());
+            assert!(!self.own().exists());
+            same(&self.rest(), rest, "removed");
+            let list = git(&self.main, &["worktree", "list", "--porcelain"]);
+            assert!(!list.contains(text(&self.side)), "{list}");
+            assert!(!list.contains("prunable"), "{list}");
+        }
+    }
+
+    fn report(done: &Done) -> OperationReport {
+        let report: OperationReport =
+            decode(&done.stdout).unwrap_or_else(|e| panic!("{e}: {}", done.text()));
+        report.check(&report.operation).unwrap();
+        report
+    }
+
+    /// How the only step ended, and why.
+    fn ended(report: &OperationReport) -> (StepState, String) {
+        let [step] = &report.course.as_ref().unwrap().steps[..] else {
+            panic!("{report:?}")
+        };
+        let error = step.error.as_ref().map(|error| error.to_string());
+        (step.state, error.unwrap_or_default())
+    }
+
+    #[test]
+    fn it_removes_what_was_named_and_nothing_around_it() {
+        let shop = Shop::seen();
+        // Programs that the repository names. Not one of them may start.
+        let hooks = shop.world.path("hooks");
+        for hook in ["post-checkout", "reference-transaction", "monitor"] {
+            let ran = format!("#!/bin/sh\ntouch {}\n", text(&shop.world.path("ran")));
+            write(&hooks.join(hook), &ran);
+            chmod(&hooks.join(hook), 0o755);
+        }
+        git(&shop.main, &["config", "core.hooksPath", text(&hooks)]);
+        let monitor = hooks.join("monitor");
+        git(&shop.main, &["config", "core.fsmonitor", text(&monitor)]);
+        let head = git(&shop.main, &["rev-parse", "side"]);
+        let (all, rest) = (shop.all(), shop.rest());
+
+        let out = shop.dry_run().output().unwrap();
+        let plan: Proposal = decode(&out.stdout).unwrap();
+        let plan = plan.operation.unwrap().body;
+        assert_eq!(plan.recovery, Recovery::Irreversible);
+        let [Task::RemoveWorktree(task)] = &plan.steps[..] else {
+            panic!("{plan:?}")
+        };
+        assert_eq!((&task.path[..], &task.head), (text(&shop.side), &head));
+        assert_eq!(task.branch.as_deref(), Some("side"));
+        assert_eq!((task.files, task.folders), (12, 7));
+        let shown = later(shop.removal(&[&shop.id()], &["--dry-run"]));
+        let shown = stdout(&{ shown }.output().unwrap());
+        for part in [
+            "CANNOT BE UNDONE",
+            text(&shop.side),
+            &shop.id().to_string(),
+            "\"shop\"",
+            "\"side\". It stays",
+            &head,
+            "in 12 files and 7 folders",
+            "at least",
+            "another user",
+            "Nothing was changed.",
+        ] {
+            assert!(shown.contains(part), "{part}: {shown}");
+        }
+        same(&shop.all(), &all, "dry run");
+
+        // Anything but the whole word changes nothing, and a program cannot say it.
+        for answer in ["\n", "y\n", "YES!\n", "no\n"] {
+            let done = answered(shop.command(), answer);
+            assert_ne!(done.exit, Some(0), "{answer:?}");
+        }
+        let out = shop.command().output().unwrap();
+        let expected = ErrorCode::ApprovalRequired.exit_code();
+        assert_eq!(out.status.code(), Some(expected.into()));
+        same(&shop.all(), &all, "no yes");
+
+        let done = shop.removed();
+        assert_eq!(report(&done).outcome, Outcome::Done, "{}", done.text());
+        shop.is_gone(&rest);
+        assert_eq!(git(&shop.main, &["rev-parse", "side"]), head);
+        for setting in ["core.hooksPath", "core.fsmonitor"] {
+            git(&shop.main, &["config", "--unset", setting]);
+        }
+        let rest = shop.rest();
+        let checked = ask(&shop.main, &["fsck", "--full", "--strict"]);
+        assert!(checked.status.success(), "{checked:?}");
+        assert_eq!(git(&shop.main, &["stash", "list"]).lines().count(), 1);
+
+        // It is not in the list any more, and a new one can come there.
+        assert_eq!(refusal(shop.command()).0, ErrorCode::MissingFile);
+        let again = ["worktree", "add", "--quiet", text(&shop.side), "side"];
+        git(&shop.main, &again);
+        assert_eq!(
+            fs::read_to_string(shop.side.join("work")).unwrap(),
+            "work\n"
+        );
+        assert_eq!(report(&shop.removed()).outcome, Outcome::Done);
+        shop.is_gone(&rest);
+    }
+
+    #[test]
+    fn two_go_in_one_operation_and_what_has_to_stay_does_not_hold_them_up() {
+        let shop = Shop::seen();
+        let third = shop.world.path("third");
+        shop.add("third", &third);
+        shop.look("worktrees");
+        let ids = [text(&shop.side), text(&third), text(&shop.main)].map(CheckoutId::of);
+        let other = CheckoutId::of(text(&shop.world.path("other")));
+        let ids = [&ids[0], &ids[1], &ids[2], &other];
+        let out = later(shop.removal(&ids, &["--json"])).output().unwrap();
+        let plan: Proposal = decode(&out.stdout).unwrap();
+        assert_eq!(plan.refused.len(), 2, "{plan:?}");
+        assert!(plan.refused[1].error.to_string().contains("untracked"));
+        let done = answered(later(shop.removal(&ids[..2], &["--json"])), "yes\n");
+        assert_eq!(report(&done).outcome, Outcome::Done, "{}", done.text());
+        assert!(!shop.side.exists() && !third.exists());
+        assert!(shop.world.path("other/new").exists());
+    }
+
+    /// Stops when it is dropped.
+    struct Program(Child);
+
+    impl Drop for Program {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    type Guard = Option<Box<dyn Any>>;
+    /// What somebody does, with its name and a part of the reason that it gives.
+    type Act = (&'static str, &'static str, fn(&Shop) -> Guard);
+
+    fn swap(shop: &Shop, make: impl FnOnce(&Path)) -> Guard {
+        let aside = shop.world.path("aside");
+        fs::rename(&shop.side, &aside).unwrap();
+        make(&aside);
+        None
+    }
+
+    fn put(shop: &Shop, name: &str) -> Guard {
+        write(&shop.side.join(name), "alice made this just now");
+        None
+    }
+
+    fn does(shop: &Shop, args: &[&str]) -> Guard {
+        git(&shop.side, args);
+        None
+    }
+
+    const BEFORE: [Act; 22] = [
+        ("commit", "merged", |shop| {
+            put(shop, "work");
+            commit(&shop.side);
+            None
+        }),
+        ("empty commit", "commit", |shop| {
+            let empty = ["commit", "--quiet", "--allow-empty", "--message", "x"];
+            does(shop, &empty)
+        }),
+        ("branch", "branch", |shop| {
+            does(shop, &["checkout", "--quiet", "-b", "new"])
+        }),
+        ("detached", "branch", |shop| {
+            does(shop, &["checkout", "--quiet", "--detach"])
+        }),
+        ("moved head", "commit", |shop| {
+            does(shop, &["reset", "--quiet", "--hard", "HEAD~1"])
+        }),
+        ("there and back", "Git did something", |shop| {
+            does(shop, &["reset", "--quiet", "--hard", "HEAD~1"]);
+            does(shop, &["reset", "--quiet", "--hard", "HEAD@{1}"])
+        }),
+        ("changed", "uncommitted", |shop| put(shop, "work")),
+        ("untracked", "untracked", |shop| put(shop, "new")),
+        ("local file", ".env", |shop| put(shop, ".env")),
+        ("local file below", "dist/server/.env", |shop| {
+            put(shop, "dist/server/.env")
+        }),
+        ("made file", "something in it changed", |shop| {
+            put(shop, "node_modules/x/more.js")
+        }),
+        ("edited made file", "something in it changed", |shop| {
+            put(shop, "dist/app.js")
+        }),
+        ("program", "in use", |shop| {
+            let mut sleep = Command::new("/bin/sleep");
+            let sleep = sleep.arg("600").current_dir(&shop.side);
+            let sleep = sleep.stdin(Stdio::null()).stdout(Stdio::null());
+            Some(Box::new(Program(sleep.spawn().unwrap())))
+        }),
+        ("task", "task", |shop| {
+            let mut app = App::new(&shop.world);
+            app.task("a", Some(&shop.side), "null", "null");
+            app.does("insert into orchestration_v2_projection_runs values ('a', 'running');");
+            Some(Box::new(app))
+        }),
+        ("lock", "locked", |shop| {
+            does(shop, &["worktree", "lock", "."])
+        }),
+        ("copy", "another folder", |shop| {
+            swap(shop, |aside| {
+                let mut copy = Command::new("/bin/cp");
+                let copy = copy.arg("-Rp").args([aside, &shop.side]).status();
+                assert!(copy.unwrap().success());
+            })
+        }),
+        ("link", "link", |shop| {
+            swap(shop, |aside| symlink(aside, &shop.side).unwrap())
+        }),
+        ("moved", "moved to another place", |shop| swap(shop, |_| {})),
+        ("other", "something else is there", |shop| {
+            fs::remove_dir_all(&shop.side).unwrap();
+            put(shop, "work")
+        }),
+        ("new worktree", "something else is there", |shop| {
+            does(shop, &["worktree", "remove", "--force", "."]);
+            git(
+                &shop.main,
+                &["worktree", "add", "--quiet", text(&shop.side), "side"],
+            );
+            None
+        }),
+        ("gone", "Git still knows it", |shop| {
+            fs::remove_dir_all(&shop.side).unwrap();
+            None
+        }),
+        ("disk", "disk", |shop| {
+            let place = shop.side.join("node_modules/y");
+            Some(Box::new(Image::new(&shop.world, &place)))
+        }),
+    ];
+
+    /// Does this between the question and the answer.
+    fn after_the_question(shop: &Shop, act: impl FnOnce()) -> Done {
+        let terminal = Terminal::start(shop.command());
+        assert!(terminal.wait());
+        act();
+        terminal.answer("yes\n");
+        terminal.end()
+    }
+
+    /// Does this at the point with this name, the time with this number that it comes
+    /// there. `None` if it does not come there as often.
+    fn at_point(shop: &Shop, name: &str, at: usize, act: impl FnOnce()) -> Option<Done> {
+        let pause = [("FLEET_PAUSE_AT", "1-".to_owned())];
+        let terminal = quickly(shop.command(), &pause);
+        let (mut act, mut reached) = (Some(act), 0);
+        while let Some(now) = terminal.pause() {
+            reached += usize::from(now == name);
+            if reached == at
+                && let Some(act) = act.take()
+            {
+                act();
+            }
+            terminal.answer("\n");
+        }
+        let done = terminal.end();
+        act.is_none().then_some(done)
+    }
+
+    /// Does each of these, and nothing of the worktree may go.
+    fn all_stays(is_judged: bool) {
+        // These two leave nothing in it, so only the verdict sees them.
+        let is_seen = |name| !is_judged || !["program", "task"].contains(&name);
+        let work: Vec<_> = (0..BEFORE.len())
+            .filter(|&act| is_seen(BEFORE[act].0))
+            .collect();
+        each(&work, |&act| {
+            let ((name, why, act), shop) = (BEFORE[act], Shop::seen());
+            let (mut all, mut guard) = (None, None);
+            let act = || {
+                guard = act(&shop);
+                all = Some(shop.all());
+            };
+            let done = match is_judged {
+                true => at_point(&shop, "a worktree is judged", 1, act).unwrap(),
+                false => after_the_question(&shop, act),
+            };
+            let (state, error) = ended(&report(&done));
+            println!("{name}: {state:?} {error}");
+            assert_eq!(state, StepState::Blocked, "{name}: {error}");
+            assert_ne!(done.exit, Some(0));
+            same(&shop.all(), &all.unwrap(), name);
+            assert!(is_judged || error.contains(why), "{name}: {error}");
+            drop(guard);
+        });
+    }
+
+    #[test]
+    fn whatever_happens_before_the_yes_keeps_all_of_it() {
+        all_stays(false);
+    }
+
+    /// The verdict was that it can go, because it had read that place already.
+    #[test]
+    fn whatever_happens_while_fleet_judges_keeps_all_of_it() {
+        all_stays(true);
+    }
+
+    const NEW: &[u8] = b"alice made this just now";
+
+    /// Everything that somebody made during the deletion.
+    fn news(shop: &Shop) -> usize {
+        shop.all().values().filter(|one| one.2 == NEW).count()
+    }
+
+    fn edit(shop: &Shop, name: &str) -> Guard {
+        match shop.side.join(name).exists() {
+            true => put(shop, name),
+            false => None,
+        }
+    }
+
+    type During = (&'static str, fn(&Shop) -> Guard);
+
+    const DURING: [During; 10] = [
+        ("new", |shop| put(shop, "new")),
+        ("new below", |shop| {
+            // Its folder can be gone already.
+            let _ = fs::write(shop.side.join("dist/new"), NEW);
+            None
+        }),
+        ("edited", |shop| edit(shop, "work")),
+        ("edited made file", |shop| edit(shop, "node_modules/y/a")),
+        ("replaced", |shop| {
+            let _ = fs::rename(shop.side.join("a"), shop.world.path("aside"));
+            put(shop, "a")
+        }),
+        ("commit", |shop| {
+            let empty = ["commit", "--quiet", "--allow-empty", "--message", "x"];
+            does(shop, &empty)
+        }),
+        ("commit without a branch", |shop| {
+            does(shop, &["checkout", "--quiet", "--detach"]);
+            let empty = ["commit", "--quiet", "--allow-empty", "--message", "x"];
+            does(shop, &empty)
+        }),
+        ("lock", |shop| does(shop, &["worktree", "lock", "."])),
+        ("moved", |shop| swap(shop, |_| {})),
+        ("replaced folder", |shop| {
+            swap(shop, |_| drop(put(shop, "work")))
+        }),
+    ];
+
+    /// How the points are called where it can be stopped, from the first one that this
+    /// is about.
+    fn points(from: &str) -> Vec<(usize, String)> {
+        let shop = Shop::seen();
+        let terminal = quickly(shop.command(), &[("FLEET_PAUSE_AT", "1-".to_owned())]);
+        let mut names = Vec::new();
+        while let Some(name) = terminal.pause() {
+            names.push(name);
+            terminal.answer("\n");
+        }
+        assert_eq!(report(&terminal.end()).outcome, Outcome::Done);
+        let all = names.into_iter().zip(1..).map(|(name, at)| (at, name));
+        all.skip_while(|(_, name)| name != from).collect()
+    }
+
+    /// Does what Fleet says, and after that everything of the commit has to be there
+    /// that nobody changed.
+    fn bring_back(at: &Path) {
+        // It ends with an error if it left a file alone that is not as in the commit.
+        ask(at, &["checkout-index", "-a", "-q"]);
+        let gone = git(at, &["ls-files", "--deleted"]);
+        assert_eq!(gone, "");
+    }
+
+    #[test]
+    fn what_somebody_does_during_the_deletion_is_never_lost() {
+        let count = points("a worktree is judged");
+        let count = count.iter().filter(|(_, name)| name == DELETING).count();
+        let numbers = [1, count / 3, 2 * count / 3, count];
+        let work: Vec<_> = (0..DURING.len())
+            .flat_map(|act| numbers.map(|at| (act, at)))
+            .collect();
+        each(&work, |&(act, at)| {
+            let ((name, act), shop) = (DURING[act], Shop::seen());
+            let name = format!("{name} {at}");
+            let rest = shop.world.path("outside");
+            let (outside, own) = (kept(&rest, &[]), shop.own());
+            let (mut made, mut head) = (0, String::new());
+            let done = at_point(&shop, DELETING, at, || {
+                act(&shop);
+                made = news(&shop);
+                head = git(&own, &["rev-parse", "HEAD"]);
+            });
+            let (state, error) = ended(&report(&done.unwrap()));
+            println!("{name}: {state:?} {error}");
+            same(&kept(&rest, &[]), &outside, &name);
+            assert_eq!(news(&shop), made, "{name}");
+            if state == StepState::Done {
+                // It came too late to change anything.
+                assert!(name.starts_with("edited") || name.starts_with("new below"));
+                assert!(made == 0 && !shop.side.exists() && !own.exists(), "{name}");
+                return;
+            }
+            assert_eq!(state, StepState::Failed, "{name}: {error}");
+            assert!(error.contains("so Fleet stopped") || error.contains("So Fleet stopped"));
+            // Git still knows it, also a commit that only this worktree has.
+            assert_eq!(git(&own, &["rev-parse", "HEAD"]), head, "{name}");
+            let aside = shop.world.path("aside");
+            let is_moved = aside.is_dir();
+            assert_eq!(
+                error.contains("Somebody moved it"),
+                is_moved,
+                "{name}: {error}"
+            );
+            let place = if is_moved { &aside } else { &shop.side };
+            if error.contains("checkout-index") {
+                bring_back(place);
+                assert_eq!(news(&shop), made, "{name}");
+            } else if place.exists() {
+                assert!(error.contains("All files that it had are gone"), "{error}");
+                assert!(!place.join(".git").exists());
+            } else {
+                assert!(error.contains("Git still knows it"), "{name}: {error}");
+            }
+        });
+    }
+
+    fn reconciled(shop: &Shop) -> OperationReport {
+        let plans = shop.world.store().list("operations/plans").unwrap();
+        let run = plans[0].strip_suffix(".json").unwrap();
+        let args = ["reconcile", run, "--json"];
+        let out = later(shop.world.command(&args)).output().unwrap();
+        decode(&out.stdout).unwrap_or_else(|e| panic!("{e}: {out:?}"))
+    }
+
+    #[test]
+    fn after_a_crash_at_any_point_fleet_says_what_is_true_and_helps() {
+        let mut points = points("before a step of an operation");
+        // Some of all the files are enough.
+        points.retain(|(at, name)| name != DELETING || at % 3 == 0);
+        let halfway = std::sync::atomic::AtomicUsize::new(0);
+        each(&points, |(at, name)| {
+            let shop = Shop::seen();
+            let (rest, side) = (shop.rest(), kept(&shop.side, &[]));
+            let kill = [("FLEET_CRASH_AT", at.to_string())];
+            let done = quickly(shop.command(), &kill).end();
+            assert!(done.signal.is_some(), "{at} {name}");
+            same(&shop.rest(), &rest, name);
+
+            let (state, error) = ended(&reconciled(&shop));
+            println!("{at} {name}: {state:?} {error}");
+            same(&shop.rest(), &rest, name);
+            let is_whole = shop.side.exists() && kept(&shop.side, &[]) == side;
+            match state {
+                StepState::Done => shop.is_gone(&rest),
+                StepState::Waiting => assert!(is_whole, "{at} {name}"),
+                StepState::Failed => {
+                    assert!(
+                        error.contains("Fleet was stopped while it did this"),
+                        "{error}"
+                    );
+                    halfway.fetch_add(usize::from(!is_whole), std::sync::atomic::Ordering::Relaxed);
+                }
+                other => panic!("{at} {name}: {other:?} {error}"),
+            }
+            if error.contains("checkout-index") {
+                bring_back(&shop.side);
+                assert_eq!(git(&shop.side, &["status", "--porcelain"]), "");
+            } else if error.contains("Git still knows it") {
+                assert!(!shop.side.exists());
+                git(&shop.main, &["worktree", "remove", text(&shop.side)]);
+            } else if state == StepState::Failed {
+                panic!("{at} {name}: {error}");
+            }
+            if shop.side.exists() {
+                assert_eq!(report(&shop.removed()).outcome, Outcome::Done);
+            }
+            shop.is_gone(&rest);
+        });
+        assert!(halfway.into_inner() > 4);
+    }
+
+    /// The last thing that goes is the folder, and by then it is empty.
+    #[test]
+    fn what_fleet_says_about_a_folder_without_its_git_file_is_true() {
+        let shop = Shop::seen();
+        let rest = shop.rest();
+        let count = points("a worktree is judged");
+        let count = count.iter().filter(|(_, name)| name == DELETING).count();
+        let new = || drop(put(&shop, "new"));
+        let done = at_point(&shop, DELETING, count, new).unwrap();
+        let (_, error) = ended(&report(&done));
+        assert!(error.contains("All files that it had are gone"), "{error}");
+        assert_eq!(fs::read(shop.side.join("new")).unwrap(), NEW);
+        fs::remove_dir_all(&shop.side).unwrap();
+        git(&shop.main, &["worktree", "remove", text(&shop.side)]);
+        shop.is_gone(&rest);
+    }
+
+    #[test]
+    fn a_folder_that_was_gone_before_is_not_for_this() {
+        let shop = Shop::seen();
+        fs::remove_dir_all(&shop.side).unwrap();
+        let all = shop.all();
+        let (code, error) = refusal(shop.command());
+        assert_eq!(code, ErrorCode::MissingFile, "{error}");
+        assert!(error.contains("git worktree list"), "{error}");
+        same(&shop.all(), &all, "gone");
+    }
+
+    #[test]
+    fn a_project_on_another_disk_behind_a_link_works_the_same() {
+        let world = World::new();
+        let disk = world.path("private/disk");
+        fs::create_dir(&disk).unwrap();
+        let image = Image::new(&world, &disk);
+        fs::create_dir(disk.join("code")).unwrap();
+        symlink(disk.join("code"), world.path("private/Projects")).unwrap();
+        let main = world.path("private/Projects/shop");
+        let shop = Shop::at(world, main, disk.join("side"));
+        shop.look("projects");
+        let rest = shop.rest();
+
+        // It is killed in the middle, and then its disk goes.
+        let points = points("a worktree is judged");
+        let kill = [("FLEET_CRASH_AT", points[8].0.to_string())];
+        let done = quickly(shop.command(), &kill).end();
+        assert!(done.signal.is_some());
+        drop(image);
+        let (state, error) = ended(&reconciled(&shop));
+        assert_eq!(state, StepState::Unknown, "{error}");
+        assert!(error.contains("not connected now"), "{error}");
+        let _image = Image::attach(&shop.world, &disk);
+        let (state, error) = ended(&reconciled(&shop));
+        assert_eq!(state, StepState::Failed, "{error}");
+        bring_back(&shop.side);
+        let done = shop.removed();
+        assert_eq!(report(&done).outcome, Outcome::Done, "{}", done.text());
+        shop.is_gone(&rest);
+    }
+
+    #[test]
+    fn another_computer_removes_its_own_worktree_if_its_owner_allows_that() {
+        let mut two = Two::new();
+        two.pair();
+        two.serve(&[("FLEET_DAYS_LATER", "3".to_owned())]);
+        let world = std::mem::replace(&mut two.laptop, World::new());
+        let (main, side) = (world.path("private/Projects/shop"), world.path("side"));
+        let shop = Shop::at(world, main, side);
+        shop.look("projects");
+        let (all, rest) = (shop.all(), shop.rest());
+        let id = shop.id().to_string();
+        let args = ["worktrees", "remove", &id, "--target", "laptop", "--json"];
+        let ask = || later(two.desk.command(&args));
+
+        let out = ask().output().unwrap();
+        let expected = ErrorCode::ApprovalRequired.exit_code();
+        assert_eq!(out.status.code(), Some(expected.into()), "{out:?}");
+        // An older pairing does not allow it.
+        let file = shop.world.root().join("pairing.json");
+        let pairing = fs::read_to_string(&file).unwrap();
+        let older = pairing.replace(r#","remove-worktrees""#, "");
+        assert_ne!(pairing, older);
+        fs::write(&file, older).unwrap();
+        let done = answered(ask(), "yes\n");
+        assert_eq!(done.error(), ErrorCode::NotPermitted);
+        same(&shop.all(), &all, "not allowed");
+        fs::write(&file, pairing).unwrap();
+
+        let done = answered(ask(), "yes\n");
+        assert_eq!(report(&done).outcome, Outcome::Done, "{}", done.text());
+        shop.is_gone(&rest);
+    }
+
+    /// A file that is some days old, so that Git has no reason to read it again.
+    fn old(shop: &Shop, name: &str, text: &str) {
+        let path = shop.side.join(name);
+        write(&path, text);
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(9 * 86_400);
+        let file = fs::OpenOptions::new().write(true).open(path).unwrap();
+        file.set_modified(old).unwrap();
+    }
+
+    /// A program that reads what is in a file and gives something else to Git.
+    fn filter(shop: &Shop, name: &str, script: &str) {
+        let program = shop.world.path("filter");
+        write(&program, &format!("#!/bin/sh\n{script}\n"));
+        chmod(&program, 0o755);
+        let key = format!("filter.{name}.clean");
+        git(&shop.main, &["config", &key, text(&program)]);
+    }
+
+    /// What the worktree has is merged, and it has what was merged.
+    fn merge(shop: &Shop, last: impl FnOnce(&Path)) {
+        commit(&shop.side);
+        let origin = shop.world.path("origin");
+        git(&origin, &["pull", "--quiet", text(&shop.side), "side"]);
+        last(&origin);
+        git(&shop.main, &["fetch", "--quiet"]);
+        git(
+            &shop.side,
+            &["merge", "--quiet", "--ff-only", "origin/main"],
+        );
+        assert_eq!(git(&shop.side, &["status", "--porcelain"]), "");
+    }
+
+    const LFS: &str = "cat > \"$0.in\"\nprintf 'version https://git-lfs.github.com/spec/v1\\noid \
+                       sha256:%s\\nsize %s\\n' $(shasum -a 256 < \"$0.in\" | cut -c1-64) $(wc -c < \
+                       \"$0.in\")";
+
+    /// Makes something that Git says nothing about, and the file that Fleet then names.
+    type Silent = (&'static str, Option<&'static str>, fn(&Shop));
+
+    const SILENT: [Silent; 6] = [
+        ("a filter that is gone", Some("conf"), |shop| {
+            filter(shop, "strip", "sed 's/=.*/=/'");
+            write(&shop.side.join(".gitattributes"), "conf filter=strip\n");
+            old(shop, "conf", "password=secret\n");
+            merge(shop, |origin| {
+                fs::remove_file(origin.join(".gitattributes")).unwrap();
+                commit(origin);
+            });
+        }),
+        ("large file", None, |shop| {
+            filter(shop, "lfs", LFS);
+            write(&shop.side.join(".gitattributes"), "*.bin filter=lfs\n");
+            old(shop, "in/large.bin", "large\n");
+            old(shop, "in/a b.bin", "more\n");
+            merge(shop, |_| {});
+            let kept = git(&shop.side, &["cat-file", "blob", "HEAD:in/large.bin"]);
+            assert!(kept.ends_with("size 6"), "{kept}");
+        }),
+        ("other large file", Some("in/large.bin"), |shop| {
+            filter(shop, "lfs", LFS);
+            write(&shop.side.join(".gitattributes"), "*.bin filter=lfs\n");
+            old(shop, "in/large.bin", "large\n");
+            merge(shop, |_| {});
+            // Git gets to know the new file, and that nothing in it changed.
+            let kept = git(&shop.side, &["cat-file", "blob", "HEAD:in/large.bin"]);
+            filter(
+                shop,
+                "lfs",
+                &format!("cat > /dev/null\ncat << 'E'\n{kept}\nE"),
+            );
+            old(shop, "in/large.bin", "LARGE\n");
+            git(&shop.side, &["add", "in/large.bin"]);
+        }),
+        ("large file without its rule", Some("large.bin"), |shop| {
+            filter(shop, "lfs", LFS);
+            write(&shop.side.join(".gitattributes"), "*.bin filter=lfs\n");
+            old(shop, "large.bin", "large\n");
+            merge(shop, |origin| {
+                fs::remove_file(origin.join(".gitattributes")).unwrap();
+                commit(origin);
+            });
+        }),
+        ("line endings", None, |shop| {
+            git(&shop.main, &["config", "core.autocrlf", "true"]);
+            // With this Git puts a part of an index in the repository.
+            git(&shop.main, &["config", "core.splitIndex", "true"]);
+            for name in ["a", "work"] {
+                fs::remove_file(shop.side.join(name)).unwrap();
+                git(&shop.side, &["checkout", "--quiet", "--", name]);
+            }
+            assert_eq!(fs::read(shop.side.join("a")).unwrap(), b"a\r\n");
+        }),
+        ("a part of the files", None, |shop| {
+            let part = ["sparse-checkout", "set", "--no-cone", "/*", "!/deep"];
+            git(&shop.side, &part);
+            assert!(!shop.side.join("deep").exists());
+        }),
+    ];
+
+    #[test]
+    fn every_file_is_compared_with_what_the_commit_really_has() {
+        let work: Vec<_> = (0..SILENT.len()).collect();
+        each(&work, |&number| {
+            let ((name, named, make), shop) = (SILENT[number], Shop::seen());
+            make(&shop);
+            assert_eq!(git(&shop.side, &["status", "--porcelain"]), "", "{name}");
+            let all = shop.all();
+            match named {
+                Some(file) => {
+                    let (code, error) = refusal(shop.command());
+                    println!("{name}: {error}");
+                    assert_eq!(code, ErrorCode::NotPermitted, "{name}");
+                    assert!(error.contains("Git does not have what is in"), "{error}");
+                    assert!(error.contains(&format!("{file:?}")), "{name}: {error}");
+                }
+                None => {
+                    let out = shop.dry_run().output().unwrap();
+                    let plan: Proposal = decode(&out.stdout).unwrap();
+                    assert!(plan.operation.is_some(), "{name}: {plan:?}");
+                }
+            }
+            // Git wrote only in a folder of Fleet, and that is gone. One index has at most
+            // one of these.
+            let own = fs::read_dir(shop.own()).unwrap().flatten();
+            let parts = own.filter(|one| one.file_name().to_string_lossy().starts_with("shared"));
+            assert_eq!(parts.count(), usize::from(name == "line endings"));
+            same(&shop.all(), &all, name);
+            assert!(!shop.world.root().join("scratch-0").exists());
+        });
+    }
+}

@@ -32,6 +32,22 @@ pub fn skips_flushes() -> bool {
     false
 }
 
+/// Never in the program that users get.
+#[cfg(not(feature = "crash-test"))]
+#[inline(always)]
+pub fn later_ms() -> u64 {
+    0
+}
+
+/// `FLEET_DAYS_LATER=<n>` sets the clock ahead. Everything that a test made happened
+/// just now, and some of what Fleet does needs something that was left alone for days.
+#[cfg(feature = "crash-test")]
+pub fn later_ms() -> u64 {
+    let days = std::env::var("FLEET_DAYS_LATER");
+    let days = days.ok().and_then(|days| days.parse::<u64>().ok());
+    days.unwrap_or(0) * 24 * 60 * 60 * 1000
+}
+
 /// SIGKILL leaves no chance to clean up, like a real crash.
 #[cfg(feature = "crash-test")]
 pub fn point(name: &str) {

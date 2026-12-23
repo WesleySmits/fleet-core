@@ -242,6 +242,7 @@ impl Disks {
         Ok(After {
             is_done: ended_well || gone.len() == planned.snapshots.len(),
             gone,
+            ..After::default()
         })
     }
 }

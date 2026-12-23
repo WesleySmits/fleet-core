@@ -1,9 +1,11 @@
 //! The worktrees of all known projects, and which of them can go. This part gathers
 //! the facts; [`judge`] decides. `docs/worktrees.md` explains it for people.
 
+mod contents;
 mod look;
 mod made;
 mod processes;
+pub mod remove;
 
 use std::cmp::Reverse;
 use std::collections::BTreeSet;
@@ -98,9 +100,8 @@ fn stored(here: &Here<'_>) -> Result<Worktrees, Error> {
 
 /// Looks at one worktree at this moment, without anything that is stored. `path` can
 /// lead to it over a link. Whoever is going to change it has to do this directly
-/// before, and to look at the verdict of this answer. No command does that yet. It is
-/// here because it has to stay the same look as the one for the list, and the tests of
-/// each reason use it.
+/// before, and to look at the verdict of this answer, as [`remove`] does. It is the same
+/// look as the one for the list.
 ///
 /// An error means that Git knows no such worktree, or that nobody can tell.
 pub fn examine(

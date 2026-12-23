@@ -27,7 +27,7 @@ use crate::projects::{PATIENCE, is_missing, known_paths, name, tasks};
 use crate::store::Store;
 
 /// The most time that Git gets for all its questions about one worktree.
-const LIMIT: Duration = Duration::from_secs(30);
+pub const LIMIT: Duration = Duration::from_secs(30);
 
 /// What it takes to look.
 pub struct Look<'a> {
@@ -405,7 +405,7 @@ fn cannot_read(path: &Path, e: &std::io::Error) -> Error {
 }
 
 /// `None` if there is nothing.
-fn at(path: &Path) -> Result<Option<Metadata>, Error> {
+pub fn at(path: &Path) -> Result<Option<Metadata>, Error> {
     match fs::symlink_metadata(path) {
         Ok(found) => Ok(Some(found)),
         Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => Ok(None),
@@ -454,7 +454,7 @@ fn below(folder: &str, listed: &disk::Listed) -> Paths {
 
 /// The newest file in the folder that Git keeps for one worktree, such as its index
 /// and its log.
-fn newest_of(own: &Path) -> Result<Millis, Error> {
+pub fn newest_of(own: &Path) -> Result<Millis, Error> {
     let mut paths = vec![own.to_owned(), own.join("logs/HEAD")];
     for entry in fs::read_dir(own).map_err(|e| cannot_read(own, &e))? {
         let entry = entry.map_err(|e| cannot_read(own, &e))?;
