@@ -121,6 +121,16 @@ impl Tool {
     /// The same, and asks about every second whether to go on. An error of
     /// `go_on` stops the program and comes back.
     pub fn run_while(&self, go_on: &mut dyn FnMut() -> Result<(), Error>) -> Result<Told, Error> {
+        self.run_using(go_on, &mut |_| Ok(()))
+    }
+
+    /// The same for a long output. `take` sees each time what there is, and removes what
+    /// it needs no more. The limit is for what stays, and only that is in the answer.
+    pub fn run_using(
+        &self,
+        go_on: &mut dyn FnMut() -> Result<(), Error>,
+        take: &mut dyn FnMut(&mut Vec<u8>) -> Result<(), Error>,
+    ) -> Result<Told, Error> {
         let name = self.program.display().to_string();
         let failed = |e: io::Error| Error::new(ErrorCode::Internal, format!("{name}: {e}"));
         let deadline = Instant::now() + self.limit;
@@ -167,6 +177,7 @@ impl Tool {
             .map_err(failed)?;
             is_talking = output.take().map_err(failed)?;
             is_talking |= errors.take().map_err(failed)?;
+            take(&mut output.taken)?;
             if output.taken.len() > self.most {
                 let message = format!("{name} said more than {} bytes", self.most);
                 return Err(Error::new(ErrorCode::MessageTooLarge, message));
@@ -365,6 +376,21 @@ mod tests {
             assert_eq!(told.output, b"last");
         }
         assert_eq!(shell("kill -9 $$").run().unwrap().code, None);
+    }
+
+    #[test]
+    fn a_long_output_can_be_used_up_on_the_way() {
+        let tool = shell("yes | head -c 1000000; printf rest").most(100_000);
+        let mut count = 0;
+        let told = tool.run_using(&mut || Ok(()), &mut |output| {
+            let whole = output.len() / 2 * 2;
+            count += output.drain(..whole).filter(|b| *b == b'y').count();
+            Ok(())
+        });
+        assert_eq!((count, told.unwrap().output.len()), (500_000, 0));
+        let stop = |_: &mut Vec<u8>| Err(Error::new(ErrorCode::InvalidMessage, "odd"));
+        let error = tool.run_using(&mut || Ok(()), &mut { stop }).unwrap_err();
+        assert_eq!(error.code, ErrorCode::InvalidMessage);
     }
 
     #[test]

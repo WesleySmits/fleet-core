@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use fleet::error::ErrorCode;
-use fleet::git::{Git, dirs, operation};
+use fleet::git::{Git, Quiet, dirs, operation};
 use fleet::model::GitOperation;
 use repository::{ask, commit, git, make_slow, repository};
 use tempfile::TempDir;
@@ -354,4 +354,36 @@ fn one_that_gives_no_answer_costs_only_its_time() {
     let slow = reader().within(Duration::from_millis(500)).status(&path);
     assert_eq!(slow.unwrap_err().code, ErrorCode::TimedOut);
     assert!(start.elapsed() < Duration::from_secs(8));
+}
+
+/// Git says 16 MiB about them. Fleet keeps nothing of that.
+#[test]
+fn a_repository_can_have_very_many_files() {
+    const FILES: u32 = 100_000;
+    let (_scratch, path) = scratch();
+    let shop = path.join("shop");
+    repository(&shop);
+    let contents = git(&shop, &["rev-parse", "HEAD:a"]);
+    let folder = "packages/a-long-name-of-a-folder/src/components".repeat(2);
+    let list = (0..FILES).map(|number| format!("100644 {contents}\t{folder}/{number}\n"));
+    fs::write(path.join("list"), list.collect::<String>()).unwrap();
+    let add = std::process::Command::new("/usr/bin/git")
+        .arg("-C")
+        .arg(&shop)
+        .args(["update-index", "--index-info"])
+        .stdin(fs::File::open(path.join("list")).unwrap())
+        .status();
+    assert!(add.unwrap().success());
+    git(&shop, &["update-index", "--skip-worktree", "a"]);
+
+    let mut quiet = Vec::new();
+    let read = reader().quiet_files(&shop, &mut |kind, path| {
+        quiet.push((kind, path.to_owned()));
+        Ok(())
+    });
+    read.unwrap();
+    assert_eq!(quiet, [(Quiet::Hidden, "a".into())]);
+    // None of them is in the folder.
+    let state = reader().status(&shop).unwrap();
+    assert_eq!((state.staged, state.changed), (FILES, FILES));
 }

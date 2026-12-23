@@ -14,7 +14,7 @@ use super::processes;
 use crate::config::unreadable;
 use crate::disk;
 use crate::error::{Error, ErrorCode};
-use crate::git::{self, Git, GitDirs};
+use crate::git::{self, Git, GitDirs, Quiet};
 use crate::look::{Progress, each};
 use crate::merged::{Head, Work};
 use crate::model::worktree::{
@@ -180,12 +180,18 @@ impl Look<'_> {
         });
         facts.operation = Some(git::operation(&dirs.own).map_or(Halfway::No, Halfway::In));
         facts.local_files = Some(local_files(&path, &ignored, made)?);
-        let quiet = git.quiet_files(&path)?;
-        facts.hidden_files = Some(there(&path, &quiet.hidden)?);
-        let mut submodules = Paths::default();
-        for one in &quiet.submodules {
-            submodules.add(|| one.to_string_lossy().into_owned());
-        }
+        let (mut hidden, mut submodules) = (Paths::default(), Paths::default());
+        git.quiet_files(&path, &mut |kind, inside| {
+            let list = match kind {
+                // A part of the files that is not checked out has nothing to hide.
+                Quiet::Hidden if at(&path.join(inside))?.is_none() => return Ok(()),
+                Quiet::Hidden => &mut hidden,
+                Quiet::Submodule => &mut submodules,
+            };
+            list.add(|| inside.to_string_lossy().into_owned());
+            Ok(())
+        })?;
+        facts.hidden_files = Some(hidden);
         // What was checked out here before can still be in the folder of the worktree.
         if place != Place::Main && at(&dirs.own.join("modules"))?.is_some() {
             submodules.add(|| ".git/modules".into());
@@ -428,17 +434,6 @@ fn is_in_made(root: &Path, inside: &Path, made: &Made) -> bool {
         let stat = fs::symlink_metadata(root.join(folder));
         stat.map_or(true, |stat| made.contains(&(stat.dev(), stat.ino())))
     })
-}
-
-/// Those that exist. A part of the files that is not checked out has nothing to hide.
-fn there(folder: &Path, paths: &[PathBuf]) -> Result<Paths, Error> {
-    let mut found = Paths::default();
-    for path in paths {
-        if at(&folder.join(path))?.is_some() {
-            found.add(|| path.to_string_lossy().into_owned());
-        }
-    }
-    Ok(found)
 }
 
 fn below(folder: &str, listed: &disk::Listed) -> Paths {

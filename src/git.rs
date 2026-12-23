@@ -51,6 +51,9 @@ const VARIABLES: [(&str, &str); 7] = [
 /// The most output of one question. Four are asked at the same time.
 const MAX_OUTPUT: usize = 8 * 1024 * 1024;
 
+/// The most names of ignored files, all together.
+const MAX_IGNORED: usize = 4 * 1024 * 1024;
+
 /// More filters than this in one repository are no filters.
 const MAX_FILTERS: usize = 100;
 
@@ -100,13 +103,12 @@ pub struct Worktrees {
     pub hidden: Option<Error>,
 }
 
-/// What `git ls-files` says that `git status` does not. All paths are below the
-/// checkout.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct QuietFiles {
-    /// Somebody told Git not to look at these. They do not have to be there.
-    pub hidden: Vec<PathBuf>,
-    pub submodules: Vec<PathBuf>,
+/// What `git ls-files` says about a file that `git status` does not.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Quiet {
+    /// Somebody told Git not to look at it. It does not have to be there.
+    Hidden,
+    Submodule,
 }
 
 /// The settings of a repository that Fleet needs.
@@ -167,13 +169,39 @@ impl Git {
     }
 
     fn run(&self, tool: &Tool) -> Result<Told, Error> {
-        let told = tool.run_while(&mut || match self.stop.load(Ordering::Relaxed) {
+        self.run_using(tool, &mut |_| Ok(()))
+    }
+
+    /// Gives each line that ends with a zero to `read`, and keeps none of them. There can
+    /// be one for each file of the repository. The rest is in the answer.
+    fn run_lines(
+        &self,
+        tool: &Tool,
+        read: &mut dyn FnMut(&[u8]) -> Result<(), Error>,
+    ) -> Result<Told, Error> {
+        self.run_using(tool, &mut |output| {
+            let Some(end) = output.iter().rposition(|b| *b == 0) else {
+                return Ok(());
+            };
+            output[..end].split(|b| *b == 0).try_for_each(&mut *read)?;
+            output.drain(..=end);
+            Ok(())
+        })
+    }
+
+    fn run_using(
+        &self,
+        tool: &Tool,
+        take: &mut dyn FnMut(&mut Vec<u8>) -> Result<(), Error>,
+    ) -> Result<Told, Error> {
+        let mut go_on = || match self.stop.load(Ordering::Relaxed) {
             true => Err(Error::new(
                 ErrorCode::Internal,
                 "nobody waits for Git any more",
             )),
             false => Ok(()),
-        });
+        };
+        let told = tool.run_using(&mut go_on, take);
         // It has what is left of the time for several questions, and that number
         // says nothing to anybody.
         told.map_err(|e| match e.code {
@@ -289,13 +317,15 @@ impl Git {
             count += 1;
         }
         let tool = tool.env("GIT_CONFIG_COUNT", count.to_string());
-        let told = self.run(&tool)?;
+        let mut reading = StatusLines::default();
+        let told = self.run_lines(&tool, &mut |line| reading.add(line))?;
         // Git leaves out a folder that it cannot open, and still ends with 0.
         if told.code == Some(0) && !told.errors.trim().is_empty() {
             let message = format!("Git did not see everything: {}", quoted(told.errors.trim()));
             return Err(Error::new(ErrorCode::Unreadable, message));
         }
-        let (mut found, ignored) = status(&success(told)?)?;
+        is_whole(told)?;
+        let (mut found, ignored) = reading.end()?;
         if let (Some(branch), Some(_)) = (&found.branch, &found.upstream) {
             // The name that Git gave is a short one, and can be of either kind.
             let branch = format!("refs/heads/{branch}");
@@ -307,10 +337,15 @@ impl Git {
         Ok((found, ignored))
     }
 
-    /// Which files `git status` would say nothing about, and where a submodule is.
-    pub fn quiet_files(&self, folder: &Path) -> Result<QuietFiles, Error> {
-        let told = self.ask(folder, &["ls-files", "-v", "--stage", "-z"])?;
-        quiet_files(&success(told)?).ok_or_else(|| not_understood("the files of a checkout"))
+    /// Gives `tell` each file that `git status` would say nothing about, and each
+    /// submodule.
+    pub fn quiet_files(
+        &self,
+        folder: &Path,
+        tell: &mut dyn FnMut(Quiet, &Path) -> Result<(), Error>,
+    ) -> Result<(), Error> {
+        let tool = self.tool(folder, &["ls-files", "-v", "--stage", "-z"]);
+        is_whole(self.run_lines(&tool, &mut |line| quiet_file(line, tell))?)
     }
 
     /// When these commits were made. One that is not there is left out.
@@ -346,6 +381,14 @@ fn find_developer_tools() -> Result<(), Error> {
     }
     let folder = String::from_utf8_lossy(&told.output);
     tool::first(&[Path::new(folder.trim_end()).join("usr/bin/git")]).map(|_| ())
+}
+
+/// Nothing is left if each line had its end.
+fn is_whole(told: Told) -> Result<(), Error> {
+    match success(told)?.is_empty() {
+        true => Ok(()),
+        false => Err(not_understood("an answer that stops halfway")),
+    }
 }
 
 /// The output, or what the error of Git means.
@@ -576,78 +619,103 @@ fn settings(output: &[u8]) -> Settings {
     found
 }
 
-/// Reads lines like `H 100644 <contents> 0\t<path>`.
-fn quiet_files(output: &[u8]) -> Option<QuietFiles> {
-    let mut found = QuietFiles::default();
-    for line in output.split(|b| *b == 0).filter(|line| !line.is_empty()) {
-        let tab = line.iter().position(|b| *b == b'\t')?;
-        let path = || PathBuf::from(OsStr::from_bytes(&line[tab + 1..]));
-        let [sign, b' ', about @ ..] = &line[..tab] else {
-            return None;
-        };
-        // A small letter is `--assume-unchanged`, and this one `--skip-worktree`.
-        if sign.is_ascii_lowercase() || *sign == b'S' {
-            found.hidden.push(path());
-        }
-        if about.starts_with(b"160000 ") {
-            found.submodules.push(path());
-        }
+/// Reads a line like `H 100644 <contents> 0\t<path>`. The path is below the checkout.
+fn quiet_file(
+    line: &[u8],
+    tell: &mut dyn FnMut(Quiet, &Path) -> Result<(), Error>,
+) -> Result<(), Error> {
+    let wrong = || not_understood("the files of a checkout");
+    let tab = line.iter().position(|b| *b == b'\t').ok_or_else(wrong)?;
+    let path = Path::new(OsStr::from_bytes(&line[tab + 1..]));
+    let [sign, b' ', about @ ..] = &line[..tab] else {
+        return Err(wrong());
+    };
+    // A small letter is `--assume-unchanged`, and this one `--skip-worktree`.
+    if sign.is_ascii_lowercase() || *sign == b'S' {
+        tell(Quiet::Hidden, path)?;
     }
-    Some(found)
+    if about.starts_with(b"160000 ") {
+        tell(Quiet::Submodule, path)?;
+    }
+    Ok(())
 }
 
-fn status(output: &[u8]) -> Result<(Status, Vec<PathBuf>), Error> {
-    let wrong = || not_understood("the state of a checkout");
-    let mut found = Status::default();
-    let mut ignored = Vec::new();
-    let mut has_branch = false;
-    let mut lines = output.split(|b| *b == 0);
-    while let Some(line) = lines.next() {
+/// Reads the answer of `git status`, one line after the other.
+#[derive(Default)]
+struct StatusLines {
+    found: Status,
+    ignored: Vec<PathBuf>,
+    /// How long the names of those are together.
+    length: usize,
+    has_branch: bool,
+    /// The next line is the name from before a rename.
+    has_old_name: bool,
+}
+
+impl StatusLines {
+    fn add(&mut self, line: &[u8]) -> Result<(), Error> {
+        let wrong = || not_understood("the state of a checkout");
+        if std::mem::take(&mut self.has_old_name) {
+            return Ok(());
+        }
+        let found = &mut self.found;
         match line {
-            [b'#', b' ', header @ ..] => {
-                let header = String::from_utf8_lossy(header);
-                let (name, value) = header.split_once(' ').ok_or_else(wrong)?;
-                match name {
-                    "branch.oid" => found.head = commit(value.as_bytes()),
-                    "branch.head" => {
-                        has_branch = true;
-                        found.branch = (value != "(detached)").then(|| value.into());
-                    }
-                    "branch.upstream" => {
-                        found.upstream = Some(Upstream {
-                            name: value.into(),
-                            ahead: None,
-                            behind: None,
-                        });
-                    }
-                    "branch.ab" => {
-                        let (ahead, behind) = value.split_once(' ').ok_or_else(wrong)?;
-                        let number = |text: &str, sign| text.strip_prefix(sign)?.parse().ok();
-                        let upstream = found.upstream.as_mut().ok_or_else(wrong)?;
-                        upstream.ahead = Some(number(ahead, '+').ok_or_else(wrong)?);
-                        upstream.behind = Some(number(behind, '-').ok_or_else(wrong)?);
-                    }
-                    _ => {}
-                }
-            }
+            [b'#', b' ', header @ ..] => self.header(&String::from_utf8_lossy(header))?,
             [kind @ (b'1' | b'2'), b' ', staged, changed, b' ', ..] => {
                 found.staged += u32::from(*staged != b'.');
                 found.changed += u32::from(*changed != b'.');
-                // The name from before a rename is a line of its own.
-                if *kind == b'2' {
-                    lines.next().ok_or_else(wrong)?;
-                }
+                self.has_old_name = *kind == b'2';
             }
             [b'u', b' ', ..] => found.conflicted += 1,
             [b'?', b' ', ..] => found.untracked += 1,
-            [b'!', b' ', path @ ..] => ignored.push(OsStr::from_bytes(path).into()),
-            [] => {}
+            [b'!', b' ', path @ ..] => {
+                self.length += path.len();
+                if self.length > MAX_IGNORED {
+                    let message = "Git ignores too many files to look at each of them";
+                    return Err(Error::new(ErrorCode::MessageTooLarge, message));
+                }
+                self.ignored.push(OsStr::from_bytes(path).into());
+            }
             _ => return Err(wrong()),
         }
+        Ok(())
     }
-    match has_branch {
-        true => Ok((found, ignored)),
-        false => Err(wrong()),
+
+    fn header(&mut self, header: &str) -> Result<(), Error> {
+        let wrong = || not_understood("the state of a checkout");
+        let found = &mut self.found;
+        let (name, value) = header.split_once(' ').ok_or_else(wrong)?;
+        match name {
+            "branch.oid" => found.head = commit(value.as_bytes()),
+            "branch.head" => {
+                self.has_branch = true;
+                found.branch = (value != "(detached)").then(|| value.into());
+            }
+            "branch.upstream" => {
+                found.upstream = Some(Upstream {
+                    name: value.into(),
+                    ahead: None,
+                    behind: None,
+                });
+            }
+            "branch.ab" => {
+                let (ahead, behind) = value.split_once(' ').ok_or_else(wrong)?;
+                let number = |text: &str, sign| text.strip_prefix(sign)?.parse().ok();
+                let upstream = found.upstream.as_mut().ok_or_else(wrong)?;
+                upstream.ahead = Some(number(ahead, '+').ok_or_else(wrong)?);
+                upstream.behind = Some(number(behind, '-').ok_or_else(wrong)?);
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    /// An empty answer is not a clean checkout.
+    fn end(self) -> Result<(Status, Vec<PathBuf>), Error> {
+        match self.has_branch && !self.has_old_name {
+            true => Ok((self.found, self.ignored)),
+            false => Err(not_understood("the state of a checkout")),
+        }
     }
 }
 
@@ -657,6 +725,24 @@ mod tests {
 
     fn lines(text: &str) -> Vec<u8> {
         text.replace('\n', "\0").into_bytes()
+    }
+
+    fn status(text: &str) -> Result<(Status, Vec<PathBuf>), Error> {
+        let mut reading = StatusLines::default();
+        text.lines()
+            .try_for_each(|line| reading.add(line.as_bytes()))?;
+        reading.end()
+    }
+
+    fn quiet_files(lines: &[&[u8]]) -> Result<Vec<(Quiet, PathBuf)>, Error> {
+        let mut found = Vec::new();
+        for line in lines {
+            quiet_file(line, &mut |kind, path| {
+                found.push((kind, path.to_owned()));
+                Ok(())
+            })?;
+        }
+        Ok(found)
     }
 
     #[test]
@@ -696,7 +782,7 @@ mod tests {
             # branch.ab +2 -13\n# stash 4\n1 .M N... 1 1 1 a a a b\n1 M. N... 1 1 1 a a a b\n\
             1 MM N... 1 1 1 a a a ? odd\n2 R. N... 1 1 1 a a R100 new\nu old\n\
             u UU N... 1 1 1 1 a a a c\n? d/\n? 1 x\n! e\n";
-        let (found, ignored) = status(&lines(text)).unwrap();
+        let (found, ignored) = status(text).unwrap();
         assert_eq!(ignored, [Path::new("e")]);
         assert_eq!(
             (
@@ -714,7 +800,7 @@ mod tests {
 
     #[test]
     fn what_git_does_not_say_stays_unknown() {
-        let read = |text: &str| status(&lines(text)).unwrap().0;
+        let read = |text: &str| status(text).unwrap().0;
         let none = read("# branch.oid 12ab\n# branch.head main\n");
         assert_eq!(none.upstream, None);
         let gone = read("# branch.oid 12ab\n# branch.head main\n# branch.upstream origin/x\n");
@@ -726,20 +812,29 @@ mod tests {
         assert_eq!((new.head, new.branch.as_deref()), (None, Some("main")));
         // An empty answer is not a clean checkout.
         for wrong in ["", "x\n", "# branch.head a\n# branch.ab +1 -1\n"] {
-            assert!(status(&lines(wrong)).is_err(), "{wrong}");
+            assert!(status(wrong).is_err(), "{wrong}");
         }
     }
 
     #[test]
     fn files_that_git_does_not_look_at_are_known() {
-        let text = b"H 100644 1a 0\ta\0S 100644 1a 0\tb\tc\0h 100644 1a 0\td\xff\0\
-            s 100644 1a 0\te\0M 100644 1a 2\tf\0H 160000 1a 0\tg\0";
-        let found = quiet_files(text).unwrap();
-        let hidden = [&b"b\tc"[..], b"d\xff", b"e"].map(OsStr::from_bytes);
-        assert_eq!(found.hidden, hidden);
-        assert_eq!(found.submodules, [Path::new("g")]);
-        assert_eq!(quiet_files(b""), Some(QuietFiles::default()));
-        assert_eq!(quiet_files(b"a\0"), None);
+        let text: [&[u8]; 6] = [
+            b"H 100644 1a 0\ta",
+            b"S 100644 1a 0\tb\tc",
+            b"h 100644 1a 0\td\xff",
+            b"s 100644 1a 0\te",
+            b"M 100644 1a 2\tf",
+            b"H 160000 1a 0\tg",
+        ];
+        let expected = [
+            (Quiet::Hidden, &b"b\tc"[..]),
+            (Quiet::Hidden, b"d\xff"),
+            (Quiet::Hidden, b"e"),
+            (Quiet::Submodule, b"g"),
+        ];
+        let expected = expected.map(|(kind, path)| (kind, OsStr::from_bytes(path).into()));
+        assert_eq!(quiet_files(&text).unwrap(), expected);
+        assert!(quiet_files(&[b"a"]).is_err() && quiet_files(&[b""]).is_err());
     }
 
     #[test]
