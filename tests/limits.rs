@@ -101,7 +101,7 @@ fn a_change_too_many_is_found() {
 fn a_history_that_is_not_whole_is_found() {
     for change in [
         r#"s/\("disk":{[^[]*"used_bytes":\)[0-9]*/\17/"#,
-        r#"s/\(.*"disk":{.*"used_bytes":\)[0-9]*/\17/"#,
+        r#"s/\(.*"disk":{[^[]*"used_bytes":\)[0-9]*/\17/"#,
         r#"s/"cpu":\[[0-9]*,/"cpu":[null,/"#,
         r#"s/computer-57/computer-58/"#,
     ] {

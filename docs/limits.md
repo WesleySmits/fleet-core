@@ -42,7 +42,7 @@ A time is from the start of the program to its end, with only the variables that
 - **Your computer.** A slow disk, a virus scanner or other work can make every number higher.
 - **Your network.** Both sides of B4 and B5 are on one computer. A real connection adds its own delay to every question and answer.
 - **The first time.** Only repeated runs count, when the system has the files in memory already.
-- **Many computers.** B5 has three. A test has a hundred, of which 98 are silent, and only proves that they do not wait for each other.
+- **Many computers.** B5 has three. A test has a hundred, of which 98 are silent, and only proves that they do not wait for each other. On the Mac below, `fleet status --all --refresh` took at most 4.3 seconds with these, two at the same time 5.6 and three 6.7, because all of them wait for the same disk.
 - **Large packages on their way.** B4 sends 5 KiB. No limit says how long an installation of 6.5 MB takes, or how much memory `fleet apply` needs.
 - **A loss of power.** The recovery row kills the program, not the computer.
 - **Every moment of a crash.** The kills come at random steps, and most hit the early ones. The tests cover each step, without measuring time.

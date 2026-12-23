@@ -24,7 +24,7 @@ A target with `transport = "local"` has to be this computer, and shows the same 
 
 ## All computers at once
 
-`fleet status --all --refresh` measures this computer and all targets of [the configuration](configuration.md) at the same time. It takes at most 5 seconds, however many of them are off. Several of these commands at the same time can take longer, because they store their answers one by one:
+`fleet status --all --refresh` measures this computer and all targets of [the configuration](configuration.md) at the same time. It takes at most 5 seconds, however many of them are off. With many computers, several of these commands at the same time can take longer, because all answers wait for the same disk:
 
 ```
 desk (this computer)
