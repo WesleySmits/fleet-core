@@ -403,7 +403,7 @@ fn a_refresh_of_all_tells_what_happened_to_the_history() {
     assert_eq!((exit, &one.error, &one.history), (Some(0), &None, &None));
     let error = one.history_error.unwrap();
     assert_eq!(error.code, ErrorCode::UnsupportedVersion);
-    assert!(one.cpu.reading.last_good.is_some() && !one.cpu.is_old);
+    assert!(one.cpu.reading.last_good.is_some() && one.cpu.is_current);
     assert_eq!(fs::read_to_string(root.join(FILE)).unwrap(), NEWER);
 
     let text = text(&overview(&root, 0, &["--refresh"]));

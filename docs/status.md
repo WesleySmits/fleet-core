@@ -24,7 +24,7 @@ A target with `transport = "local"` has to be this computer, and shows the same 
 
 ## All computers at once
 
-`fleet status --all --refresh` measures this computer and all targets of [the configuration](configuration.md) at the same time. It takes at most 5 seconds, however many of them are off:
+`fleet status --all --refresh` measures this computer and all targets of [the configuration](configuration.md) at the same time. It takes at most 5 seconds, however many of them are off. Several of these commands at the same time can take longer, because they store their answers one by one:
 
 ```
 desk (this computer)
@@ -46,6 +46,7 @@ Last 24 hours, the highest of each: ▁ 0%, █ 100%, · nobody measured, x no v
 - `error` is there for a computer that could not be asked, for example because it is not paired. The values from before are still shown if there are any.
 - This computer is always the first, also if the configuration has no target for it. A target with `transport = "local"` that is another computer gets the error `wrong-target` and no numbers. As long as nothing on this computer says which target it is, the first one by name counts.
 - With many computers each gets a little less than 4.5 seconds, because storing all outcomes takes time: 3.1 seconds with a hundred. The message tells the real number.
+- An SSH server refuses some connections if more than ten begin at once, and those computers are then `not-reachable`. If you have that many behind one host, raise `MaxStartups` in the `sshd_config` there, for example to `100`.
 
 Without `--refresh` it shows what is stored for all of them, by name, and makes no connection.
 
@@ -107,9 +108,9 @@ A `fleet.status` document has `now_ms`, `lost` (why old values are gone, or `nul
 
 A `fleet.overview` document, from `--all`, has one `now_ms` and a list `computers`. Each of these has:
 
-- `target`: its name, or `null` for this computer if the configuration has none. `is_here` is `true` for this computer only.
+- `target`: its name, or `null` for this computer if the configuration has none. `is_here` is `true` for this computer only, and `is_local` for a target with `transport = "local"`.
 - `error`: why it could not be asked, or why what is stored about it cannot be used, or `null`. A computer that was asked and gave no answer has a `failure` at each value instead.
-- `lost`, `cpu`, `memory` and `disk` as above. Each of the three also has `is_old`, which is `true` where the text says `OLD`.
+- `lost`, `cpu`, `memory` and `disk` as above. Each of the three also has `is_current`, which is `true` if the value says how the computer is now. A value that is there and not current is `OLD` in the text.
 - `history`: the last day. If nobody ever measured, it is a day without values.
 - `history_error`: what is wrong with the history, or `null`. It says nothing about the values. With an `error` it can be `null` although the history lacks this measurement.
 

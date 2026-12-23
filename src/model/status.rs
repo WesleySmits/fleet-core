@@ -183,11 +183,10 @@ impl<T> Reading<T> {
         }
     }
 
-    /// Whether there is a value that does not say how the computer is now: the
-    /// last attempt failed, or the value is too old or nobody can tell its age.
-    pub fn is_old(&self, now: Millis) -> bool {
-        let is_recent = self.age_ms(now).is_some_and(|age| age <= FRESH_MS);
-        self.last_good.is_some() && (self.failure.is_some() || !is_recent)
+    /// Whether there is a value that says how the computer is now: the last attempt
+    /// went well, and not too long ago as far as anybody can tell.
+    pub fn is_current(&self, now: Millis) -> bool {
+        self.failure.is_none() && self.age_ms(now).is_some_and(|age| age <= FRESH_MS)
     }
 }
 
@@ -323,19 +322,18 @@ mod tests {
     }
 
     #[test]
-    fn a_value_is_old_unless_it_says_how_the_computer_is_now() {
+    fn a_value_is_current_if_it_says_how_the_computer_is_now() {
         let never: Reading<u32> = Reading::NEVER;
-        assert!(!never.is_old(5));
+        assert!(!never.is_current(5));
         let mut reading = reading(&[(Ok(1), 1000, 1000)]);
-        assert!(!reading.is_old(1000) && !reading.is_old(1000 + FRESH_MS));
-        assert!(reading.is_old(1001 + FRESH_MS));
+        assert!(reading.is_current(1000) && reading.is_current(1000 + FRESH_MS));
+        assert!(!reading.is_current(1001 + FRESH_MS));
         // The clock was set back, so nobody knows.
-        assert!(reading.is_old(999));
+        assert!(!reading.is_current(999));
         reading.record(failed(), 1001, 1001);
-        assert!(reading.is_old(1001));
-        // There is nothing that could be old.
+        assert!(!reading.is_current(1001));
         let failed = super::tests::reading(&[(failed(), 1, 1)]);
-        assert!(!failed.is_old(FRESH_MS * 2));
+        assert!(!failed.is_current(1));
     }
 
     #[test]
