@@ -4,7 +4,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::contract::{self, Message};
 use crate::error::{Error, ErrorCode};
-use crate::model::{Attempt, BasisPoints, Millis, Observation, Reading, TargetId, Usage};
+use crate::model::{
+    Attempt, BasisPoints, DayHistory, Millis, Observation, Reading, TargetId, Usage,
+};
 use crate::store::{Lock, Store};
 
 /// Where the values of this computer are, or those of another one. That has a
@@ -16,8 +18,21 @@ fn file(target: Option<&TargetId>) -> String {
     }
 }
 
+/// The last day of the same computer. A file of its own, so that showing the
+/// values does not have to read it.
+fn history_file(target: Option<&TargetId>) -> String {
+    match target {
+        None => "history/this-computer.json".into(),
+        Some(id) => format!("history/targets/{id}.json"),
+    }
+}
+
 impl Message for Observation {
     const SCHEMA: &'static str = "fleet.observation";
+}
+
+impl Message for DayHistory {
+    const SCHEMA: &'static str = "fleet.history";
 }
 
 /// The answer to `fleet status`.
@@ -80,18 +95,28 @@ pub fn stored(
     target: Option<&TargetId>,
     clock: impl FnOnce() -> Millis,
 ) -> Result<Status, Error> {
-    match load(store, &file(target)) {
-        // The clock comes after the file, or a value that another process stored
-        // in between would seem to lie in the future.
-        Ok(known) => Ok(Status::new(known, None, clock())),
-        Err(e) if is_damage(e.code) => {
-            let which = target.map_or(String::new(), |id| format!(" --target {id}"));
-            let message =
-                format!("{e}; 'fleet status{which} --refresh' measures again and replaces it");
-            Err(Error::new(e.code, message))
-        }
-        Err(e) => Err(e),
+    let known = load(store, &file(target)).map_err(|e| advise(target, e))?;
+    // The clock comes after the file, or a value that another process stored in
+    // between would seem to lie in the future.
+    let known = known.unwrap_or(Observation::NEVER);
+    Ok(Status::new(known, None, clock()))
+}
+
+/// The history of the same computer as it was stored last, so its end can be long
+/// ago. If nobody ever measured, it is empty. An error says nothing about the values.
+pub fn history(store: &Store, target: Option<&TargetId>) -> Result<DayHistory, Error> {
+    let known = load(store, &history_file(target)).map_err(|e| advise(target, e))?;
+    Ok(known.unwrap_or_else(|| DayHistory::empty(0)))
+}
+
+/// Says how to get rid of a damaged file.
+fn advise(target: Option<&TargetId>, e: Error) -> Error {
+    if !is_damage(e.code) {
+        return e;
     }
+    let which = target.map_or(String::new(), |id| format!(" --target {id}"));
+    let message = format!("{e}; 'fleet status{which} --refresh' measures again and replaces it");
+    Error::new(e.code, message)
 }
 
 /// Measures and stores nothing.
@@ -102,6 +127,15 @@ pub fn measured(measure: impl FnOnce() -> Attempt, clock: impl FnOnce() -> Milli
     Status::new(known, None, now)
 }
 
+/// What a refresh stored.
+#[derive(Debug)]
+pub struct Refreshed {
+    pub status: Status,
+    /// An error if the attempt could not be added. The values are stored and right
+    /// all the same.
+    pub history: Result<DayHistory, Error>,
+}
+
 /// Measures, and adds the result to what is stored at that moment. The lock is
 /// not held while measuring, so nobody has to wait for that.
 pub fn refresh(
@@ -109,7 +143,7 @@ pub fn refresh(
     target: Option<&TargetId>,
     measure: impl FnOnce() -> Attempt,
     clock: impl FnOnce() -> Millis,
-) -> Result<Status, Error> {
+) -> Result<Refreshed, Error> {
     refresh_if(store, target, measure, || Ok(()), clock)
 }
 
@@ -121,20 +155,56 @@ pub(crate) fn refresh_if(
     measure: impl FnOnce() -> Attempt,
     still_right: impl FnOnce() -> Result<(), Error>,
     clock: impl FnOnce() -> Millis,
-) -> Result<Status, Error> {
+) -> Result<Refreshed, Error> {
     let attempt = measure();
     let _lock = store.lock("status")?;
     still_right()?;
     let now = clock();
     let file = file(target);
-    let (mut known, lost) = match load(store, &file) {
-        Ok(known) => (known, None),
-        Err(e) if is_damage(e.code) => (Observation::NEVER, Some(e)),
-        Err(e) => return Err(e),
-    };
-    known.record(attempt, now);
+    let (known, lost) = usable(load(store, &file))?;
+    let mut known = known.unwrap_or(Observation::NEVER);
+    known.record(attempt.clone(), now);
     store.replace(&file, &contract::encode(&known)?)?;
-    Ok(Status::new(known, lost, now))
+    // After the values, because whatever is wrong with the history may not keep
+    // those from being stored.
+    let (history, damage) = match add(store, &history_file(target), &attempt, now) {
+        Ok((history, damage)) => (Ok(history), damage),
+        Err(e) => (Err(e), None),
+    };
+    let lost = match (lost, damage) {
+        (Some(one), Some(other)) => Some(Error::new(one.code, format!("{one}; {other}"))),
+        (one, other) => one.or(other),
+    };
+    let status = Status::new(known, lost, now);
+    Ok(Refreshed { status, history })
+}
+
+/// Adds an attempt to the stored history. Also gives why the history from before
+/// is gone, if it is.
+fn add(
+    store: &Store,
+    file: &str,
+    attempt: &Attempt,
+    now: Millis,
+) -> Result<(DayHistory, Option<Error>), Error> {
+    let (known, damage) = usable(load(store, file))?;
+    let mut history = known.unwrap_or_else(|| DayHistory::empty(now));
+    history.record(attempt, now);
+    store.replace(file, &contract::encode(&history)?)?;
+    let damage = damage.map(|e| {
+        let message = format!("the history of the last day was damaged: {e}");
+        Error::new(e.code, message)
+    });
+    Ok((history, damage))
+}
+
+/// For a new measurement a damaged file is as good as none. The error says that
+/// its contents are gone.
+fn usable<T>(loaded: Result<Option<T>, Error>) -> Result<(Option<T>, Option<Error>), Error> {
+    match loaded {
+        Err(e) if is_damage(e.code) => Ok((None, Some(e))),
+        loaded => Ok((loaded?, None)),
+    }
 }
 
 /// Forgets what is stored about another computer. No measurement is stored until
@@ -142,14 +212,17 @@ pub(crate) fn refresh_if(
 pub(crate) fn forget(store: &Store, target: &TargetId) -> Result<Lock, Error> {
     let lock = store.lock("status")?;
     store.remove(&file(Some(target)))?;
+    store.remove(&history_file(Some(target)))?;
     Ok(lock)
 }
 
-fn load(store: &Store, file: &str) -> Result<Observation, Error> {
+/// `None` if there is no such file.
+fn load<T: Message>(store: &Store, file: &str) -> Result<Option<T>, Error> {
     let Some(bytes) = store.read(file)? else {
-        return Ok(Observation::NEVER);
+        return Ok(None);
     };
     contract::decode(&bytes)
+        .map(Some)
         .map_err(|e| Error::new(e.code, format!("cannot use the stored {file}: {e}")))
 }
 

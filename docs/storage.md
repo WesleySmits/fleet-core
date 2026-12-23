@@ -20,6 +20,7 @@ Fleet makes the folder and any missing folder above it. Folders get mode 0700 an
 | `identity.json`, `plans/<run>.json`, `owners/<digest>.json` | [Plans](plan.md), who they are for, and who manages each link |
 | `sent/<run>.json` | A plan that [another computer](remote.md) keeps too, and how to reach it. Stored before that computer may carry it out |
 | `status/this-computer.json`, `status/targets/<target>.json` | The last [measurements](status.md) |
+| `history/this-computer.json`, `history/targets/<target>.json` | What was measured in [the last day](status.md#the-last-day), at most 2.6 KB for each computer. Stored after the measurement itself, so after an interruption it can lack that one |
 | `offer.json`, `pairing.json` | An open offer and the controller of this computer. Both hold a secret, see [Pairing](pairing.md) |
 | `paired/<target>.json` | A computer that this one is paired with, and the secret that they share |
 | `objects/<2 digits>/<62 digits>` | The contents of one file, under its SHA-256 |

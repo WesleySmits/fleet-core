@@ -37,10 +37,27 @@ The old value stays, with its own time. Fleet says that it is old, and when and 
 
 `--refresh` ends with exit code 1 if the last attempt failed for at least one value, and prints everything it knows. If the result cannot be stored, for example because the disk is full, it prints only that error. Without `--refresh` the exit code is 0, because showing what is stored worked.
 
+## The last day
+
+Every `--refresh` that stores a measurement also adds it to the history of that computer, whichever command or program asked for it. Fleet starts nothing by itself. **So there are only values from moments at which somebody or something ran a refresh**, and a day without one is an empty day.
+
+The history is one day in 96 steps of 15 minutes. They start at whole quarters of an hour in UTC, and the last one is the current one. Each step keeps:
+
+- the highest value measured in it for processor, memory and disk, as a part of the whole. A short peak stays visible, and a quiet moment after it does not hide it
+- whether an attempt in it failed for at least one value
+
+A measurement counts at the time that it was made, also if it is stored later. What is older than a day is dropped, and so is what lies in the future after the clock was set back. The size does not grow with the number of refreshes, and nothing else is left out.
+
+A new [pairing](pairing.md) under the same name starts an empty history.
+
+No command shows the history yet. If `--refresh` cannot add to it, the values are stored and shown all the same, and the text says why.
+
 ## When the stored file cannot be used
 
 - **Damaged:** `fleet status`, with or without `--target`, reports an error with exit code 3 and shows no numbers. `--refresh` replaces the file and says once that the old values are gone.
 - **Written by a newer version of Fleet:** both report `unsupported-version` with exit code 3 and leave the file alone.
+
+The history has a file of its own with the same two rules, but it never keeps the values from being shown. `--refresh` replaces a damaged one and says so once, together with the values. It leaves one of a newer version alone.
 
 ## Clocks and simultaneous measurements
 

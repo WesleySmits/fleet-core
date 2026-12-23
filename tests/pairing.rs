@@ -403,10 +403,13 @@ fn a_new_pairing_forgets_what_was_known_under_that_name() {
     let two = Two::new();
     two.pair();
     assert!(!two.refresh().unwrap().is_empty());
+    let history = || fleet::status::history(&two.desk.store(), Some(&id())).unwrap();
+    assert_ne!(history(), DayHistory::empty(0));
     two.pair();
     let (root, desired) = (two.desk.root(), two.desired());
     let status = remote::stored(&root, &desired, &id(), clock).unwrap();
     assert!(status.is_empty());
+    assert_eq!(history(), DayHistory::empty(0));
 }
 
 #[test]
@@ -494,7 +497,8 @@ fn a_value_has_the_time_from_before_the_question() {
         1000 * looks.get()
     };
     let (root, desired) = (two.desk.root(), two.desired());
-    let status = remote::refresh(&root, &desired, &id(), LIMIT, clock).unwrap();
+    let refreshed = remote::refresh(&root, &desired, &id(), LIMIT, clock).unwrap();
+    let status = refreshed.status;
     assert!(!status.has_failure(), "{status:?}");
     assert_eq!(measured_at(&status), Some(1000));
     assert_eq!((status.now_ms, status.cpu.age_ms), (2000, Some(1000)));
@@ -989,7 +993,7 @@ mod crash {
     fn measured_before(two: &Two) {
         let broken = || Err(Error::new(ErrorCode::Internal, "no sensor"));
         let attempt = || Attempt {
-            at_ms: 1,
+            at_ms: clock(),
             cpu: BasisPoints::try_from(1),
             memory: broken(),
             disk: broken(),
@@ -1030,6 +1034,11 @@ mod crash {
             let (root, desired) = (two.desk.root(), two.desired());
             let status = remote::stored(&root, &desired, &id(), clock).unwrap();
             assert!(!status.has_failure(), "{step}: {status:?}");
+            // The failures of before are of the old pairing too.
+            let history = fleet::status::history(&two.desk.store(), Some(&id())).unwrap();
+            let failed = serde_json::to_value(&history).unwrap()["failed"].clone();
+            let failed = failed.as_array().unwrap().contains(&true.into());
+            assert!(!failed, "{step}: {history:?}");
             paused
         });
     }
@@ -1053,10 +1062,13 @@ mod crash {
                 two.hide_stored();
                 two.print(done.text());
                 assert_eq!(ids(two), (None, Some(new.clone())));
-                let status = two.desk.root().join("status/targets/laptop.json");
+                let old = ["status", "history"].map(|folder| {
+                    let file = format!("{folder}/targets/laptop.json");
+                    two.desk.root().join(file).exists()
+                });
                 let known = two.paired().map(|paired| paired.enrolment.pairing);
                 // Never the values of another computer next to a new pairing.
-                assert!(known.as_ref() != Some(&new) || !status.exists());
+                assert!(known.as_ref() != Some(&new) || old == [false; 2]);
                 if done.signal != Some(9) {
                     assert_eq!((done.exit, known), (Some(0), Some(new)), "{done:?}");
                     return false;

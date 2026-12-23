@@ -4,6 +4,7 @@
 mod desired;
 mod digest;
 mod grant;
+mod history;
 mod id;
 mod journal;
 mod package;
@@ -21,6 +22,7 @@ pub use digest::Digest;
 pub use grant::{
     Action, Grant, MAX_CLOCK_SKEW_MS, MAX_GRANT_MS, Request, Resource, ResourceKind, authorize,
 };
+pub use history::DayHistory;
 pub use id::{
     Actor, ActorId, ActorKind, InstanceId, LinkName, OwnerId, PackageName, PairingId, ProductId,
     RunId, Target, TargetId,

@@ -234,7 +234,7 @@ impl Two {
         let (root, desired) = (self.desk.root(), self.desired());
         let result = remote::refresh(&root, &desired, &id(), limit, clock);
         self.print(format!("{result:?}"));
-        result
+        result.map(|refreshed| refreshed.status)
     }
 
     /// Why the last refresh gave no values.
@@ -288,8 +288,8 @@ impl Two {
         all.extend(self.laptop.untouched());
         all.extend(self.desk.untouched());
         all.extend(self.settings());
-        let status =
-            |line: &String| line.contains("/fleet/status") || line.contains(".lock-status");
+        let names = ["/fleet/status", "/fleet/history", ".lock-status"];
+        let status = |line: &String| names.iter().any(|name| line.contains(name));
         let root = format!("{:?} ", self.desk.root());
         let own = self.desk.state().into_iter();
         all.extend(own.filter(|line| !status(line) && !line.starts_with(&root)));

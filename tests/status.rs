@@ -86,7 +86,9 @@ fn broken(at_ms: Millis) -> Attempt {
 /// Measures with `attempt`, one millisecond before the clock is read again.
 fn refresh(store: &Store, attempt: Attempt) -> Status {
     let now = attempt.at_ms + 1;
-    status::refresh(store, None, || attempt, || now).unwrap()
+    status::refresh(store, None, || attempt, || now)
+        .unwrap()
+        .status
 }
 
 fn cpu(status: &Status) -> Option<(u16, Millis)> {
@@ -205,7 +207,9 @@ fn a_slow_older_attempt_does_not_replace_a_newer_one() {
         refresh(&fast, works(2000, 22));
         works(1000, 11)
     };
-    let shown = status::refresh(&slow, None, measure, || 2500).unwrap();
+    let shown = status::refresh(&slow, None, measure, || 2500)
+        .unwrap()
+        .status;
     assert_eq!(cpu(&shown), Some((22, 2000)));
     assert_eq!(
         cpu(&status::stored(&slow, None, || 2500).unwrap()),
@@ -216,7 +220,9 @@ fn a_slow_older_attempt_does_not_replace_a_newer_one() {
         refresh(&fast, works(4000, 44));
         broken(3000)
     };
-    let shown = status::refresh(&slow, None, failing, || 4500).unwrap();
+    let shown = status::refresh(&slow, None, failing, || 4500)
+        .unwrap()
+        .status;
     assert_eq!(
         (cpu(&shown), cpu_failed_at(&shown)),
         (Some((44, 4000)), None)

@@ -16,7 +16,7 @@ use crate::model::{
 };
 use crate::plan::{read_identity, target};
 use crate::ssh::talk;
-use crate::status::{self, Status};
+use crate::status::{self, Refreshed, Status};
 use crate::store::Store;
 use crate::worker::Client;
 
@@ -124,7 +124,7 @@ pub fn refresh(
     id: &TargetId,
     limit: Duration,
     clock: impl Fn() -> Millis,
-) -> Result<Status, Error> {
+) -> Result<Refreshed, Error> {
     let route = route(desired, id)?;
     let store = Store::open_existing(root)?.ok_or_else(|| unknown(id))?;
     let (paired, bytes) = known(&store, desired, id)?;
