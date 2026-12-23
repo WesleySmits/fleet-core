@@ -48,6 +48,9 @@ const VARIABLES: [(&str, &str); 7] = [
     ("GIT_GRAFT_FILE", "/dev/null/none"),
 ];
 
+/// Where a person can keep settings and attributes for Git. They can name a filter.
+const PLACES: [&str; 2] = ["XDG_CONFIG_HOME", "GIT_CONFIG_GLOBAL"];
+
 /// The most output of one question. Four are asked at the same time.
 const MAX_OUTPUT: usize = 8 * 1024 * 1024;
 
@@ -223,6 +226,11 @@ impl Git {
         for (name, value) in VARIABLES {
             tool = tool.env(name, value);
         }
+        for name in PLACES {
+            if let Some(value) = std::env::var_os(name) {
+                tool = tool.env(name, value);
+            }
+        }
         for setting in SETTINGS {
             tool = tool.args(["-c", setting]);
         }
@@ -360,7 +368,8 @@ impl Git {
         let ask = |args: &[&str]| self.tool(folder, args).env("GIT_WORK_TREE", folder);
         let tool = ask(&["ls-files", "-v", "--stage", "-z"]);
         is_whole(self.run_lines(&tool, &mut |line| quiet_file(line, tell))?)?;
-        // Every file with any filter. Git LFS keeps all of a file in the repository.
+        // Every file with any filter. Git LFS keeps all of a file in the repository. The
+        // settings of the whole computer can name one too.
         let tool = ask(&[
             "ls-files",
             "-z",
@@ -368,7 +377,8 @@ impl Git {
             ":(exclude,top,attr:!filter)",
             ":(exclude,top,attr:-filter)",
             ":(exclude,top,attr:filter=lfs)",
-        ]);
+        ])
+        .env("GIT_CONFIG_NOSYSTEM", "0");
         is_whole(self.run_lines(&tool, &mut |line| {
             tell(Quiet::Filtered, Path::new(OsStr::from_bytes(line)))
         })?)
@@ -402,25 +412,30 @@ impl Git {
         Ok(first.map(|name| String::from_utf8_lossy(name).into_owned()))
     }
 
-    /// An error if a setting puts the files of this repository in another folder. The
-    /// names that Git keeps are then not below this one.
+    /// An error if the files of this repository are in another folder. The names that Git
+    /// keeps are then not below this one. Only Git knows which of its settings count here:
+    /// a linked worktree does not follow the `core.worktree` of the repository.
     fn is_at_home(&self, folder: &Path) -> Result<(), Error> {
-        let told = self.ask(folder, &["config", "-z", "--get", "core.worktree"])?;
-        if told.code == Some(1) && told.output.is_empty() {
+        let told = self.ask(folder, &["rev-parse", "--show-toplevel"])?;
+        let is_here = match told.code {
+            Some(0) => {
+                let output = success(told)?;
+                let there = output.strip_suffix(b"\n").unwrap_or(&output);
+                let there = Path::new(OsStr::from_bytes(there)).canonicalize();
+                there.is_ok_and(|there| folder.canonicalize().is_ok_and(|here| here == there))
+            }
+            // It says that it has no files, or it is broken, and then the next question
+            // fails too.
+            _ => {
+                let told = self.ask(folder, &["config", "-z", "--get", "core.worktree"])?;
+                told.code == Some(1) && told.output.is_empty() || success(told)?.is_empty()
+            }
+        };
+        if is_here {
             return Ok(());
         }
-        let output = success(told)?;
-        let there = Path::new(OsStr::from_bytes(
-            output.strip_suffix(b"\0").unwrap_or(&output),
-        ));
-        let there = dirs(folder)?.own.join(there).canonicalize();
-        match there.is_ok_and(|there| folder.canonicalize().is_ok_and(|here| here == there)) {
-            true => Ok(()),
-            false => {
-                let message = "its setting core.worktree says that its files are in another folder";
-                Err(Error::new(ErrorCode::NotPermitted, message))
-            }
-        }
+        let message = "Git says that its files are in another folder";
+        Err(Error::new(ErrorCode::NotPermitted, message))
     }
 
     /// When these commits were made. One that is not there is left out.

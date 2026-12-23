@@ -67,28 +67,35 @@ impl Removal<'_, '_> {
         // so all of them are emptied before the first one goes.
         for sign in &held.signs {
             let path = held.path.join(sign);
-            let above = self.above(sign, &path)?;
-            let (above, name) = (above.as_ref().unwrap_or(&held.folder), name(sign));
-            if self.kind(above, name, &path)? == Some(Kind::Folder) {
-                let below = self.open(above, name, &path)?;
+            let Some(above) = self.above(sign, &path)? else {
+                continue;
+            };
+            if self.kind(&above, name(sign), &path)? == Some(Kind::Folder) {
+                let below = self.open(&above, name(sign), &path)?;
                 self.empty(&below, &mut path.clone())?;
             }
         }
         // What is in a folder goes before the folder.
         for sign in held.signs.iter().rev() {
             let path = held.path.join(sign);
-            let above = self.above(sign, &path)?;
-            self.one(above.as_ref().unwrap_or(&held.folder), name(sign), &path)?;
+            if let Some(above) = self.above(sign, &path)? {
+                self.one(&above, name(sign), &path)?;
+            }
         }
         self.delete(&held.above, held.name(), Kind::Folder, &held.path)
     }
 
-    /// The folder that this sign is in. `None` if that is the whole one.
+    /// The folder that this sign is in. `None` if somebody else deleted it.
     fn above(&self, sign: &Path, path: &Path) -> Result<Option<OwnedFd>, Stopped> {
-        let above = sign.parent().filter(|above| *above != Path::new(""));
-        above
-            .map(|above| self.open(&self.held.folder, above.as_os_str(), path))
-            .transpose()
+        let folder = &self.held.folder;
+        let Some(above) = sign.parent().filter(|above| *above != Path::new("")) else {
+            let failed = |e| stopped(format!("a folder cannot be opened ({e})"), path);
+            return folder.try_clone().map(Some).map_err(failed);
+        };
+        match self.kind(folder, above.as_os_str(), path)? {
+            Some(_) => self.open(folder, above.as_os_str(), path).map(Some),
+            None => Ok(None),
+        }
     }
 
     /// `None` if it is gone. Somebody else can have deleted it, which is what this is for.

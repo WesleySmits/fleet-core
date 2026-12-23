@@ -88,6 +88,13 @@ Tasks and programs are looked at once, at the beginning. Something that starts a
 
 A repository or a person can name a program that changes a file before Git keeps it (`filter` in `.gitattributes`), for example to leave out a password or the results in a notebook. What is in the folder is then more than what Git has, and Git does not say so. So each file with a filter keeps the worktree. The one of Git LFS does not, because that keeps the whole file in the repository.
 
+Fleet only knows the filters of this moment, and there are two ways to miss one:
+
+- A filter that somebody took away after a file was added. Git still remembers the size and time of that file, and says that nothing changed.
+- On a paired computer, one in a file that `XDG_CONFIG_HOME` or `GIT_CONFIG_GLOBAL` leads to. Fleet follows these, but over SSH they are often not set.
+
+So `removable` is no promise for such a file. What removes a worktree has to compare what is really in each file with what Git has.
+
 Git can also change line endings, and what is between `$Id:` and `$`. That does not keep a worktree.
 
 ## Files that Git ignores

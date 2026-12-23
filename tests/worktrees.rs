@@ -486,6 +486,28 @@ fn a_file_that_a_filter_changes_keeps_a_worktree() {
 }
 
 #[test]
+fn a_filter_in_the_own_settings_of_a_person_counts_wherever_they_are() {
+    let shop = shop();
+    shop.add("side");
+    let other = shop.world.path("other");
+    let (settings, attributes) = (other.join("settings"), other.join("git/attributes"));
+    fs::create_dir_all(other.join("git")).unwrap();
+    fs::write(&attributes, "package.json filter=x\n").unwrap();
+    let text = format!("[core]\n\tattributesFile = {}\n", attributes.display());
+    fs::write(&settings, text).unwrap();
+    let is_hidden = |places: &[(&str, &Path)]| {
+        let mut command = shop.world.command(&["worktrees", "--refresh", "--json"]);
+        let out = command.envs(places.iter().copied()).output().unwrap();
+        let text = String::from_utf8(out.stdout).unwrap();
+        assert!(text.contains("recently-active"), "{text}");
+        text.contains("hidden-changes")
+    };
+    assert!(!is_hidden(&[]));
+    assert!(is_hidden(&[("XDG_CONFIG_HOME", &other)]));
+    assert!(is_hidden(&[("GIT_CONFIG_GLOBAL", &settings)]));
+}
+
+#[test]
 fn a_setting_of_one_worktree_does_not_hide_what_git_was_told_to_skip() {
     let shop = shop();
     git(&shop.main, &["config", "extensions.worktreeConfig", "true"]);

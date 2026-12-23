@@ -507,6 +507,30 @@ fn what_git_keeps_stays() {
     assert!(is_planned());
     git(&site, &["config", "core.worktree", "../.."]);
     refused(NotPermitted, "its files are in another folder");
+    // Git does not follow a file that is pulled in for this, so its names are about here.
+    git(&site, &["config", "--unset", "core.worktree"]);
+    fs::write(site.join(".git/more"), "[core]\n\tworktree = ../..\n").unwrap();
+    git(&site, &["config", "include.path", "more"]);
+    assert!(is_planned());
+    git(&site, &["add", "--force", "node_modules/a/index.js"]);
+    refused(NotPermitted, "keeps something in it");
+    git(&site, &["rm", "--quiet", "--cached", "-r", "node_modules"]);
+    git(&site, &["config", "--unset", "include.path"]);
+    // One that says it has no files can still keep some.
+    git(&site, &["config", "core.bare", "true"]);
+    assert!(is_planned());
+    git(&site, &["config", "core.bare", "false"]);
+    // A linked worktree has its files where it is, whatever the repository says.
+    git(&site, &["config", "core.worktree", text(&site)]);
+    let linked = home.join("code/linked");
+    git(
+        &site,
+        &["worktree", "add", "--quiet", "--detach", text(&linked)],
+    );
+    let other = installed(&linked);
+    let out = world.fleet(&clean(&[&other], &["--dry-run", "--json"]));
+    assert!(planned(&out).operation.is_some());
+    git(&site, &["worktree", "remove", "--force", text(&linked)]);
     git(&site, &["config", "--unset", "core.worktree"]);
     // A program that the repository names is never started.
     let trap = home.join("trap");
