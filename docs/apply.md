@@ -18,7 +18,7 @@ A person has to type `yes` after the question. Any other answer, the end of the 
 
 Ctrl-C after the `yes` stops Fleet without a word. A run on this computer can be left unfinished then, and one on another computer goes on. `fleet inspect RUN` tells, with the ID at the end of the plan.
 
-Standard input and standard error both have to be a terminal. Otherwise the answer is `approval-required`. With `--json` the question goes to standard error too, so that standard output stays one document. There is no option to skip the question.
+Standard input and standard error both have to be a terminal. Otherwise the answer is `approval-required`. With `--json` the question goes to standard error too, so that standard output stays one document. There is no option to skip the question. To place what the configuration asks for without one, use [`fleet sync`](sync.md).
 
 ## What happens
 

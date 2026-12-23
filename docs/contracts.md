@@ -43,10 +43,14 @@ A check that ran and found problems did not fail. It prints its own document, wh
 | Grant | Permission from the owner for one run of one exact plan, for at most 15 minutes |
 | Run | One plan being carried out |
 
-A grant names the run, plan digest, owner, target, actor and actions. If any of them differs from the request, Fleet refuses it. Fleet accepts no grant in the name of an agent or of anyone but the owner. That is a rule inside Fleet, not a wall: a program that runs under your account can type what you can type.
+A grant names the run, plan digest, owner, target, actor and actions. If any of them differs from the request, Fleet refuses it.
+
+The owner gives permission in one of three ways: by what is in the configuration, for [`fleet sync`](sync.md#the-configuration-is-the-permission); by typing `yes`, for `fleet apply`; or by asking to undo something, for `fleet rollback`. So whoever can change the configuration decides what is placed. Fleet reads it from a fixed place or from where you say, and never from the current folder.
+
+Fleet accepts no grant in the name of an agent or of anyone but the owner. That is a rule inside Fleet, not a wall: a program that runs under your account can give the same commands and change the same files as you.
 
 One run ID covers the plan, its execution, the evidence and what is needed to finish it. A rollback is a new run, and its plan names the run that it undoes. Asking again for the same run cannot cause a second change.
 
-`apply`, `inspect`, `reconcile` and a rollback that was carried out all print a `fleet.run-report`. Before a `yes`, a rollback that is refused or has nothing to do prints a `fleet.plan-answer`, like `plan`.
+`apply`, `inspect`, `reconcile` and a rollback that was carried out all print a `fleet.run-report`. A rollback of one run that is refused or has nothing to do prints a `fleet.plan-answer`, like `plan`. `sync` and the rollback of a whole sync print a [`fleet.sync`](sync.md#for-programs).
 
 `src/model` makes these decisions. It never reads files, the network or the clock; callers pass in the time.

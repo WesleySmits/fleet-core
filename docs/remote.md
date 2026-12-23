@@ -27,6 +27,8 @@ You type on one computer, the **controller**. The skill goes to another one, the
 
    `rollback` asks nothing.
 
+To do all skills and all computers with one command and without a question, use [`fleet sync`](sync.md).
+
 To look at a plan first and carry it out within 15 minutes, use two commands:
 
 ```sh
@@ -37,6 +39,8 @@ fleet apply 65e814b7
 Every command takes `--json`. The first form of `apply` also works for a target that is this computer.
 
 ## When the connection is lost
+
+The approval is your `yes` to `apply`, or what Fleet sends by itself for `sync` and `rollback`.
 
 Fleet says which of these it is:
 
@@ -72,8 +76,8 @@ If the controller itself is gone, you can do the same on the target. The run is 
 
 | Check | Protects against |
 |---|---|
-| The controller compares the plan with your own configuration and lock file before you see it: computer, owner, product, folder, skill, every package with every file, and what is to be done | A target that plans something else, or answers for another one |
-| Your approval is for exactly the plan that you saw, for that installation, and lasts at most 15 minutes by the clock of the target | An approval that is used for something else, and clocks that differ |
+| The controller compares the plan with your own configuration and lock file before you see it, or before it is carried out without a question: computer, owner, product, folder, skill, every package with every file, and what is to be done | A target that plans something else, or answers for another one |
+| An approval is for exactly one plan, for that installation, and lasts at most 15 minutes by the clock of the target | An approval that is used for something else, and clocks that differ |
 | The run is stored on the controller, and on its disk, before the approval leaves | A run that nobody here knows about |
 | The target takes the folder from the pairing and not from the request, looks at everything again after the approval, and accepts only files that the plan names and that it does not have, each with its size and SHA-256 | A controller that asks for more than you approved |
 | The controller sends a file only if it is in the plan and was compared with `fleet.lock` | A target that asks for other files of yours |
@@ -99,7 +103,7 @@ What `fleet pair` and `fleet status` say about a connection is in [Pairing](pair
 | `damaged-plan` | 5 | The error names the file. See [Damaged files](recovery.md#damaged-files) |
 | `not-permitted` | 4 | The target has the file by now, for example from another run at the same moment. Give the command again |
 | `unsettled-run` | 6 | The message names a run on the target that has to be finished first, with `fleet reconcile` |
-| `approval-required` | 4 | There has to be a person at a terminal |
+| `approval-required` | 4 | `apply` needs a person at a terminal |
 
 The other codes are those of [`plan`](plan.md), [`apply`](apply.md#how-a-run-can-end) and [`rollback`](recovery.md#undo-a-run).
 
@@ -110,4 +114,3 @@ The other codes are those of [`plan`](plan.md), [`apply`](apply.md#how-a-run-can
 - **A target that lies about its own state.** The controller sees that a plan or an answer does not fit. It cannot see whether the target really did what it says.
 - **The same run at both ends.** The run is stored on both computers, so somebody at the target can carry it out too. If that is before the files have come, it ends as `abandoned`. Nothing has changed then, and you make a new plan.
 - **Runs that somebody made on the target itself** are not known on the controller. If one is in the way, the message names it, and you finish it there.
-- **One computer per command.** There is no command for all targets at once.

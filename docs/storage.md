@@ -19,6 +19,7 @@ Fleet makes the folder and any missing folder above it. Folders get mode 0700 an
 | `open.json` | Names the only run that may be unfinished |
 | `identity.json`, `plans/<run>.json`, `owners/<digest>.json` | [Plans](plan.md), who they are for, and who manages each link |
 | `sent/<run>.json` | A plan that [another computer](remote.md) keeps too, and how to reach it. Stored before that computer may carry it out |
+| `syncs/<id>.json` | The runs that one [`fleet sync`](sync.md) made, or one undo of it. Stored at its end, if it changed something |
 | `status/this-computer.json`, `status/targets/<target>.json` | The last [measurements](status.md) |
 | `history/this-computer.json`, `history/targets/<target>.json` | What was measured in [the last day](status.md#the-last-day), at most 2.6 KB for each computer. Stored after the measurement itself, so after an interruption it can lack that one |
 | `offer.json`, `pairing.json` | An open offer and the controller of this computer. Both hold a secret, see [Pairing](pairing.md) |
@@ -26,7 +27,7 @@ Fleet makes the folder and any missing folder above it. Folders get mode 0700 an
 | `objects/<2 digits>/<62 digits>` | The contents of one file, under its SHA-256 |
 | `releases/<tree digest>/` | A complete package folder, read-only |
 | `staging/<run>/` | Work in progress of one run |
-| `.lock-<name>` | Locks. Never delete them while Fleet runs: two processes could then hold the same lock. They stay behind, also one `.lock-status-<target>` for each name that a target ever had |
+| `.lock-<name>` | Locks. Never delete them while Fleet runs: two processes could then hold the same lock. They stay behind, also one `.lock-status-<target>` and one `.lock-sync-<target>` for each name that a target ever had |
 | `.tmp-<process>-<number>` | A write that was interrupted. Never read as data. Safe to delete while Fleet does not run |
 
 Names use `a-z`, `0-9`, `-`, `_` and `.`, and only Fleet's own files start with a dot. There are no capital letters, because macOS usually treats `A` and `a` as the same file. A file holds at most 1 MiB. Objects and releases differ: a package holds at most 64 MiB, and its files keep the names from the lock file.

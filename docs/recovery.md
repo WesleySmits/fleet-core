@@ -5,7 +5,7 @@ fleet reconcile RUN [--json]
 fleet rollback RUN [--json]
 ```
 
-`reconcile` settles a run that [`fleet apply`](apply.md) could not finish. `rollback` puts back what a finished run changed. `RUN` is the ID of the run, or at least the first four characters of it. If the run was for [another computer](remote.md), the work is done there.
+`reconcile` settles a run that [`fleet apply`](apply.md) could not finish. `rollback` puts back what a finished run changed, or [everything that one `fleet sync` changed](sync.md#undo-it). `RUN` is the ID of the run, or at least the first four characters of it. If the run was for [another computer](remote.md), the work is done there.
 
 ## After an interruption
 
@@ -58,6 +58,8 @@ Fleet refuses all of it, with every reason, if one thing is not as the run left 
 | `unsettled-run` | This or another run has to be finished first, with `reconcile` |
 
 If every link is as it was before the run already, Fleet says so and gives 0. The exit code is 6 for `unsettled-run` and 5 for the others. A damaged record in `owners/` gives 3, because then Fleet cannot tell what else is installed. Once the rollback has started, the exit codes are those of `apply`.
+
+If the configuration still asks for the skill, the next [`fleet sync`](sync.md) places it again.
 
 To go back several versions, start with the last run and undo them one by one. A run that you have rolled back does not count any more. A later run that ended as `conflict` cannot be rolled back, and stays in the way of the earlier ones.
 

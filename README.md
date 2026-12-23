@@ -23,7 +23,15 @@ target/release/fleet version
 target/release/fleet config check --config examples/local/fleet.toml
 ```
 
-## Install a skill
+## Place your skills
+
+`fleet sync` makes every computer [as the configuration says](docs/sync.md). It asks nothing: what is in the configuration is the permission. `fleet rollback` with the ID that it gives puts everything back.
+
+```sh
+target/release/fleet sync
+```
+
+## Look first, one skill at a time
 
 `fleet plan` shows what would change to install a skill, and `fleet explain` says why a skill is or is not there. Neither changes a skills folder. `fleet apply` shows [the plan](docs/plan.md) again, asks for a `yes` and [carries it out](docs/apply.md). `fleet inspect` says what a run did and what is there now. [`fleet rollback`](docs/recovery.md) puts back what a run changed, and `fleet reconcile` finishes a run that was interrupted.
 

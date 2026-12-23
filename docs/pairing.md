@@ -54,7 +54,7 @@ Without asking on the target again, the controller may:
 
 - measure processor, memory and disk use
 - read what earlier runs did, see [`fleet inspect`](apply.md)
-- carry out plans that the owner approves on the controller, only in the folders of the offer. See [what a controller can change](worker.md#what-a-controller-can-change). Leave out `--product` if you do not want that; the configuration then has no products for this target either
+- carry out plans that the owner allows on the controller, with a `yes` or with [the configuration](sync.md#the-configuration-is-the-permission), only in the folders of the offer. See [what a controller can change](worker.md#what-a-controller-can-change). Leave out `--product` if you do not want that; the configuration then has no products for this target either
 
 A target has one controller. A new pairing replaces the old one. The controller then forgets what it measured under that name before. A pairing belongs to one user on the target.
 
