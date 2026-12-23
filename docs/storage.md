@@ -26,7 +26,7 @@ Fleet makes the folder and any missing folder above it. Folders get mode 0700 an
 | `objects/<2 digits>/<62 digits>` | The contents of one file, under its SHA-256 |
 | `releases/<tree digest>/` | A complete package folder, read-only |
 | `staging/<run>/` | Work in progress of one run |
-| `.lock-<name>` | Locks. Never delete them while Fleet runs: two processes could then hold the same lock |
+| `.lock-<name>` | Locks. Never delete them while Fleet runs: two processes could then hold the same lock. They stay behind, also one `.lock-status-<target>` for each name that a target ever had |
 | `.tmp-<process>-<number>` | A write that was interrupted. Never read as data. Safe to delete while Fleet does not run |
 
 Names use `a-z`, `0-9`, `-`, `_` and `.`, and only Fleet's own files start with a dot. There are no capital letters, because macOS usually treats `A` and `a` as the same file. A file holds at most 1 MiB. Objects and releases differ: a package holds at most 64 MiB, and its files keep the names from the lock file.
@@ -73,6 +73,7 @@ A record says which paths a run left alone. It holds up to 64 KiB of them and co
 - **Loss of power is not tested.** The tests kill the process at every step. That proves that a killed process leaves the old or the new value. A test on Linux also checks the order of all flushes. What a disk keeps when the power goes is up to the disk.
 - **A reader can be ahead of the disk.** If a writer is killed just before it flushes a name, the value is visible and nobody flushes it afterwards. `read`, `list` and `already-exists` therefore do not prove that a value is durable. Call `flush` on its folder before acting on it elsewhere. If the system hid that an earlier flush failed, this cannot find out.
 - **Locks only stop code that takes them.** `replace` does not check for a lock.
+- **An older Fleet locks measurements in another way**, with one lock for all computers, and keeps no history. If it measures a target at the same time as this one, one of the two measurements can get lost. What only the older one measured is never in the history.
 - **Other programs of the same user can change everything here.** Permissions keep out other users, not the user. Access rules beyond the mode (ACLs) are not checked, and a folder can inherit them from the one above it.
 - **Network drives and exFAT are not supported.** Renaming and locking can work differently there.
 - **A umask that takes away your own rights** can make a folder unusable if Fleet is killed while making it. A normal umask cannot.

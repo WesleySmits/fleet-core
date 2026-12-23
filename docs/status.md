@@ -80,14 +80,14 @@ A measurement counts at the time that it was made, also if it is stored later. W
 
 A new [pairing](pairing.md) under the same name starts an empty history.
 
-`fleet status --all` shows the history. Without `--all` it is not even read. If `--refresh` cannot add to it, the values are stored and shown all the same, and the text says so.
+`fleet status --all` shows the history. Without `--all` it is not even read. If `--refresh` cannot add to it, the values are stored and shown all the same, and the text says so. If the values themselves could not be stored safely, Fleet tells only that, and the history can lack this measurement.
 
 ## When the stored file cannot be used
 
 - **Damaged:** `fleet status`, with or without `--target`, reports an error with exit code 3 and shows no numbers. `--refresh` replaces the file and says once that the old values are gone.
 - **Written by a newer version of Fleet:** both report `unsupported-version` with exit code 3 and leave the file alone.
 
-The history has a file of its own with the same two rules, but it never keeps the values from being shown. `--refresh` replaces a damaged one and says once that it starts again. It leaves one of a newer version alone.
+The history has a file of its own with the same two rules, but it never keeps the values from being shown. `--refresh` replaces a damaged one and says once that it starts again. It leaves one of a newer version alone. If only the values are damaged, the text shows no history either, but the JSON has it.
 
 With `--all` this is the `error` of that one computer, or its `history_error`, and the others are shown as always.
 
@@ -111,7 +111,7 @@ A `fleet.overview` document, from `--all`, has one `now_ms` and a list `computer
 - `error`: why it could not be asked, or why what is stored about it cannot be used, or `null`. A computer that was asked and gave no answer has a `failure` at each value instead.
 - `lost`, `cpu`, `memory` and `disk` as above. Each of the three also has `is_old`, which is `true` where the text says `OLD`.
 - `history`: the last day. If nobody ever measured, it is a day without values.
-- `history_error`: what is wrong with the history, or `null`. It says nothing about the values.
+- `history_error`: what is wrong with the history, or `null`. It says nothing about the values. With an `error` it can be `null` although the history lacks this measurement.
 
 A `history` has:
 

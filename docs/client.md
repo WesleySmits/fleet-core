@@ -70,7 +70,7 @@ Each computer in `fleet.overview` also has a `history`: [96 steps of 15 minutes]
 
 | `history` | `history_error` | Meaning |
 |---|---|---|
-| a day | `null` | All is well |
+| a day | `null` | All is well. Only if there is an `error`, the history can lack this measurement, also when the value is shown |
 | a day | an error | It is shown, but it was damaged and starts again, or it did not get this measurement or can still lose it. The message says which |
 | `null` | an error | It cannot be used |
 | `null` | `null` | Nothing can be told about this computer, and `error` says why |
