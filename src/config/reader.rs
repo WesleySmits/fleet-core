@@ -31,7 +31,7 @@ const SCHEMA: u64 = 1;
 
 /// The most entries in one list or named table. Checking multiplies some of
 /// these, so the file size alone does not bound the work.
-fn max_entries(name: &str) -> usize {
+pub fn max_entries(name: &str) -> usize {
     match name {
         "targets" => 100,
         "requires" => 20,
