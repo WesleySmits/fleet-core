@@ -6,13 +6,12 @@ A worktree is a checkout that `git worktree add` made. This page is about how Fl
 
 Fleet looks whether the work is in the default branch of the remote. It asks only the Git on this computer, about what was fetched last. It uses no network and does not ask GitHub, so after a merge you first have to `git fetch`.
 
-The default branch is what `refs/remotes/origin/HEAD` points to, which `git clone` makes. Fleet does not guess a name like `main`. If it is not there, the answer is `unknown`, and `git remote set-head origin --auto` makes it.
+The default branch is what `refs/remotes/origin/HEAD` points to, which `git clone` makes. That has to be a branch of `origin` itself. Fleet does not guess a name like `main`. If it is not there, the answer is `unknown`, and `git remote set-head origin --auto` makes it.
 
 | `state` | Meaning |
 |---|---|
 | `ancestor` | The commit itself is in the default branch |
-| `same-changes` | Each own commit has one in the default branch with the same changes, as after a rebase |
-| `same-result` | Merging would change nothing, as after a squash |
+| `same-result` | Merging would change nothing, as after a squash or a rebase |
 | `not-merged` | None of these |
 | `unknown` | Git could not say it, and `problem` has the reason |
 
@@ -24,15 +23,14 @@ The default branch is what `refs/remotes/origin/HEAD` points to, which `git clon
 
 ### How sure this is
 
-**`not-merged` can be wrong, and that is the safe side.** Fleet compares each file that the work changed. If somebody changed the same lines again after a squash, or gave the file another name, the work cannot be found any more. More than 100 files that both sides changed gives `unknown`.
+**`not-merged` can be wrong, and that is the safe side.** Fleet compares each file that the work changed. If somebody changed the same lines again after a squash, or gave the file another name, the work cannot be found any more. It is `unknown` if the work changed more than 2,000 files or the names of those take more than 128 KiB, if both sides changed more than 100 files, or if such a file is larger than 4 MiB.
 
-**The other values mean that the work was in the default branch.** There are three things to know:
+**The other values mean that the work was in the default branch.** There are two things to know:
 
-- `ancestor` and `same-changes` are about the history. If the work was merged and undone later, it is still in the history, and this is still the answer.
-- Git does not look at spaces when it compares the changes of two commits. A commit that only differs in how lines are indented counts as the same.
+- `ancestor` is about the history. If the work was merged and undone later, it is still in the history, and this is still the answer.
 - `same-result` is about the files as they are at the end. The separate commits and their messages are only in the branch, which stays when a worktree is removed.
 
-A merge that was made in the worktree can hold changes of its own, so with one of those Fleet does not use `same-changes`.
+Git can also tell which single commits have one with the same changes (`git cherry`). Fleet does not use that. It ignores spaces, which mean something in some languages, and it does not notice that a change was undone in between.
 
 ### Commits that only the worktree knows
 

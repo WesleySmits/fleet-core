@@ -142,6 +142,17 @@ impl Git {
         self.run(&self.tool(folder, args))
     }
 
+    /// The same with names of files, and with a limit on the output.
+    pub(crate) fn ask_about(
+        &self,
+        folder: &Path,
+        args: &[&str],
+        paths: &[&OsStr],
+        most: usize,
+    ) -> Result<Told, Error> {
+        self.run(&self.tool(folder, args).args(paths).most(most))
+    }
+
     fn run(&self, tool: &Tool) -> Result<Told, Error> {
         let told = tool.run_while(&mut || match self.stop.load(Ordering::Relaxed) {
             true => Err(Error::new(

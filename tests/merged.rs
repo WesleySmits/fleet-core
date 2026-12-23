@@ -155,7 +155,7 @@ fn a_rebase_and_a_squash_are_found_with_any_name_of_the_default_branch() {
         // As other commits, each with the same changes.
         three.there(&[&["cherry-pick", "HEAD..side"]]);
         let found = three.merge();
-        assert_eq!(found.state, MergeState::SameChanges, "{default}");
+        assert_eq!(found.state, MergeState::SameResult, "{default}");
         assert_eq!(found.own_commits, Some(2));
         let into = format!("refs/remotes/origin/{default}");
         assert_eq!(found.into, Some(into));
@@ -186,6 +186,124 @@ fn a_squash_that_was_undone_is_not_merged() {
     ]);
     assert_eq!(three.state(), MergeState::SameResult);
     three.there(&[&["revert", "--no-edit", "HEAD"]]);
+    assert_eq!(three.state(), MergeState::NotMerged);
+}
+
+#[test]
+fn work_that_was_undone_and_made_again_is_not_merged() {
+    let three = three("main");
+    three.change(&three.side, 0, "one");
+    git(&three.side, &["revert", "--no-edit", "HEAD"]);
+    three.change(&three.origin, 35, "theirs");
+    three.there(&[&["cherry-pick", "HEAD..side"]]);
+    three.change(&three.side, 0, "one");
+    // For Git each of the three commits has one with the same changes.
+    let says = git(&three.side, &["cherry", "origin/main", "side"]);
+    assert_eq!(says.matches("- ").count(), 3, "{says}");
+    assert_eq!(three.state(), MergeState::NotMerged);
+}
+
+#[test]
+fn a_change_of_only_spaces_is_a_change() {
+    let three = three("main");
+    three.change(&three.side, 0, "    return total");
+    three.change(&three.origin, 35, "theirs");
+    three.there(&[&["cherry-pick", "side"]]);
+    assert_eq!(three.state(), MergeState::SameResult);
+    git(&three.side, &["reset", "--quiet", "--hard", "HEAD~1"]);
+    three.change(&three.side, 0, "        return total");
+    let says = git(&three.side, &["cherry", "origin/main", "side"]);
+    assert!(says.starts_with("- "), "{says}");
+    assert_eq!(three.state(), MergeState::NotMerged);
+}
+
+/// A commit after `parent` with 50 folders of 1,000 files with this text and a long
+/// name. Nobody has to write the files for that.
+fn with_many_files(folder: &Path, parent: &str, text: &str) -> String {
+    let own = folder.join(".git/text");
+    fs::write(&own, text).unwrap();
+    let text = git(folder, &["hash-object", "-w", ".git/text"]);
+    let list = folder.join(".git/list");
+    let tree = |lines: String| {
+        fs::write(&list, lines).unwrap();
+        let made = std::process::Command::new("/usr/bin/git")
+            .arg("-C")
+            .args([folder, Path::new("mktree")])
+            .stdin(fs::File::open(&list).unwrap())
+            .output()
+            .unwrap();
+        assert!(made.status.success(), "{made:?}");
+        String::from_utf8(made.stdout)
+            .unwrap()
+            .trim_end()
+            .to_owned()
+    };
+    let long = "x".repeat(100);
+    let files = (0..1000).map(|n| format!("100644 blob {text}\t{long}{n}\n"));
+    let files = tree(files.collect());
+    let folders = (0..50).map(|n| format!("040000 tree {files}\tmany{n:02}\n"));
+    let before = git(folder, &["ls-tree", parent]) + "\n";
+    let before = before.lines().filter(|line| !line.contains("\tmany"));
+    let before: String = before.map(|line| format!("{line}\n")).collect();
+    let all = tree(before + &folders.collect::<String>());
+    git(folder, &["commit-tree", &all, "-p", parent, "-m", "many"])
+}
+
+#[test]
+fn what_others_changed_does_not_have_to_fit() {
+    let three = three("main");
+    let first = with_many_files(&three.origin, "main", "one\n");
+    git(&three.origin, &["reset", "--quiet", "--soft", &first]);
+    git(&three.shop, &["fetch", "--quiet"]);
+    git(&three.side, &["sparse-checkout", "set", "nothing"]);
+    git(&three.side, &["reset", "--quiet", "--hard", "origin/main"]);
+    // A name that would mean all of them.
+    fs::write(three.side.join("*"), "star\n").unwrap();
+    git(&three.side, &["add", "--sparse", "*"]);
+    git(&three.side, &["commit", "--quiet", "--message", "star"]);
+    git(&three.shop, &["push", "--quiet", "origin", "side"]);
+
+    let next = with_many_files(&three.origin, "side", "two\n");
+    git(&three.origin, &["update-ref", "refs/heads/main", &next]);
+    // As one commit of others, so that the work is not in the history.
+    let tree = format!("{next}^{{tree}}");
+    let alone = git(
+        &three.origin,
+        &["commit-tree", &tree, "-p", &first, "-m", "squash"],
+    );
+    git(&three.origin, &["update-ref", "refs/heads/main", &alone]);
+    git(&three.shop, &["fetch", "--quiet"]);
+    assert_eq!(three.state(), MergeState::SameResult);
+
+    // The other way around the work itself has them all, and that is too much.
+    let own = with_many_files(&three.shop, "side", "three\n");
+    git(&three.side, &["reset", "--quiet", "--soft", &own]);
+    let found = three.merge();
+    assert_eq!(found.state, MergeState::Unknown);
+    assert_eq!(found.problem.unwrap().code, ErrorCode::MessageTooLarge);
+}
+
+#[test]
+fn a_submodule_that_may_differ_in_silence_is_still_a_change() {
+    let three = three("main");
+    let link = |folder: &Path, commit: &str| {
+        let entry = format!("160000,{commit},inner");
+        git(folder, &["update-index", "--add", "--cacheinfo", &entry]);
+        git(folder, &["commit", "--quiet", "--message", "inner"]);
+    };
+    link(&three.origin, &"1".repeat(40));
+    git(&three.origin, &["checkout", "--quiet", "--detach"]);
+    three.there(&[]);
+    git(&three.side, &["reset", "--quiet", "--hard", "origin/main"]);
+    // It can say so in two places.
+    git(&three.shop, &["config", "diff.ignoreSubmodules", "all"]);
+    let settings = "[submodule \"inner\"]\n\tpath = inner\n\turl = ../x\n\tignore = all\n";
+    fs::write(three.side.join(".gitmodules"), settings).unwrap();
+    git(&three.side, &["add", ".gitmodules"]);
+    git(&three.side, &["commit", "--quiet", "--message", "quiet"]);
+    git(&three.shop, &["push", "--quiet", "origin", "side:main"]);
+    link(&three.side, &"2".repeat(40));
+    git(&three.shop, &["fetch", "--quiet"]);
     assert_eq!(three.state(), MergeState::NotMerged);
 }
 
@@ -250,7 +368,11 @@ fn what_git_cannot_compare_is_unknown() {
     );
     assert_eq!(found.problem.unwrap().code, ErrorCode::MessageTooLarge);
 
-    let text = git(&three.side, &["rev-parse", "HEAD:f1"]);
+    let three = self::three("main");
+    three.change(&three.side, 0, "ours");
+    three.change(&three.origin, 35, "theirs");
+    three.there(&[]);
+    let text = git(&three.side, &["rev-parse", "HEAD:lines"]);
     let object = format!("objects/{}/{}", &text[..2], &text[2..]);
     fs::remove_file(three.shop.join(".git").join(object)).unwrap();
     let found = three.merge();
@@ -259,12 +381,12 @@ fn what_git_cannot_compare_is_unknown() {
 }
 
 #[test]
-fn a_merge_with_changes_of_its_own_is_not_the_same_changes() {
+fn a_merge_with_changes_of_its_own_is_not_merged() {
     let three = three("main");
     three.change(&three.side, 0, "one");
     three.change(&three.origin, 35, "theirs");
     three.there(&[&["cherry-pick", "side"]]);
-    assert_eq!(three.state(), MergeState::SameChanges);
+    assert_eq!(three.state(), MergeState::SameResult);
     // All other commits are there, but not what the merge itself added.
     git(
         &three.side,
@@ -289,6 +411,12 @@ fn without_a_known_default_branch_nothing_is_guessed() {
     let head = "refs/remotes/origin/HEAD";
     let point = |to| git(&three.shop, &["symbolic-ref", head, to]);
     point("refs/remotes/origin/other");
+    missing(&three);
+    // Work is not merged because a branch of this computer has it.
+    point("refs/heads/side");
+    missing(&three);
+    point("refs/remotes/other/main");
+    git(&three.shop, &["update-ref", head, "side"]);
     missing(&three);
     git(&three.shop, &["symbolic-ref", "--delete", head]);
     git(&three.shop, &["update-ref", head, "refs/heads/main"]);

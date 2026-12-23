@@ -3,7 +3,9 @@
 //! computer, without a network. `docs/worktrees.md` says how sure each answer is.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsStr;
 use std::fs;
+use std::os::unix::ffi::OsStrExt as _;
 use std::path::Path;
 
 use crate::error::{Error, ErrorCode};
@@ -14,8 +16,22 @@ use crate::store::Store;
 /// The default branch of the remote, as `git clone` and `git remote set-head` keep it.
 const DEFAULT: &str = "refs/remotes/origin/HEAD";
 
+/// It has to lead to one of these. A branch of this computer proves nothing.
+const REMOTE: &str = "refs/remotes/origin/";
+
 /// The most entries of a log. One question can hold far more commits than this.
 const MAX_ENTRIES: usize = 5000;
+
+/// The most files that the own commits changed, and the most bytes of their names. The
+/// names are arguments of a question, and Fleet has to hold them all.
+const MAX_OWN: usize = 2000;
+const MAX_NAMES: usize = 128 * 1024;
+
+/// The most that Git can say about that many files.
+const MAX_LIST: usize = 1024 * 1024;
+
+/// The most bytes of one file to compare. Several are held at the same time.
+const MAX_TEXT: usize = 4 * 1024 * 1024;
 
 /// The most files that both sides changed. Each one takes some questions.
 const MAX_BOTH: usize = 100;
@@ -106,7 +122,7 @@ impl Work<'_> {
         let parts: Vec<_> = text.trim_end().split(' ').collect();
         let is_commit = |text: &str| commit(text.as_bytes()).is_some();
         match parts[..] {
-            [name, at] if !name.is_empty() && is_commit(at) => Ok(Base {
+            [name, at] if name.starts_with(REMOTE) && is_commit(at) => Ok(Base {
                 name: name.into(),
                 commit: at.into(),
             }),
@@ -131,28 +147,10 @@ impl Work<'_> {
     }
 
     fn compare(&self, base: &Base, own: u32) -> Result<MergeState, Error> {
-        if own == 0 {
-            return Ok(MergeState::Ancestor);
+        match own {
+            0 => Ok(MergeState::Ancestor),
+            _ => self.has_same_result(base),
         }
-        match self.has_same_changes(base)? {
-            true => Ok(MergeState::SameChanges),
-            false => self.has_same_result(base),
-        }
-    }
-
-    fn has_same_changes(&self, base: &Base) -> Result<bool, Error> {
-        let head = self.head.commit;
-        let not_in = format!("^{}", base.commit);
-        let merges = self.count(&["rev-list", "--count", "--merges", head, &not_in, "--"])?;
-        // Git says nothing about a merge, and it can hold changes of its own.
-        if merges > 0 {
-            return Ok(false);
-        }
-        let output = success(self.git.ask(self.folder, &["cherry", &base.commit, head])?)?;
-        let mut lines = output
-            .split(|b| *b == b'\n')
-            .filter(|line| !line.is_empty());
-        Ok(!output.is_empty() && lines.all(|line| line.starts_with(b"- ")))
     }
 
     /// Whether merging would change nothing: each file that the own commits changed is
@@ -169,8 +167,17 @@ impl Work<'_> {
         }
         let start = success(told)?;
         let start = commit(start.trim_ascii_end()).ok_or_else(|| not_understood("the history"))?;
-        let own = self.differences(&start, self.head.commit)?;
-        let mut there = self.differences(self.head.commit, &base.commit)?;
+        let own = self.differences(&start, self.head.commit, &[])?;
+        let names: Vec<_> = own.keys().map(|path| OsStr::from_bytes(path)).collect();
+        if names.iter().map(|name| name.len()).sum::<usize>() > MAX_NAMES {
+            return Err(too_many());
+        }
+        // Without the names this would be everything that others did since then.
+        let mut there = match names.is_empty() {
+            true => Differences::new(),
+            false => self.differences(self.head.commit, &base.commit, &names)?,
+        };
+        // A name can be that of a folder there, with other files in it.
         there.retain(|path, _| own.contains_key(path));
         if there.len() > MAX_BOTH {
             let message = format!("more than {MAX_BOTH} files were changed on both sides");
@@ -201,19 +208,33 @@ impl Work<'_> {
         Ok(MergeState::SameResult)
     }
 
-    fn differences(&self, old: &str, new: &str) -> Result<Differences, Error> {
+    /// Which files are not the same. With `names` it is only about those.
+    fn differences(&self, old: &str, new: &str, names: &[&OsStr]) -> Result<Differences, Error> {
         let args = [
+            "--literal-pathspecs",
             "diff-tree",
             "-r",
             "-z",
             "--raw",
             "--no-renames",
             "--full-index",
+            // The repository can say that a submodule never differs.
+            "--ignore-submodules=none",
             old,
             new,
+            "--",
         ];
-        let output = success(self.git.ask(self.folder, &[&args[..], &["--"]].concat())?)?;
-        differences(&output).ok_or_else(|| not_understood("what differs between two commits"))
+        let told = self.git.ask_about(self.folder, &args, names, MAX_LIST);
+        let output = success(told.map_err(|e| match e.code {
+            ErrorCode::MessageTooLarge => too_many(),
+            _ => e,
+        })?)?;
+        let found = differences(&output);
+        let found = found.ok_or_else(|| not_understood("what differs between two commits"))?;
+        match found.len() > MAX_OWN {
+            true => Err(too_many()),
+            false => Ok(found),
+        }
     }
 
     /// Whether the first text stays the same if the change from the second to the third
@@ -222,7 +243,9 @@ impl Work<'_> {
         let names = ["theirs", "before", "ours"];
         let mut theirs = None;
         for (name, text) in names.into_iter().zip(texts) {
-            let text = success(self.git.ask(self.folder, &["cat-file", "blob", text])?)?;
+            let args = ["cat-file", "blob", text];
+            let told = self.git.ask_about(self.folder, &args, &[], MAX_TEXT)?;
+            let text = success(told)?;
             fs::write(place.join(name), &text).map_err(|e| {
                 let message = format!("cannot write a temporary file: {e}");
                 Error::new(ErrorCode::Internal, message)
@@ -239,7 +262,7 @@ impl Work<'_> {
             names[1],
             names[2],
         ];
-        let told = self.git.ask(place, &args)?;
+        let told = self.git.ask_about(place, &args, &[], 2 * MAX_TEXT)?;
         Ok(told.code == Some(0) && Some(told.output) == theirs)
     }
 
@@ -295,6 +318,11 @@ impl Work<'_> {
         }
         Ok(entries)
     }
+}
+
+fn too_many() -> Error {
+    let message = format!("more than {MAX_OWN} files were changed, or their names are too long");
+    Error::new(ErrorCode::MessageTooLarge, message)
 }
 
 /// Reads lines like `:100644 000000 <old> <new> D`, each with a path after it.

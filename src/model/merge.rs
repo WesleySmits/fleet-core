@@ -11,9 +11,7 @@ use crate::error::Error;
 pub enum MergeState {
     /// The commit itself is in it.
     Ancestor,
-    /// Each commit has one in it with the same changes, as after a rebase.
-    SameChanges,
-    /// Merging would change nothing, as after a squash.
+    /// Merging would change nothing, as after a squash or a rebase.
     SameResult,
     NotMerged,
     /// `problem` says why.
