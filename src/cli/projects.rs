@@ -27,7 +27,7 @@ pub fn run(mut args: lexopt::Parser, json: bool) -> Result<Reply, Error> {
         }
     }
     let mut own = Vec::new();
-    if refresh && place.is_here() {
+    if refresh && !place.has_target() {
         own = match configured()? {
             Ok(folders) => folders,
             Err(checked) => return config::reply(&checked),

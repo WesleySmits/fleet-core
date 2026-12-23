@@ -2,7 +2,7 @@ use std::fmt::Write as _;
 
 use fleet::computer::Computer;
 use fleet::error::{Error, printable};
-use fleet::look::{Question, Seen};
+use fleet::look::{Question, Seen, mixed_up};
 use lexopt::Arg;
 
 use super::look::{Place, ask, since, size, state};
@@ -20,7 +20,7 @@ pub fn run(mut args: lexopt::Parser, json: bool) -> Result<Reply, Error> {
     }
     ask(place, &Question::Computer, json, |seen, title| {
         let Seen::Computer(computer) = seen else {
-            return Err(fleet::look::mixed_up());
+            return Err(mixed_up());
         };
         let mut reply = Reply::new(&computer, title.to_owned() + &text(&computer))?;
         reply.exit = u8::from(computer.system.has_failed() || computer.hardware.has_failed());

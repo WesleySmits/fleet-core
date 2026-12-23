@@ -137,6 +137,21 @@ impl<T> Source<T> {
         }
     }
 
+    /// The same with one more problem.
+    pub fn with(self, problem: Error) -> Self {
+        let mut problems = Problems(self.problems);
+        problems.add(problem);
+        let state = match self.state {
+            SourceState::Complete => SourceState::Partial,
+            state => state,
+        };
+        Self {
+            state,
+            problems: problems.0,
+            ..self
+        }
+    }
+
     pub fn absent(read_at_ms: Millis, why: Error) -> Self {
         Self::nothing(SourceState::Absent, read_at_ms, why)
     }
@@ -208,6 +223,10 @@ mod tests {
         assert_eq!(source.state(), SourceState::Partial);
         let counts: Vec<_> = source.problems().iter().map(|p| p.count).collect();
         assert_eq!(counts, [2, 1]);
+
+        let whole = Source::new(5, [1], Problems::default()).with(error("a"));
+        assert_eq!(whole.state(), SourceState::Partial);
+        assert_eq!(whole.problems().len(), 1);
 
         let mut many = Problems::default();
         (0..100).for_each(|n| many.add(error(&n.to_string())));

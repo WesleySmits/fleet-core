@@ -385,6 +385,48 @@ pub fn perform() {
     }
 }
 
+/// The answers of a worker that is held in the middle of its work.
+struct Holding(File);
+
+impl Write for Holding {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0.write(bytes)
+    }
+
+    fn write_all(&mut self, bytes: &[u8]) -> io::Result<()> {
+        if !bytes.windows(10).any(|part| part == b"\"progress\"") {
+            return self.0.write_all(bytes);
+        }
+        let folder = PathBuf::from(std::env::var_os("TEST_HELD").unwrap());
+        fs::write(folder.join("held"), "").unwrap();
+        while !folder.join("go").exists() {
+            thread::sleep(Duration::from_millis(5));
+        }
+        loop {
+            self.0.write_all(bytes)?;
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.0.flush()
+    }
+}
+
+/// Serves like the program itself, in this process.
+fn hold() {
+    let folder = |name| PathBuf::from(std::env::var_os(name).unwrap());
+    let (root, home) = (folder("FLEET_HOME"), folder("HOME"));
+    let here = fleet::look::Here {
+        root: &root,
+        home: Some(&home),
+        clock,
+    };
+    let measure = || panic!("nobody asks how busy this computer is");
+    let served = fleet::worker::serve(io::stdin(), Holding(third()), &here, measure);
+    std::process::exit(served.is_err().into());
+}
+
 const SLOW_PROOF: Duration = Duration::from_millis(2500);
 const SLOW_ANSWER: Duration = Duration::from_millis(1500);
 
@@ -394,7 +436,13 @@ const SLOW_ANSWER: Duration = Duration::from_millis(1500);
 /// side has gone, and so keeps a connection that nobody ended. Or `chatty`: it says
 /// three times how far it is before it answers a question. Or `endless`: it never
 /// stops saying that.
+///
+/// Or `held`: it serves by itself, and stops at the first time that it says how far it
+/// is, until there is a file `go`. From then on it says that until nobody listens.
 fn only_first(job: &str) {
+    if job == "held" {
+        return hold();
+    }
     let mut child = Command::new(env!("CARGO_BIN_EXE_fleet"))
         .arg("worker")
         .stdin(Stdio::piped())

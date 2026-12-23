@@ -18,6 +18,8 @@ For programs that show or use what Fleet knows, such as a desktop app. Start `fl
 | `fleet services stop NAME... --json`, or with `--target ID` | [`fleet.operation-report`](services.md#json), or `fleet.proposal` if nothing was done | As long as the containers need |
 | `fleet projects --json`, or with `--target ID` | [`fleet.projects`](projects.md): what is stored about the Git projects | At once. With `--target` at most a minute |
 | `fleet projects --refresh --json`, or with `--target ID` | [`fleet.projects`](projects.md), after looking | Seconds to minutes, without a limit |
+| `fleet disk --json`, or with `--target ID` | [`fleet.disk`](disk.md) with the last scan | At once. With `--target` at most a minute |
+| `fleet disk --refresh --json`, or with `--target ID` | [`fleet.disk`](disk.md), after scanning | Minutes, without a limit |
 
 The 5 seconds are for one call. With many computers, a second call at the same time can already make both take longer, because all answers wait for the same disk. [An example](limits.md#what-it-does-not-say). More than about ten computers behind one host need [a setting there](status.md#all-computers-at-once).
 
@@ -88,7 +90,7 @@ Without `--refresh` nobody looks at the pairing, so a computer that was never pa
 
 ## Show what is on a computer
 
-`fleet computer` and other commands that [look at a computer](readers.md) print a document with `now_ms` and one or more sources. Every source looks the same:
+`fleet computer`, `fleet disk` and other commands that [look at a computer](readers.md) print a document with `now_ms` and one or more sources. Every source looks the same:
 
 | `state` | `data` | What it means |
 |---|---|---|

@@ -1,6 +1,6 @@
 # Commands that look
 
-`fleet computer`, `fleet processes` and `fleet services` look at what is on a computer. They change nothing there. These rules are for them and for every command like it, and a new one has to keep them.
+`fleet computer`, `fleet processes`, `fleet services`, `fleet projects` and `fleet disk` look at what is on a computer. They change nothing there. These rules are for them and for every command like it, and a new one has to keep them.
 
 ## What could not be read
 

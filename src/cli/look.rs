@@ -27,8 +27,8 @@ pub struct Place {
 }
 
 impl Place {
-    pub fn is_here(&self) -> bool {
-        self.target.is_none()
+    pub fn has_target(&self) -> bool {
+        self.target.is_some()
     }
 
     pub fn target(&mut self, args: &mut Parser) -> Result<(), Error> {

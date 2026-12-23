@@ -5,6 +5,7 @@ mod apply;
 mod ask;
 mod computer;
 mod config;
+mod disk;
 mod explain;
 mod inspect;
 mod look;
@@ -47,6 +48,9 @@ Commands:
                                   Show which computer this is: its system and hardware
   config check [--config PATH]    Check the configuration and its lock file
   config pin [--config PATH]      Bring the lock file in line with the folders of the skills
+  disk [--refresh] [--path PATH]... [--target ID [--config PATH]]
+                                  Show what takes space on the disks, as it was at the last
+                                  scan; --refresh scans first, which can take minutes
   explain TARGET skill:NAME [--product ID] [--config PATH]
                                   Say why a skill is or is not there
   inspect RUN                     Say what a run or operation did and what is there now
@@ -177,6 +181,7 @@ fn run(mut args: Vec<OsString>, json: bool) -> Result<Reply, Error> {
         Some("apply") => apply::run(args),
         Some("computer") => computer::run(args, json),
         Some("config") => config::run(args),
+        Some("disk") => disk::run(args, json),
         Some("explain") => explain::run(args),
         Some("inspect") => inspect::run(args),
         Some("pair") => pair::run(args),

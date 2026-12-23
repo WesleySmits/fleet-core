@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 
 use crate::computer::{self, Computer};
+use crate::disk::{self, Disk};
 use crate::error::{Error, ErrorCode};
 use crate::model::Millis;
 use crate::processes::{self, Processes};
@@ -28,6 +29,8 @@ pub enum Question {
     /// The Git projects. With `refresh` it looks in these folders, or in the usual
     /// one if there are none. Otherwise it only gives what is stored.
     Projects { refresh: bool, roots: Vec<String> },
+    /// Where the space on its disks goes.
+    Disk(disk::Ask),
 }
 
 /// The answer to the question with the same name.
@@ -38,6 +41,7 @@ pub enum Seen {
     Processes(Processes),
     Services(Services),
     Projects(Projects),
+    Disk(Disk),
 }
 
 impl Seen {
@@ -48,6 +52,7 @@ impl Seen {
                 | (Question::Processes, Self::Processes(_))
                 | (Question::Services, Self::Services(_))
                 | (Question::Projects { .. }, Self::Projects(_))
+                | (Question::Disk(_), Self::Disk(_))
         )
     }
 }
@@ -61,6 +66,7 @@ impl Question {
             Self::Computer | Self::Processes | Self::Services => false,
             // What is stored is there at once.
             Self::Projects { refresh, .. } => *refresh,
+            Self::Disk(ask) => ask.refresh,
         }
     }
 }
@@ -103,6 +109,7 @@ pub fn answer(
         Question::Projects { refresh, roots } => {
             projects::answer(here, *refresh, roots, tell).map(Seen::Projects)
         }
+        Question::Disk(ask) => disk::read(ask, here, tell).map(Seen::Disk),
     }
 }
 

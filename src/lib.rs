@@ -8,6 +8,7 @@ pub mod computer;
 pub mod config;
 pub mod contract;
 pub mod crash;
+pub mod disk;
 pub mod docker;
 pub mod error;
 pub mod explain;

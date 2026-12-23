@@ -1,0 +1,83 @@
+{
+  "schema": "fleet.disk",
+  "version": {"major": 1, "minor": 0},
+  "data": {
+    "now_ms": 1767225600000,
+    "volumes": {
+      "state": "complete",
+      "read_at_ms": 1767225599990,
+      "data": [
+        {
+          "path": "/",
+          "kind": "apfs",
+          "is_read_only": true,
+          "total_bytes": 494384795648,
+          "free_bytes": 120000000000,
+          "used_bytes": 374384795648
+        }
+      ],
+      "problems": []
+    },
+    "scan": {
+      "state": "partial",
+      "read_at_ms": 1767139200000,
+      "data": {
+        "took_ms": 61000,
+        "all": {
+          "files": 3,
+          "folders": 4,
+          "disk_bytes": 9000000,
+          "apparent_bytes": 8900000,
+          "shared_bytes": 1000000,
+          "is_at_least": true
+        },
+        "cloud": {"files": 1, "folders": 0, "apparent_bytes": 50000},
+        "roots": [
+          {
+            "name": "/Users/example",
+            "total": {
+              "files": 3,
+              "folders": 4,
+              "disk_bytes": 9000000,
+              "apparent_bytes": 8900000,
+              "shared_bytes": 1000000,
+              "is_at_least": true
+            },
+            "largest": [
+              {
+                "name": "Code",
+                "total": {
+                  "files": 1,
+                  "folders": 1,
+                  "disk_bytes": 8000000,
+                  "apparent_bytes": 7950000,
+                  "shared_bytes": null,
+                  "is_at_least": false
+                },
+                "largest": [],
+                "rest_disk_bytes": 8000000
+              }
+            ],
+            "rest_disk_bytes": 1000000
+          }
+        ],
+        "largest_files": [
+          {
+            "path": "/Users/example/Code/large",
+            "disk_bytes": 8000000,
+            "apparent_bytes": 7950000,
+            "changed_at_ms": 1767000000000
+          }
+        ],
+        "mount_points": {"paths": ["/Users/example/disk"], "others": 0},
+        "unread": {"paths": ["/Users/example/closed"], "others": 0}
+      },
+      "problems": [
+        {
+          "error": {"code": "unreadable", "message": "for people"},
+          "count": 1
+        }
+      ]
+    }
+  }
+}

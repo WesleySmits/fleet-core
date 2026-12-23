@@ -59,6 +59,8 @@ target/release/fleet status --refresh
 
 [`fleet projects --refresh`](docs/projects.md) finds your Git projects with all their checkouts, and shows which have work that is not committed or pushed, or a T3 Code task that waits for you. `fleet projects` shows the last result at once.
 
+[`fleet disk --refresh`](docs/disk.md) finds out what takes the space on your disks, and `fleet disk` shows the last result. It deletes nothing.
+
 ## Use a second computer
 
 [Pair it](docs/pairing.md) once, and `fleet status --target laptop --refresh` measures that one over your own SSH connection. [`fleet worker`](docs/worker.md) is what answers there: a fixed list of questions, only for the computer that it is paired with.
