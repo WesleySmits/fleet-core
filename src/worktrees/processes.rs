@@ -206,34 +206,50 @@ mod system {
     use std::fs;
     use std::io::ErrorKind;
     use std::sync::atomic::Ordering;
+    use std::thread;
+    use std::time::Duration;
 
     use super::*;
+
+    /// How often to look at a program that shows nothing. One that begins or ends does
+    /// that for a moment.
+    const ROUNDS: usize = 5;
+    const PAUSE: Duration = Duration::from_millis(40);
 
     pub fn read(all: &mut Folders<'_>, stop: &AtomicBool) -> Result<(), Error> {
         let wrong = |e| Error::new(ErrorCode::Unreadable, format!("cannot read /proc: {e}"));
         let user = rustix::process::geteuid().as_raw();
-        let (mut own_unread, mut others, mut has_first) = (0, 0, false);
+        let mut left = Vec::new();
         for entry in fs::read_dir("/proc").map_err(wrong)? {
-            if stop.load(Ordering::Relaxed) {
-                return Err(Error::new(ErrorCode::Internal, "nobody waits for it"));
-            }
             let entry = entry.map_err(wrong)?;
             let is_number = |name: &str| name.bytes().all(|b| b.is_ascii_digit());
-            if !entry.file_name().to_str().is_some_and(is_number) {
-                continue;
+            if entry.file_name().to_str().is_some_and(is_number) {
+                left.push(entry.path());
             }
-            has_first |= entry.file_name() == "1";
-            let folder = entry.path();
-            match program(&folder) {
-                Ok(paths) => all.add(paths.iter().map(PathBuf::as_path)),
-                Err(e) if has_ended(&e) => {}
-                Err(_) => match fs::read_to_string(folder.join("status")) {
-                    Ok(status) if is_of(&status, user) == Some(false) => others += 1,
-                    Err(e) if has_ended(&e) => {}
-                    // Its own, or nobody knows of whom.
-                    _ => own_unread += 1,
-                },
+        }
+        let has_first = left.iter().any(|folder| folder.ends_with("1"));
+        let mut others = 0;
+        for round in 0..ROUNDS {
+            if round > 0 && !left.is_empty() {
+                thread::sleep(PAUSE);
             }
+            let mut unread = Vec::new();
+            for folder in left {
+                if stop.load(Ordering::Relaxed) {
+                    return Err(Error::new(ErrorCode::Internal, "nobody waits for it"));
+                }
+                match program(&folder) {
+                    Ok(paths) => all.add(paths.iter().map(PathBuf::as_path)),
+                    Err(_) => match fs::read_to_string(folder.join("status")) {
+                        Err(e) if is_gone(&e) => {}
+                        Ok(status) if has_ended(&status) => {}
+                        Ok(status) if is_of(&status, user) == Some(false) => others += 1,
+                        // Its own, or nobody knows of whom.
+                        _ => unread.push(folder),
+                    },
+                }
+            }
+            left = unread;
         }
         let others = match (others, has_first) {
             (0, true) => None,
@@ -243,23 +259,35 @@ mod system {
                 "{others} programs of other users do not show what they use"
             )),
         };
-        all.finish(own_unread, others);
+        all.finish(left.len(), others);
         Ok(())
     }
 
     /// The system says either one of these if the program is not there any more.
-    fn has_ended(e: &std::io::Error) -> bool {
+    fn is_gone(e: &std::io::Error) -> bool {
         let gone = rustix::io::Errno::SRCH.raw_os_error();
         e.kind() == ErrorKind::NotFound || e.raw_os_error() == Some(gone)
+    }
+
+    fn value<'s>(status: &'s str, name: &str) -> Option<&'s str> {
+        let mut lines = status.lines();
+        let value = lines.find_map(|line| line.strip_prefix(name)?.strip_prefix(':'))?;
+        Some(value.trim())
+    }
+
+    /// Whether it ended and only waits until somebody asks how. If only its first thread
+    /// ended, it looks the same but goes on.
+    pub fn has_ended(status: &str) -> bool {
+        let state = value(status, "State").unwrap_or_default();
+        state.starts_with(['Z', 'X']) && value(status, "Threads") == Some("1")
     }
 
     /// Whether a program has the rights of this user, from its `status`. The owner of its
     /// folder does not say it: that is root for each program that guards its memory.
     pub fn is_of(status: &str, user: u32) -> Option<bool> {
-        let line = status.lines().find_map(|line| line.strip_prefix("Uid:"))?;
         // First the one who started it, then the one whose rights it has.
-        let owner: u32 = line.split_whitespace().nth(1)?.parse().ok()?;
-        Some(owner == user)
+        let owner = value(status, "Uid")?.split_whitespace().nth(1)?;
+        Some(owner.parse::<u32>().ok()? == user)
     }
 
     fn program(folder: &Path) -> std::io::Result<Vec<PathBuf>> {
@@ -270,7 +298,7 @@ mod system {
                 Ok(())
             }
             // One of the system has no program, and a file can be closed in the meantime.
-            Err(e) if has_ended(&e) => Ok(()),
+            Err(e) if is_gone(&e) => Ok(()),
             Err(e) => Err(e),
         };
         add(folder.join("exe"))?;
@@ -327,6 +355,39 @@ mod tests {
         assert_eq!(system::is_of(status, 1000), Some(false));
         assert_eq!(system::is_of(status, 0), Some(true));
         assert_eq!(system::is_of("Name:\tx\n", 0), None);
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_program_of_which_only_the_first_thread_ended_goes_on() {
+        let status = |state: &str, threads| format!("State:\t{state}\nThreads:\t{threads}\n");
+        assert!(system::has_ended(&status("Z (zombie)", 1)));
+        assert!(!system::has_ended(&status("Z (zombie)", 2)));
+        assert!(!system::has_ended(&status("S (sleeping)", 1)));
+        assert!(!system::has_ended(""));
+    }
+
+    /// It has no memory any more, and for a moment that looks like a guarded one.
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn programs_that_end_at_this_moment_do_not_make_it_unknown() {
+        let stop = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            for _ in 0..4 {
+                scope.spawn(|| {
+                    while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                        let mut child = std::process::Command::new("/bin/true").spawn().unwrap();
+                        child.wait().unwrap();
+                    }
+                });
+            }
+            let looks: Vec<_> = (0..100)
+                .map(|_| read(&BTreeSet::new(), &AtomicBool::new(false)))
+                .collect();
+            stop.store(true, std::sync::atomic::Ordering::Relaxed);
+            let missed = looks.iter().filter(|seen| !seen.as_ref().unwrap().is_whole);
+            assert_eq!(missed.count(), 0);
+        });
     }
 
     #[test]
