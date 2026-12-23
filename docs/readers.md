@@ -1,6 +1,6 @@
 # Commands that look
 
-`fleet computer` and `fleet services` look at what is on a computer. They change nothing there. These rules are for them and for every command like it, and a new one has to keep them.
+`fleet computer`, `fleet processes` and `fleet services` look at what is on a computer. They change nothing there. These rules are for them and for every command like it, and a new one has to keep them.
 
 ## What could not be read
 
@@ -52,5 +52,6 @@ These are the programs:
 
 | Program | For |
 |---|---|
+| `/bin/ps`, only on macOS | [Processes](processes.md) |
 | `/bin/launchctl`, or `systemctl` on Linux | [Services](services.md) |
 | `docker` | [Containers](services.md#if-docker-does-not-answer) |

@@ -21,6 +21,7 @@ pub mod operate;
 pub mod overview;
 pub mod pair;
 pub mod plan;
+pub mod processes;
 pub mod remote;
 pub mod rollback;
 pub mod services;

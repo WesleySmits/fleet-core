@@ -72,7 +72,7 @@ impl<T> TryFrom<Untrusted<T>> for Source<T> {
 
 /// Collects what goes wrong while a source is read. The same error counts once.
 /// After the first different ones, all others with the same code count as one.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, PartialEq, Eq)]
 pub struct Problems(Vec<Problem>);
 
 /// More different errors than this say nothing more, and have to fit somewhere.

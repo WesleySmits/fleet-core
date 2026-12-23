@@ -1,0 +1,37 @@
+{
+  "schema": "fleet.processes",
+  "version": {"major": 1, "minor": 0},
+  "data": {
+    "now_ms": 1767225600000,
+    "processes": {
+      "state": "complete",
+      "read_at_ms": 1767225599990,
+      "data": {
+        "processes": [
+          {
+            "pid": 4711,
+            "parent": 1,
+            "uid": 501,
+            "user": "alice",
+            "name": "Example Helper",
+            "cpu_permille": 1015,
+            "memory_bytes": 268435456,
+            "started_at_ms": 1767225292000
+          },
+          {
+            "pid": 4712,
+            "parent": 4711,
+            "uid": 502,
+            "user": null,
+            "name": "example",
+            "cpu_permille": null,
+            "memory_bytes": 0,
+            "started_at_ms": null
+          }
+        ],
+        "processes_left_out": 0
+      },
+      "problems": []
+    }
+  }
+}

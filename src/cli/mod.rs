@@ -12,6 +12,7 @@ mod operate;
 mod overview;
 mod pair;
 mod plan;
+mod processes;
 mod reconcile;
 mod rollback;
 mod services;
@@ -55,6 +56,8 @@ Commands:
   pair revoke                     End what 'pair offer' on this computer began
   plan --target ID --select skill:NAME [--product ID] [--config PATH]
                                   Show and store what installing a skill would change
+  processes [--by cpu|memory] [--all] [--target ID [--config PATH]]
+                                  Show what runs, and never its arguments
   reconcile RUN                   Finish a run that stopped halfway, or put everything back.
                                   Of an operation it finds out how it ended
   rollback RUN                    Put back what a run or a whole sync changed
@@ -177,6 +180,7 @@ fn run(mut args: Vec<OsString>, json: bool) -> Result<Reply, Error> {
         Some("plan") => plan::run(args),
         Some("reconcile") => reconcile::run(args),
         Some("rollback") => rollback::run(args),
+        Some("processes") => processes::run(args, json),
         Some("services") => services::run(args, json),
         Some("status") => status::run(args, json),
         Some("sync") => sync::run(args),
