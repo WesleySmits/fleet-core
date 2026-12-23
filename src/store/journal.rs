@@ -9,7 +9,10 @@ use crate::error::{Error, ErrorCode};
 use crate::model::{Event, History, Millis, Record, Run, RunId};
 
 const OPEN: &str = "open.json";
+/// A command that asks nothing needs more of the ID, because a mistake would be
+/// carried out at once.
 const MIN_PREFIX: usize = 4;
+const MIN_PREFIX_UNASKED: usize = 8;
 
 /// Names the only run that may be unsettled.
 #[derive(Serialize, Deserialize)]
@@ -197,17 +200,17 @@ impl Store {
     /// Finds the only run with a journal or a plan, for this computer or another
     /// one, whose ID starts with these characters.
     pub fn find_run(&self, prefix: &str) -> Result<RunId, Error> {
-        self.find_in(prefix, &["plans", "sent"])
+        self.find_in(prefix, MIN_PREFIX, &["plans", "sent"])
     }
 
-    /// The same, but it can also be the ID of a sync.
+    /// The same for a command that asks nothing. It can also be the ID of a sync.
     pub fn find_run_or_sync(&self, prefix: &str) -> Result<RunId, Error> {
-        self.find_in(prefix, &["plans", "sent", "syncs"])
+        self.find_in(prefix, MIN_PREFIX_UNASKED, &["plans", "sent", "syncs"])
     }
 
-    fn find_in(&self, prefix: &str, folders: &[&str]) -> Result<RunId, Error> {
-        if prefix.len() < MIN_PREFIX {
-            let message = format!("give at least {MIN_PREFIX} characters of the run ID");
+    fn find_in(&self, prefix: &str, min: usize, folders: &[&str]) -> Result<RunId, Error> {
+        if prefix.len() < min {
+            let message = format!("give at least {min} characters of the ID");
             return Err(Error::new(ErrorCode::InvalidValue, message));
         }
         let mut plans = Vec::new();

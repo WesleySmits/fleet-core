@@ -406,6 +406,13 @@ fn nobody_guesses_which_computer_or_which_id_is_meant() {
     assert_eq!(world.error(&["sync", "desk"]), (ErrorCode::Usage, Some(2)));
 
     let run = world.store().runs().unwrap().remove(0);
+    // Nobody is asked, so a mistake must not be likely.
+    assert_eq!(
+        world.error(&["rollback", &run.as_str()[..7]]),
+        (ErrorCode::InvalidValue, Some(3))
+    );
+    let out = world.fleet(&["inspect", &run.as_str()[..4]]);
+    assert_eq!(out.status.code(), Some(0));
     let (start, last) = run.as_str().split_at(31);
     let id = format!("{start}{}", if last == "0" { "1" } else { "0" });
     world
