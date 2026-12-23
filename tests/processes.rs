@@ -104,7 +104,10 @@ fn it_shows_a_process_and_never_its_arguments() {
 fn a_process_with_a_strange_name_hides_no_other_one() {
     let world = World::new();
     let program = world.path("two\nlines");
-    std::fs::copy("/bin/sleep", &program).unwrap();
+    // Another program copies it. A test beside this one that starts a program could hold a
+    // copy of our own open for writing, and Linux starts no program that is being written.
+    let copied = Command::new("cp").arg("/bin/sleep").arg(&program).status();
+    assert!(copied.unwrap().success());
     let running = Running(Command::new(&program).arg("60").spawn().unwrap());
     let list = list(&world.fleet(&["processes", "--json"]));
     assert!(find(&list, running.0.id()).is_some());
