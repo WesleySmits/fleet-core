@@ -27,6 +27,8 @@
                 "path": "/disk/projects/shop",
                 "is_main": true,
                 "is_missing": false,
+                "is_seen": true,
+                "is_other_disk": true,
                 "is_locked": false,
                 "is_detached": false,
                 "branch": "main",
@@ -48,6 +50,8 @@
                 "path": "/home/example/worktrees/shop/gone",
                 "is_main": false,
                 "is_missing": false,
+                "is_seen": true,
+                "is_other_disk": false,
                 "is_locked": true,
                 "is_detached": true,
                 "branch": null,
@@ -56,6 +60,29 @@
                 "state": null,
                 "attention": ["unreadable"],
                 "problems": [{"code": "timed-out", "message": "for people"}]
+              },
+              {
+                "id": "5e6f0718a9bc",
+                "path": "/disk/other/shop",
+                "is_main": false,
+                "is_missing": false,
+                "is_seen": false,
+                "is_other_disk": true,
+                "is_locked": false,
+                "is_detached": false,
+                "branch": "side",
+                "head": "89abcdef0123456789abcdef0123456789abcdef",
+                "last_commit_ms": 1766000000000,
+                "state": {
+                  "upstream": null,
+                  "changed": 0,
+                  "staged": 0,
+                  "untracked": 1,
+                  "conflicted": 0,
+                  "operation": null
+                },
+                "attention": ["uncommitted", "no-upstream", "unreadable"],
+                "problems": [{"code": "missing-file", "message": "for people"}]
               }
             ],
             "checkouts_left_out": 3,

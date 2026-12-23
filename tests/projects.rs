@@ -29,7 +29,7 @@ use fleet::contract::{decode, encode};
 use fleet::error::{Error, ErrorCode};
 use fleet::look::Here;
 use fleet::measure::clock;
-use fleet::model::{Attention, Checkout, Listing, Project, SourceState};
+use fleet::model::{Attention, Checkout, Listing, Problems, Project, Source, SourceState};
 use fleet::projects::{Projects, refresh};
 use repository::{commit, git, large, let_go, make_slow, repository};
 use route::{Two, perform};
@@ -104,7 +104,11 @@ fn it_shows_every_checkout_with_its_state_and_changes_nothing() {
     fs::write(side.join("new"), "").unwrap();
     fs::write(shop.join("a"), "ours\n").unwrap();
     commit(&shop);
-    repository(&home(&world).join("empty/../notes"));
+    git(
+        &world.path(""),
+        &["clone", "--quiet", "origin", "private/Projects/notes"],
+    );
+    repository(&home(&world).join("alone"));
 
     let (text, out) = world.both(&["projects"]);
     assert!(text.contains("Nobody looked for projects yet"), "{text}");
@@ -118,7 +122,12 @@ fn it_shows_every_checkout_with_its_state_and_changes_nothing() {
         before
     );
     assert_eq!(state(&seen), SourceState::Complete, "{seen:?}");
-    assert_eq!(names(&seen), [("notes", true), ("shop", true)]);
+    assert_eq!(
+        names(&seen),
+        [("alone", true), ("notes", true), ("shop", true)]
+    );
+    let alone = &project(&seen, "alone").checkouts[0];
+    assert_eq!(alone.attention, [Attention::NoRemote]);
 
     let project = project(&seen, "shop");
     assert_eq!(project.checkouts.len(), 3);
@@ -160,7 +169,7 @@ fn it_shows_every_checkout_with_its_state_and_changes_nothing() {
         0o600
     );
     assert!(
-        text.contains("2 projects in ") && text.contains(" s ago"),
+        text.contains("3 projects in ") && text.contains(" s ago"),
         "{text}"
     );
     let at = |name: &str| text.find(name).unwrap_or_else(|| panic!("{name}: {text}"));
@@ -265,6 +274,123 @@ fn a_disk_that_is_away_is_not_an_empty_list() {
     assert_eq!(last_seen(&without), last_seen(&seen));
     fs::rename(&away, &disk).unwrap();
     assert_eq!(names(&look(&world)), [("shop", true)]);
+}
+
+#[test]
+fn a_disk_that_goes_away_during_the_look_removes_no_project() {
+    let world = world();
+    let (disk, away) = (world.path("disk"), world.path("away"));
+    fs::remove_dir(home(&world)).unwrap();
+    symlink(&disk, home(&world)).unwrap();
+    repository(&disk.join("a/shop"));
+    look(&world);
+    let (root, folder) = here(&world);
+    let here = Here {
+        root: &root,
+        home: Some(&folder),
+        clock,
+    };
+    // Something else is in its place at once, like the folder that it was mounted on.
+    let mut has_gone = false;
+    let seen = refresh(&here, &[], Duration::from_secs(10), &mut |_| {
+        if !has_gone {
+            fs::rename(&disk, &away).unwrap();
+        }
+        has_gone = true;
+        Ok(())
+    });
+    let seen = seen.unwrap();
+    assert_eq!(
+        (names(&seen), state(&seen)),
+        (vec![("shop", false)], SourceState::Partial)
+    );
+}
+
+#[test]
+fn a_folder_where_a_disk_was_does_not_have_to_be_empty() {
+    let world = world();
+    repository(&home(&world).join("shop"));
+    let mut seen = look(&world);
+    let source = seen.projects.as_ref().unwrap();
+    let mut listing = source.data().unwrap().clone();
+    assert_eq!(listing.roots[0].is_other_disk, Some(false));
+    listing.roots[0].is_other_disk = Some(true);
+    seen.projects = Some(Source::new(
+        source.read_at_ms(),
+        listing,
+        Problems::default(),
+    ));
+    let bytes = encode(&seen).unwrap();
+    world.store().replace(RESULT, &bytes).unwrap();
+    fs::rename(home(&world).join("shop"), world.path("shop")).unwrap();
+    fs::write(home(&world).join(".DS_Store"), "").unwrap();
+    let without = look(&world);
+    assert_eq!(
+        (names(&without), state(&without)),
+        (vec![("shop", false)], SourceState::Partial)
+    );
+    // With a project in it, it is what people use now.
+    repository(&home(&world).join("notes"));
+    let now = look(&world);
+    assert_eq!(
+        (names(&now), state(&now)),
+        (vec![("notes", true)], SourceState::Complete)
+    );
+}
+
+#[test]
+fn a_checkout_on_a_disk_that_is_away_is_not_missing() {
+    let world = world();
+    let (shop, disk) = (home(&world).join("shop"), world.path("disk"));
+    let side = disk.join("work/side");
+    repository(&shop);
+    git(&shop, &["worktree", "add", side.to_str().unwrap()]);
+    fs::write(side.join("new"), "").unwrap();
+    let before = look(&world);
+    let before = checkout(project(&before, "shop"), &side).clone();
+    fs::rename(&disk, world.path("away")).unwrap();
+    for _ in 0..2 {
+        let seen = look(&world);
+        assert_eq!(state(&seen), SourceState::Partial);
+        let away = checkout(project(&seen, "shop"), &side);
+        assert!(!away.is_missing && !away.is_seen);
+        assert_eq!(away.state, before.state);
+        assert_eq!(
+            away.attention,
+            [
+                Attention::Uncommitted,
+                Attention::NoRemote,
+                Attention::Unreadable
+            ]
+        );
+    }
+    fs::rename(world.path("away"), &disk).unwrap();
+    let seen = look(&world);
+    assert_eq!(*checkout(project(&seen, "shop"), &side), before);
+}
+
+#[test]
+fn a_checkout_that_was_moved_without_git_does_not_disappear() {
+    let world = world();
+    let (shop, side) = (home(&world).join("shop"), home(&world).join("side"));
+    repository(&shop);
+    git(&shop, &["worktree", "add", side.to_str().unwrap()]);
+    let moved = home(&world).join("moved");
+    fs::rename(&side, &moved).unwrap();
+    let seen = look(&world);
+    let shop = project(&seen, "shop");
+    assert_eq!(shop.checkouts.len(), 3);
+    assert!(checkout(shop, &side).is_missing);
+    let new = checkout(shop, &moved);
+    assert_eq!(new.attention, [Attention::Unreadable]);
+    assert!(new.problems[0].to_string().contains("worktree repair"));
+    git(&moved, &["worktree", "repair"]);
+    let seen = look(&world);
+    let shop = project(&seen, "shop");
+    assert_eq!(
+        (shop.checkouts.len(), state(&seen)),
+        (2, SourceState::Complete)
+    );
 }
 
 #[test]
@@ -447,7 +573,7 @@ fn a_large_result_is_shown_while_a_slow_project_is_read() {
     assert!(let_go(&home(&world).join("shop"), &mut busy).success());
     world.store().replace(RESULT, &bytes).unwrap();
     let (text, _) = world.both(&["projects"]);
-    assert!(text.contains(" 5001\n"), "{text}");
+    assert!(text.contains(" 5001  "), "{text}");
 }
 
 #[test]

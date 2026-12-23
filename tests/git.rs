@@ -52,6 +52,11 @@ fn a_repository_cannot_start_a_program() {
     )
     .unwrap();
     fs::write(shop.join("b"), "b\n").unwrap();
+    // A name that is no text.
+    let inside = shop.join("inside");
+    fs::create_dir(&inside).unwrap();
+    fs::write(inside.join(".gitattributes"), b"c filter=v\xff\n").unwrap();
+    fs::write(inside.join("c"), "c\n").unwrap();
     commit(&shop);
     let hooks = path.join("hooks");
     fs::create_dir(&hooks).unwrap();
@@ -73,9 +78,17 @@ fn a_repository_cannot_start_a_program() {
     ] {
         git(&shop, &["config", name, value]);
     }
+    let settings = shop.join(".git/config");
+    let odd = [
+        &b"[filter \"v\xff\"]\n\tclean = "[..],
+        evil.as_bytes(),
+        b"\n",
+    ]
+    .concat();
+    fs::write(&settings, [fs::read(&settings).unwrap(), odd].concat()).unwrap();
     // The same size at another time, so that Git has to read the contents.
     let touch = || {
-        for name in ["a", "b"] {
+        for name in ["a", "b", "inside/c"] {
             let file = fs::File::options().write(true).open(shop.join(name));
             let long_ago = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
             file.unwrap().set_modified(long_ago).unwrap();
@@ -92,9 +105,59 @@ fn a_repository_cannot_start_a_program() {
     assert_eq!(snapshot(&path), before);
     assert!(!sign.exists());
 
-    // And they do run for everybody else.
-    ask(&shop, &["status"]);
+    // And they do run for everybody else, each one.
+    ask(&shop, &["status", "a", "b"]);
     assert!(sign.exists());
+    fs::remove_file(&sign).unwrap();
+    touch();
+    ask(&shop, &["-c", "core.fsmonitor=false", "status", "inside"]);
+    assert!(sign.exists());
+}
+
+#[test]
+fn a_checkout_cannot_say_that_its_files_are_elsewhere() {
+    let (_scratch, path) = scratch();
+    let (shop, side, clean) = (path.join("shop"), path.join("side"), path.join("clean"));
+    repository(&shop);
+    git(&shop, &["worktree", "add", side.to_str().unwrap()]);
+    fs::create_dir(&clean).unwrap();
+    fs::write(clean.join("a"), "a\n").unwrap();
+    git(&shop, &["config", "core.worktree", clean.to_str().unwrap()]);
+    git(&shop, &["config", "extensions.worktreeConfig", "true"]);
+    let own = shop.join(".git/worktrees/side/config.worktree");
+    fs::write(own, format!("[core]\nworktree = {clean:?}\n")).unwrap();
+    for checkout in [&shop, &side] {
+        assert_eq!(reader().status(checkout).unwrap().untracked, 0);
+        fs::write(checkout.join("a"), "changed\n").unwrap();
+        fs::write(checkout.join("new"), "").unwrap();
+        let status = reader().status(checkout).unwrap();
+        assert_eq!((status.changed, status.untracked), (1, 1), "{checkout:?}");
+    }
+}
+
+#[test]
+fn a_folder_that_git_cannot_open_is_not_clean() {
+    let (_scratch, path) = scratch();
+    repository(&path);
+    let shut = path.join("shut");
+    fs::create_dir(&shut).unwrap();
+    fs::write(shut.join("new"), "").unwrap();
+    chmod(&shut, 0);
+    let status = reader().status(&path);
+    chmod(&shut, 0o755);
+    let error = status.unwrap_err();
+    assert_eq!(error.code, ErrorCode::Unreadable);
+    assert!(error.to_string().contains("shut"), "{error}");
+}
+
+#[test]
+fn a_branch_of_the_same_repository_is_no_upstream() {
+    let (_scratch, path) = scratch();
+    repository(&path);
+    git(&path, &["checkout", "--quiet", "--track", "-b", "side"]);
+    let says = git(&path, &["status", "--porcelain=v2", "--branch"]);
+    assert!(says.contains("# branch.ab +0 -0"), "{says}");
+    assert_eq!(reader().status(&path).unwrap().upstream, None);
 }
 
 #[test]
@@ -232,6 +295,30 @@ fn an_operation_that_stopped_halfway_is_seen() {
         git(&path, &abort);
     }
     assert_eq!(operation(&own), None);
+
+    // Several at once, of which somebody commits the first one after a conflict.
+    fs::write(path.join("b"), "b\n").unwrap();
+    commit(&path);
+    for (start, abort, expected) in [
+        (
+            ["cherry-pick", "one", "two"],
+            ["cherry-pick", "--quit"],
+            GitOperation::CherryPick,
+        ),
+        (
+            ["revert", "one", "two"],
+            ["revert", "--quit"],
+            GitOperation::Revert,
+        ),
+    ] {
+        ask(&path, &start);
+        fs::write(path.join("a"), format!("{expected:?}")).unwrap();
+        commit(&path);
+        assert!(!own.join("CHERRY_PICK_HEAD").exists() && !own.join("REVERT_HEAD").exists());
+        assert_eq!(operation(&own), Some(expected));
+        git(&path, &abort);
+        assert_eq!(operation(&own), None);
+    }
 }
 
 /// Git waits for a named pipe that nobody writes to, like for a disk that hangs.

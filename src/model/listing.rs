@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{Attention, Checkout, Project};
 use crate::contract::Room;
-use crate::error::Error;
+use crate::error::{Error, ErrorCode};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -71,7 +71,12 @@ impl Found {
         let mut all: BTreeMap<_, _> = self.projects.drain(..).map(|p| (p.id.clone(), p)).collect();
         for mut before in known.projects {
             match all.get_mut(&before.id) {
-                Some(now) if now.is_seen => {}
+                Some(now) if now.is_seen => now.checkouts.iter_mut().for_each(|checkout| {
+                    let known = before.checkouts.iter_mut().find(|c| c.id == checkout.id);
+                    if let Some(known) = known {
+                        remember(checkout, known);
+                    }
+                }),
                 Some(now) => {
                     before.is_seen = false;
                     before.problems = std::mem::take(&mut now.problems);
@@ -114,6 +119,30 @@ impl Found {
         project.checkouts_left_out == 0
             && asked.all(|path| !self.unread.iter().any(|folder| is_in(path, folder)))
     }
+}
+
+/// Keeps what was known of a checkout if the disk that it was on is not there.
+fn remember(now: &mut Checkout, before: &mut Checkout) {
+    // The folder where that disk used to be can still be there, on this one.
+    let was_elsewhere = before.is_other_disk == Some(true) && now.is_other_disk == Some(false);
+    if now.is_missing && was_elsewhere {
+        let message = "the disk that it was on is not there";
+        now.problems
+            .push(Error::new(ErrorCode::MissingFile, message));
+        now.is_missing = false;
+        now.is_seen = false;
+    }
+    if now.is_seen {
+        return;
+    }
+    now.is_other_disk = before.is_other_disk;
+    now.state = before.state.take();
+    let mut reasons = std::mem::take(&mut before.attention);
+    reasons.retain(|reason| *reason != Attention::FolderMissing);
+    reasons.push(Attention::Unreadable);
+    reasons.sort();
+    reasons.dedup();
+    now.attention = reasons;
 }
 
 /// The main one first, and the others by their path.
@@ -168,7 +197,6 @@ mod tests {
     use super::super::ProjectId;
     use super::super::project::tests::checkout;
     use super::*;
-    use crate::error::ErrorCode;
 
     const ROOT: &str = "/disk/projects";
 
@@ -271,6 +299,48 @@ mod tests {
         assert_eq!(names(&after), [("one", false)]);
         assert_eq!(after.projects[0].checkouts.len(), 2);
         assert_eq!(after.projects[0].problems.len(), 1);
+    }
+
+    #[test]
+    fn a_checkout_on_a_disk_that_is_away_keeps_its_state() {
+        let linked = |change: fn(&mut Checkout)| {
+            let mut all = known(&["/disk/projects/one"]);
+            let mut linked = checkout("/other/linked");
+            linked.is_other_disk = Some(true);
+            linked.attention = vec![Attention::Uncommitted];
+            change(&mut linked);
+            all.projects[0].checkouts.push(linked);
+            all
+        };
+        let gone = |checkout: &mut Checkout| {
+            (checkout.state, checkout.attention) = (None, vec![Attention::FolderMissing]);
+            (checkout.is_missing, checkout.is_other_disk) = (true, Some(false));
+        };
+        let join = |now: fn(&mut Checkout), before| {
+            let projects = linked(now).projects;
+            let found = Found {
+                projects,
+                ..found(&[], &[])
+            };
+            let mut after = found.join(before);
+            after.projects[0].checkouts.pop().unwrap()
+        };
+        // Only the empty folder of the disk is left, on this disk.
+        let after = join(gone, linked(|_| {}));
+        assert!(!after.is_missing && !after.is_seen && after.state.is_some());
+        let expected = [Attention::Uncommitted, Attention::Unreadable];
+        assert_eq!(after.attention, expected);
+        assert_eq!(after.problems.len(), 1);
+        // The next time it is still not there.
+        let mut listing = linked(|_| {});
+        listing.projects[0].checkouts[1] = after;
+        let after = join(gone, listing);
+        assert!(!after.is_missing && after.state.is_some());
+        assert_eq!(after.attention, expected);
+
+        // On this disk it is just gone.
+        let after = join(gone, linked(|c| c.is_other_disk = Some(false)));
+        assert!(after.is_missing && after.is_seen && after.state.is_none());
     }
 
     #[test]

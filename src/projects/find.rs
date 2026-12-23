@@ -60,11 +60,9 @@ pub fn find(
             is_other_disk: None,
         };
         let before = known.iter().find(|root| root.path == *path);
-        match open(path, before, home) {
+        match open(path) {
             Err(e) => places.problems.add(e),
             Ok((real, device)) => {
-                root.real_path = Some(real.clone());
-                root.is_other_disk = home.map(|home| home != device);
                 let mut walk = Walk {
                     places: &mut places,
                     device,
@@ -72,6 +70,14 @@ pub fn find(
                     folders: &mut folders,
                 };
                 walk.root(&real, tell)?;
+                let is_other = home.map(|home| home != device);
+                match still_there(path, (&real, device), before, is_other, &places) {
+                    Err(e) => places.problems.add(e),
+                    Ok(()) => {
+                        root.real_path = Some(real);
+                        root.is_other_disk = is_other;
+                    }
+                }
             }
         }
         places.roots.push(root);
@@ -80,7 +86,7 @@ pub fn find(
 }
 
 /// The real path and device of a root. Links are followed here, and nowhere below.
-fn open(path: &str, before: Option<&Root>, home: Option<u64>) -> Result<(String, u64), Error> {
+fn open(path: &str) -> Result<(String, u64), Error> {
     let wrong = |e: &io::Error| {
         let (code, reason) = unreadable(e);
         let hint = match code {
@@ -98,19 +104,38 @@ fn open(path: &str, before: Option<&Root>, home: Option<u64>) -> Result<(String,
         let message = format!("{path} is not a folder");
         return Err(Error::new(ErrorCode::InvalidValue, message));
     }
-    let was_elsewhere = before.is_some_and(|root| root.is_other_disk == Some(true));
-    if was_elsewhere && home == Some(stat.dev()) {
-        let is_empty = fs::read_dir(&real).map_err(|e| wrong(&e))?.next().is_none();
-        if is_empty {
-            let message = format!("the disk of {path} is not there, only an empty folder");
-            return Err(Error::new(ErrorCode::MissingFile, message));
-        }
-    }
     let real = real.into_os_string().into_string().map_err(|_| {
         let message = format!("{path} leads to a folder with a name that is not UTF-8");
         Error::new(ErrorCode::InvalidValue, message)
     })?;
     Ok((real, stat.dev()))
+}
+
+/// Whether what was read is the root that people know. A disk can go away while it is
+/// read, and then the rest of it only seems to be empty.
+fn still_there(
+    path: &str,
+    (real, device): (&str, u64),
+    before: Option<&Root>,
+    is_other_disk: Option<bool>,
+    places: &Places,
+) -> Result<(), Error> {
+    let away = |message: String| Err(Error::new(ErrorCode::MissingFile, message));
+    if !open(path).is_ok_and(|now| (now.0.as_str(), now.1) == (real, device)) {
+        return away(format!("the folder {path} changed or went away on the way"));
+    }
+    // The folder where a disk used to be can hold a file that something left there.
+    let was_elsewhere = before.is_some_and(|root| root.is_other_disk == Some(true));
+    let has_projects = || {
+        let mut all = places.repositories.iter();
+        all.any(|repository| Path::new(repository).starts_with(real))
+    };
+    if was_elsewhere && is_other_disk == Some(false) && !has_projects() {
+        return away(format!(
+            "the disk of {path} is not there, only a folder without projects"
+        ));
+    }
+    Ok(())
 }
 
 struct Walk<'a> {

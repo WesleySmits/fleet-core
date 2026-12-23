@@ -179,13 +179,14 @@ impl<'a> Row<'a> {
     }
 }
 
-const REASONS: [(Attention, &str); 9] = [
+const REASONS: [(Attention, &str); 10] = [
     (Attention::Conflicted, "conflicted"),
     (Attention::OperationInProgress, "halfway"),
     (Attention::Uncommitted, "uncommitted"),
     (Attention::Unpushed, "unpushed"),
     (Attention::UpstreamGone, "upstream gone"),
     (Attention::NoUpstream, "no upstream"),
+    (Attention::NoRemote, "no remote"),
     (Attention::Detached, "detached"),
     (Attention::FolderMissing, "missing"),
     (Attention::Unreadable, "unread"),

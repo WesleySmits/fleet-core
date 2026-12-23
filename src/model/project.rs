@@ -75,8 +75,14 @@ pub struct Checkout {
     pub path: String,
     /// The one that the repository was made with. The others are linked to it.
     pub is_main: bool,
-    /// Git knows it, but the folder is not there.
+    /// Git knows it, but the folder is not there, while the folder around it is.
     pub is_missing: bool,
+    /// False if its disk is not there. Then nobody knows how it is now, and `state` is
+    /// from before.
+    pub is_seen: bool,
+    /// Whether it is on another disk than the home folder. If it is missing this is
+    /// about the folder around it. `None` if nobody knows.
+    pub is_other_disk: Option<bool>,
     /// Somebody told Git never to clean it up.
     pub is_locked: bool,
     pub is_detached: bool,
@@ -141,6 +147,8 @@ pub enum Attention {
     UpstreamGone,
     /// There is a remote, but nothing tells whether these commits are there.
     NoUpstream,
+    /// These commits are only in this repository.
+    NoRemote,
     Detached,
     FolderMissing,
     /// Nobody knows how it is, so it is not fine either.
@@ -156,6 +164,7 @@ pub fn attention(checkout: &Checkout, has_remote: bool) -> Vec<Attention> {
     let Some(state) = &checkout.state else {
         return vec![Unreadable];
     };
+    let has_remote = has_remote || checkout.head.is_none();
     let has_commit = checkout.head.is_some();
     let upstream = state.upstream.as_ref();
     let is_gone = upstream.is_some_and(|up| up.ahead.is_none());
@@ -175,7 +184,9 @@ pub fn attention(checkout: &Checkout, has_remote: bool) -> Vec<Attention> {
             NoUpstream,
             has_commit && has_remote && upstream.is_none() && !checkout.is_detached,
         ),
+        (NoRemote, !has_remote),
         (Detached, checkout.is_detached),
+        (Unreadable, !checkout.is_seen),
     ];
     let reasons = reasons.into_iter().filter(|(_, applies)| *applies);
     reasons.map(|(reason, _)| reason).collect()
@@ -231,6 +242,8 @@ pub(crate) mod tests {
             path: path.into(),
             is_main: false,
             is_missing: false,
+            is_seen: true,
+            is_other_disk: Some(false),
             is_locked: false,
             is_detached: false,
             branch: Some("main".into()),
@@ -286,17 +299,23 @@ pub(crate) mod tests {
         let mut unknown = checkout("/home/example/a");
         unknown.state = None;
         assert_eq!(attention(&unknown, true), [Attention::Unreadable]);
+        // What it was before does not make it fine.
+        let mut away = checkout("/home/example/a");
+        away.is_seen = false;
+        assert_eq!(attention(&away, true), [Attention::Unreadable]);
         unknown.is_missing = true;
         assert_eq!(attention(&unknown, true), [Attention::FolderMissing]);
     }
 
     #[test]
-    fn a_new_or_local_repository_does_not_lack_an_upstream() {
+    fn commits_without_any_remote_are_only_here() {
         let mut local = checkout("/home/example/a");
         local.state.as_mut().unwrap().upstream = None;
-        assert_eq!(attention(&local, false), []);
+        assert_eq!(attention(&local, false), [Attention::NoRemote]);
+        // Without a commit there is nothing to lose.
         local.head = None;
         assert_eq!(attention(&local, true), []);
+        assert_eq!(attention(&local, false), []);
     }
 
     #[test]

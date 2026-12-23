@@ -46,7 +46,8 @@ projects = ["/home/example/Projects", "/srv/work"]
 | uncommitted | `uncommitted` | Changed, staged or new files |
 | unpushed | `unpushed` | Commits that the branch that it follows does not have |
 | upstream gone | `upstream-gone` | The branch that it follows does not exist any more, so nobody knows what was pushed |
-| no upstream | `no-upstream` | It follows no branch, while the project has a remote |
+| no upstream | `no-upstream` | It follows no branch, or one of this same repository, while the project has a remote |
+| no remote | `no-remote` | The project has no remote, so its commits are only in this repository |
 | detached | `detached` | It is on a commit and not on a branch |
 | missing | `folder-missing` | Git knows this checkout, but its folder is not there |
 | unread | `unreadable` | Fleet could not find out. It is not known to be fine |
@@ -58,7 +59,9 @@ The number is in how many checkouts of the project. What weighs most comes first
 ## If it cannot see everything
 
 - **A project does not disappear because Fleet could not look.** If a folder or disk cannot be read, everything that was known in it stays, with `not seen now`. It only goes if the place where it was could be read, and it is not there. If you take a folder out of the configuration, its projects go too.
-- **An empty folder where a disk used to be** counts as a disk that is not there.
+- **A folder where a disk used to be** counts as a disk that is not there, until there is a project in it. A disk that goes away while Fleet looks counts as not read.
+- **A linked checkout is only `missing` if its place is there.** If the folder around it is gone too, or its disk is not there, it stays as it was known, with `unread`.
+- **A linked checkout that was moved without Git** is there twice: the old place as `missing`, and the new one as `unread`. `git worktree repair`, in the new place, puts that right.
 - **A slow checkout does not hold up the others.** Four are read at the same moment, and each gets 10 seconds. After two of the same project gave no answer, the rest of that project is not tried this time.
 - **A list that is too long is cut, and says so.** About 1,500 checkouts fit. The main checkouts stay longest, then the ones that need attention, and then the newest.
 - **A stored result that is damaged** gives an error. The next `--refresh` replaces it and says that what was known before is gone.
@@ -72,8 +75,12 @@ A repository can hold settings that start programs. Fleet asks in a way that doe
 - Hooks, the file system monitor and checks of signatures are off, and so are all filters.
 - Nothing is fetched, also not in a repository that leaves out contents until they are needed.
 - Git does not refresh its index file on the way.
+- What a checkout says about where its files are does not count: Git looks in the checkout itself.
+- If Git warns about anything, such as a folder that it cannot open, the state is not known.
 - Submodules are not opened. One only counts as changed if it is on another commit.
 - A repository of another user is a problem of that project, because Git refuses it. `safe.directory` in your own settings still counts.
+
+**Files that you told Git not to look at** (`git update-index --skip-worktree` or `--assume-unchanged`) can have changes that Git does not tell, so Fleet does not show them here either.
 
 This has a price. Without its filter, a file that is stored in another form (such as with Git LFS) counts as changed if something touched it after the last `git status` of your own. A new folder counts as one new file. And if a repository uses a split index, Git itself sets the time of one of its files.
 
@@ -103,9 +110,11 @@ The disk of a project can hang, such as a network disk without a server. Git is 
 |---|---|
 | `id`, `path` | The ID belongs to the path |
 | `is_main`, `is_missing`, `is_locked`, `is_detached` | Locked means that `git worktree lock` protects it |
+| `is_seen` | `false` if its disk is not there. Then `state` is from before |
+| `is_other_disk` | Whether it is on another disk than the home folder. `null` if that is not known |
 | `branch`, `head`, `last_commit_ms` | `null` if there is none or it is not known |
-| `state` | `null` if it could not be read or the folder is missing |
-| `state.upstream` | `null` if the branch follows none. `ahead` and `behind` are `null` if they are not known |
+| `state` | `null` if it could not be read, was never read, or the folder is missing |
+| `state.upstream` | `null` if the branch follows none, or only one of this same repository. `ahead` and `behind` are `null` if they are not known |
 | `state.changed`, `staged`, `untracked`, `conflicted` | Numbers of files. One that is staged and then changed again counts in both |
 | `state.operation` | `merge`, `rebase`, `apply-mailbox`, `cherry-pick`, `revert`, `bisect` or `null` |
 | `attention` | [The reasons](#what-needs-attention), and empty if there is nothing |

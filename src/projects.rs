@@ -117,13 +117,15 @@ pub fn refresh(
             return keep(&store, here, nothing);
         }
     };
+    let home = here.home.and_then(|home| fs::metadata(home).ok());
     let look = Look {
+        home: home.map(|home| home.dev()),
         git,
         stop,
         limit,
         read_at_ms,
     };
-    let (found, problems) = look.at(&roots, &known.roots, here.home, tell)?;
+    let (found, problems) = look.at(&roots, &known.roots, tell)?;
     join(&store, here, read_at_ms, found, problems)
 }
 
@@ -226,6 +228,8 @@ struct Look {
     stop: Arc<AtomicBool>,
     limit: Duration,
     read_at_ms: Millis,
+    /// The device of the home folder.
+    home: Option<u64>,
 }
 
 /// The places where one repository was found.
@@ -252,11 +256,9 @@ impl Look {
         &self,
         roots: &[String],
         known: &[Root],
-        home: Option<&Path>,
         tell: &mut dyn FnMut(Progress) -> Result<(), Error>,
     ) -> Result<(Found, Problems), Error> {
-        let home = home.and_then(|home| fs::metadata(home).ok());
-        let mut places = find::find(roots, known, home.map(|home| home.dev()), tell)?;
+        let mut places = find::find(roots, known, self.home, tell)?;
         let mut repositories: BTreeMap<String, Vec<String>> = BTreeMap::new();
         for path in places.repositories {
             let dirs = git::dirs(Path::new(&path)).and_then(|dirs| text(&dirs.shared));
@@ -414,6 +416,18 @@ impl Look {
                 project.problems.push(e);
             }
         }
+        if project.is_seen {
+            // Moved or copied without telling Git, which only knows the old place.
+            let listed: BTreeSet<_> = trees.iter().map(|tree| tree.tree.path.as_str()).collect();
+            let others = places.iter().filter(|path| !listed.contains(path.as_str()));
+            let others = others.filter(|path| !git::is_bare(Path::new(path)));
+            let why = || {
+                let message = "Git does not know this checkout, because it was moved or copied; \
+                               'git worktree repair' in it can put that right";
+                Error::new(ErrorCode::ContentMismatch, message)
+            };
+            project.checkouts = others.map(|path| unread(path, why())).collect();
+        }
         let main = trees.iter().find(|tree| tree.is_main);
         project.name = name(main.map(|main| main.tree.path.as_str()), git_dir);
         Listed {
@@ -431,7 +445,9 @@ impl Look {
             id: CheckoutId::of(&tree.path),
             path: tree.path.clone(),
             is_main: *is_main,
-            is_missing: is_missing(path),
+            is_missing: false,
+            is_seen: true,
+            is_other_disk: None,
             is_locked: tree.is_locked,
             is_detached: tree.is_detached,
             branch: tree.branch.clone(),
@@ -441,7 +457,26 @@ impl Look {
             attention: Vec::new(),
             problems: Vec::new(),
         };
-        if !checkout.is_missing {
+        let device = |path: &Path| fs::metadata(path).ok().map(|stat| stat.dev());
+        let is_other = |at: u64| self.home.map(|home| home != at);
+        checkout.is_other_disk = device(path).and_then(is_other);
+        if is_missing(path) {
+            // Without the folder around it nobody can tell whether it is only the
+            // disk that is not there.
+            match path.parent().and_then(device) {
+                Some(around) => {
+                    checkout.is_missing = true;
+                    checkout.is_other_disk = is_other(around);
+                }
+                None => {
+                    checkout.is_seen = false;
+                    let message = "it is not there, and neither is the folder around it; is its \
+                                   disk there?";
+                    let error = Error::new(ErrorCode::MissingFile, message);
+                    checkout.problems.push(error);
+                }
+            }
+        } else {
             let read = match late.load(Ordering::Relaxed) >= PATIENCE {
                 true => {
                     let message = "not tried, because other checkouts of this project gave no \
@@ -511,6 +546,8 @@ fn unread(path: &str, why: Error) -> Checkout {
         path: path.into(),
         is_main: Path::new(path).join(".git").is_dir(),
         is_missing: false,
+        is_seen: true,
+        is_other_disk: None,
         is_locked: false,
         is_detached: false,
         branch: None,

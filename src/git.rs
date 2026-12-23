@@ -2,8 +2,10 @@
 //! letting the repository start a program. `docs/projects.md` says what that takes.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fs;
+use std::io::Read as _;
+use std::os::unix::ffi::OsStrExt as _;
 use std::path::{Path, PathBuf};
 use std::str::from_utf8;
 use std::sync::Arc;
@@ -11,7 +13,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use crate::config::unreadable;
-use crate::error::{Error, ErrorCode};
+use crate::error::{Error, ErrorCode, quoted};
 use crate::model::{GitOperation, Millis, Upstream, not_understood};
 use crate::tool::{self, Told, Tool};
 
@@ -82,8 +84,11 @@ pub struct Status {
 /// The settings of a repository that Fleet needs.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Settings {
-    /// Each filter that is a program.
-    filters: BTreeSet<String>,
+    /// Each filter that is a program. Git takes any bytes as a name, and one that was
+    /// changed into text would name another filter.
+    filters: BTreeSet<OsString>,
+    /// Branches that follow another branch of this same repository.
+    local_followers: BTreeSet<OsString>,
     /// Name and address. An address can hold a password, so never show it.
     remotes: Vec<(String, String)>,
 }
@@ -168,7 +173,7 @@ impl Git {
     }
 
     pub fn settings(&self, folder: &Path) -> Result<Settings, Error> {
-        let wanted = r"^(filter\..*\.(clean|process)|remote\..*\.url)$";
+        let wanted = r"^(filter\..*\.(clean|process)|remote\..*\.url|branch\..*\.remote)$";
         let told = self.ask(folder, &["config", "-z", "--get-regexp", wanted])?;
         // That there is none is no error.
         if told.code == Some(1) && told.output.is_empty() {
@@ -180,8 +185,15 @@ impl Git {
     /// What differs from the last commit. A filter would be a program that the
     /// repository chooses, so all of them are off. A submodule only counts if
     /// another commit of it is checked out: Fleet does not look inside.
+    ///
+    /// A branch that follows one of the same repository has no upstream here, because
+    /// that says nothing about whether its commits are anywhere else.
     pub fn status(&self, folder: &Path) -> Result<Status, Error> {
-        let filters = self.settings(folder)?.filters;
+        let Settings {
+            filters,
+            local_followers,
+            ..
+        } = self.settings(folder)?;
         if filters.len() > MAX_FILTERS {
             let message = format!("the repository has more than {MAX_FILTERS} filters");
             return Err(Error::new(ErrorCode::NotPermitted, message));
@@ -196,12 +208,21 @@ impl Git {
             "--untracked-files=normal",
             "--ignore-submodules=dirty",
         ];
-        let mut tool = self.tool(folder, &args);
+        // The repository can say that its files are in another folder.
+        let mut tool = self.tool(folder, &args).env("GIT_WORK_TREE", folder);
         // Not with `-c`: the name of a filter can hold a `=`.
         let off = [("clean", ""), ("process", ""), ("required", "false")];
-        let off = filters
-            .iter()
-            .flat_map(|name| off.map(|(key, value)| (format!("filter.{name}.{key}"), value)));
+        let off = filters.iter().flat_map(|name| {
+            off.map(|(key, value)| {
+                let around = [
+                    OsStr::new("filter."),
+                    name,
+                    OsStr::new("."),
+                    OsStr::new(key),
+                ];
+                (around.into_iter().collect::<OsString>(), value)
+            })
+        });
         let mut count = 0;
         for (key, value) in off {
             tool = tool
@@ -210,7 +231,18 @@ impl Git {
             count += 1;
         }
         let tool = tool.env("GIT_CONFIG_COUNT", count.to_string());
-        status(&success(self.run(&tool)?)?)
+        let told = self.run(&tool)?;
+        // Git leaves out a folder that it cannot open, and still ends with 0.
+        if told.code == Some(0) && !told.errors.trim().is_empty() {
+            let message = format!("Git did not see everything: {}", quoted(told.errors.trim()));
+            return Err(Error::new(ErrorCode::Unreadable, message));
+        }
+        let mut found = status(&success(told)?)?;
+        let branch = found.branch.as_ref();
+        if branch.is_some_and(|branch| local_followers.contains(OsStr::new(branch))) {
+            found.upstream = None;
+        }
+        Ok(found)
     }
 
     /// When these commits were made. One that is not there is left out.
@@ -331,6 +363,21 @@ pub fn operation(own: &Path) -> Option<GitOperation> {
     ];
     let sign = signs.into_iter().find(|(name, _)| is_there(name));
     sign.map(|(_, operation)| operation)
+        .or_else(|| several(&own.join("sequencer/todo")))
+}
+
+/// Several commits to pick or revert. If somebody commits one after a conflict, only
+/// the list of what is left tells that there are more.
+fn several(todo: &Path) -> Option<GitOperation> {
+    if !todo.exists() {
+        return None;
+    }
+    let mut start = Vec::new();
+    let read = fs::File::open(todo).and_then(|file| file.take(6).read_to_end(&mut start));
+    match read.is_ok() && start == b"revert" {
+        true => Some(GitOperation::Revert),
+        false => Some(GitOperation::CherryPick),
+    }
 }
 
 fn worktrees(output: &[u8]) -> Result<(Vec<Worktree>, u32), Error> {
@@ -383,18 +430,31 @@ fn commit(value: &[u8]) -> Option<String> {
 fn settings(output: &[u8]) -> Settings {
     let mut found = Settings::default();
     for line in output.split(|b| *b == 0) {
-        let line = String::from_utf8_lossy(line);
-        let (key, value) = line.split_once('\n').unwrap_or((&line, ""));
-        let Some((section, rest)) = key.split_once('.') else {
+        let end = line.iter().position(|b| *b == b'\n').unwrap_or(line.len());
+        let (key, value) = (&line[..end], line.get(end + 1..).unwrap_or_default());
+        // The name in the middle can hold dots of its own.
+        let first = key.iter().position(|b| *b == b'.');
+        let last = key.iter().rposition(|b| *b == b'.');
+        let Some((first, last)) = first.zip(last).filter(|(first, last)| first < last) else {
             continue;
         };
-        let Some((name, _)) = rest.rsplit_once('.') else {
-            continue;
-        };
-        if section == "filter" {
-            found.filters.insert(name.into());
-        } else {
-            found.remotes.push((name.into(), value.into()));
+        let name = OsStr::from_bytes(&key[first + 1..last]);
+        match &key[..first] {
+            b"filter" => {
+                found.filters.insert(name.into());
+            }
+            // The last one counts.
+            b"branch" if value == b"." => {
+                found.local_followers.insert(name.into());
+            }
+            b"branch" => {
+                found.local_followers.remove(name);
+            }
+            _ => {
+                let text = |bytes| String::from_utf8_lossy(bytes).into_owned();
+                let name = text(name.as_bytes());
+                found.remotes.push((name, text(value)));
+            }
         }
     }
     found
@@ -534,11 +594,18 @@ mod tests {
     fn origin_is_the_remote_and_every_filter_is_known() {
         let found = settings(
             b"remote.a.b.url\nhttps://x\0remote.origin.url\nwork:shop\0\
-              filter.lfs.clean\ngit-lfs clean\0filter.a=b.process\nx\0filter.empty.clean\0",
+              filter.lfs.clean\ngit-lfs clean\0filter.a=b.process\nx\0filter.empty.clean\0\
+              filter.\xff.clean\nx\0filter.clean\nx\0branch.a.b.remote\n.\0\
+              branch.c.remote\n.\0branch.c.remote\norigin\0",
         );
         assert_eq!(found.remote(), Some("work:shop"));
-        let filters: Vec<_> = found.filters.iter().map(String::as_str).collect();
-        assert_eq!(filters, ["a=b", "empty", "lfs"]);
+        let names = |set: &BTreeSet<OsString>| {
+            let names = set.iter().map(|name| name.as_bytes().to_owned());
+            names.collect::<Vec<_>>()
+        };
+        let filters = [&b"a=b"[..], b"empty", b"lfs", b"\xff"];
+        assert_eq!(names(&found.filters), filters);
+        assert_eq!(names(&found.local_followers), [b"a.b"]);
         assert_eq!(settings(b"").remote(), None);
         assert_eq!(settings(b"remote.b.url\nx:y\0").remote(), Some("x:y"));
     }
