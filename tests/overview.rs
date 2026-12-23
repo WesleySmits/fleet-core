@@ -477,7 +477,7 @@ fn the_text_shows_what_is_old_and_why() {
     assert!(block("damaged")[0].starts_with("  error: cannot use the stored"));
     assert_eq!((block("damaged").len(), block("newer").len()), (1, 1));
     let slept = block("slept");
-    let start = format!("  CPU     5.0%{}OLD  ", " ".repeat(24));
+    let start = format!("  CPU     5.0%{}OLD  ", " ".repeat(30));
     assert!(slept[0].starts_with(&start), "{slept:?}");
     assert!(slept[1].starts_with("  Memory  4.0 of 16.0 GiB (25.0%) "));
     assert!(slept[3].starts_with("  measured ") && slept[3].ends_with(" ago"));

@@ -339,6 +339,43 @@ fn all_computers_are_shown_with_their_last_day() {
 const NEWER: &str = r#"{"data":{},"schema":"fleet.history","version":{"major":2,"minor":0}}"#;
 
 #[test]
+fn the_last_day_starts_at_the_same_place_for_large_disks() {
+    let (_scratch, root, store) = empty_store();
+    let now = clock();
+    let gib = |used: u64, total: u64| Usage::new(used << 30, total << 30);
+    let large = |at| Attempt {
+        memory: gib(1000, 2000),
+        disk: gib(10_240, 20_480),
+        ..works(at, 10_000)
+    };
+    // One with old values, one with new ones, and one with more than any disk has.
+    let absurd = Attempt {
+        disk: gib(8_000_000, 8_000_000),
+        ..large(now - 4 * STEP)
+    };
+    for (number, attempt) in [large(now - 4 * STEP), large(now), absurd]
+        .into_iter()
+        .enumerate()
+    {
+        status::refresh(&store, Some(&id(number)), || attempt, clock).unwrap();
+    }
+    let text = text(&overview(&root, 3, &[]));
+    let lines: Vec<_> = text.lines().filter(|line| line.contains('·')).collect();
+    // The last one is what the characters mean.
+    assert_eq!(lines.len(), 10, "{text}");
+    for (number, line) in lines[..8].iter().enumerate() {
+        let (value, day) = line.split_at(line.find(['·', '▄', '▅', '█']).unwrap());
+        assert_eq!((value.len(), day.chars().count()), (49, 24), "{text}");
+        let is_new = (3..6).contains(&number);
+        assert_eq!(value.ends_with(" OLD  "), !is_new, "{text}");
+    }
+    let old = "  Disk    10240.0 of 20480.0 GiB (50.0%)    OLD  ·";
+    assert!(lines[2].starts_with(old), "{text}");
+    let absurd = "  Disk    8000000.0 of 8000000.0 GiB (100.0%) OLD  ·";
+    assert!(lines[8].starts_with(absurd), "{text}");
+}
+
+#[test]
 fn without_any_measurement_there_is_no_legend() {
     let (_scratch, root, _store) = empty_store();
     let text = text(&overview(&root, 1, &[]));

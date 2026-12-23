@@ -28,21 +28,21 @@ A target with `transport = "local"` has to be this computer, and shows the same 
 
 ```
 desk (this computer)
-  CPU     12.3%                            ·······▂▂▃▃▂▆▁▁▂▂█▃▂▁▁▁▂
-  Memory  14.2 of 16.0 GiB (88.7%)         ·······▆▆▆▆▆▆▆▆▆▇▇▇▇▇▇▇█
-  Disk    180.4 of 228.2 GiB (79.0%)       ·······▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇
+  CPU     12.3%                                  ·······▂▂▃▃▂▆▁▁▂▂█▃▂▁▁▁▂
+  Memory  14.2 of 16.0 GiB (88.7%)               ·······▆▆▆▆▆▆▆▆▆▇▇▇▇▇▇▇█
+  Disk    180.4 of 228.2 GiB (79.0%)             ·······▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇
   measured 0 s ago
 laptop
-  CPU     5.0%                        OLD  ▁▁▁▁▁··········▂▂▂▂xxxxx
-  Memory  4.0 of 16.0 GiB (25.0%)     OLD  ▃▃▃▃▃··········▃▃▃▃xxxxx
-  Disk    100.0 of 400.0 GiB (25.0%)  OLD  ▃▃▃▃▃··········▃▃▃▃xxxxx
+  CPU     5.0%                              OLD  ▁▁▁▁▁··········▂▂▂▂xxxxx
+  Memory  4.0 of 16.0 GiB (25.0%)           OLD  ▃▃▃▃▃··········▃▃▃▃xxxxx
+  Disk    100.0 of 400.0 GiB (25.0%)        OLD  ▃▃▃▃▃··········▃▃▃▃xxxxx
   measured 5 h ago. The last attempt, 4 s ago, failed: laptop gave no answer within 4.5 s
 Last 24 hours, the highest of each: ▁ 0%, █ 100%, · nobody measured, x no value.
 ```
 
 - Each computer appears as soon as it is known, so one that is off does not hold up the others. Its answer is also stored at that moment, and another `fleet status --all` can show it before this one has ended.
 - **`OLD`** means that a value does not say how the computer is now: the last attempt failed, the value is more than 30 seconds old, or nobody can tell its age.
-- Behind each value is [the last day](#the-last-day), one character for each hour with the highest value in it. The last one is the past 60 minutes. The scale is always from 0 to 100%, so computers can be compared. Here nobody measured `laptop` for ten hours, and in the last five it gave no answer.
+- Behind each value is [the last day](#the-last-day), one character for each hour with the highest value in it. The last one covers the past 45 to 60 minutes, because it ends in the current quarter of an hour. The scale is always from 0 to 100%, so computers can be compared. Here nobody measured `laptop` for ten hours, and in the last five it gave no answer.
 - `error` is there for a computer that could not be asked, for example because it is not paired. The values from before are still shown if there are any.
 - This computer is always the first, also if the configuration has no target for it. A target with `transport = "local"` that is another computer gets the error `wrong-target` and no numbers. As long as nothing on this computer says which target it is, the first one by name counts.
 - With many computers each gets a little less than 4.5 seconds, because storing all outcomes takes time: 3.1 seconds with a hundred. The message tells the real number.

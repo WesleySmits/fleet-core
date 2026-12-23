@@ -133,7 +133,7 @@ fn line<T>(
     let good = known.reading.last_good.as_ref();
     let value = good.map_or("-".into(), |good| print(&good.value));
     let mark = if known.is_old { "OLD" } else { "" };
-    let value = format!("{name:<8}{value:<28}{mark:<5}{history}")
+    let value = format!("{name:<8}{value:<33} {mark:<5}{history}")
         .trim_end()
         .to_owned();
     let measured = good.map(|_| format!("measured {}", ago(known.age_ms)));

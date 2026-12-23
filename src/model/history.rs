@@ -122,9 +122,10 @@ impl DayHistory {
         (step < STEPS).then_some(step)
     }
 
-    /// Processor, memory and disk for people: one character for each hour, the
-    /// last one for the past 60 minutes. The scale is fixed, from 0 to 100%. An `x`
-    /// is an hour with attempts that gave no value, a dot one without an attempt.
+    /// Processor, memory and disk for people: one character for each four
+    /// steps, which is an hour. The last one ends in the current step, so it covers
+    /// the past 45 to 60 minutes. The scale is fixed, from 0 to 100%. An `x` is an
+    /// hour with attempts that gave no value, a dot one without an attempt.
     pub fn lines(&self) -> [String; 3] {
         const SCALE: [char; 8] = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
         [&self.cpu, &self.memory, &self.disk].map(|values| {
