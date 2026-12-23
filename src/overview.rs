@@ -12,10 +12,12 @@ use serde::{Deserialize, Serialize};
 
 use crate::contract::{self, Message};
 use crate::error::{Error, ErrorCode};
-use crate::model::{Attempt, BasisPoints, Desired, Millis, Observation, Reading, TargetId, Usage};
+use crate::model::{
+    Attempt, BasisPoints, DayHistory, Desired, Millis, Observation, Reading, TargetId, Usage,
+};
 use crate::plan::is_here;
 use crate::remote;
-use crate::status;
+use crate::status::{self, Refreshed};
 use crate::store::Store;
 
 /// The answer to `fleet status --all`.
@@ -46,6 +48,9 @@ pub struct Computer {
     pub cpu: Known<BasisPoints>,
     pub memory: Known<Usage>,
     pub disk: Known<Usage>,
+    /// The day until `now_ms`, which is empty if nobody measured. `None` if it
+    /// cannot be used or if this computer was refused; `error` then says why.
+    pub history: Option<DayHistory>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -117,15 +122,19 @@ struct Found {
     error: Option<Error>,
     lost: Option<Error>,
     values: Observation,
+    /// As it was stored last.
+    history: Option<DayHistory>,
 }
 
 impl Found {
-    fn new(who: Who, error: Option<Error>, values: Observation) -> Self {
+    /// One of which nothing can be told.
+    fn refused(who: Who, error: Error) -> Self {
         Self {
             who,
-            error,
+            error: Some(error),
             lost: None,
-            values,
+            values: Observation::NEVER,
+            history: None,
         }
     }
 
@@ -146,6 +155,7 @@ impl Found {
             cpu: known(self.values.cpu, now),
             memory: known(self.values.memory, now),
             disk: known(self.values.disk, now),
+            history: self.history.map(|history| history.moved_to(now)),
         }
     }
 }
@@ -202,16 +212,31 @@ pub fn stored(
 
 fn look(root: &Path, who: Who) -> Found {
     if let Some(e) = who.refused.clone() {
-        return Found::new(who, Some(e), Observation::NEVER);
+        return Found::refused(who, e);
     }
     let id = who.target.as_ref().filter(|_| !who.is_here);
-    let known = Store::open_existing(root).and_then(|store| match store {
-        Some(store) => status::known(&store, id),
-        None => Ok(Observation::NEVER),
-    });
-    match known {
-        Ok(values) => Found::new(who, None, values),
-        Err(e) => Found::new(who, Some(e), Observation::NEVER),
+    let (values, history) = match Store::open_existing(root) {
+        Ok(Some(store)) => (status::known(&store, id), status::history(&store, id)),
+        Ok(None) => (Ok(Observation::NEVER), Ok(DayHistory::empty(0))),
+        Err(e) => return Found::refused(who, e),
+    };
+    // Each is shown if it can be, whatever is wrong with the other. The values
+    // matter most, so their error comes first.
+    let (history, unread) = apart(history);
+    let (values, unusable) = apart(values);
+    Found {
+        who,
+        error: unusable.or(unread),
+        lost: None,
+        values: values.unwrap_or(Observation::NEVER),
+        history,
+    }
+}
+
+fn apart<T>(result: Result<T, Error>) -> (Option<T>, Option<Error>) {
+    match result {
+        Ok(value) => (Some(value), None),
+        Err(e) => (None, Some(e)),
     }
 }
 
@@ -262,7 +287,7 @@ fn ask(
     measure: Option<impl FnOnce() -> Attempt>,
     clock: impl Fn() -> Millis,
 ) -> Found {
-    let asked = match (&who.refused, measure, &who.target) {
+    let asked: Result<Refreshed, Error> = match (&who.refused, measure, &who.target) {
         (Some(_), ..) => return look(root, who),
         (None, Some(measure), _) => {
             Store::open(root).and_then(|store| status::refresh(&store, None, measure, clock))
@@ -271,11 +296,15 @@ fn ask(
         (None, None, None) => return look(root, who),
     };
     match asked {
-        Ok(refreshed) => {
-            let (values, lost) = refreshed.status.into_known();
+        Ok(Refreshed { status, history }) => {
+            let (values, lost) = status.into_known();
+            let (history, error) = apart(history);
             Found {
+                who,
+                error,
                 lost,
-                ..Found::new(who, None, values)
+                values,
+                history,
             }
         }
         // It was not asked, or the answer could not be stored. What is known from

@@ -331,14 +331,20 @@ fn the_text_comes_for_each_computer_when_it_is_known() {
             "{lines:#?}"
         );
     }
-    assert_eq!(lines[abroad + 1].0, "  CPU     -");
+    let cpu = &lines[abroad + 1].0;
+    assert!(
+        cpu.starts_with("  CPU     - ") && cpu.ends_with("·x"),
+        "{cpu}"
+    );
     let last = &lines[abroad + 4].0;
     let says = "  The last attempt, ";
     assert!(
         last.starts_with(says) && last.contains("within 4.5 s"),
         "{last}"
     );
-    assert_eq!(lines.len(), 15);
+    // Three blocks, and what the characters mean.
+    assert_eq!(lines.len(), 16);
+    assert!(lines[15].0.starts_with("Last 24 hours"));
 }
 
 /// As many as the configuration can have, with as few open files as a Mac gives.

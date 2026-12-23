@@ -6,6 +6,7 @@ use crate::error::{Error, ErrorCode};
 const STEP_MS: Millis = 15 * 60 * 1000;
 /// One day.
 const STEPS: usize = 96;
+const STEPS_PER_HOUR: usize = 4;
 
 /// The last day of one computer in steps of 15 minutes, which start at whole
 /// multiples of that since 1970. The last step is the current one. It has the same
@@ -119,6 +120,27 @@ impl DayHistory {
     fn step(&self, at: Millis) -> Option<usize> {
         let step = usize::try_from(at.checked_sub(self.start_ms)? / STEP_MS).ok()?;
         (step < STEPS).then_some(step)
+    }
+
+    /// Processor, memory and disk for people: one character for each hour, the
+    /// last one for the past 60 minutes. The scale is fixed, from 0 to 100%. An `x`
+    /// is an hour with attempts that gave no value, a dot one without an attempt.
+    pub fn lines(&self) -> [String; 3] {
+        const SCALE: [char; 8] = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
+        [&self.cpu, &self.memory, &self.disk].map(|values| {
+            let hours = values.chunks(STEPS_PER_HOUR);
+            let hours = hours.zip(self.failed.chunks(STEPS_PER_HOUR));
+            hours
+                .map(|(values, failed)| match values.iter().flatten().max() {
+                    Some(highest) => {
+                        let part = usize::from(u16::from(*highest)) * SCALE.len() / 10_000;
+                        SCALE[part.min(SCALE.len() - 1)]
+                    }
+                    None if failed.contains(&true) => 'x',
+                    None => '·',
+                })
+                .collect()
+        })
     }
 }
 
@@ -321,6 +343,12 @@ mod tests {
         history.record(&attempt(NOW - 2 * HOUR, [None; 3]), NOW);
         history.record(&attempt(NOW - HOUR, [Some(0), Some(5000), None]), NOW);
         history.record(&attempt(NOW, [Some(9000), Some(10_000), Some(1250)]), NOW);
+        let [cpu, memory, disk] = history.lines();
+        let none = "·".repeat(21);
+        assert_eq!(cpu, format!("{none}x▁█"));
+        assert_eq!(memory, format!("{none}x▅█"));
+        assert_eq!(disk, format!("{none}xx▂"));
+
         let json = serde_json::to_value(&history).unwrap();
         let at = |step: usize| ["cpu", "disk", "failed"].map(|name| json[name][step].clone());
         let shown = [95 - 12, 95 - 8, 95 - 4, 95].map(|step| serde_json::json!(at(step)));
@@ -331,6 +359,31 @@ mod tests {
             serde_json::json!([9000, 1250, false]),
         ];
         assert_eq!(shown, expected);
+    }
+
+    #[test]
+    fn a_line_shows_the_highest_value_of_each_hour_on_a_fixed_scale() {
+        let line = |value| recorded(&[(NOW, value)], NOW).lines()[0].chars().last();
+        for (value, shown) in [
+            (0, '▁'),
+            (1249, '▁'),
+            (1250, '▂'),
+            (4999, '▄'),
+            (5000, '▅'),
+            (8750, '█'),
+            (10_000, '█'),
+        ] {
+            assert_eq!(line(value), Some(shown), "{value}");
+        }
+        // The first and the last step of one hour, and the last one before it.
+        let steps = [(3, 0), (0, 9999), (4, 5000), (95, 3000)];
+        let steps = steps.map(|(ago, value)| (NOW - ago * STEP_MS, value));
+        let expected = format!("▃{}▅█", "·".repeat(21));
+        assert_eq!(recorded(&steps, NOW).lines()[0], expected);
+        // An hour with one value and one failure shows the value.
+        let mut history = recorded(&[(NOW, 5000)], NOW);
+        history.record(&attempt(NOW, [None; 3]), NOW);
+        assert_eq!(history.lines()[0].chars().last(), Some('▅'));
     }
 
     #[test]

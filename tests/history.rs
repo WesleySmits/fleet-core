@@ -11,7 +11,9 @@ use std::process::{Command, Output};
 
 use fleet::contract::{decode, encode};
 use fleet::error::{Error, ErrorCode};
-use fleet::model::{Attempt, BasisPoints, DayHistory, Millis, TargetId, Usage};
+use fleet::measure::clock;
+use fleet::model::{Attempt, BasisPoints, DayHistory, Millis, Observation, TargetId, Usage};
+use fleet::overview::{Computer, Overview};
 use fleet::status::{self, Refreshed, Status};
 use fleet::store::Store;
 use serde_json::Value;
@@ -202,6 +204,194 @@ fn a_history_that_cannot_be_written_keeps_no_value_from_being_stored() {
     let known = status::stored(&store, None, || NOW).unwrap();
     assert_eq!(known, refreshed.status);
     assert!(!known.is_empty());
+}
+
+/// `fleet status --all` with this many other computers, `t00` and up. None of them
+/// has a name that `ssh` could find, or a pairing.
+fn overview(root: &Path, others: usize, args: &[&str]) -> Output {
+    let mut text = "schema = 1\nowner = \"alice\"\n".to_owned();
+    for number in 0..others {
+        text += &format!(
+            "\n[targets.t{number:02}]\nplatform = \"linux-x86_64\"\ntransport = \"ssh\"\n\
+             ssh = \"example\"\nfleet = \"/opt/fleet\"\n"
+        );
+    }
+    let path = root.parent().unwrap().join("fleet.toml");
+    fs::write(&path, text).unwrap();
+    fs::write(path.with_file_name("fleet.lock"), "schema = 1\n").unwrap();
+    let all = ["--all", "--config", path.to_str().unwrap()];
+    fleet(root, &[&all, args].concat())
+}
+
+fn id(number: usize) -> TargetId {
+    format!("t{number:02}").parse().unwrap()
+}
+
+/// The history of this computer in the document, as other programs see it.
+fn shown(computer: &Computer) -> Value {
+    serde_json::to_value(computer).unwrap()["history"].clone()
+}
+
+#[test]
+fn all_computers_are_shown_with_their_last_day() {
+    let (_scratch, root, store) = empty_store();
+    let now = clock();
+    let attempt = |number: usize, attempt: Attempt| {
+        status::refresh(&store, Some(&id(number)), || attempt, clock).unwrap();
+    };
+    attempt(0, broken(now));
+    attempt(1, works(now - 5 * 4 * STEP, 9900));
+    let partly = Attempt {
+        cpu: broken(now).cpu,
+        ..works(now, 0)
+    };
+    attempt(1, partly);
+    // Of `t02` and of this computer nothing is known. That of `t03` is damaged, and
+    // `t04` has one of a newer version.
+    for (number, contents) in [(3, "{"), (4, NEWER)] {
+        attempt(number, works(now, 5000));
+        let file = format!("history/targets/{}.json", id(number));
+        fs::write(root.join(file), contents).unwrap();
+    }
+
+    let out = overview(&root, 5, &["--json"]);
+    assert_eq!(out.status.code(), Some(0));
+    let all: Overview = decode(&out.stdout).unwrap();
+    let [here, failed, partly, never, damaged, newer] = &all.computers[..] else {
+        panic!("{all:?}")
+    };
+    for computer in &all.computers[..4] {
+        let history = shown(computer);
+        assert_eq!(history["start_ms"], (all.now_ms / STEP - 95) * STEP);
+        assert_eq!(computer.error, None);
+    }
+    let has = |computer: &Computer, name: &str| {
+        let history = shown(computer);
+        let steps = history[name].as_array().unwrap().iter();
+        steps.filter(|v| !v.is_null() && **v != false).count()
+    };
+    let names = ["cpu", "memory", "disk", "failed"];
+    for (computer, expected) in [
+        (here, [0, 0, 0, 0]),
+        (never, [0, 0, 0, 0]),
+        (failed, [0, 0, 0, 1]),
+        (partly, [1, 2, 2, 1]),
+    ] {
+        assert_eq!(names.map(|name| has(computer, name)), expected);
+    }
+    for (computer, code) in [
+        (damaged, ErrorCode::InvalidMessage),
+        (newer, ErrorCode::UnsupportedVersion),
+    ] {
+        assert_eq!(shown(computer), Value::Null);
+        assert_eq!(computer.error.as_ref().unwrap().code, code);
+        assert!(computer.cpu.reading.last_good.is_some());
+    }
+
+    let text = text(&overview(&root, 5, &[]));
+    // The characters behind the values of one computer.
+    let lines = |name: &str| {
+        let block = text.split(&format!("\n{name}\n")).nth(1).unwrap();
+        let values = block.lines().filter(|line| !line.starts_with("    "));
+        let last = |line: &str| line.rsplit(' ').next().unwrap().to_owned();
+        values.take(3).map(last).collect::<Vec<_>>()
+    };
+    let hour = |ago: usize, then: char, now: char| {
+        let dots = |count| "·".repeat(count);
+        format!("{}{then}{}{now}", dots(23 - ago), dots(ago - 1))
+    };
+    assert_eq!(lines("t00"), vec![hour(5, '·', 'x'); 3], "{text}");
+    let expected = [hour(5, '█', 'x'), hour(5, '▃', '▃'), hour(5, '▃', '▃')];
+    assert_eq!(lines("t01"), expected, "{text}");
+    assert!(text.contains("t02\n  not measured yet\n"), "{text}");
+    assert_eq!(text.matches("Last 24 hours").count(), 1, "{text}");
+}
+
+const NEWER: &str = r#"{"data":{},"schema":"fleet.history","version":{"major":2,"minor":0}}"#;
+
+#[test]
+fn without_any_measurement_there_is_no_legend() {
+    let (_scratch, root, _store) = empty_store();
+    let text = text(&overview(&root, 1, &[]));
+    assert!(text.contains("not measured yet") && !text.contains("Last 24 hours"));
+}
+
+#[test]
+fn a_refresh_of_all_tells_what_happened_to_the_history() {
+    let (_scratch, root, store) = empty_store();
+    store.replace(FILE, b"nonsense").unwrap();
+    let ask = || {
+        let out = overview(&root, 0, &["--refresh", "--json"]);
+        let mut all: Overview = decode(&out.stdout).unwrap();
+        (out.status.code(), all.computers.remove(0))
+    };
+    let (exit, one) = ask();
+    assert_eq!((exit, &one.error), (Some(0), &None));
+    assert!(one.lost.as_ref().unwrap().to_string().contains(FILE));
+    assert!(!cpu(one.history.as_ref().unwrap()).is_empty());
+
+    fs::write(root.join(FILE), NEWER).unwrap();
+    let (exit, one) = ask();
+    // Something needs a look, and yet the values are new.
+    assert_eq!((exit, &one.history), (Some(1), &None));
+    assert_eq!(one.error.unwrap().code, ErrorCode::UnsupportedVersion);
+    assert!(one.cpu.reading.last_good.is_some() && !one.cpu.is_old);
+    assert_eq!(fs::read_to_string(root.join(FILE)).unwrap(), NEWER);
+}
+
+/// As many computers as a configuration can have, with the largest histories and
+/// failures that say as much as they can.
+#[test]
+fn a_hundred_full_histories_with_long_errors_fit_in_one_document() {
+    let (_scratch, root, store) = empty_store();
+    let now = clock();
+    let full = |at| Attempt {
+        memory: Usage::new(1, 1),
+        disk: Usage::new(1, 1),
+        ..works(at, 10_000)
+    };
+    let mut history = DayHistory::empty(now);
+    let mut known = Observation::NEVER;
+    for ago in (0..96).rev() {
+        history.record(&full(now - ago * STEP), now);
+        known.record(full(now - ago * STEP), now);
+    }
+    // Four bytes for each character.
+    let long = |name: &str| {
+        Error::new(
+            ErrorCode::NotReachable,
+            name.to_owned() + &"💾".repeat(2000),
+        )
+    };
+    known.record(
+        Attempt {
+            at_ms: now + 1,
+            cpu: Err(long("cpu")),
+            memory: Err(long("memory")),
+            disk: Err(long("disk")),
+        },
+        now + 1,
+    );
+    let (values, day) = (encode(&known).unwrap(), encode(&history).unwrap());
+    store.replace("status/this-computer.json", &values).unwrap();
+    store.replace(FILE, &day).unwrap();
+    for number in 0..100 {
+        let file = format!("targets/{}.json", id(number));
+        store.replace(&format!("status/{file}"), &values).unwrap();
+        store.replace(&format!("history/{file}"), &day).unwrap();
+    }
+    let out = overview(&root, 100, &["--json"]);
+    assert_eq!(out.status.code(), Some(0));
+    // This also counts the bytes and the values.
+    let all: Overview = decode(&out.stdout).unwrap();
+    assert_eq!(all.computers.len(), 101);
+    for one in &all.computers {
+        assert_eq!(one.history, Some(history.moved_to(all.now_ms)));
+        assert!(cpu(one.history.as_ref().unwrap()).len() >= 95);
+        let failure = one.disk.reading.failure.as_ref().unwrap();
+        let message = failure.error.to_string();
+        assert!(message.starts_with("disk💾") && message.ends_with('…'));
+    }
 }
 
 /// What other processes do for the tests below.

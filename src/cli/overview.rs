@@ -3,12 +3,15 @@ use std::path::Path;
 
 use fleet::error::Error;
 use fleet::measure::clock;
-use fleet::model::{Desired, Millis};
-use fleet::overview::{self, Computer, Known};
+use fleet::model::{DayHistory, Desired, Millis, Reading};
+use fleet::overview::{self, Computer, Known, Overview};
 use fleet::remote::STATUS_LIMIT;
 
 use super::status::{ago, amount, measure, percentage};
 use super::{Reply, print};
+
+const LEGEND: &str =
+    "Last 24 hours, the highest of each: ▁ 0%, █ 100%, · nobody measured, x no value.\n";
 
 /// `fleet status --all`. As text, a refresh shows each computer as soon as it is
 /// known. A document can only be whole, so with `json` it comes at the end.
@@ -17,6 +20,7 @@ pub fn reply(root: &Path, desired: &Desired, refresh: bool, json: bool) -> Resul
         let overview = overview::stored(root, desired, clock)?;
         let computers = overview.computers.iter();
         let mut text: String = computers.map(|c| block(c, overview.now_ms)).collect();
+        text += legend(&overview);
         if overview.computers.iter().any(would_help) {
             text += "Run 'fleet status --all --refresh' to measure now.\n";
         }
@@ -31,9 +35,26 @@ pub fn reply(root: &Path, desired: &Desired, refresh: bool, json: bool) -> Resul
     };
     let overview = overview::refresh(root, desired, STATUS_LIMIT, measure, clock, show)?;
     shown?;
-    let mut reply = Reply::new(&overview, String::new())?;
+    let mut reply = Reply::new(&overview, legend(&overview).into())?;
     reply.exit = u8::from(!overview.computers.iter().all(Computer::is_measured));
     Ok(reply)
+}
+
+/// What the characters mean, if there are any.
+fn legend(overview: &Overview) -> &'static str {
+    let is_used = |c: &Computer| c.history.is_some() && !is_empty(c);
+    match overview.computers.iter().any(is_used) {
+        true => LEGEND,
+        false => "",
+    }
+}
+
+/// Whether nobody ever tried to measure this one, as far as is known.
+fn is_empty(computer: &Computer) -> bool {
+    fn never<T: PartialEq>(known: &Known<T>) -> bool {
+        known.reading == Reading::NEVER
+    }
+    never(&computer.cpu) && never(&computer.memory) && never(&computer.disk)
 }
 
 /// Whether there is something that a measurement could make better, and that no
@@ -66,21 +87,25 @@ fn block(computer: &Computer, now: Millis) -> String {
 /// The three values, and when they were measured. What is the same for all of them
 /// is said once.
 fn values(computer: &Computer, now: Millis) -> String {
+    if is_empty(computer) {
+        let nothing = "  not measured yet\n";
+        return String::from(if computer.error.is_some() {
+            ""
+        } else {
+            nothing
+        });
+    }
+    let history = computer.history.as_ref().map(DayHistory::lines);
+    let [cpu, memory, disk] = history.unwrap_or_default();
     let lines = [
-        line("CPU", &computer.cpu, now, |cpu| {
+        line("CPU", &computer.cpu, now, &cpu, |cpu| {
             percentage(u16::from(*cpu).into())
         }),
-        line("Memory", &computer.memory, now, amount),
-        line("Disk", &computer.disk, now, amount),
+        line("Memory", &computer.memory, now, &memory, amount),
+        line("Disk", &computer.disk, now, &disk, amount),
     ];
     let [(_, note), rest @ ..] = &lines;
     let is_shared = rest.iter().all(|(_, other)| other == note);
-    let is_empty = note.is_none() && is_shared;
-    match (is_empty, computer.error.is_some()) {
-        (true, true) => return String::new(),
-        (true, false) => return "  not measured yet\n".into(),
-        _ => {}
-    }
     let told = |note: &Option<String>| note.clone().unwrap_or("not measured yet".into());
     let mut text = String::new();
     for (value, note) in &lines {
@@ -101,12 +126,15 @@ fn line<T>(
     name: &str,
     known: &Known<T>,
     now: Millis,
+    history: &str,
     print: impl Fn(&T) -> String,
 ) -> (String, Option<String>) {
     let good = known.reading.last_good.as_ref();
     let value = good.map_or("-".into(), |good| print(&good.value));
     let mark = if known.is_old { "OLD" } else { "" };
-    let value = format!("{name:<8}{value:<30}{mark}").trim_end().to_owned();
+    let value = format!("{name:<8}{value:<28}{mark:<5}{history}")
+        .trim_end()
+        .to_owned();
     let measured = good.map(|_| format!("measured {}", ago(known.age_ms)));
     let failed = known.reading.failure.as_ref().map(|failure| {
         let when = ago(now.checked_sub(failure.failed_at_ms));
