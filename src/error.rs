@@ -237,17 +237,14 @@ impl Error {
 
 impl Error {
     /// The same with a message of at most this many characters. One that lost its
-    /// end says so.
+    /// end shows that.
     pub fn shortened(&self, most: usize) -> Self {
-        let mut message = self.message.clone();
-        if let Some((end, _)) = message.char_indices().nth(most) {
-            let kept = message[..end].chars().count().saturating_sub(1);
-            message = message.chars().take(kept).chain(['…']).collect();
+        let mut short = self.clone();
+        if short.message.chars().count() > most {
+            let kept = short.message.chars().take(most - 1);
+            short.message = kept.chain(['…']).collect();
         }
-        Self {
-            code: self.code,
-            message,
-        }
+        short
     }
 }
 
@@ -292,6 +289,14 @@ mod tests {
         let once = Error::new(ErrorCode::Usage, "\u{1b}é".repeat(100_000));
         assert!(once.message.chars().count() <= MAX_MESSAGE_CHARS);
         assert_eq!(Error::new(ErrorCode::Usage, &once.message), once);
+    }
+
+    #[test]
+    fn a_shorter_message_shows_that_something_is_gone() {
+        let error = Error::new(ErrorCode::Busy, "één twee");
+        assert_eq!(error.shortened(8), error);
+        let short = error.shortened(4);
+        assert_eq!((short.code, &*short.message), (ErrorCode::Busy, "één…"));
     }
 
     /// Codes and exit codes are a promise to scripts.

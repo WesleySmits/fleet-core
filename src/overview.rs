@@ -217,7 +217,8 @@ fn look(root: &Path, who: Who) -> Found {
 
 /// Lets all computers measure at the same time. Each answer is stored as soon as
 /// it is there, and `seen` gets it then, in the order in which they come.
-/// `measure` is for this computer, and `limit` for each of the others.
+/// `measure` is for this computer. `limit` is for asking all others, and is a bit
+/// shorter if there are many.
 pub fn refresh(
     root: &Path,
     desired: &Desired,
@@ -228,6 +229,7 @@ pub fn refresh(
 ) -> Result<Overview, Error> {
     let list = list(root, desired)?;
     allow_many_files();
+    let limit = limit.saturating_sub(time_to_store(list.len()));
     let mut found = vec![None; list.len()];
     let (mut measure, clock) = (Some(measure), &clock);
     thread::scope(|threads| {
@@ -283,6 +285,12 @@ fn ask(
             ..look(root, who)
         },
     }
+}
+
+/// What storing takes if all give up at the same moment. It happens one by one, and
+/// each waits for the disk: about 12 ms on a Mac. A few fit in what is left anyway.
+fn time_to_store(computers: usize) -> Duration {
+    Duration::from_millis(100) * (computers / 7) as u32
 }
 
 /// Each conversation has some open files, and a Mac allows a program only 256

@@ -315,6 +315,22 @@ mod tests {
     }
 
     #[test]
+    fn a_value_is_old_unless_it_says_how_the_computer_is_now() {
+        let never: Reading<u32> = Reading::NEVER;
+        assert!(!never.is_old(5));
+        let mut reading = reading(&[(Ok(1), 1000, 1000)]);
+        assert!(!reading.is_old(1000) && !reading.is_old(1000 + FRESH_MS));
+        assert!(reading.is_old(1001 + FRESH_MS));
+        // The clock was set back, so nobody knows.
+        assert!(reading.is_old(999));
+        reading.record(failed(), 1001, 1001);
+        assert!(reading.is_old(1001));
+        // There is nothing that could be old.
+        let failed = super::tests::reading(&[(failed(), 1, 1)]);
+        assert!(!failed.is_old(FRESH_MS * 2));
+    }
+
+    #[test]
     fn processor_use_comes_from_the_difference_between_two_samples() {
         let ticks = |busy, idle| Ticks { busy, idle };
         let use_between = |a: Ticks, b: Ticks| b.busy_since(a).map(u16::from).ok();

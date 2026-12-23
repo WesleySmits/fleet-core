@@ -20,13 +20,15 @@ use std::fs;
 use std::io::{BufRead, BufReader, ErrorKind};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::process::Stdio;
+use std::sync::{PoisonError, RwLock, RwLockReadGuard};
 use std::time::{Duration, Instant};
 
-use fleet::contract::{decode, encode};
-use fleet::error::ErrorCode;
+use fleet::contract::{MAX_MESSAGE_BYTES, decode, encode};
+use fleet::error::{Error, ErrorCode};
 use fleet::model::*;
-use fleet::overview::{Computer, Overview};
+use fleet::overview::{self, Computer, Overview};
 use fleet::remote;
+use fleet::status::{self, Status};
 use fleet::version::platform;
 use route::*;
 use talk::*;
@@ -200,8 +202,16 @@ fn failure(computer: &Computer) -> String {
 
 const MOST: Duration = Duration::from_secs(5);
 
+/// A hundred `ssh` at once would disturb whatever else measures time here.
+static CROWD: RwLock<()> = RwLock::new(());
+
+fn together() -> RwLockReadGuard<'static, ()> {
+    CROWD.read().unwrap_or_else(PoisonError::into_inner)
+}
+
 #[test]
 fn trouble_with_one_computer_never_holds_up_the_others() {
+    let _together = together();
     let mut many = Many::new();
     let (silent, nowhere) = (local(), nowhere());
     let refused = local().local_addr().unwrap();
@@ -263,10 +273,12 @@ fn trouble_with_one_computer_never_holds_up_the_others() {
         assert!(measured_at(one).unwrap() >= before);
         assert_eq!(one.is_here, name == "desk");
     }
+    // Storing the outcomes of this many takes a little of the time.
+    let late = "within 4.4 s";
     for (name, says) in [
-        ("silent", "within 4.5 s"),
-        ("deaf", "within 4.5 s"),
-        ("halfway", "within 4.5 s"),
+        ("silent", late),
+        ("deaf", late),
+        ("halfway", late),
         ("refused", "Connection refused"),
     ] {
         let one = named(&all, name);
@@ -275,7 +287,7 @@ fn trouble_with_one_computer_never_holds_up_the_others() {
         assert!(one.cpu.is_old && one.memory.is_old && one.disk.is_old);
     }
     let damaged = named(&all, "damaged");
-    assert!(failure(damaged).contains("within 4.5 s"));
+    assert!(failure(damaged).contains(late));
     let lost = damaged.lost.as_ref().unwrap();
     assert_eq!(lost.code, ErrorCode::InvalidMessage);
     let refused = |name, code| {
@@ -293,6 +305,7 @@ fn trouble_with_one_computer_never_holds_up_the_others() {
 /// A person sees what works at once, and not only when the last one has given up.
 #[test]
 fn the_text_comes_for_each_computer_when_it_is_known() {
+    let _together = together();
     let mut many = Many::new();
     let silent = local();
     many.add_at("abroad", silent.local_addr().unwrap());
@@ -326,4 +339,356 @@ fn the_text_comes_for_each_computer_when_it_is_known() {
         "{last}"
     );
     assert_eq!(lines.len(), 15);
+}
+
+/// As many as the configuration can have, with as few open files as a Mac gives.
+#[test]
+fn a_hundred_silent_computers_take_no_longer_than_one() {
+    let _alone = CROWD.write().unwrap_or_else(PoisonError::into_inner);
+    let mut many = Many::new();
+    let silent = local();
+    many.add_at("silent-00", silent.local_addr().unwrap());
+    let one = many.targets.clone();
+    let one = &one[one.find("[targets.silent-00]").unwrap()..];
+    let known = fs::read(many.two.desk.root().join("paired/silent-00.json")).unwrap();
+    let known = String::from_utf8(known).unwrap();
+    for number in 1..98 {
+        let name = format!("silent-{number:02}");
+        many.targets += &one.replace("targets.silent-00", &format!("targets.{name}"));
+        let paired = known.replace("silent-00", &name);
+        many.write(&format!("paired/{name}.json"), paired.as_bytes());
+    }
+    many.configure();
+    let mut command = std::process::Command::new("/bin/sh");
+    let program = env!("CARGO_BIN_EXE_fleet");
+    command.args(["-c", "ulimit -S -n 256; exec \"$0\" \"$@\"", program]);
+    command.args(REFRESH).env_clear();
+    let usual = many.two.desk.command(&[]);
+    command.envs(usual.get_envs().filter_map(|(n, v)| Some((n, v?))));
+    let started = Instant::now();
+    let out = command.output().unwrap();
+    let took = started.elapsed();
+    let all: Overview = decode(&out.stdout).unwrap_or_else(|e| panic!("{e} {out:?}"));
+    assert_eq!(all.computers.len(), 100);
+    for one in &all.computers {
+        let name = one.target.as_ref().unwrap().as_str();
+        if name.starts_with("silent-") {
+            // Less than for a few, because storing a hundred outcomes takes time.
+            assert!(failure(one).contains("within 3.1 s"), "{one:?}");
+        } else {
+            assert!(one.is_measured(), "{one:?}");
+        }
+    }
+    assert!(took < MOST, "{took:?}");
+}
+
+/// `--target` alone has the same limit, and tells the real one.
+#[test]
+fn one_silent_computer_is_given_up_in_time() {
+    let _together = together();
+    let mut many = Many::new();
+    let silent = local();
+    many.add_at("silent", silent.local_addr().unwrap());
+    let started = Instant::now();
+    let args = ["status", "--target", "silent", "--refresh", "--json"];
+    let out = many.two.fleet(&many.two.desk, &args);
+    assert!(started.elapsed() < MOST);
+    assert_eq!(out.status.code(), Some(1));
+    let status: Status = decode(&out.stdout).unwrap();
+    let error = status.disk.reading.failure.unwrap().error.to_string();
+    assert!(
+        error.contains("silent gave no answer within 4.5 s"),
+        "{error}"
+    );
+}
+
+// Without a connection
+
+const NOW: Millis = 1_790_000_000_000;
+const HOUR: Millis = 3_600_000;
+
+/// This computer and these others, none of which is paired.
+fn with_others(names: &[&str]) -> World {
+    let world = World::new();
+    let others = names.iter().map(|name| {
+        format!(
+            "[targets.{name}]\nplatform = \"linux-x86_64\"\ntransport = \"ssh\"\n\
+             ssh = \"{name}\"\nfleet = \"/opt/fleet\"\n\n"
+        )
+    });
+    let more = others.collect::<String>() + "[profiles.work]";
+    world.configure(&[("[profiles.work]", &more)]);
+    world
+}
+
+fn attempt(at_ms: Millis, cpu: u16) -> Attempt {
+    Attempt {
+        at_ms,
+        cpu: BasisPoints::try_from(cpu),
+        memory: Usage::new(4 << 30, 16 << 30),
+        disk: Usage::new(100 << 30, 400 << 30),
+    }
+}
+
+fn no_answer(at_ms: Millis, message: &str) -> Attempt {
+    let error = Error::new(ErrorCode::NotReachable, message);
+    Attempt {
+        at_ms,
+        cpu: Err(error.clone()),
+        memory: Err(error.clone()),
+        disk: Err(error),
+    }
+}
+
+/// Stores this attempt. `None` is this computer.
+fn keep(world: &World, name: Option<&str>, attempt: Attempt) {
+    let id: Option<TargetId> = name.map(|name| name.parse().unwrap());
+    let now = attempt.at_ms;
+    status::refresh(&world.store(), id.as_ref(), || attempt, || now).unwrap();
+}
+
+fn stored(world: &World) -> Overview {
+    let desired = world.checked().desired.expect("no problems");
+    overview::stored(&world.root(), &desired, || NOW).unwrap()
+}
+
+fn refreshed(world: &World, attempt: Attempt) -> Overview {
+    let desired = world.checked().desired.expect("no problems");
+    let (root, mut seen) = (world.root(), Vec::new());
+    let see = |computer: &Computer| seen.push(computer.clone());
+    let all = overview::refresh(&root, &desired, MOST, || attempt, || NOW, see).unwrap();
+    // Whoever watches gets the same, in another order.
+    seen.sort_by_key(|c| (!c.is_here, c.target.clone()));
+    assert_eq!(seen, all.computers);
+    all
+}
+
+/// Every case that a client has to tell apart, without a connection.
+fn all_cases() -> World {
+    let world = with_others(&[
+        "broken", "clock", "damaged", "failed", "newer", "partly", "slept", "unknown",
+    ]);
+    keep(&world, None, attempt(NOW - 900, 1234));
+    keep(&world, Some("slept"), attempt(NOW - 5 * HOUR, 500));
+    // Old only because the last attempt failed.
+    keep(&world, Some("failed"), attempt(NOW - 5000, 500));
+    let says = "no connection with failed";
+    keep(&world, Some("failed"), no_answer(NOW - 3000, says));
+    keep(&world, Some("broken"), no_answer(NOW - 3000, says));
+    keep(&world, Some("clock"), attempt(NOW + HOUR, 500));
+    let partly = Attempt {
+        disk: Err(Error::new(ErrorCode::Internal, "HOME is not set")),
+        ..attempt(NOW - 1000, 500)
+    };
+    keep(&world, Some("partly"), partly);
+    let store = world.store();
+    store.replace(&status_file("damaged"), b"{").unwrap();
+    let newer = String::from_utf8(old_values()).unwrap();
+    let newer = newer.replace("\"major\":1", "\"major\":2");
+    store
+        .replace(&status_file("newer"), newer.as_bytes())
+        .unwrap();
+    world
+}
+
+#[test]
+fn the_text_shows_what_is_old_and_why() {
+    let world = all_cases();
+    let out = world.fleet(&STORED[..2]);
+    assert_eq!(out.status.code(), Some(0));
+    let text = stdout(&out);
+    // By now everything is from long ago, or from the future.
+    let last = "Run 'fleet status --all --refresh' to measure now.\n";
+    assert!(text.ends_with(last), "{text}");
+    let block = |name: &str| {
+        let start = text.find(&format!("\n{name}\n")).unwrap() + 1;
+        let lines = text[start..].lines().skip(1);
+        lines.take_while(|l| l.starts_with(' ')).collect::<Vec<_>>()
+    };
+    assert_eq!(block("unknown"), ["  not measured yet"]);
+    assert!(block("damaged")[0].starts_with("  error: cannot use the stored"));
+    assert_eq!((block("damaged").len(), block("newer").len()), (1, 1));
+    let slept = block("slept");
+    assert_eq!(slept[0], format!("  CPU     5.0%{}OLD", " ".repeat(26)));
+    assert!(slept[1].starts_with("  Memory  4.0 of 16.0 GiB (25.0%) "));
+    assert!(slept[3].starts_with("  measured ") && slept[3].ends_with(" ago"));
+    let failed = block("failed");
+    assert_eq!(failed.len(), 4);
+    let says = "failed: no connection with failed";
+    assert!(failed[3].contains(" ago. The last attempt, ") && failed[3].ends_with(says));
+    let broken = block("broken");
+    assert_eq!(broken[0], "  CPU     -");
+    assert!(broken[3].starts_with("  The last attempt, ") && broken[3].ends_with(says));
+    // One value has another story than the other two, so each tells its own.
+    let partly = block("partly");
+    assert_eq!(partly.len(), 6);
+    assert!(partly[0].ends_with("OLD") && partly[1].starts_with("    measured "));
+    assert_eq!(partly[4], "  Disk    -");
+    assert!(partly[5].ends_with("failed: HOME is not set"), "{partly:?}");
+}
+
+#[test]
+fn a_clock_that_was_set_back_leaves_no_age() {
+    let world = with_others(&[]);
+    let later = fleet::measure::clock() + HOUR;
+    keep(&world, None, attempt(later, 500));
+    let text = stdout(&world.fleet(&STORED[..2]));
+    assert!(
+        text.contains("OLD\n") && text.contains("the clock was set back"),
+        "{text}"
+    );
+    let out = world.fleet(&REFRESH);
+    assert_eq!(out.status.code(), Some(0));
+    let all: Overview = decode(&out.stdout).unwrap();
+    assert!(!all.computers[0].cpu.is_old && all.computers[0].cpu.age_ms.is_some());
+}
+
+/// Who is who: the names, which one is here, and the code of the error.
+fn who(all: &Overview) -> Vec<(Option<&str>, bool, Option<ErrorCode>)> {
+    let one = |c: &'_ Computer| c.error.as_ref().map(|e| e.code);
+    let all = all.computers.iter();
+    all.map(|c| (c.target.as_ref().map(TargetId::as_str), c.is_here, one(c)))
+        .collect()
+}
+
+#[test]
+fn this_computer_is_always_there_and_only_once() {
+    let wrong = Some(ErrorCode::WrongTarget);
+    // The configuration says nothing about this computer.
+    let world = World::new();
+    let own = |name: &str| {
+        let platform = platform();
+        format!("[targets.{name}]\nplatform = \"{platform}\"\ntransport = \"local\"\n")
+    };
+    let text = |targets: &str| format!("schema = 1\nowner = \"alice\"\n{targets}");
+    let write = |world: &World, targets: &str| {
+        fs::write(world.path("fleet.toml"), text(targets)).unwrap();
+    };
+    write(&world, "");
+    assert!(!world.root().exists());
+    assert_eq!(who(&stored(&world)), [(None, true, None)]);
+    assert!(!world.root().exists(), "it only reads");
+    let all = refreshed(&world, attempt(NOW, 1));
+    assert_eq!(who(&all), [(None, true, None)]);
+    assert!(all.computers[0].is_measured());
+
+    // Two could be this one, and nothing says which.
+    write(&world, &(own("desk") + &own("tablet")));
+    let both = [(Some("desk"), true, None), (Some("tablet"), false, wrong)];
+    let all = stored(&world);
+    assert_eq!(who(&all), both);
+    let says = all.computers[1].error.as_ref().unwrap().to_string();
+    assert!(says.contains("desk and tablet both"), "{says}");
+    // The other one is never measured, and never shown with values of this one.
+    keep(&world, Some("tablet"), attempt(NOW, 9));
+    let all = refreshed(&world, attempt(NOW, 2));
+    assert_eq!(who(&all), both);
+    assert_eq!(all.computers[1].cpu.reading, Reading::NEVER);
+
+    // From now on it is known.
+    write(&world, &own("tablet"));
+    world
+        .store()
+        .create("identity.json", &encode(&identity()).unwrap())
+        .unwrap();
+    let all = stored(&world);
+    assert_eq!(
+        who(&all),
+        [(None, true, None), (Some("tablet"), false, wrong)]
+    );
+    write(&world, &(own("abacus") + &own("desk") + &own("tablet")));
+    let three = [
+        (Some("desk"), true, None),
+        (Some("abacus"), false, wrong),
+        (Some("tablet"), false, wrong),
+    ];
+    assert_eq!(who(&refreshed(&world, attempt(NOW, 3))), three);
+    let out = world.fleet(&REFRESH);
+    assert_eq!(out.status.code(), Some(1), "two were not measured");
+}
+
+#[test]
+fn the_command_line_and_the_configuration_are_checked_first() {
+    let world = with_others(&["laptop"]);
+    for args in [
+        &["status", "--all", "--all"][..],
+        &["status", "--all", "--target", "laptop"],
+        &["status", "--all", "laptop"],
+    ] {
+        assert_eq!(world.error(args), (ErrorCode::Usage, Some(2)));
+    }
+    let config = world.path("fleet.toml");
+    let elsewhere = [
+        "status",
+        "--all",
+        "--json",
+        "--config",
+        config.to_str().unwrap(),
+    ];
+    let out = world
+        .command(&elsewhere)
+        .env_remove("FLEET_CONFIG")
+        .output()
+        .unwrap();
+    assert_eq!(decode::<Overview>(&out.stdout).unwrap().computers.len(), 2);
+    assert!(!world.root().exists());
+
+    fs::write(&config, "schema = 1\n").unwrap();
+    for args in [&STORED[..], &REFRESH] {
+        let out = world.fleet(args);
+        assert_eq!(out.status.code(), Some(3));
+        let report: fleet::config::Report = decode(&out.stdout).unwrap();
+        assert!(report.problem_count > 0);
+    }
+    assert!(!world.root().exists(), "nothing was measured");
+
+    // This is not about one of the computers.
+    let world = with_others(&["laptop"]);
+    drop(world.store());
+    chmod(&world.root(), 0o755);
+    assert_eq!(
+        world.error(&STORED[..2]),
+        (ErrorCode::UnsafeStorage, Some(5))
+    );
+}
+
+/// All that the configuration can have and this one, each with the longest errors
+/// that there can be.
+#[test]
+fn a_hundred_computers_in_trouble_fit_in_one_document() {
+    let names: Vec<_> = (0..100).map(|number| format!("target-{number}")).collect();
+    let names: Vec<_> = names.iter().map(String::as_str).collect();
+    let world = with_others(&names);
+    let config = world.path("fleet.toml");
+    let text = fs::read_to_string(&config).unwrap();
+    let (start, rest) = text.split_once("[targets.desk]").unwrap();
+    let others = &rest[rest.find("[targets.").unwrap()..];
+    let others = &others[others.find("[targets.target-0]").unwrap()..];
+    fs::write(&config, format!("{start}{others}")).unwrap();
+    // These make the folders. The rest is written here, which is much faster.
+    keep(&world, None, attempt(NOW, 7));
+    keep(&world, Some(names[0]), attempt(NOW, 7));
+    // No character takes more bytes in a document than the one of four.
+    for (long, is_whole) in [("x", true), ("\"", true), ("\u{1d11e}", false)] {
+        let text = long.repeat(990);
+        let mut known = Observation::NEVER;
+        known.record(attempt(NOW - HOUR, 7), NOW);
+        known.record(no_answer(NOW - 10, &text), NOW);
+        let known = encode(&known).unwrap();
+        let files = names.iter().map(|name| status_file(name));
+        for file in files.chain(["status/this-computer.json".to_owned()]) {
+            fs::write(world.root().join(file), &known).unwrap();
+        }
+        let all = stored(&world);
+        let bytes = encode(&all).unwrap();
+        assert!(bytes.len() <= MAX_MESSAGE_BYTES);
+        assert_eq!(decode::<Overview>(&bytes).unwrap(), all);
+        assert_eq!(all.computers.len(), 101);
+        for one in &all.computers {
+            let says = failure(one);
+            assert_eq!(says == text, is_whole, "{says}");
+            assert!(is_whole || says.ends_with("…") && says.chars().count() == 300);
+            assert_eq!(measured_at(one), Some(NOW - HOUR));
+        }
+    }
 }
