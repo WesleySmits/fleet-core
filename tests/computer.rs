@@ -63,7 +63,10 @@ fn it_says_what_this_computer_is_and_stores_nothing() {
     assert_eq!(json.status.code(), Some(0), "{json:?}");
     let computer: Computer = decode(&json.stdout).unwrap();
     assert_eq!(computer.system.state(), SourceState::Complete);
-    assert_eq!(computer.hardware.state(), SourceState::Complete, "{text}");
+    // A virtual Linux computer often does not say its model.
+    if cfg!(target_os = "macos") {
+        assert_eq!(computer.hardware.state(), SourceState::Complete, "{text}");
+    }
     let hardware = computer.hardware.data().unwrap();
     assert!(hardware.memory_bytes.unwrap() >= 1 << 29);
     assert!(hardware.logical_cores.unwrap() >= 1);
