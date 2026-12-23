@@ -474,6 +474,28 @@ fn a_task_that_is_at_work_or_unknown_keeps_a_worktree() {
     let side = shop.add("side");
     // Without the app there is nothing to know.
     assert_eq!(shop.reasons(&side), []);
+    // It is used here, but nobody can see how. The same goes without a home folder.
+    let folder = shop.world.path("private/.t3");
+    shop.only(
+        &side,
+        |_| fs::create_dir(&folder).unwrap(),
+        Reason::ActivityUnknown,
+    );
+    fs::remove_dir(&folder).unwrap();
+    let here = |home| {
+        let root = &shop.world.root();
+        let here = Here {
+            root,
+            home,
+            clock: later,
+        };
+        reasons(&examine(&here, &side, &mut |_| Ok(())).unwrap())
+    };
+    let home = shop.world.path("private");
+    assert_eq!(here(Some(&home)), []);
+    assert_eq!(here(None), [Reason::ActivityUnknown]);
+    let gone = shop.world.path("gone");
+    assert_eq!(here(Some(&gone)), [Reason::ActivityUnknown]);
     let mut app = App::new(&shop.world);
     // One that is ready, in a folder of the worktree.
     app.task("a", Some(&side.join("deep/er")), "null", "null");

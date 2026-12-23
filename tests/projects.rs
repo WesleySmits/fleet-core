@@ -827,6 +827,11 @@ fn the_tasks_of_a_checkout_are_counted_without_touching_the_app() {
     );
     let absent = look(&world).tasks.unwrap();
     assert_eq!(absent.state(), SourceState::Absent);
+    // Its folder is there, so somebody uses it.
+    fs::create_dir(world.path("private/.t3")).unwrap();
+    let out = world.fleet(&[&REFRESH[..], &["--json"]].concat());
+    let unknown = decode::<Shown>(&out.stdout).unwrap().tasks.unwrap();
+    assert_eq!(unknown.state(), SourceState::Failed);
 
     let mut app = App::new(&world);
     let root = shop.to_str().unwrap();

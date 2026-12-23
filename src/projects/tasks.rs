@@ -3,6 +3,8 @@
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
+use std::fs;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -13,8 +15,9 @@ use crate::tool::{self, Told, Tool};
 
 const SQLITE: &str = "/usr/bin/sqlite3";
 
-/// Below the home folder.
-const FOLDER: &str = ".t3/userdata";
+/// Below the home folder. The app is not used here if this is not there.
+const APP: &str = ".t3";
+const FOLDER: &str = "userdata";
 const DATABASE: &str = "statev2.sqlite";
 /// What an older version of the app used.
 const OLD_DATABASE: &str = "state.sqlite";
@@ -71,11 +74,24 @@ pub struct Folder {
     pub last_active_ms: Millis,
 }
 
-/// All folders with tasks. The error is `not-installed` if the app is not used
-/// here.
+/// All folders with tasks. The error is `not-installed` only if it is sure that the app
+/// is not used here: a worktree without tasks can go.
 pub fn read(home: Option<&Path>, stop: &AtomicBool) -> Result<Vec<Folder>, Error> {
-    let not_used = || Error::new(ErrorCode::NotInstalled, "T3 Code is not used here");
-    let folder = home.ok_or_else(not_used)?.join(FOLDER);
+    let unread = |message: &str| Error::new(ErrorCode::Unreadable, message);
+    let home = home.ok_or_else(|| {
+        unread("the home folder is not known, so nobody knows whether T3 Code is used here")
+    })?;
+    let app = home.join(APP);
+    // Without the home folder itself this says nothing.
+    match fs::metadata(home).and_then(|_| fs::symlink_metadata(&app)) {
+        Ok(_) => {}
+        Err(e) if e.kind() == ErrorKind::NotFound && home.is_dir() => {
+            let message = "T3 Code is not used here";
+            return Err(Error::new(ErrorCode::NotInstalled, message));
+        }
+        Err(e) => return Err(unread(&format!("cannot look at {}: {e}", app.display()))),
+    }
+    let folder = app.join(FOLDER);
     let is_there = |name: &str| {
         let path = folder.join(name);
         path.try_exists().map_err(|e| {
@@ -86,7 +102,11 @@ pub fn read(home: Option<&Path>, stop: &AtomicBool) -> Result<Vec<Folder>, Error
     if !is_there(DATABASE)? {
         return match is_there(OLD_DATABASE)? {
             true => Err(unknown("is from a version that is too old")),
-            false => Err(not_used()),
+            false => {
+                let message = "the folder of T3 Code is there, but not its database, so its \
+                               tasks are not known";
+                Err(unread(message))
+            }
         };
     }
     // Without this it is not the app that is missing.
@@ -100,6 +120,11 @@ pub fn read(home: Option<&Path>, stop: &AtomicBool) -> Result<Vec<Folder>, Error
         .run_while(&mut || match stop.load(Ordering::Relaxed) {
             true => Err(Error::new(ErrorCode::Internal, "nobody waits for it")),
             false => Ok(()),
+        })
+        .map_err(|e| match e.code {
+            // Gone in the meantime. That says nothing about the app.
+            ErrorCode::NotInstalled => unread(&e.to_string()),
+            _ => e,
         })?;
     folders(&success(told)?)
 }

@@ -94,7 +94,7 @@ If you use the T3 Code app on that computer, each `--refresh` also counts its ta
 - **Which tasks.** Those that are not archived. One that another task started is not counted as a task. If such a one, or one that is archived, is at work or waits for a person, that does count. So there can be more at work than there are tasks.
 - **Where.** A task belongs to the nearest checkout around its folder. The others are in `elsewhere`.
 - **The app does not notice.** Fleet opens its database only to read, for at most five seconds. It makes and changes no files there.
-- **If the app stores its tasks in another form than Fleet knows**, this source is `failed`, and the projects are still there. Fleet does not guess. Without the app the source is `absent`, which only `--json` says.
+- **If the app stores its tasks in another form than Fleet knows**, this source is `failed`, and the projects are still there. Fleet does not guess. If there is no `.t3` in your home folder, the source is `absent`, which only `--json` says. If it is there without a database, or if the home folder is not known, the source is `failed`: somebody can use the app, and Fleet cannot see how.
 
 The app has to use its normal folder, `.t3` in your home folder.
 
