@@ -1,6 +1,6 @@
 //! Asks a program of the system something. It gets fixed arguments, almost no
-//! environment and no input, and it cannot run or talk without end. Nothing that
-//! it started stays behind either.
+//! environment and no input, and it cannot run or talk without end. What it
+//! started itself ends with it.
 
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
@@ -32,7 +32,8 @@ const BEAT: Duration = Duration::from_secs(1);
 /// How often to look whether the program has ended, if it does not say so itself.
 const STEP: Duration = Duration::from_millis(50);
 
-/// How long something that it started may still talk after it has ended.
+/// How long to read on after it has ended. Only something that it started and that
+/// left its group can still say more.
 const GRACE: Duration = Duration::from_millis(200);
 
 /// One question to one program.
@@ -111,8 +112,8 @@ impl Tool {
 
     /// Runs it to its end. The errors are `not-installed` if there is no such
     /// program, `unreadable` if it may not be started, `timed-out`,
-    /// `message-too-large` and `internal`. It has ended when this returns, and so
-    /// has everything that it started.
+    /// `message-too-large` and `internal`. When this returns it has ended, and so has
+    /// all that it started in its own group.
     pub fn run(&self) -> Result<Told, Error> {
         self.run_while(&mut || Ok(()))
     }
@@ -130,16 +131,19 @@ impl Tool {
         let mut is_talking = true;
         loop {
             if ended.is_none() && child.has_ended().map_err(failed)? {
+                // What it started could keep the streams open, and talk on.
+                child.end_group();
                 ended = Some(Instant::now());
+                // Its last words came after the last look.
+                is_talking = true;
             }
             let is_over = output.is_over && errors.is_over;
-            // What it started can keep the streams open. All that it said itself
-            // is there already.
-            if ended.is_some_and(|at| is_over || !is_talking && at.elapsed() >= GRACE) {
+            // All that it said itself is there already.
+            if ended.is_some_and(|at| is_over || !is_talking || at.elapsed() >= GRACE) {
                 break;
             }
             let left = deadline.saturating_duration_since(Instant::now());
-            if left.is_zero() {
+            if left.is_zero() && ended.is_none() {
                 let limit = self.limit.as_secs_f64();
                 let message = format!("{name} gave no answer within {limit} s");
                 return Err(Error::new(ErrorCode::TimedOut, message));
@@ -152,7 +156,15 @@ impl Tool {
                 thread::sleep(Duration::from_millis(1));
                 continue;
             }
-            await_any(&[&output, &errors], left.min(STEP)).map_err(failed)?;
+            await_any(
+                &[&output, &errors],
+                if ended.is_none() {
+                    left.min(STEP)
+                } else {
+                    Duration::ZERO
+                },
+            )
+            .map_err(failed)?;
             is_talking = output.take().map_err(failed)?;
             is_talking |= errors.take().map_err(failed)?;
             if output.taken.len() > self.most {
@@ -252,9 +264,13 @@ impl Running {
         Ok(waitid(WaitId::Pid(self.pid()), how)?.is_some())
     }
 
+    /// Only before it was waited for. There can be nothing left to kill.
+    fn end_group(&self) {
+        let _ = kill_process_group(self.pid(), Signal::KILL);
+    }
+
     /// For one that has ended.
     fn end(&mut self) -> io::Result<ExitStatus> {
-        let _ = kill_process_group(self.pid(), Signal::KILL);
         self.is_known = false;
         self.child.wait()
     }
@@ -265,7 +281,7 @@ impl Drop for Running {
         if !self.is_known {
             return;
         }
-        let _ = kill_process_group(self.pid(), Signal::KILL);
+        self.end_group();
         // One that hangs in the system does not even listen to that, and Fleet
         // must not hang with it.
         let deadline = Instant::now() + Duration::from_secs(1);
@@ -344,6 +360,10 @@ mod tests {
         assert_eq!(error.code, ErrorCode::Internal);
         assert_eq!(error.to_string(), "/bin/sh ended with 3 and says \"err\"");
         assert_eq!(shell("printf ok").run().unwrap().success().unwrap(), b"ok");
+        for _ in 0..50 {
+            let told = shell("sleep 0.01; printf last").run().unwrap();
+            assert_eq!(told.output, b"last");
+        }
         assert_eq!(shell("kill -9 $$").run().unwrap().code, None);
     }
 
@@ -388,6 +408,11 @@ mod tests {
         let told = shell("sleep 20 & echo $!").run().unwrap();
         assert_eq!(told.code, Some(0));
         is_gone(std::str::from_utf8(&told.output).unwrap().trim());
+        // Also if that never stops talking.
+        for script in ["yes >&2 & echo ok; exit 0", "yes & exit 0"] {
+            let told = shell(script).most(1 << 30).run().unwrap();
+            assert_eq!(told.code, Some(0), "{script}");
+        }
 
         // Also if the program itself is stopped.
         let folder = tempfile::tempdir().unwrap();

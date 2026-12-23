@@ -27,7 +27,7 @@ use fleet::measure::clock;
 use fleet::model::SourceState;
 use fleet::pair;
 use fleet::worker::{Client, Reply, Request, serve, telling};
-use route::{Two, id, perform, run, with_worker};
+use route::{Two, id, perform, with_worker};
 use talk::*;
 use world::*;
 
@@ -69,7 +69,7 @@ fn it_says_what_this_computer_is_and_stores_nothing() {
     }
     #[cfg(target_os = "macos")]
     {
-        let version = run("/usr/bin/sw_vers", &["-productVersion"]);
+        let version = route::run("/usr/bin/sw_vers", &["-productVersion"]);
         let version = String::from_utf8(version).unwrap();
         let name = computer.system.data().unwrap().name.clone().unwrap();
         assert_eq!(name, format!("macOS {}", version.trim()));

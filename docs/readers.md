@@ -31,7 +31,7 @@ With `--target ID` the same question goes to [a paired computer](pairing.md), an
 
 Connecting gets 30 seconds, and the answer 30 more. For a question that can take longer, such as reading a whole disk, those start again each time that the other computer says how far it is. So a slow disk is not taken for a broken connection, and there is no limit for all of it together. Commands for which this holds say so on their page.
 
-If you stop the command, or take back the pairing, the other computer stops at the next moment that it wants to say how far it is. That is within a few seconds.
+If you stop the command, or take back the pairing, the other computer stops at the next moment that it wants to say how far it is. That is within ten seconds.
 
 ## What Fleet leaves out
 
@@ -44,7 +44,7 @@ Names of files, processes and projects can hold any character. In text Fleet wri
 Most things are read from the operating system directly. Where that is not possible, Fleet starts a program:
 
 - The list is fixed in the code, with the full path of each program. Neither a request, a configuration nor `PATH` can choose another one.
-- It gets no input, only the variables that it needs, a limit for the time and one for how much it may print. After either limit it is stopped, and the source says so. Whatever it started itself is stopped with it.
+- It gets no input, only the variables that it needs, a limit for the time and one for how much it may print. After either limit it is stopped, and the source says so. What it started itself is stopped with it, unless that made itself independent.
 - If it is not on this computer, the source is `absent`. If Fleet may not look whether it is there, that is a failure.
 - If you stop Fleet with Ctrl-C in the middle, such a program can go on by itself until it is done.
 
