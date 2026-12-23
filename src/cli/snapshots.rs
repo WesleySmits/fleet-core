@@ -13,8 +13,8 @@ use super::{Reply, usage};
 const EXPECTED: &str = "expected 'fleet snapshots', 'fleet snapshots delete UUID...' or \
                         'fleet snapshots free SIZE'";
 
-/// `fleet snapshots`, and what it can change. When it only looks, the exit code is 1 if a volume, or the list of them, could not
-/// be read.
+/// `fleet snapshots`, and what it can change. When it only looks, the exit code is 1 if
+/// a volume, or the list of them, could not be read.
 pub fn run(mut args: lexopt::Parser, json: bool) -> Result<Reply, Error> {
     let (mut place, mut is_dry_run, mut words) = (Place::default(), false, Vec::new());
     while let Some(arg) = args.next().map_err(usage)? {

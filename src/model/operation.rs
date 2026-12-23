@@ -2,6 +2,8 @@
 //! stopping a container. A run of a skill can be put back as a whole. The steps of
 //! an operation each stand alone, and some can never be undone.
 
+use std::collections::BTreeSet;
+
 use serde::{Deserialize, Serialize};
 
 use super::{Digest, MAX_CLOCK_SKEW_MS, Millis, Route, RunId, SnapshotTask, Target, ThinTask};
@@ -15,7 +17,7 @@ pub const OPERATION_MS: Millis = 15 * 60_000;
 /// More than anybody can judge at once.
 pub const MAX_STEPS: usize = 200;
 
-/// The most bytes of a plan, and the most characters of the error of a step. With
+/// The most bytes of a plan, and the most characters of what a step says. With
 /// these, what happened always fits in one document next to the plan.
 const MAX_BODY: usize = 400_000;
 const MAX_ERROR: usize = 300;
@@ -202,6 +204,26 @@ impl Task {
         }
     }
 
+    /// What it changes. An operation names it once: a second time is a mistake, and a
+    /// snapshot on two volumes is one of which nobody can tell where it goes.
+    fn about(&self) -> &str {
+        match self {
+            Self::StopContainer(step) => &step.id,
+            Self::DeleteSnapshot(step) => &step.uuid,
+            Self::ThinSnapshots(step) => &step.volume.uuid,
+        }
+    }
+
+    /// Whether this can be what a step of it says about what is gone.
+    fn can_lose(&self, gone: &[String]) -> bool {
+        let named = |uuid: &String| match self {
+            Self::ThinSnapshots(step) => step.snapshots.iter().any(|one| one.uuid == *uuid),
+            _ => false,
+        };
+        let once: BTreeSet<_> = gone.iter().collect();
+        once.len() == gone.len() && gone.iter().all(named)
+    }
+
     /// How long it can still go on after Fleet itself was stopped, because something
     /// else is doing it.
     pub fn goes_on_ms(&self) -> Millis {
@@ -281,6 +303,11 @@ impl Operation {
             return Err(Error::new(ErrorCode::InvalidValue, message));
         }
         body.steps.iter().try_for_each(Task::check)?;
+        let once: BTreeSet<_> = body.steps.iter().map(Task::about).collect();
+        if once.len() < body.steps.len() {
+            let message = "this names the same thing more than once";
+            return Err(Error::new(ErrorCode::InvalidValue, message));
+        }
         let digest = contract::digest(&body)?;
         Ok(Self { run, digest, body })
     }
@@ -522,6 +549,8 @@ impl Course {
         let fits = self.run == operation.run
             && self.operation == operation.digest
             && self.steps.len() == operation.body.steps.len()
+            && (operation.body.steps.iter().zip(&self.steps))
+                .all(|(task, step)| task.can_lose(&step.gone))
             && !(self.ended_at_ms.is_some()
                 && self.steps.iter().any(|s| s.state == StepState::Started));
         if fits {
@@ -669,6 +698,7 @@ impl Message for SentOperation {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::{DATA, NamedSnapshot, VolumeAt};
 
     fn container(is_removed: bool) -> Task {
         Task::StopContainer(ContainerTask {
@@ -683,6 +713,19 @@ mod tests {
         })
     }
 
+    /// That many of them, each another one.
+    fn containers(count: usize) -> Vec<Task> {
+        let all = (0..count).map(|number| {
+            let mut one = container(false);
+            let Task::StopContainer(step) = &mut one else {
+                panic!()
+            };
+            step.id = format!("{number:064x}");
+            one
+        });
+        all.collect()
+    }
+
     fn operation(steps: Vec<Task>) -> Operation {
         let body = OperationBody::new(1_000_000, steps);
         Operation::new(RunId::from_random([1; 16]), body).unwrap()
@@ -690,12 +733,16 @@ mod tests {
 
     #[test]
     fn an_operation_is_as_final_as_its_worst_step() {
-        let [stop, lose] = [false, true].map(container);
+        let [stop, mut lose] = [false, true].map(container);
+        let Task::StopContainer(step) = &mut lose else {
+            panic!()
+        };
+        step.id = "b".repeat(64);
         assert_eq!(
             operation(vec![stop.clone()]).body.recovery,
             Recovery::Compensable
         );
-        let worst = operation(vec![stop.clone(), lose, stop]);
+        let worst = operation(vec![stop, lose]);
         assert_eq!(worst.body.recovery, Recovery::Irreversible);
     }
 
@@ -708,6 +755,85 @@ mod tests {
         assert!(covers(&["db", "example-web"]) && covers(&[&"a".repeat(12)]));
         for other in [&["db"][..], &["example"], &["b"], &[""], &[]] {
             assert!(!covers(other), "{other:?}");
+        }
+    }
+
+    fn uuid(number: u8) -> String {
+        format!("00000000-0000-4000-8000-00000000000{number}")
+    }
+
+    fn volume(number: u8, mount_point: &str) -> VolumeAt {
+        VolumeAt {
+            uuid: uuid(number),
+            mount_point: mount_point.into(),
+            device: format!("disk3s{number}"),
+        }
+    }
+
+    const NAME: &str = "com.apple.TimeMachine.2026-01-05-143012.local";
+
+    fn thin(mount_point: &str, snapshots: &[u8]) -> Task {
+        let snapshots = snapshots.iter().map(|number| NamedSnapshot {
+            uuid: uuid(*number),
+            name: NAME.into(),
+        });
+        Task::ThinSnapshots(ThinTask {
+            volume: volume(5, mount_point),
+            bytes: 1,
+            snapshots: snapshots.collect(),
+        })
+    }
+
+    #[test]
+    fn a_plan_names_everything_once_and_only_makes_room_where_fleet_looks() {
+        let code = |steps| {
+            let body = OperationBody::new(1, steps);
+            let made = Operation::new(RunId::from_random([1; 16]), body);
+            made.map(drop).map_err(|e| e.code)
+        };
+        let delete = |at: u8, number| {
+            Task::DeleteSnapshot(SnapshotTask {
+                volume: volume(at, "/Volumes/Example"),
+                uuid: uuid(number),
+                name: NAME.into(),
+                moment: None,
+            })
+        };
+        for good in [
+            vec![thin(DATA, &[1, 2])],
+            vec![thin("/", &[1])],
+            vec![delete(5, 1), delete(5, 2), delete(7, 3)],
+        ] {
+            assert_eq!(code(good), Ok(()));
+        }
+        for bad in [
+            vec![thin("/Volumes/Example", &[1])],
+            vec![thin(DATA, &[1, 1])],
+            vec![thin(DATA, &[1]), thin(DATA, &[1])],
+            vec![delete(5, 1), delete(5, 1)],
+            // On two volumes.
+            vec![delete(5, 1), delete(7, 1)],
+            vec![container(false), container(false)],
+        ] {
+            assert_eq!(code(bad), Err(ErrorCode::InvalidValue));
+        }
+    }
+
+    #[test]
+    fn only_what_was_planned_can_be_gone() {
+        let code = |task: Task, gone: &[u8]| {
+            let operation = operation(vec![task]);
+            let mut course = Course::new(&operation, &Approval::confirmed(&operation, 1), 1);
+            course.steps[0].gone = gone.iter().map(|number| uuid(*number)).collect();
+            course.check(&operation).map_err(|e| e.code)
+        };
+        assert_eq!(code(thin(DATA, &[1, 2]), &[2, 1]), Ok(()));
+        for (task, gone) in [
+            (thin(DATA, &[1, 2]), &[3][..]),
+            (thin(DATA, &[1, 2]), &[1, 1]),
+            (container(false), &[1]),
+        ] {
+            assert_eq!(code(task, gone), Err(ErrorCode::DamagedJournal));
         }
     }
 
@@ -727,7 +853,7 @@ mod tests {
             panic!()
         };
         step.name = "x".repeat(MAX_BODY);
-        for steps in [vec![], vec![container(false); MAX_STEPS + 1], vec![long]] {
+        for steps in [vec![], containers(MAX_STEPS + 1), vec![long]] {
             let body = OperationBody::new(1, steps);
             let error = Operation::new(good.run.clone(), body).unwrap_err();
             assert_eq!(error.code, ErrorCode::InvalidValue);
@@ -736,12 +862,14 @@ mod tests {
 
     #[test]
     fn whatever_happens_to_the_largest_plan_can_be_written_down() {
-        let mut step = container(false);
-        let Task::StopContainer(task) = &mut step else {
-            panic!()
-        };
-        task.name = "\u{1}".repeat(270);
-        let plan = operation(vec![step; MAX_STEPS]);
+        let mut steps = containers(MAX_STEPS);
+        for step in &mut steps {
+            let Task::StopContainer(task) = step else {
+                panic!()
+            };
+            task.name = "\u{1}".repeat(270);
+        }
+        let plan = operation(steps);
         assert!(contract::encode(&plan.body).unwrap().len() > MAX_BODY * 9 / 10);
         let mut course = Course::new(&plan, &Approval::new(&plan, 1), 1);
         let error = Error::new(ErrorCode::OutdatedPlan, "\u{10ffff}".repeat(1000));
@@ -817,7 +945,7 @@ mod tests {
     #[test]
     fn an_operation_is_only_done_if_every_step_is() {
         use StepState::*;
-        let stop = operation(vec![container(false); 2]);
+        let stop = operation(containers(2));
         let outcome = |states: [StepState; 2], ended| {
             let mut course = Course::new(&stop, &Approval::new(&stop, 1), 1);
             course.steps = states.map(|s| StepRecord::new(s, 2, None)).to_vec();

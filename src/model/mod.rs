@@ -66,8 +66,8 @@ pub use rollback::{Maker, reverse};
 pub use run::{Run, RunState};
 pub use sent::Sent;
 pub use snapshot::{
-    MAX_FREED, NamedSnapshot, Snapshot, SnapshotKind, SnapshotTask, ThinTask, VolumeAt, is_uuid,
-    sort_snapshots,
+    DATA, MAX_FREED, NamedSnapshot, Snapshot, SnapshotKind, SnapshotTask, ThinTask, VolumeAt,
+    is_uuid, sort_snapshots,
 };
 pub use source::{Problem, Problems, Source, SourceState};
 pub use status::{

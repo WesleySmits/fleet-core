@@ -1,5 +1,7 @@
 //! What a snapshot of a volume is, as far as its name and number tell.
 
+use std::collections::BTreeSet;
+
 use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, ErrorCode, quoted};
@@ -107,6 +109,9 @@ pub struct ThinTask {
     pub snapshots: Vec<NamedSnapshot>,
 }
 
+/// The volume with the files of the users.
+pub const DATA: &str = "/System/Volumes/Data";
+
 /// More than any disk of a Mac has.
 pub const MAX_FREED: u64 = 1_000_000_000_000_000;
 
@@ -137,6 +142,15 @@ impl ThinTask {
         if self.snapshots.is_empty() || !(1..=MAX_FREED).contains(&self.bytes) {
             let bytes = self.bytes.to_string();
             return Err(wrong("nothing can free this many bytes", &bytes));
+        }
+        // The only places that Fleet looks for them.
+        let at = &self.volume.mount_point;
+        if ![DATA, "/"].contains(&&at[..]) {
+            return Err(wrong("Fleet makes no room on this volume", at));
+        }
+        let uuids: BTreeSet<_> = self.snapshots.iter().map(|one| &one.uuid).collect();
+        if uuids.len() < self.snapshots.len() {
+            return Err(wrong("this names a snapshot twice on the volume", at));
         }
         let mut all = self.snapshots.iter();
         all.try_for_each(|one| check_snapshot(&one.uuid, &one.name))

@@ -21,7 +21,9 @@ Showing them reads everything at this moment and changes nothing. With `--target
 
 ## Which volumes
 
-All APFS volumes that are mounted, except for those below `/System/` that only macOS itself uses. `/System/Volumes/Data` has your files, so that one is there. macOS does not tell what is on a volume that is not mounted, such as a disk that is locked, so Fleet does not show it at all.
+All APFS volumes that are mounted, except for those below `/System/` that only macOS itself uses. `/System/Volumes/Data` has your files, so that one is there. If two mounted volumes have the same UUID, such as a disk and an exact copy of it, `diskutil` may not know which one Fleet asks about. They can then be `failed`, or both show the snapshots of one of them. Fleet removes nothing from either. Take one of the two away and look again.
+
+macOS does not tell what is on a volume that is not mounted, such as a disk that is locked, so Fleet does not show it at all.
 
 ## JSON
 
@@ -84,7 +86,7 @@ The answer is a `fleet.proposal` or a `fleet.operation-report`, with the same ex
 ### What you cannot rely on
 
 - **That it gives room.** See [below](#nobody-can-tell-how-large-one-is).
-- **That `gone` was all because of this.** macOS also removes snapshots by itself, after a day or when it needs the room, and that can be at the same moment.
+- **That what is gone went because of this.** macOS also removes snapshots by itself, after about a day or when it needs the room. So `gone` can have one that went by itself, and `fleet reconcile` can later say `done` for a step that macOS refused.
 - **That nothing is made between the last look and `free`.** Time Machine can make a new snapshot in that moment, and macOS can choose that one too. With `delete` it is always about this one UUID.
 
 ## Nobody can tell how large one is

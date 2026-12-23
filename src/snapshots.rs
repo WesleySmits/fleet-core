@@ -11,6 +11,7 @@ use serde_json::Value;
 
 use crate::contract::{Message, Room};
 use crate::error::{Error, ErrorCode, quoted};
+pub use crate::model::DATA;
 use crate::model::{Millis, Problems, Snapshot, Source, is_uuid, sort_snapshots};
 use crate::plist;
 use crate::tool::{self, Tool};
@@ -245,9 +246,6 @@ fn mounted(answer: &[u8]) -> Result<(Vec<Mounted>, Problems), Error> {
     found.sort_by(|a, b| a.mount_point.cmp(&b.mount_point));
     Ok((found, problems))
 }
-
-/// The volume with the files of the users.
-pub const DATA: &str = "/System/Volumes/Data";
 
 /// Time Machine leaves out what is below `/System`, except for the files of the users.
 fn matters(mount_point: &str) -> bool {

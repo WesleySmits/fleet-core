@@ -127,7 +127,10 @@ fn container(name: &str) -> Task {
     Task::StopContainer(ContainerTask {
         endpoint: "unix:///run/docker.sock".into(),
         engine: "engine".into(),
-        id: "a".repeat(64),
+        id: format!(
+            "{:064x}",
+            name.bytes().fold(0u128, |id, b| id << 8 | u128::from(b))
+        ),
         name: name.into(),
         image: "example/web:1".into(),
         is_removed: name.starts_with("temporary"),
