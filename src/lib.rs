@@ -11,6 +11,7 @@ pub mod crash;
 pub mod docker;
 pub mod error;
 pub mod explain;
+pub mod git;
 pub mod hands;
 pub mod inspect;
 pub mod link;

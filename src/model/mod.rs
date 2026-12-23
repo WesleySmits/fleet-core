@@ -11,6 +11,7 @@ mod operation;
 mod package;
 mod pairing;
 mod plan;
+mod project;
 mod recovery;
 mod rollback;
 mod run;
@@ -47,6 +48,11 @@ pub use pairing::{
 pub use plan::{
     Decision, Folder, Identity, IntactLink, LinkChange, Observed, ObservedLink, OwnerRecord,
     PLAN_MS, Place, Plan, PlanAction, PlanBody, Recorded, Refusal, decide, release_path,
+};
+pub(crate) use project::not_understood;
+pub use project::{
+    Attention, Checkout, CheckoutId, CheckoutState, Operation, Project, ProjectId, Upstream,
+    attention, remote_name,
 };
 pub use recovery::{Cleanup, Held, Proof, settle};
 pub(crate) use rollback::recorded_in;

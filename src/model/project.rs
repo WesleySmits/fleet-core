@@ -1,0 +1,345 @@
+//! Git projects and their checkouts: what is known about them, and what a person
+//! should look at. `docs/projects.md` explains the values.
+
+use std::fmt;
+use std::str::FromStr;
+
+use serde::{Deserialize, Serialize};
+
+use super::id::text_type;
+use super::{Digest, Millis};
+use crate::error::{Error, ErrorCode};
+
+const ID_DIGITS: usize = 12;
+
+fn is_short_hex(text: &str) -> bool {
+    let is_digit = |b: u8| b.is_ascii_digit() || (b'a'..=b'f').contains(&b);
+    text.len() == ID_DIGITS && text.bytes().all(is_digit)
+}
+
+text_type!(
+    /// One repository on one computer, with all its checkouts. It stays the same
+    /// as long as the repository stays in the same folder.
+    ProjectId, is_short_hex, "a project ID of 12 lowercase hexadecimal digits"
+);
+text_type!(
+    /// One folder with files of a project. It belongs to the path.
+    CheckoutId, is_short_hex, "a checkout ID of 12 lowercase hexadecimal digits"
+);
+
+impl ProjectId {
+    /// `git_dir` is the canonical path of what all checkouts share.
+    pub fn of(git_dir: &str) -> Self {
+        Self(short(git_dir))
+    }
+}
+
+impl CheckoutId {
+    /// `path` is canonical.
+    pub fn of(path: &str) -> Self {
+        Self(short(path))
+    }
+}
+
+fn short(path: &str) -> String {
+    Digest::of(path.as_bytes()).hex()[..ID_DIGITS].to_owned()
+}
+
+/// One repository. Two checkouts belong to the same project if Git keeps their
+/// history in the same folder.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Project {
+    pub id: ProjectId,
+    /// The name of its folder, for people. Two projects can have the same one.
+    pub name: String,
+    /// Where Git keeps what all checkouts share.
+    pub git_dir: String,
+    /// Host and path, never a user or password. `None` if there is no remote or
+    /// its address has another form.
+    pub remote: Option<String>,
+    pub checkouts: Vec<Checkout>,
+    /// How many there are next to these.
+    pub checkouts_left_out: u32,
+    /// Whether the last look found it. If not, everything here is from before.
+    pub is_seen: bool,
+    pub last_seen_ms: Millis,
+    /// About the project as a whole. A checkout has its own.
+    pub problems: Vec<Error>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Checkout {
+    pub id: CheckoutId,
+    pub path: String,
+    /// The one that the repository was made with. The others are linked to it.
+    pub is_main: bool,
+    /// Git knows it, but the folder is not there.
+    pub is_missing: bool,
+    /// Somebody told Git never to clean it up.
+    pub is_locked: bool,
+    pub is_detached: bool,
+    /// `None` if it is detached or unknown.
+    pub branch: Option<String>,
+    /// The commit. `None` if there is none yet or it is unknown.
+    pub head: Option<String>,
+    pub last_commit_ms: Option<Millis>,
+    /// `None` if it could not be read, and `problems` says why, or if the folder
+    /// is missing.
+    pub state: Option<CheckoutState>,
+    pub attention: Vec<Attention>,
+    pub problems: Vec<Error>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CheckoutState {
+    /// `None` if the branch has none.
+    pub upstream: Option<Upstream>,
+    /// Files that differ from what is staged.
+    pub changed: u32,
+    pub staged: u32,
+    /// A new folder counts once.
+    pub untracked: u32,
+    pub conflicted: u32,
+    pub operation: Option<Operation>,
+}
+
+/// The branch elsewhere that a branch follows, as far as this computer knows it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Upstream {
+    pub name: String,
+    /// Both `None` if they cannot be compared, mostly because it is gone.
+    pub ahead: Option<u32>,
+    pub behind: Option<u32>,
+}
+
+/// What Git is in the middle of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Operation {
+    Merge,
+    Rebase,
+    /// `git am`
+    ApplyMailbox,
+    CherryPick,
+    Revert,
+    Bisect,
+}
+
+/// Why a person should look at a checkout. What weighs most comes first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Attention {
+    Conflicted,
+    OperationInProgress,
+    Uncommitted,
+    Unpushed,
+    /// The branch that it follows does not exist any more.
+    UpstreamGone,
+    /// There is a remote, but nothing tells whether these commits are there.
+    NoUpstream,
+    Detached,
+    FolderMissing,
+    /// Nobody knows how it is, so it is not fine either.
+    Unreadable,
+}
+
+/// All reasons that there are, sorted. `has_remote` is also true if nobody knows.
+pub fn attention(checkout: &Checkout, has_remote: bool) -> Vec<Attention> {
+    use Attention::*;
+    if checkout.is_missing {
+        return vec![FolderMissing];
+    }
+    let Some(state) = &checkout.state else {
+        return vec![Unreadable];
+    };
+    let has_commit = checkout.head.is_some();
+    let upstream = state.upstream.as_ref();
+    let is_gone = upstream.is_some_and(|up| up.ahead.is_none());
+    let reasons = [
+        (Conflicted, state.conflicted > 0),
+        (OperationInProgress, state.operation.is_some()),
+        (
+            Uncommitted,
+            state.changed > 0 || state.staged > 0 || state.untracked > 0,
+        ),
+        (
+            Unpushed,
+            upstream.is_some_and(|up| up.ahead.is_some_and(|ahead| ahead > 0)),
+        ),
+        (UpstreamGone, has_commit && is_gone),
+        (
+            NoUpstream,
+            has_commit && has_remote && upstream.is_none() && !checkout.is_detached,
+        ),
+        (Detached, checkout.is_detached),
+    ];
+    let reasons = reasons.into_iter().filter(|(_, applies)| *applies);
+    reasons.map(|(reason, _)| reason).collect()
+}
+
+/// The address of a remote as host and path. A user, password, port and what
+/// follows a `?` or `#` are left out, because any of them can hold a secret.
+/// `None` for a form that is not known.
+pub fn remote_name(url: &str) -> Option<String> {
+    let is_plain = |text: &str| !text.is_empty() && !text.contains(char::is_control);
+    let named = |host: &str, path: &str| {
+        let path = path.split(['?', '#']).next().unwrap_or_default();
+        let path = path.trim_matches('/');
+        let path = path.strip_suffix(".git").unwrap_or(path);
+        (is_plain(host) && is_plain(path)).then(|| format!("{host}/{path}"))
+    };
+    if let Some((scheme, rest)) = url.split_once("://") {
+        if !["https", "http", "ssh", "git", "git+ssh"].contains(&scheme) {
+            return None;
+        }
+        let (server, path) = rest.split_once('/')?;
+        // A password can hold an `@` that nobody escaped.
+        let host = server.rsplit('@').next().unwrap_or_default();
+        let host = match host.strip_prefix('[') {
+            Some(address) => address.split(']').next().unwrap_or_default(),
+            None => host.split(':').next().unwrap_or_default(),
+        };
+        return named(host, path);
+    }
+    // `user@host:path`. Anything with a `/` before the colon is a local path, and
+    // two colons start another program.
+    let (server, path) = url.split_once(':')?;
+    if server.contains('/') || path.starts_with(':') {
+        return None;
+    }
+    named(server.rsplit('@').next().unwrap_or_default(), path)
+}
+
+/// For a value of the wrong form that Git gave.
+pub(crate) fn not_understood(what: &str) -> Error {
+    let message = format!("Git gave an answer about {what} that Fleet does not understand");
+    Error::new(ErrorCode::InvalidMessage, message)
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+
+    /// A checkout with nothing to say about it.
+    pub fn checkout(path: &str) -> Checkout {
+        Checkout {
+            id: CheckoutId::of(path),
+            path: path.into(),
+            is_main: false,
+            is_missing: false,
+            is_locked: false,
+            is_detached: false,
+            branch: Some("main".into()),
+            head: Some("a".repeat(40)),
+            last_commit_ms: Some(1),
+            state: Some(CheckoutState {
+                upstream: Some(Upstream {
+                    name: "origin/main".into(),
+                    ahead: Some(0),
+                    behind: Some(3),
+                }),
+                changed: 0,
+                staged: 0,
+                untracked: 0,
+                conflicted: 0,
+                operation: None,
+            }),
+            attention: Vec::new(),
+            problems: Vec::new(),
+        }
+    }
+
+    fn with(change: impl FnOnce(&mut Checkout, &mut CheckoutState)) -> Vec<Attention> {
+        let mut checkout = checkout("/home/example/a");
+        let mut state = checkout.state.take().unwrap();
+        change(&mut checkout, &mut state);
+        checkout.state = Some(state);
+        attention(&checkout, true)
+    }
+
+    #[test]
+    fn each_reason_stands_for_one_fact() {
+        use Attention::*;
+        assert_eq!(with(|_, _| {}), []);
+        assert_eq!(with(|_, s| s.conflicted = 1), [Conflicted]);
+        let merging = |s: &mut CheckoutState| s.operation = Some(Operation::Merge);
+        assert_eq!(with(|_, s| merging(s)), [OperationInProgress]);
+        assert_eq!(with(|_, s| s.changed = 1), [Uncommitted]);
+        assert_eq!(with(|_, s| s.staged = 1), [Uncommitted]);
+        assert_eq!(with(|_, s| s.untracked = 1), [Uncommitted]);
+        let ahead = |s: &mut CheckoutState, ahead| s.upstream.as_mut().unwrap().ahead = ahead;
+        assert_eq!(with(|_, s| ahead(s, Some(2))), [Unpushed]);
+        assert_eq!(with(|_, s| ahead(s, None)), [UpstreamGone]);
+        assert_eq!(with(|_, s| s.upstream = None), [NoUpstream]);
+        let detach = |c: &mut Checkout, s: &mut CheckoutState| {
+            (c.branch, c.is_detached, s.upstream) = (None, true, None);
+        };
+        assert_eq!(with(detach), [Detached]);
+    }
+
+    #[test]
+    fn what_is_not_known_is_not_fine() {
+        let mut unknown = checkout("/home/example/a");
+        unknown.state = None;
+        assert_eq!(attention(&unknown, true), [Attention::Unreadable]);
+        unknown.is_missing = true;
+        assert_eq!(attention(&unknown, true), [Attention::FolderMissing]);
+    }
+
+    #[test]
+    fn a_new_or_local_repository_does_not_lack_an_upstream() {
+        let mut local = checkout("/home/example/a");
+        local.state.as_mut().unwrap().upstream = None;
+        assert_eq!(attention(&local, false), []);
+        local.head = None;
+        assert_eq!(attention(&local, true), []);
+    }
+
+    #[test]
+    fn a_remote_is_shown_without_anything_secret() {
+        for (url, shown) in [
+            (
+                "https://example.com/alice/shop.git",
+                Some("example.com/alice/shop"),
+            ),
+            (
+                "https://alice:pa@ss@example.com:8443/shop?key=1#x",
+                Some("example.com/shop"),
+            ),
+            (
+                "ssh://git@example.com:22/alice/shop",
+                Some("example.com/alice/shop"),
+            ),
+            (
+                "git@example.com:alice/shop.git",
+                Some("example.com/alice/shop"),
+            ),
+            ("ssh://git@[2001:db8::1]:22/shop", Some("2001:db8::1/shop")),
+            ("work:shop", Some("work/shop")),
+            ("https://token@example.com", None),
+            ("https://example.com/", None),
+            ("ext::sh -c secret% %S", None),
+            ("/srv/git/a:b.git", None),
+            ("../shop", None),
+            ("file:///srv/git/shop", None),
+            ("https://example.com/a\nb", None),
+            ("", None),
+        ] {
+            assert_eq!(remote_name(url).as_deref(), shown, "{url}");
+        }
+    }
+
+    #[test]
+    fn an_id_belongs_to_a_path() {
+        let id = ProjectId::of("/home/example/shop/.git");
+        assert_eq!(id, ProjectId::of("/home/example/shop/.git"));
+        assert_ne!(id, ProjectId::of("/home/example/shop2/.git"));
+        assert_eq!(id.as_str().parse::<ProjectId>().unwrap(), id);
+        assert!("../etc/passwd".parse::<CheckoutId>().is_err());
+        assert!("ABCDEF012345".parse::<CheckoutId>().is_err());
+    }
+}
