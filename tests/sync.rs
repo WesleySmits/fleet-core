@@ -181,6 +181,43 @@ fn one_command_places_everything_and_the_next_one_nothing() {
 }
 
 #[test]
+fn a_profile_of_one_product_goes_only_there() {
+    let world = World::new();
+    world.pin_alone("1.0.0");
+    fs::create_dir(world.path("second")).unwrap();
+    let second = format!(
+        "[targets.desk.products.second]\nskills = \"{}\"\nprofiles = [\"more\"]\n\n\
+         [profiles.more]\nskills = [\"example/other\"]\n\n[profiles.work]",
+        world.path("second").display()
+    );
+    world.configure(&[("[profiles.work]", &second)]);
+    let out = world.fleet(&["sync"]);
+    let expected = "desk\n  placed: example/format-note for codex\n  \
+                    placed: example/format-note for second\n  \
+                    placed: example/other for second\nTo undo";
+    assert!(stdout(&out).starts_with(expected), "{out:?}");
+    assert!(world.path("second/other").exists());
+    assert!(!world.path("skills/other").exists());
+
+    let shown = stdout(&world.fleet(&["explain", "desk", "skill:example/other"]));
+    assert!(
+        shown.contains("asked for by the profile \"more\"\n"),
+        "{shown}"
+    );
+    let codex = format!(
+        "codex: {:?}\n  not wanted for this product\n  nothing is there",
+        world.path("skills/other")
+    );
+    assert!(shown.contains(&codex), "{shown}");
+    assert_eq!(shown.matches("not wanted").count(), 1, "{shown}");
+    let plan = [&PLAN[..4], &["skill:example/other", "--product"]].concat();
+    let refused = world.fleet(&[&plan[..], &["codex"]].concat());
+    assert_eq!(refused.status.code(), Some(3), "{refused:?}");
+    let planned = world.fleet(&[&plan[..], &["second"]].concat());
+    assert_eq!(planned.status.code(), Some(0), "{planned:?}");
+}
+
+#[test]
 fn what_is_not_of_fleet_stays_and_the_rest_goes_on() {
     let world = one();
     let mine = world.skill("format-note");

@@ -1185,6 +1185,7 @@ fn desired() -> Desired {
         package("example/unrelated", "2", &[]),
     ];
     Desired {
+        profiles: BTreeMap::new(),
         config: Digest::of(b"config"),
         lock: Digest::of(b"lock"),
         owner: "alice".parse().unwrap(),
@@ -1423,19 +1424,14 @@ fn a_package_is_found_by_its_name_and_its_tree() {
 #[test]
 fn only_what_is_on_the_target_requires_something_there() {
     let desired = desired();
-    let target = |skill: &str| DesiredTarget {
-        platform: Platform::MacosArm64,
-        route: None,
-        products: BTreeMap::new(),
-        skills: [(skill.parse().unwrap(), Default::default())].into(),
-    };
+    let selected = |skill: &str| Selection::from([(skill.parse().unwrap(), Default::default())]);
     let other = "example/other".parse().unwrap();
     assert_eq!(
-        desired.required_by(&target(SKILL), &other),
+        desired.required_by(&selected(SKILL), &other),
         [SKILL.parse().unwrap()]
     );
     assert_eq!(
-        desired.required_by(&target("example/unrelated"), &other),
+        desired.required_by(&selected("example/unrelated"), &other),
         []
     );
 }

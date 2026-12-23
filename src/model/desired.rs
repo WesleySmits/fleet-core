@@ -35,6 +35,10 @@ pub struct Route {
     pub ssh_config: Option<String>,
 }
 
+/// Skills, each with the profiles that ask for it. See [`Desired::closure`] for
+/// what these require in turn.
+pub type Selection = BTreeMap<PackageName, BTreeSet<String>>;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DesiredTarget {
     pub platform: Platform,
@@ -42,9 +46,10 @@ pub struct DesiredTarget {
     pub route: Option<Route>,
     /// For each product the absolute folder where its skill links are placed.
     pub products: BTreeMap<ProductId, String>,
-    /// What this target selects, each with the profiles that ask for it. See
-    /// [`Desired::closure`] for what these require in turn.
-    pub skills: BTreeMap<PackageName, BTreeSet<String>>,
+    /// What goes to every product.
+    pub skills: Selection,
+    /// The profiles of [`Desired`] that go to one product on top of that.
+    pub extra: BTreeMap<ProductId, BTreeSet<String>>,
 }
 
 /// What the owner wants: a configuration and lock that were checked together.
@@ -55,11 +60,30 @@ pub struct Desired {
     /// Of the exact bytes of the lock file.
     pub lock: Digest,
     pub owner: OwnerId,
+    /// The skills of each profile.
+    pub profiles: BTreeMap<String, BTreeSet<PackageName>>,
     pub targets: BTreeMap<TargetId, DesiredTarget>,
     pub packages: BTreeMap<PackageName, Package>,
 }
 
 impl Desired {
+    /// Everything that goes to one of these products of the target.
+    pub fn selected<'a>(
+        &self,
+        target: &DesiredTarget,
+        products: impl IntoIterator<Item = &'a ProductId>,
+    ) -> Selection {
+        let mut all = target.skills.clone();
+        let extra = products.into_iter().filter_map(|id| target.extra.get(id));
+        for profile in extra.flatten() {
+            for skill in self.profiles.get(profile).into_iter().flatten() {
+                let profiles = all.entry(skill.clone()).or_default();
+                profiles.insert(profile.clone());
+            }
+        }
+        all
+    }
+
     /// The skill and everything it requires, each package after the ones it
     /// needs. An error if this value was not checked after all: a part of the
     /// packages must never pass for the whole.
@@ -82,11 +106,12 @@ impl Desired {
         walk.order.into_iter().map(pinned).collect()
     }
 
-    /// Everything on this target that directly requires the skill.
-    pub fn required_by(&self, target: &DesiredTarget, skill: &PackageName) -> Vec<PackageName> {
+    /// Everything that directly requires the skill, of what is selected and what
+    /// that requires in turn.
+    pub fn required_by(&self, selected: &Selection, skill: &PackageName) -> Vec<PackageName> {
         let package = |name| self.packages.get(name);
         let requires = |name| package(name).into_iter().flat_map(|p| &p.requires);
-        let mut names = walk(target.skills.keys(), requires).order;
+        let mut names = walk(selected.keys(), requires).order;
         names.retain(|name| package(name).is_some_and(|p| p.requires.contains(skill)));
         names.sort();
         names.into_iter().cloned().collect()
@@ -135,11 +160,13 @@ impl Wanted {
             route: None,
             products,
             skills: [(skill.clone(), BTreeSet::new())].into(),
+            extra: BTreeMap::new(),
         };
         let desired = Desired {
             config: self.config,
             lock: self.lock,
             owner: self.owner,
+            profiles: BTreeMap::new(),
             targets: [(id.clone(), target)].into(),
             packages: packages.collect(),
         };

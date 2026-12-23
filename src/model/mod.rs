@@ -16,7 +16,7 @@ mod run;
 mod sent;
 mod status;
 
-pub use desired::{Desired, DesiredTarget, Platform, Route, Wanted};
+pub use desired::{Desired, DesiredTarget, Platform, Route, Selection, Wanted};
 pub(crate) use desired::{link_clashes, walk};
 pub use digest::Digest;
 pub use grant::{

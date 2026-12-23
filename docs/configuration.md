@@ -74,6 +74,14 @@ skills = "/Users/example/.codex/skills"   # absolute; where skill links are plac
 skills = ["example/format-note"]
 ```
 
+The skills of a target go to each of its products. A product can also have `profiles` of its own. Those skills go only there, on top of the ones of the target:
+
+```toml
+[targets.desk.products.claude]
+skills = "/Users/example/.claude/skills"
+profiles = ["writing"]          # may be left out
+```
+
 A target that is another computer has `transport = "ssh"` and says how to get there. Then [pair with it](pairing.md) once.
 
 ```toml
@@ -110,7 +118,7 @@ size = 123
 executable = false
 ```
 
-Lists and tables may be left out when they are empty, and so may `ssh_config`. All other fields are required, and unknown fields are refused.
+Lists and tables may be left out when they are empty, and so may `ssh_config` and the `profiles` of a product. All other fields are required, and unknown fields are refused.
 
 ## Rules
 
@@ -121,7 +129,7 @@ Lists and tables may be left out when they are empty, and so may `ssh_config`. A
 - **A repeated entry** in `profiles`, `skills` or `requires` is refused.
 - **Skills folders** of two products on one target may not be the same, or differ only in upper and lower case.
 - **Files in one package** may not differ only in upper and lower case.
-- **Two packages on one target** may not have the same name from different publishers, because they would get the same link. This includes packages that are only required by another.
+- **Two packages on one target** may not have the same name from different publishers if both go to the same product, because they would get the same link. This includes packages that are only required by another.
 
 ## Limits
 
@@ -129,8 +137,8 @@ Lists and tables may be left out when they are empty, and so may `ssh_config`. A
 |---|---|
 | `fleet.toml` and `fleet.lock`, each | 512 KiB, and 20,000 of the characters `.`, `[` and `{` together |
 | Targets | 100 |
-| Entries in one `requires` | 20 |
-| Entries in any other list, and profiles, products and packages | 1,000 |
+| Entries in one `requires`, and products of one target | 20 |
+| Entries in any other list, and profiles and packages | 1,000 |
 | All files of one package together | 64 MiB |
 
 A lock file with 133 skills of 10 files each is about 230 KiB. The limits keep a check fast and small even for a file that was made to be slow.

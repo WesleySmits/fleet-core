@@ -44,6 +44,9 @@ fn text(e: &Explanation) -> String {
 
 fn in_product(e: &Explanation, found: &InProduct) -> String {
     let mut text = format!("{}: {}\n", found.product, quoted(&found.path));
+    if e.is_wanted() && !found.wanted {
+        text += "  not wanted for this product\n";
+    }
     let record = found.record.as_ref();
     let is_pinned = record.zip(e.pinned.as_ref());
     let is_pinned = is_pinned.is_some_and(|(record, pinned)| record.package.tree == pinned.tree);

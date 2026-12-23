@@ -34,7 +34,7 @@ const SCHEMA: u64 = 1;
 pub fn max_entries(name: &str) -> usize {
     match name {
         "targets" => 100,
-        "requires" => 20,
+        "requires" | "products" => 20,
         _ => 1000,
     }
 }

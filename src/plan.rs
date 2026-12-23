@@ -217,8 +217,12 @@ pub(crate) fn asked<'a>(
         return Err(Error::new(ErrorCode::InvalidValue, message));
     };
     let skill = &ask.skill;
-    if !target.skills.contains_key(skill) && desired.required_by(target, skill).is_empty() {
-        let message = format!("no profile of {} asks for {skill}", ask.target);
+    let selected = desired.selected(target, [product.0]);
+    if !selected.contains_key(skill) && desired.required_by(&selected, skill).is_empty() {
+        let message = format!(
+            "no profile of {} asks for {skill} for {}",
+            ask.target, product.0
+        );
         return Err(Error::new(ErrorCode::InvalidValue, message));
     }
     Ok(product)

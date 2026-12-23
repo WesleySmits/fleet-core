@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::contract::Message;
 use crate::error::Error;
-use crate::model::{Desired, OwnerRecord, Package, PackageName, ProductId, TargetId};
+use crate::model::{Desired, OwnerRecord, Package, PackageName, ProductId, Selection, TargetId};
 use crate::plan::{Ask, here, observe, products, read_identity, settled, target};
 use crate::store::Store;
 
@@ -16,9 +16,9 @@ use crate::store::Store;
 pub struct Explanation {
     pub target: TargetId,
     pub skill: PackageName,
-    /// The profiles of the target that ask for it.
+    /// The profiles that ask for it for one of `products`.
     pub profiles: Vec<String>,
-    /// Skills on the target that need it.
+    /// Skills that need it for one of `products`.
     pub required_by: Vec<PackageName>,
     /// What the lock file asks for.
     pub pinned: Option<Package>,
@@ -35,6 +35,8 @@ impl Message for Explanation {
 #[serde(deny_unknown_fields)]
 pub struct InProduct {
     pub product: ProductId,
+    /// A profile asks for it here, or another skill needs it here.
+    pub wanted: bool,
     /// Where the link is or would be.
     pub path: String,
     pub now: Now,
@@ -71,7 +73,14 @@ pub fn explain(root: &Path, desired: &Desired, ask: Ask) -> Result<Explanation, 
     let identity = here(target, &ask.target, &desired.owner, known);
 
     let mut found = Vec::new();
-    for (product, folder) in products(target, &ask)? {
+    let products = products(target, &ask)?;
+    let wanted = |selected: &Selection| {
+        let profiles = selected.get(&ask.skill).into_iter().flatten();
+        let profiles: Vec<_> = profiles.cloned().collect();
+        (profiles, desired.required_by(selected, &ask.skill))
+    };
+    for &(product, folder) in &products {
+        let here = wanted(&desired.selected(target, [product]));
         let mut path = format!("{folder}/{name}");
         let (mut record, mut blocked) = (None, None);
         let now = match &identity {
@@ -94,16 +103,18 @@ pub fn explain(root: &Path, desired: &Desired, ask: Ask) -> Result<Explanation, 
         };
         found.push(InProduct {
             product: product.clone(),
+            wanted: !here.0.is_empty() || !here.1.is_empty(),
             path,
             now,
             record,
             blocked,
         });
     }
-    let profiles = target.skills.get(&ask.skill).into_iter().flatten();
+    let shown = products.iter().map(|(product, _)| *product);
+    let (profiles, required_by) = wanted(&desired.selected(target, shown));
     Ok(Explanation {
-        profiles: profiles.cloned().collect(),
-        required_by: desired.required_by(target, &ask.skill),
+        profiles,
+        required_by,
         pinned: package.cloned(),
         unsettled: store.as_ref().and_then(|store| settled(store).err()),
         products: found,

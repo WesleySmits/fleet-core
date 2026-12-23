@@ -165,7 +165,8 @@ pub fn sync(
                 product: Some(product.clone()),
                 skill: skill.clone(),
             };
-            target.skills.keys().map(ask).collect::<Vec<_>>()
+            let selected = desired.selected(target, [product]);
+            selected.keys().map(ask).collect::<Vec<_>>()
         };
         (
             id.clone(),

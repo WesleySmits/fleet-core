@@ -8,8 +8,8 @@ use super::{File, Problem};
 use crate::error::{Error, ErrorCode, printable};
 use crate::model::{
     Desired, DesiredTarget, Digest, MAX_PACKAGE_BYTES, OwnerId, Package, PackageFile, PackageName,
-    Platform, ProductId, RelativePath, ResourceKind, Route, SKILL_FILE, TargetId, is_label,
-    link_clashes, path_clashes, tree_digest, walk,
+    Platform, ProductId, RelativePath, ResourceKind, Route, SKILL_FILE, Selection, TargetId,
+    is_label, link_clashes, path_clashes, tree_digest, walk,
 };
 
 /// `fleet.toml` as far as it could be read. Whatever is missing was reported.
@@ -28,6 +28,8 @@ struct TargetDraft {
     route: Option<Option<Route>>,
     products: BTreeMap<ProductId, String>,
     profiles: BTreeMap<String, u32>,
+    /// The profiles of one product only, for each product that has them.
+    extra: BTreeMap<ProductId, BTreeMap<String, u32>>,
 }
 
 /// `fleet.lock` as far as it could be read. Whatever is missing was reported.
@@ -88,20 +90,16 @@ fn target(
         _ => Some(None),
     };
 
-    let profiles = reader.names(&mut table, "profiles", text(|name| Ok(name.to_owned())));
-    for (name, line) in &profiles {
-        if !known.contains_key(name) {
-            let message = format!("there is no profile {}", quote(name));
-            reader.problem(*line, ErrorCode::UnknownProfile, message);
-        }
-    }
+    let profiles = profiles(reader, &mut table, known);
 
     let mut products = BTreeMap::new();
+    let mut extra = BTreeMap::new();
     let mut folders = BTreeMap::new();
     let tables = reader.named_tables(&mut table, "products");
     for (name, mut table) in tables.unwrap_or_default() {
         let id = reader.accept(&quote(&name), table.line, name.parse::<ProductId>());
         let folder = reader.field(&mut table, "skills", text(absolute_path));
+        let own = self::profiles(reader, &mut table, known);
         reader.finish(table);
         let (Some(id), Some(folder)) = (id, folder) else {
             continue;
@@ -112,6 +110,9 @@ fn target(
             let message = format!("{} and {other} use the same skills folder", id.value);
             reader.problem(folder.line, ErrorCode::NameConflict, message);
         }
+        if !own.is_empty() {
+            extra.insert(id.value.clone(), own);
+        }
         products.insert(id.value, folder.value);
     }
     reader.finish(table);
@@ -121,7 +122,23 @@ fn target(
         route,
         products,
         profiles,
+        extra,
     }
+}
+
+fn profiles(
+    reader: &mut Reader<'_>,
+    table: &mut Table<'_>,
+    known: &BTreeMap<String, BTreeMap<PackageName, u32>>,
+) -> BTreeMap<String, u32> {
+    let profiles = reader.names(table, "profiles", text(|name| Ok(name.to_owned())));
+    for (name, line) in &profiles {
+        if !known.contains_key(name) {
+            let message = format!("there is no profile {}", quote(name));
+            reader.problem(*line, ErrorCode::UnknownProfile, message);
+        }
+    }
+    profiles
 }
 
 fn route(reader: &mut Reader<'_>, table: &mut Table<'_>) -> Option<Route> {
@@ -274,28 +291,32 @@ pub fn combine(config: Config, lock: Lock, problems: &mut Vec<Problem>) -> Optio
         let message = format!("{from} requires {to}, which in turn requires {from}");
         problem(File::Lock, line, ErrorCode::DependencyCycle, message);
     }
-    let selection = |target: &TargetDraft| -> BTreeMap<&PackageName, u32> {
-        let profiles = target
-            .profiles
-            .keys()
-            .filter_map(|name| config.profiles.get(name));
-        let skills = profiles.flatten().map(|(name, line)| (name, *line));
-        skills.filter(|(name, _)| pins.contains_key(name)).collect()
-    };
+    let none = BTreeMap::new();
     for target in &config.targets {
-        let skills = selection(target);
-        let linked = walk(skills.keys().copied(), requires).order;
-        for (name, first) in link_clashes(linked) {
-            let (file, line) = match (skills.get(name), pins.get(name)) {
-                (Some(line), _) => (File::Config, *line),
-                (None, Some(pin)) => (File::Lock, pin.line),
-                (None, None) => continue,
-            };
-            let link = name.link_name();
-            let target = target.id.as_ref().map_or("?", |id| id.value.as_str());
-            let message =
-                format!("{name} and {first} would both be linked as {link} on target {target}");
-            problem(file, line, ErrorCode::NameConflict, message);
+        let mut told = BTreeSet::new();
+        // First what goes to every product, then that with what one of them adds.
+        for own in [&none].into_iter().chain(target.extra.values()) {
+            let profiles = target.profiles.keys().chain(own.keys());
+            let profiles = profiles.filter_map(|name| config.profiles.get(name));
+            let skills = profiles.flatten().map(|(name, line)| (name, *line));
+            let skills = skills.filter(|(name, _)| pins.contains_key(name));
+            let skills: BTreeMap<_, _> = skills.collect();
+            let linked = walk(skills.keys().copied(), requires).order;
+            for (name, first) in link_clashes(linked) {
+                if !told.insert(BTreeSet::from([name, first])) {
+                    continue;
+                }
+                let (file, line) = match (skills.get(name), pins.get(name)) {
+                    (Some(line), _) => (File::Config, *line),
+                    (None, Some(pin)) => (File::Lock, pin.line),
+                    (None, None) => continue,
+                };
+                let link = name.link_name();
+                let target = target.id.as_ref().map_or("?", |id| id.value.as_str());
+                let message =
+                    format!("{name} and {first} would both be linked as {link} on target {target}");
+                problem(file, line, ErrorCode::NameConflict, message);
+            }
         }
     }
 
@@ -304,18 +325,21 @@ pub fn combine(config: Config, lock: Lock, problems: &mut Vec<Problem>) -> Optio
     }
     let mut targets = BTreeMap::new();
     for target in &config.targets {
-        let mut skills = BTreeMap::<_, BTreeSet<_>>::new();
+        let mut skills = Selection::new();
         for profile in target.profiles.keys() {
             for name in config.profiles.get(profile)?.keys() {
                 let profiles = skills.entry(name.clone()).or_default();
                 profiles.insert(profile.clone());
             }
         }
+        let extra = target.extra.iter();
+        let extra = extra.map(|(product, own)| (product.clone(), own.keys().cloned().collect()));
         let value = DesiredTarget {
             platform: target.platform.as_ref()?.value,
             route: target.route.clone()?,
             products: target.products.clone(),
             skills,
+            extra: extra.collect(),
         };
         targets.insert(target.id.as_ref()?.value.clone(), value);
     }
@@ -323,10 +347,13 @@ pub fn combine(config: Config, lock: Lock, problems: &mut Vec<Problem>) -> Optio
         let package = pin.package?;
         Some((package.name.clone(), package))
     });
+    let profiles = config.profiles.into_iter();
+    let profiles = profiles.map(|(name, skills)| (name, skills.into_keys().collect()));
     Some(Desired {
         config: config.digest,
         lock: lock.digest,
         owner: config.owner?.value,
+        profiles: profiles.collect(),
         targets,
         packages: packages.collect::<Option<_>>()?,
     })

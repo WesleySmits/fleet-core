@@ -509,6 +509,13 @@ fn lists_and_tables_have_a_limit() {
     assert_eq!(found(&(config.to_owned() + &targets(100)), empty), []);
     assert_eq!(found(&(config.to_owned() + &targets(101)), empty), refused);
 
+    let products = |count| -> String {
+        let product = |n| format!("[targets.t0.products.p{n}]\nskills = \"/p{n}\"\n");
+        config.to_owned() + &targets(1) + &(0..count).map(product).collect::<String>()
+    };
+    assert_eq!(found(&products(20), empty), []);
+    assert_eq!(found(&products(21), empty), refused);
+
     let requiring = |count| {
         replaced(
             &lock(),
@@ -565,6 +572,59 @@ fn skills_that_would_be_linked_under_one_name_conflict() {
     assert_eq!(
         problems(folder(CONFIG, &required).path()),
         [(File::Lock, line, conflict)]
+    );
+}
+
+#[test]
+fn a_product_can_have_profiles_of_its_own() {
+    let products = |own: &str, other: &str| {
+        let to = format!(
+            "[targets.desk.products.codex]\nprofiles = [{own}] # own\n\
+             skills = \"/Users/example/.codex/skills\"\n\
+             [targets.desk.products.other]\nprofiles = [{other}] # other\n\
+             skills = \"/Users/example/.other/skills\"\n\
+             [profiles.more]\nskills = [\"second/format-note\"] # more\n\n[profiles.work]"
+        );
+        let from = "[targets.desk.products.codex]\nskills = \"/Users/example/.codex/skills\"\n\n[profiles.work]";
+        replaced(CONFIG, from, &to)
+    };
+    let renamed = lock().replace("name = \"example/other\"", "name = \"second/format-note\"");
+    let lock = replaced(&renamed, "[\"example/other\"]", "[]");
+
+    // Each product gets what the target has, and its own on top of that.
+    let nobody = |config: &str| config.replacen("profiles = [\"work\"]", "profiles = []", 1);
+    let apart = nobody(&products("\"work\"", "\"more\""));
+    let (report, desired) = check(folder(&apart, &lock).path());
+    assert_eq!(report.problems, []);
+    let desired = desired.unwrap();
+    let target = desired.targets.values().next().unwrap();
+    assert!(target.skills.is_empty());
+    let names = |product: &str| {
+        let selected = desired.selected(target, [&product.parse().unwrap()]);
+        let names = selected.into_iter().map(|(skill, profiles)| {
+            let profiles: Vec<_> = profiles.into_iter().collect();
+            format!("{skill} by {}", profiles.join(" "))
+        });
+        names.collect::<Vec<_>>()
+    };
+    assert_eq!(names("codex"), ["example/format-note by work"]);
+    assert_eq!(names("other"), ["second/format-note by more"]);
+    assert_eq!(names("third"), [""; 0]);
+
+    // Two of one name clash only where both go, and that is told once.
+    let clash = |config: &str| {
+        let line = Some(line_of(config, "# more"));
+        let found = problems(folder(config, &lock).path());
+        assert_eq!(found, [(File::Config, line, ErrorCode::NameConflict)]);
+    };
+    clash(&products("", "\"more\""));
+    clash(&products("\"more\"", "\"more\""));
+
+    let unknown = products("", "\"none\"");
+    let line = Some(line_of(&unknown, "# other"));
+    assert_eq!(
+        problems(folder(&unknown, &lock).path()),
+        [(File::Config, line, ErrorCode::UnknownProfile)]
     );
 }
 
