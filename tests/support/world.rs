@@ -106,6 +106,7 @@ impl World {
             for (path, executable) in [("scripts/run.sh", true), ("SKILL.md", false)] {
                 let contents = format!("{name} {version} {path}\n");
                 fs::write(folder.join(path), &contents).unwrap();
+                chmod(&folder.join(path), if executable { 0o755 } else { 0o644 });
                 lock += &format!(
                     "[[package.files]]\npath = \"{path}\"\nsha256 = \"{}\"\nsize = {}\n\
                      executable = {executable}\n",

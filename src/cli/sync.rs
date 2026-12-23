@@ -1,6 +1,7 @@
 use std::env::var_os;
 use std::fmt::Write as _;
 
+use fleet::config::pin;
 use fleet::error::Error;
 use fleet::inspect::untold;
 use fleet::store::state_root;
@@ -9,7 +10,8 @@ use lexopt::{Arg, ValueExt as _};
 
 use super::{Reply, config, once, usage};
 
-/// `fleet sync`. What the configuration asks for is placed without a question.
+/// `fleet sync`. It brings the lock file in line with the folders of the skills, and
+/// places what the configuration asks for without a question.
 pub fn run(mut args: lexopt::Parser) -> Result<Reply, Error> {
     let (mut target, mut option) = (None, None);
     while let Some(arg) = args.next().map_err(usage)? {
@@ -22,27 +24,48 @@ pub fn run(mut args: lexopt::Parser) -> Result<Reply, Error> {
             other => return Err(usage(other.unexpected())),
         }
     }
-    let checked = config::load(option)?;
-    let Some(desired) = &checked.desired else {
-        return config::reply(&checked);
+    let root = state_root(|name| var_os(name))?;
+    let pinned = pin(&config::locate(option)?)
+        .map_err(|e| Error::new(e.code, format!("{e}; no skill was placed")))?;
+    let Some(desired) = &pinned.checked.desired else {
+        let mut reply = config::pinned(pinned)?;
+        reply.text += "No skill was placed.\n";
+        return Ok(reply);
     };
-    let (root, sources) = (state_root(|name| var_os(name))?, &checked.folder);
-    let sources = sources.to_string_lossy();
-    reply(&sync(&root, desired, &sources, target.as_ref())?, false)
+    let sources = pinned.checked.folder.to_string_lossy();
+    let synced = sync(&root, desired, &sources, target.as_ref());
+    let mut synced = synced.map_err(|e| match pinned.packages[..] {
+        [] => e,
+        _ => Error::new(e.code, format!("{e}; before that, fleet.lock was updated")),
+    })?;
+    synced.pinned = pinned.packages;
+    reply(&synced, false)
 }
 
 /// `is_undo` if this was a `fleet rollback` of a sync.
 pub fn reply(synced: &Synced, is_undo: bool) -> Result<Reply, Error> {
+    let mut text = String::new();
+    for package in &synced.pinned {
+        let word = config::word(package.change);
+        let _ = writeln!(text, "fleet.lock: {word} {}", package.name);
+    }
     let computers = synced.computers.iter();
-    let mut text: String = computers.map(|c| block(c, is_undo)).collect();
+    text.extend(computers.map(|c| block(c, is_undo)));
+    // Undoing it leaves the lock file as it is.
+    let place = match synced.pinned[..] {
+        [] => "",
+        _ => " on the computers",
+    };
     text += &match (&synced.id, synced.exit_code()) {
         (Some(id), _) => format!(
-            "To undo all of this: fleet rollback {}\n",
+            "To undo all of this{place}: fleet rollback {}\n",
             &id.as_str()[..8]
         ),
         (None, 0) if is_undo => "Everything is as it was before. Nothing was changed.\n".into(),
-        (None, 0) => "Everything is as the configuration says. Nothing was changed.\n".into(),
-        (None, _) => "Nothing was changed.\n".to_owned(),
+        (None, 0) => {
+            format!("Everything is as the configuration says. Nothing was changed{place}.\n")
+        }
+        (None, _) => format!("Nothing was changed{place}.\n"),
     };
     let mut skills = synced.computers.iter().flat_map(|c| &c.skills);
     let run = skills.find_map(|skill| skill.run.clone());

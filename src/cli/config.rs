@@ -26,13 +26,13 @@ pub fn run(mut args: lexopt::Parser) -> Result<Reply, Error> {
     }
     match command {
         None => Err(usage("expected 'fleet config check' or 'fleet config pin'")),
-        Some(command) if command == "pin" => pin(option),
+        Some(command) if command == "pin" => pinned(config::pin(&locate(option)?)?),
         Some(_) => reply(&load(option)?),
     }
 }
 
-fn pin(option: Option<OsString>) -> Result<Reply, Error> {
-    let Pinned { packages, checked } = config::pin(&locate(option)?)?;
+/// The report of `fleet config pin`. `sync` also gives it when there are problems.
+pub fn pinned(Pinned { packages, checked }: Pinned) -> Result<Reply, Error> {
     let has_problems = checked.desired.is_none();
     if has_problems && packages.is_empty() {
         let mut reply = reply(&checked)?;
@@ -41,11 +41,7 @@ fn pin(option: Option<OsString>) -> Result<Reply, Error> {
     }
     let mut text = describe(&checked.report);
     for PinnedPackage { name, change } in &packages {
-        let change = match change {
-            Change::Added => "added",
-            Change::Changed => "changed",
-        };
-        let _ = writeln!(text, "{name}: {change}");
+        let _ = writeln!(text, "{name}: {}", word(*change));
     }
     if packages.is_empty() {
         text += "Every pin is right already. Nothing was written.\n";
@@ -58,11 +54,18 @@ fn pin(option: Option<OsString>) -> Result<Reply, Error> {
     Ok(reply)
 }
 
-fn locate(option: Option<OsString>) -> Result<Location, Error> {
-    Location::choose(option, var_os("FLEET_CONFIG"), var_os("HOME"))
+pub fn word(change: Change) -> &'static str {
+    match change {
+        Change::Added => "added",
+        Change::Changed => "changed",
+    }
 }
 
 /// `option` is the value of `--config`.
+pub fn locate(option: Option<OsString>) -> Result<Location, Error> {
+    Location::choose(option, var_os("FLEET_CONFIG"), var_os("HOME"))
+}
+
 pub fn load(option: Option<OsString>) -> Result<Checked, Error> {
     Ok(config::load(&locate(option)?))
 }

@@ -23,6 +23,7 @@ use std::process::{Command, Output, Stdio};
 use std::thread;
 
 use Outcome::{Changed, Refused, Unchanged};
+use fleet::config::Change;
 use fleet::contract::decode;
 use fleet::error::ErrorCode;
 use fleet::model::*;
@@ -247,14 +248,19 @@ fn a_computer_that_is_off_is_an_error_there_only() {
 #[test]
 fn an_error_about_one_skill_does_not_stop_the_next() {
     let two = two();
-    // As long as before, but not what the lock file promises.
+    // The owner edits a skill after the lock file was updated. It is as long as before.
     let source = two.desk.path("src/format-note/SKILL.md");
     let text = fs::read_to_string(&source).unwrap();
-    fs::write(&source, text.to_uppercase()).unwrap();
-    let (exit, synced) = sync(&two.desk);
-    let expected = vec![Refused, Changed, Refused, Changed];
+    fs::write(two.ssh("edited"), text.to_uppercase()).unwrap();
+    let proxy = fs::read_to_string(two.ssh("proxy")).unwrap();
+    let edit = format!("cp {} {}\n", two.ssh("edited").display(), source.display());
+    let connect = proxy.lines().last().unwrap();
+    two.script("proxy", &(edit + connect));
+    let out = two.desk.fleet(&["sync", "--target", "laptop", "--json"]);
+    let (exit, synced) = read(&out);
+    let expected = vec![Refused, Changed];
     assert_eq!((exit, outcomes(&synced)), (Some(5), expected), "{synced:?}");
-    let reason = synced.computers[1].skills[0].reason.as_ref().unwrap();
+    let reason = synced.computers[0].skills[0].reason.as_ref().unwrap();
     assert_eq!(reason.code, ErrorCode::ContentMismatch);
     assert_eq!(versions(&two.laptop), [None, Some("1.0.0".into())]);
 }
@@ -410,6 +416,80 @@ fn nobody_guesses_which_computer_or_which_id_is_meant() {
         world.error(&["rollback", start]),
         (ErrorCode::AmbiguousRun, Some(3))
     );
+}
+
+/// The owner only writes skills and names them in `fleet.toml`.
+#[test]
+fn a_skill_that_is_added_or_edited_needs_no_other_command() {
+    let world = World::new();
+    let config = world.path("mine/fleet.toml");
+    let write = |name: &str, version: &str| {
+        let folder = world.path("mine/skills").join(name);
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("SKILL.md"), format!("{name} {version} \n")).unwrap();
+    };
+    let name_in_config = |names: &str| {
+        world.configure(&[("\"example/format-note\"", names)]);
+        fs::rename(world.path("fleet.toml"), &config).unwrap();
+    };
+    let fleet = |more: &[&str]| {
+        world.fleet(&[&["sync", "--config", config.to_str().unwrap()], more].concat())
+    };
+    let lock = || fs::read_to_string(world.path("mine/fleet.lock")).unwrap();
+
+    write("format-note", "1");
+    name_in_config("\"example/format-note\"");
+    let text = stdout(&fleet(&[]));
+    let expected = "fleet.lock: added example/format-note\ndesk\n  placed: \
+                    example/format-note for codex\nTo undo all of this on the computers: ";
+    assert!(text.starts_with(expected), "{text}");
+
+    write("format-note", "2");
+    write("other", "1");
+    name_in_config("\"example/format-note\", \"example/other\"");
+    let (exit, synced) = read(&fleet(&["--json"]));
+    assert_eq!((exit, outcomes(&synced)), (Some(0), vec![Changed, Changed]));
+    let pinned = synced.pinned.iter().map(|p| (p.name.as_str(), p.change));
+    let expected = [
+        ("example/format-note", Change::Changed),
+        ("example/other", Change::Added),
+    ];
+    assert_eq!(pinned.collect::<Vec<_>>(), expected);
+    assert_eq!(versions(&world), [Some("2".into()), Some("1".into())]);
+
+    let before = snapshot(&world.path("mine"));
+    let text = stdout(&fleet(&[]));
+    assert!(text.ends_with("says. Nothing was changed.\n"), "{text}");
+    // An undo leaves the files of the owner alone, so the next sync goes forward again.
+    let (exit, back) = undo(&world, &synced.id);
+    assert_eq!((exit, back.pinned), (Some(0), Vec::new()));
+    assert_eq!(versions(&world), [Some("1".into()), None]);
+    assert_eq!(snapshot(&world.path("mine")), before);
+    assert_eq!(outcomes(&read(&fleet(&["--json"])).1), [Changed, Changed]);
+
+    // A mistake in a name places nothing, although the other skill is pinned.
+    write("format-note", "3");
+    name_in_config("\"example/format-note\", \"exmaple/other\"");
+    let old = lock();
+    let out = fleet(&[]);
+    let text = stdout(&out);
+    assert_eq!(out.status.code(), Some(3));
+    let hint = "its folder is pinned as example/other";
+    assert!(text.contains(hint), "{text}");
+    let end = "example/format-note: changed\nNo skill was placed.\n";
+    assert!(text.ends_with(end), "{text}");
+    assert_ne!(lock(), old);
+    assert_eq!(versions(&world), [Some("2".into()), Some("1".into())]);
+
+    // The lock file cannot be written.
+    write("format-note", "4");
+    chmod(&world.path("mine"), 0o555);
+    let out = fleet(&[]);
+    chmod(&world.path("mine"), 0o755);
+    assert_eq!(out.status.code(), Some(1));
+    let text = stderr(&out);
+    assert!(text.contains("; no skill was placed"), "{text}");
+    assert_eq!(versions(&world), [Some("2".into()), Some("1".into())]);
 }
 
 #[cfg(feature = "crash-test")]

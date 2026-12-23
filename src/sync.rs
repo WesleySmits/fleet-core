@@ -11,6 +11,7 @@ use std::thread;
 use serde::{Deserialize, Serialize};
 
 use crate::apply::carry_out;
+use crate::config::PinnedPackage;
 use crate::contract::{Message, decode, encode};
 use crate::error::{Error, ErrorCode};
 use crate::inspect::untold;
@@ -28,6 +29,8 @@ use crate::store::{ADVICE, STORE_LOCK, Store, unfinished};
 pub struct Synced {
     /// What `fleet rollback` needs to undo all of this. `None` if nothing changed.
     pub id: Option<RunId>,
+    /// What was updated in the lock file first. Always empty for an undo.
+    pub pinned: Vec<PinnedPackage>,
     pub computers: Vec<Computer>,
 }
 
@@ -220,6 +223,7 @@ fn at_once<T: Send + Sync>(
     });
     let mut sync = Synced {
         id: None,
+        pinned: Vec::new(),
         computers,
     };
     let mut runs = Vec::new();
