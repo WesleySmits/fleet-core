@@ -27,8 +27,8 @@ use std::time::Duration;
 use fleet::contract::{decode, encode};
 use fleet::error::{Error, ErrorCode};
 use fleet::model::{
-    ByProject, CheckoutId, CheckoutTasks, Edit, Listing, Preferences, Problems, ProjectId,
-    ProjectState, Source, Tasks,
+    Attention, ByProject, CheckoutId, CheckoutTasks, Edit, Listing, Preferences, Problems,
+    ProjectId, ProjectState, Source, Tasks,
 };
 use fleet::projects::Projects;
 use fleet::projects::prefer::{Changed, Shown};
@@ -177,6 +177,21 @@ fn an_undo_works_after_the_project_went_away() {
     let gone = undone.changes.iter().find(|c| c.project == id).unwrap();
     assert_eq!(gone.name, None);
     assert!(preferences(&world).is_empty());
+
+    // Without an undo, one that is gone can also be made as it was.
+    let shop = folder(&world, "shop");
+    repository(&shop);
+    let side = world.path("side");
+    let side = side.to_str().unwrap();
+    git(&shop, &["worktree", "add", "-q", side]);
+    look(&world);
+    does(&world, &["prefer", "shop", side]);
+    does(&world, &["pin", "notes"]);
+    fs::remove_dir_all(&shop).unwrap();
+    look(&world);
+    does(&world, &["prefer", id.as_str()]);
+    assert!(!preferences(&world).contains_key(&id));
+
     // Without any state there is nothing to undo either.
     let other = World::new();
     assert_eq!(refused(&other, &["undo"]).0, ErrorCode::NothingToRollBack);
@@ -224,7 +239,7 @@ fn one_wrong_name_changes_nothing() {
     assert!(message.contains("--refresh") && !message.contains('\u{1b}'));
     for wrong in [
         &["park"][..],
-        &["prefer", "shop"],
+        &["prefer"],
         &["undo", "shop"],
         &["sell", "shop"],
         &["park", "shop", "--refresh"],
@@ -272,7 +287,8 @@ fn the_list_follows_the_preferences_and_leaves_nothing_out_in_silence() {
         calm(listing, "first");
         let mut all = listing.projects.iter_mut();
         let lost = all.find(|p| p.name == "lost").unwrap();
-        lost.is_seen = false;
+        // Only a checkout of it could not be read.
+        lost.checkouts[0].attention = vec![Attention::Unreadable];
         let mut waiting = |name: &str| {
             let path = folder(&world, name);
             tasks.checkouts.push(CheckoutTasks {
@@ -527,6 +543,12 @@ fn a_change_or_undo_that_stops_anywhere_is_done_or_not_done() {
                 assert_eq!(is_old + is_new, step, "{out:?}");
                 if stdout(&out).is_empty() && stderr(&out).contains("power") {
                     assert_eq!(there, *after);
+                    // The same command again is not a success before the disk has it.
+                    if args[1] == "park" {
+                        let mut again = world.command(args);
+                        let again = again.env("FLEET_FAIL_AT", "1-").output().unwrap();
+                        assert!(!again.status.success(), "{again:?}");
+                    }
                 }
             }
             assert!(is_old > 0 && is_new > 0, "{variable}: {is_old} {is_new}");

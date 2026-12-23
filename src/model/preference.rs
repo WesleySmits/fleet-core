@@ -10,8 +10,11 @@ use crate::contract::Message;
 use crate::error::{Error, ErrorCode};
 
 /// The most that is kept for all computers together. What an undo puts back counts
-/// too, so an undo and making room always fit.
+/// too, so an undo always fits.
 pub const MAX_PREFERENCES: usize = 1000;
+
+/// So that a slip of the finger is not the start of the ID of another project.
+const MIN_START: usize = 4;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -204,7 +207,7 @@ impl Preferences {
         }
         let message = format!(
             "there is room for {MAX_PREFERENCES} preferences of projects, with those that an \
-             undo puts back; 'fleet projects activate' and 'unpin' make room"
+             undo puts back; 'fleet projects activate', 'unpin' and 'prefer PROJECT' make room"
         );
         Err(Error::new(ErrorCode::MessageTooLarge, message))
     }
@@ -224,7 +227,7 @@ pub fn find_project(
         let is_named = |id: &&&ProjectId| listed().any(|p| p.id == ***id && p.name == text);
         found = ids.iter().filter(is_named).collect();
     }
-    if found.is_empty() && !text.is_empty() {
+    if found.is_empty() && text.len() >= MIN_START {
         found = ids
             .iter()
             .filter(|id| id.as_str().starts_with(text))
@@ -479,7 +482,14 @@ mod tests {
         let find = |text: &str| find_project(Some(&listing), &known, text);
         assert_eq!(find(shop.id.as_str()), Ok(shop.id.clone()));
         assert_eq!(find(&shop.id.as_str()[..11]), Ok(shop.id.clone()));
-        assert_eq!(find(&notes.name), Ok(notes.id));
+        assert_eq!(find(&notes.name), Ok(notes.id.clone()));
+        assert_eq!(find(&other.id.as_str()[..4]), Ok(other.id.clone()));
+        assert!(find(&other.id.as_str()[..3]).is_err());
+        // A whole ID goes before a name.
+        let mut same = listing.clone();
+        same.projects[2].name = shop.id.to_string();
+        let found = find_project(Some(&same), &known, shop.id.as_str());
+        assert_eq!(found, Ok(shop.id.clone()));
         // Its preferences can still be taken away.
         assert_eq!(find(gone.as_str()), Ok(gone.clone()));
 

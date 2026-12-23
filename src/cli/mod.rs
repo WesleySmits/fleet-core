@@ -70,7 +70,7 @@ Commands:
                                   first, --all also shows the hidden ones
   projects park|hide|activate|pin|unpin PROJECT... [--target ID [--config PATH]]
                                   Say what you want to see of a project, by its name or ID
-  projects prefer PROJECT CHECKOUT [--target ID [--config PATH]]
+  projects prefer PROJECT [CHECKOUT] [--target ID [--config PATH]]
                                   Choose the checkout, by its ID or path, that stands for it
   projects undo [--target ID [--config PATH]]
                                   Put back the last of these changes

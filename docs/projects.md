@@ -74,15 +74,15 @@ fleet projects undo
 | `hide` | The project is left out. The last line says how many are, how many of those could not be read and how many have a task that waits for you. `fleet projects --all` shows them |
 | `activate` | It is as before `park` or `hide` |
 | `pin`, `unpin` | The project comes first in its part, with a `*` |
-| `prefer` | The branch in the table is the one of this checkout. Choose the main one to go back. If the checkout is not there any more, the list says so and shows the main one |
+| `prefer` | The branch in the table is the one of this checkout. Without a checkout it is the main one again. If the checkout is not there any more, the list says so and shows the main one |
 | `undo` | Puts back the last of these changes. Only the last one: a second `undo` says that there is nothing to undo |
 
-Give a project by its name, its ID or the start of its ID, and a checkout by its ID or its full path. If two projects have the same name, Fleet asks for the ID. If one of the names is wrong, nothing changes. Fleet looks for the name in the stored list, so do a `--refresh` first if a project is new.
+Give a project by its name, its ID or the start of its ID (at least 4 characters), and a checkout by its ID or its full path. If two projects have the same name, Fleet asks for the ID. If one of the names is wrong, nothing changes. Fleet looks for the name in the stored list, so do a `--refresh` first if a project is new.
 
 - **These are yours, on the computer where you type.** Also with `--target laptop`: nothing changes on the laptop, and somebody who types there does not see it. Two computers do not share them. Each computer that you look at has its own `undo`.
 - **They belong to the folder of the repository.** A project that is away keeps them for when it comes back. One that is moved to another folder begins again. Those for a paired computer belong to its name in the configuration.
 - **There is room for 1,000**, for all computers together and with what `undo` can put back. After that Fleet refuses a new one and drops nothing.
-- **If the file with them is damaged**, or is from a newer Fleet, the list is shown without them and the exit code is 1. Fleet never replaces such a file: nobody could make it again. The message says where it is.
+- **If the file with them is damaged**, or is from a newer Fleet, the list is shown without them and the exit code is 1. Fleet never replaces such a file: nobody could make it again. It is `projects/preferences.json` in [the state folder](storage.md).
 
 `attention` in the JSON stays what Fleet found, whatever you choose here.
 

@@ -40,8 +40,20 @@ pub fn run(place: Place, verb: &str, words: &[String], json: bool) -> Result<Rep
 }
 
 fn prefer(place: Place, words: &[String], json: bool) -> Result<Reply, Error> {
-    let [project, checkout] = words else {
-        return Err(usage("expected 'fleet projects prefer PROJECT CHECKOUT'"));
+    let (project, checkout) = match words {
+        [project, checkout] => (project, checkout),
+        // Back to the main one. That needs no list, so also if the project is gone.
+        [_] => {
+            return place.find(|root, spot, title| {
+                let list = list(root, &spot, json)?;
+                let edit = Edit::Checkout(None);
+                apply(root, spot.other(), title, &list, words, &edit)
+            });
+        }
+        _ => {
+            let message = "expected 'fleet projects prefer PROJECT [CHECKOUT]'";
+            return Err(usage(message));
+        }
     };
     place.find(|root, spot, title| {
         let list = list(root, &spot, json)?;

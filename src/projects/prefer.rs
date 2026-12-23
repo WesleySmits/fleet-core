@@ -94,12 +94,10 @@ pub fn change(
 ) -> Result<Vec<PreferenceChange>, Error> {
     let store = Store::open(root)?;
     let _lock = store.lock(LOCK)?;
-    let before = read(&store)?;
-    let mut wanted = before.clone();
+    let mut wanted = read(&store)?;
     let changes = work(&mut wanted)?;
-    if wanted == before {
-        return Ok(changes);
-    }
+    // Also if nothing changed: an earlier command can have been stopped before it was
+    // sure that the disk has it.
     store.replace(FILE, &contract::encode(&wanted)?)?;
     // The answer says what is there, not what should be.
     if read(&store)? != wanted {
