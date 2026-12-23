@@ -360,6 +360,7 @@ impl End {
 mod tests {
     use std::fs;
     use std::os::unix::fs::PermissionsExt;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     use super::*;
 
@@ -515,6 +516,72 @@ mod tests {
         let stays = "echo $$ >$ID; echo good; exec >&- sleep 100";
         let (result, took) = talk(stays, LONG);
         assert!(result.is_ok() && took < Duration::from_secs(5), "{took:?}");
+    }
+
+    /// A measurement has to be over in time, also when `ssh` does not listen.
+    #[test]
+    fn the_limit_and_the_time_to_leave_are_all_there_is() {
+        let (limit, leave) = (Duration::from_millis(400), Duration::from_millis(100));
+        for (script, works) in [
+            ("trap '' TERM; echo x; while :; do sleep 0.02; done", false),
+            (
+                "trap '' TERM; echo good; while :; do sleep 0.02; done",
+                true,
+            ),
+        ] {
+            let mut command = Command::new("/bin/sh");
+            command.args(["-c", script]);
+            let started = Instant::now();
+            let result = with(command, "desk", limit, leave, |mut connection| {
+                let mut part = [0; 5];
+                let late = |_| Error::new(ErrorCode::InvalidMessage, "late");
+                connection.read_exact(&mut part).map_err(late)
+            });
+            let took = started.elapsed();
+            assert_eq!(result.is_ok(), works);
+            assert!(took < Duration::from_millis(900), "{took:?}");
+        }
+    }
+
+    /// If one gets a copy of what another one reads from, that one does not see that
+    /// Fleet hung up, and has to be ended.
+    #[test]
+    fn conversations_at_the_same_time_are_not_tied_together() {
+        for _ in 0..5 {
+            let short = AtomicUsize::new(20);
+            let talk = |work: &dyn Fn()| {
+                let started = Instant::now();
+                let command = Command::new("/bin/cat");
+                let work = |_: &Connection| {
+                    work();
+                    Ok(())
+                };
+                with(command, "desk", LONG, PATIENCE, work).unwrap();
+                started.elapsed()
+            };
+            thread::scope(|threads| {
+                for number in 0..40 {
+                    let (short, talk) = (&short, &talk);
+                    threads.spawn(move || {
+                        let started = Instant::now();
+                        if number % 2 == 0 {
+                            let took = talk(&|| {});
+                            short.fetch_sub(1, Ordering::Relaxed);
+                            assert!(took < PATIENCE, "{took:?}");
+                            return;
+                        }
+                        // As long as it takes, unless it is what they wait for.
+                        talk(&|| {
+                            while short.load(Ordering::Relaxed) > 0
+                                && started.elapsed() < 3 * PATIENCE
+                            {
+                                thread::sleep(Duration::from_millis(2));
+                            }
+                        });
+                    });
+                }
+            });
+        }
     }
 
     #[test]

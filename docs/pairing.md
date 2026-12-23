@@ -112,7 +112,7 @@ Only you can read these files (mode 0600). Fleet changes nothing in `~/.ssh`, op
 
 ## When it does not work
 
-`fleet pair accept` and `--refresh` stop after 30 seconds without a connection and proof, and after another 30 seconds without a measurement. If `ssh` said something, it is in the message.
+`fleet pair accept` stops after 30 seconds without a connection and proof, and after another 30 seconds without an answer to the code. `fleet status --target … --refresh` takes at most 5 seconds in total, whatever the other computer does: connecting, the proof and the measurement get 4.5 seconds together, and the rest is for ending `ssh`. If `ssh` said something, it is in the message.
 
 | Code | Exit code | What to do |
 |---|---|---|

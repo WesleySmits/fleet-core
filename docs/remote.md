@@ -89,7 +89,7 @@ If you change `ssh` or `fleet` of a target in the configuration, runs from befor
 
 ## When it does not work
 
-What `fleet pair` and `fleet status` say about a connection is in [Pairing](pairing.md#when-it-does-not-work). Fleet gives up after 30 seconds without an answer to one question, or after two minutes if it has just sent a part of a file.
+What `fleet pair` and `fleet status` say about a connection is in [Pairing](pairing.md#when-it-does-not-work). For the commands on this page, Fleet gives up after 30 seconds without an answer to one question, or after two minutes if it has just sent a part of a file.
 
 | Code | Exit code | What to do |
 |---|---|---|

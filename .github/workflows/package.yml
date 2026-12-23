@@ -3,6 +3,7 @@ name: package
 on:
   workflow_dispatch:
   pull_request:
+    branches: [main]
     types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - ci/package.sh
@@ -18,10 +19,11 @@ concurrency:
 
 jobs:
   build:
+    if: ${{ !github.event.pull_request.draft }}
     strategy:
       matrix:
-        # macOS minutes cost ten times as much, so a draft leaves them out.
-        system: &systems ${{ fromJSON(github.event.pull_request.draft && '["linux"]' || '["linux", "macos"]') }}
+        # macOS minutes cost ten times as much, so only somebody who asks gets them.
+        system: &systems ${{ fromJSON(github.event_name == 'workflow_dispatch' && '["linux", "macos"]' || '["linux"]') }}
     # The oldest Linux here, so that the program asks for no newer glibc.
     runs-on: ${{ matrix.system == 'linux' && 'ubuntu-22.04' || 'macos-15' }}
     timeout-minutes: 10
