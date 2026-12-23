@@ -33,14 +33,14 @@ Each step stands alone. If one is blocked or fails, the others go on.
 | `done` | It was read back |
 | `already` | It was so already, and nothing was done |
 | `blocked` | It is not what was planned any more, or nobody could tell, so nothing was done |
-| `failed` | It was tried, and it is not done, or only in part. After a timeout or an interruption, `fleet reconcile` still finds out if it was done later than anybody expected |
+| `failed` | It was tried, and it is not done, or only in part. `fleet reconcile` still finds out if it was done later than anybody expected. It cannot tell who did it, so a container that somebody stopped by hand in the meantime is `done` too |
 | `unknown` | It was tried, and nobody can tell yet. It cannot be looked up now, or something else, such as Docker, can still be doing it |
 
 The whole is `not-started`, `unfinished`, `done`, `partly`, `not-done` or `unknown`.
 
 ## If Fleet is stopped halfway
 
-Fleet never does a step again by itself, and does not go on with the steps that were still to come. The next operation looks what became of the step that was going on, writes that down and ends the operation. `fleet reconcile RUN` does the same for one operation, and also looks again at steps that are `unknown`. To do the rest, give the command again. That makes a new plan of what is there then.
+Fleet never does a step again by itself, and does not go on with the steps that were still to come. The next operation looks what became of the step that was going on, writes that down and ends the operation. `fleet reconcile RUN` does the same for one operation, and also looks again at steps that are `unknown` or `failed`. To do the rest, give the command again. That makes a new plan of what is there then.
 
 `fleet reconcile` for a plan that nobody carried out takes it back. An approval that was still on its way then does nothing. Its steps are `blocked`, with the code `withdrawn`.
 

@@ -14,8 +14,8 @@ use crate::hands::System;
 use crate::inspect::{RunReport, inspect, report, untold};
 use crate::measure::clock;
 use crate::model::{
-    Actor, Approval, Digest, Grant, Millis, Pairing, PairingId, Plan, Platform, RunId, Task,
-    Wanted, Wish,
+    Actor, Approval, Digest, Grant, Millis, Operation, Pairing, PairingId, Plan, Platform, RunId,
+    Task, Wanted, Wish,
 };
 use crate::operate::{self, At, Found, Hands, Ready, Tell};
 use crate::pair;
@@ -120,10 +120,7 @@ impl Work<'_> {
     ) -> Result<Reply, Error> {
         self.act(|store, pairing| {
             let operation = operate::find(store, &approval.run)?;
-            let steps = operation.iter().flat_map(|o| &o.body.steps);
-            steps
-                .map(Task::change)
-                .try_for_each(|change| pairing.allows(change))
+            operation.map_or(Ok(()), |operation| allows_all(pairing, &operation))
         })?;
         let store = Store::open_existing(self.root)?.ok_or_else(not_paired)?;
         let hands = WhilePaired {
@@ -135,7 +132,12 @@ impl Work<'_> {
     }
 
     pub fn settle_operation(&self, home: Option<&Path>, run: &RunId) -> Result<Reply, Error> {
-        self.act(|store, _| {
+        self.act(|store, pairing| {
+            let known = operate::report(store, run)?;
+            // That takes it back. After it began, this only looks.
+            if known.course.is_none() {
+                allows_all(pairing, &known.operation)?;
+            }
             let report = operate::settle(store, &System { home }, run, &clock)?;
             Ok(Reply::Operation(Box::new(report)))
         })
@@ -173,6 +175,11 @@ impl Hands for WhilePaired<'_> {
     fn is_done(&self, at: At<'_>, task: &Task) -> Result<bool, Error> {
         self.hands.is_done(at, task)
     }
+}
+
+fn allows_all(pairing: &Pairing, operation: &Operation) -> Result<(), Error> {
+    let mut changes = operation.body.steps.iter().map(Task::change);
+    changes.try_for_each(|change| pairing.allows(change))
 }
 
 /// The plan of a run that this controller may do something about.

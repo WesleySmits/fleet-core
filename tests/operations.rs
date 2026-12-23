@@ -317,6 +317,25 @@ fn what_cannot_be_read_back_is_unknown_and_not_done() {
     assert_eq!((known.outcome, files.log().len()), (Outcome::Done, 1));
 }
 
+/// Whatever went wrong first, also if nobody could look at that moment.
+#[test]
+fn what_failed_can_turn_out_to_be_done() {
+    let (_scratch, root, store) = empty_store();
+    let files = Files::new(&root);
+    let operation = planned(&store, &files, &["stuck"]);
+    files.looks.set(1);
+    let done = approved(&store, &files, &operation).unwrap();
+    assert_eq!(states(&done), [StepState::Unknown]);
+    files.looks.set(u32::MAX);
+    let later = NOW + container("stuck").goes_on_ms();
+    let known = settle(&store, &files, &operation.run, &|| later).unwrap();
+    assert_eq!(states(&known), [StepState::Failed]);
+    assert_ne!(known.error().unwrap().code, ErrorCode::Interrupted);
+    fs::remove_file(files.folder.join("stuck")).unwrap();
+    let known = settle(&store, &files, &operation.run, &|| later).unwrap();
+    assert_eq!((known.outcome, files.log().len()), (Outcome::Done, 1));
+}
+
 /// Docker can still be at it when nobody waits for it any more.
 #[test]
 fn what_can_still_go_on_has_not_failed_yet() {

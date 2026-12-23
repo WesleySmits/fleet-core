@@ -14,7 +14,7 @@ use super::{
     Change, DesiredTarget, Digest, Millis, OwnerId, PairingId, PlanBody, ProductId, Target,
     TargetId,
 };
-use crate::contract::Message;
+use crate::contract::{Message, Version};
 use crate::error::{Error, ErrorCode, quoted};
 
 /// How long the code of an offer works.
@@ -227,6 +227,8 @@ pub struct Enrolment {
 
 impl Message for Enrolment {
     const SCHEMA: &'static str = "fleet.enrolment";
+    /// 1.1 added `changes`.
+    const VERSION: Version = Version { major: 1, minor: 1 };
 }
 
 impl Enrolment {
@@ -351,6 +353,8 @@ pub struct Pairing {
 
 impl Message for Pairing {
     const SCHEMA: &'static str = "fleet.pairing";
+    /// 1.1 added `changes`.
+    const VERSION: Version = Version { major: 1, minor: 1 };
 }
 
 impl Pairing {

@@ -248,13 +248,9 @@ fn settle_one(
     let mut has_changed = course.ended_at_ms.is_none();
     for (index, task) in operation.body.steps.iter().enumerate() {
         let step = &course.steps[index];
-        // Docker can still finish later than anybody expected. Nobody looks at one that
-        // was refused: that it is so now says nothing about this operation.
-        let can_be_late = step.state == StepState::Failed
-            && step
-                .error
-                .as_ref()
-                .is_some_and(|e| matches!(e.code, ErrorCode::TimedOut | ErrorCode::Interrupted));
+        // It was tried, and can still be done later than anybody expected. Nobody looks
+        // at one that was blocked: that it is so now says nothing about this operation.
+        let can_be_late = step.state == StepState::Failed;
         if !can_be_late && !matches!(step.state, StepState::Started | StepState::Unknown) {
             continue;
         }

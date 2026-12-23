@@ -169,13 +169,16 @@ impl Docker {
         let lines = lines.filter(|line| !line.is_empty());
         let found = lines.map(|line| value::<Fields>(line).map(Container::from));
         let found: Vec<_> = found.collect::<Result<_, _>>()?;
-        if let Err(e) = told.success() {
-            // It says this too if one has gone since it was in the list, and still gives
-            // all others. Every one that it says nothing about has to be gone.
+        // One can have gone since it was in the list. Docker then fails, and still gives
+        // all others. Every one that it says nothing about has to be gone, also if it
+        // says that all went well.
+        let is_lost = |id: &String| !found.iter().any(|one| one.id == *id);
+        if ids.iter().any(is_lost) {
             let still = self.ids(filter)?;
-            let is_lost = |id| ids.contains(id) && !found.iter().any(|one| one.id == *id);
-            if still.iter().any(is_lost) {
-                return Err(e);
+            if still.iter().any(|id| ids.contains(id) && is_lost(id)) {
+                told.success()?;
+                let message = "Docker says nothing about a container that is there";
+                return Err(Error::new(ErrorCode::Internal, message));
             }
         }
         Ok(found)

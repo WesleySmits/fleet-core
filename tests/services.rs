@@ -587,6 +587,12 @@ fn a_pairing_from_before_this_existed_stops_nothing() {
     let approval = Approval::new(&run, clock());
     let reply = asked(&two.laptop, &paired, &Request::Operate { approval });
     assert!(matches!(reply, Reply::Error(e) if e.code == ErrorCode::NotPermitted));
+    // It cannot take back what the owner planned either.
+    let ready = two.laptop.fleet(&stop(&["db", "--dry-run", "--json"]));
+    let proposal: Proposal = decode(&ready.stdout).unwrap();
+    let run = proposal.operation.unwrap().run;
+    let reply = asked(&two.laptop, &paired, &Request::SettleOperation { run });
+    assert!(matches!(reply, Reply::Error(e) if e.code == ErrorCode::NotPermitted));
     assert_eq!(docker.running(), ALL);
     let looks = two.fleet(&two.desk, &["computer", "--target", "laptop"]);
     assert!(looks.status.success(), "{looks:?}");
@@ -698,6 +704,10 @@ fn one_that_goes_away_during_the_look_holds_up_nobody() {
         error(&world.fleet(&stop(&["web", "--json"]))),
         ErrorCode::Internal
     );
+    // Also if it says that all went well.
+    docker.set("later-inspect", "exit 0\n");
+    let out = world.fleet(&stop(&["web", "--json"]));
+    assert_eq!(error(&out), ErrorCode::Internal);
     assert_eq!(docker.stops(), 1);
 }
 
