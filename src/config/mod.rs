@@ -1,9 +1,11 @@
 //! What the owner wants: `fleet.toml` and the exact pins in `fleet.lock`.
 //!
 //! `parse` turns text into typed values or problems. This file is the edge: it
-//! finds and reads the two files, and looks whether pinned files exist.
+//! finds and reads the two files, and looks whether pinned files exist. `pin`
+//! brings the lock file in line with the source folders.
 
 mod parse;
+mod pin;
 mod reader;
 
 use std::ffi::OsString;
@@ -12,10 +14,14 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+pub use self::pin::{Change, PinReport, Pinned, PinnedPackage, pin};
 use self::reader::At;
 use crate::contract::Message;
 use crate::error::{Error, ErrorCode, printable};
 use crate::model::{Desired, RelativePath};
+
+/// Always next to the configuration.
+const LOCK_FILE: &str = "fleet.lock";
 
 /// The largest configuration or lock file that Fleet reads.
 pub const MAX_FILE_BYTES: usize = 512 * 1024;
@@ -80,6 +86,12 @@ impl Location {
         let path = path.map_err(|_| usage("the configuration path is not UTF-8"))?;
         Ok(Self { path, chosen_by })
     }
+
+    /// Where the lock file is. Package sources are relative to it.
+    fn folder(&self) -> &Path {
+        let path = Path::new(&self.path);
+        path.parent().unwrap_or(path)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -136,39 +148,52 @@ pub struct Checked {
     pub desired: Option<Desired>,
 }
 
+impl Checked {
+    fn new(location: &Location, mut problems: Vec<Problem>, desired: Option<Desired>) -> Self {
+        let folder = location.folder();
+        problems.sort_by_key(|problem| (problem.file, problem.line));
+        let problem_count = problems.len() as u64;
+        problems.truncate(MAX_PROBLEMS);
+        Self {
+            report: Report {
+                config: location.path.clone(),
+                chosen_by: location.chosen_by,
+                lock: folder.join(LOCK_FILE).display().to_string(),
+                problems,
+                problem_count,
+            },
+            folder: folder.to_owned(),
+            desired,
+        }
+    }
+}
+
 /// Reads and checks both files. Anything wrong is a problem in the report, so
 /// that one unreadable file does not hide the other problems.
 pub fn load(location: &Location) -> Checked {
-    let config_path = Path::new(&location.path);
-    let folder = config_path.parent().unwrap_or(config_path).to_owned();
-    let lock_path = folder.join("fleet.lock");
+    let folder = location.folder();
     let mut problems = Vec::new();
-    let config = read(File::Config, config_path, &mut problems)
-        .and_then(|text| parse::config(&text, &mut problems));
-    let lock = read(File::Lock, &lock_path, &mut problems)
-        .and_then(|text| parse::lock(&text, &mut problems));
-    if let Some(lock) = &lock {
-        look_for_sources(&folder, lock, &mut problems);
-    }
-    let desired = match (config, lock) {
-        (Some(config), Some(lock)) => parse::combine(config, lock, &mut problems),
-        _ => None,
-    };
+    let config = read_config(location, &mut problems);
+    let lock = read(File::Lock, &folder.join(LOCK_FILE), &mut problems);
+    let desired = check(folder, config, lock.as_deref(), &mut problems);
+    Checked::new(location, problems, desired)
+}
 
-    problems.sort_by_key(|problem| (problem.file, problem.line));
-    let problem_count = problems.len() as u64;
-    problems.truncate(MAX_PROBLEMS);
-    Checked {
-        report: Report {
-            config: location.path.clone(),
-            chosen_by: location.chosen_by,
-            lock: lock_path.display().to_string(),
-            problems,
-            problem_count,
-        },
-        folder,
-        desired,
-    }
+fn read_config(location: &Location, problems: &mut Vec<Problem>) -> Option<parse::Config> {
+    let text = read(File::Config, Path::new(&location.path), problems)?;
+    parse::config(&text, problems)
+}
+
+/// Everything about the text of a lock file, on its own and with the rest.
+fn check(
+    folder: &Path,
+    config: Option<parse::Config>,
+    lock: Option<&str>,
+    problems: &mut Vec<Problem>,
+) -> Option<Desired> {
+    let lock = parse::lock(lock?, problems)?;
+    look_for_sources(folder, &lock, problems);
+    parse::combine(config?, lock, problems)
 }
 
 fn read(file: File, path: &Path, problems: &mut Vec<Problem>) -> Option<String> {
@@ -185,33 +210,36 @@ fn read(file: File, path: &Path, problems: &mut Vec<Problem>) -> Option<String> 
 pub(crate) type Reason = (ErrorCode, String);
 
 fn read_text(path: &Path) -> Result<String, (Option<u32>, Reason)> {
-    let whole_file = |code, reason: &str| (None, (code, reason.to_owned()));
     // Looked at first, because opening a pipe would wait for a writer.
     let found = std::fs::metadata(path).map_err(|e| (None, unreadable(&e)))?;
     if !found.is_file() {
-        return Err(whole_file(ErrorCode::InvalidValue, "is not a regular file"));
+        let reason = "is not a regular file".to_owned();
+        return Err((None, (ErrorCode::InvalidValue, reason)));
     }
     let mut bytes = Vec::new();
     std::fs::File::open(path)
         .and_then(|file| file.take(MAX_FILE_BYTES as u64 + 1).read_to_end(&mut bytes))
         .map_err(|e| (None, unreadable(&e)))?;
-    if bytes.len() > MAX_FILE_BYTES {
-        let reason = format!("is larger than {MAX_FILE_BYTES} bytes");
-        return Err(whole_file(ErrorCode::MessageTooLarge, &reason));
-    }
-    let marks = bytes.iter().filter(|b| b".[{".contains(b)).count();
-    if marks > MAX_NESTING_MARKS {
-        return Err(whole_file(
-            ErrorCode::MessageTooLarge,
-            "has too many tables",
-        ));
-    }
+    check_size(&bytes).map_err(|reason| (None, reason))?;
     String::from_utf8(bytes).map_err(|e| {
         let before = &e.as_bytes()[..e.utf8_error().valid_up_to()];
         let line = 1 + before.iter().filter(|&&b| b == b'\n').count() as u32;
         let reason = (ErrorCode::InvalidSyntax, "is not UTF-8".to_owned());
         (Some(line), reason)
     })
+}
+
+/// Refuses text that would cost too much to parse.
+fn check_size(bytes: &[u8]) -> Result<(), Reason> {
+    let refuse = |reason| Err((ErrorCode::MessageTooLarge, reason));
+    if bytes.len() > MAX_FILE_BYTES {
+        return refuse(format!("is larger than {MAX_FILE_BYTES} bytes"));
+    }
+    let marks = bytes.iter().filter(|b| b".[{".contains(b)).count();
+    if marks > MAX_NESTING_MARKS {
+        return refuse("has too many tables".to_owned());
+    }
+    Ok(())
 }
 
 /// Finds pinned files that are gone and links that lead elsewhere. It looks at

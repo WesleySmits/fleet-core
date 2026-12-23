@@ -18,7 +18,7 @@ pub struct Config {
     owner: Option<At<OwnerId>>,
     targets: Vec<TargetDraft>,
     /// The skills of each profile, with their lines.
-    profiles: BTreeMap<String, BTreeMap<PackageName, u32>>,
+    pub profiles: BTreeMap<String, BTreeMap<PackageName, u32>>,
 }
 
 struct TargetDraft {
@@ -38,7 +38,7 @@ pub struct Lock {
 
 pub struct Pin {
     line: u32,
-    name: Option<PackageName>,
+    pub name: Option<PackageName>,
     requires: BTreeMap<PackageName, u32>,
     pub source: Option<At<RelativePath>>,
     pub paths: Vec<At<RelativePath>>,

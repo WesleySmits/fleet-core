@@ -15,6 +15,37 @@ This checks both files, shows which ones it used and why, and lists the problems
 | 2 | The command line, `FLEET_CONFIG` or `HOME` is wrong; no file was read |
 | 3 | There are problems. The report lists them, also if a file is missing or cannot be read |
 
+## Add or change a skill
+
+You never have to type a digest. Edit the files of a skill and run:
+
+```sh
+fleet config pin [--config PATH] [--json]
+```
+
+This reads the folder of every package in `fleet.lock` and corrects its list of files: new and removed files, digests, sizes and whether a file is executable. It says which packages it added or changed. If everything is right already, the file is not touched.
+
+To add a skill, put its folder in `skills` next to `fleet.lock`, under the name after the slash, and name it in a profile. For `example/format-note` that is `skills/format-note`, with a `SKILL.md` in it. The same command then adds the pin, with version `1` and license `unknown`. Change those as you like: Fleet leaves them alone from then on. If there is no `fleet.lock` yet, Fleet makes it.
+
+- **What stays.** Comments, order and all other text stay as they are. Only what is inside the block of a removed file goes with it, and one empty line above it; a comment above that block stays. A pin that no profile uses any more stays too.
+- **What is refused.** A symbolic link, anything named `.git`, a file that is not a regular one, and a name that the [rules](#rules) do not allow. Files named `.DS_Store` are skipped. Every other file is pinned, so keep notes and secrets out of these folders.
+- **Never a worse file.** The new text goes through the same check as above before it is written. If the lock file would have a problem, or a folder is missing or cannot be read, nothing is written and the exit code is 3. The lines in the report are those of the file as it is.
+- **One pin for one folder.** If a folder has a pin under another name already, a skill in a profile does not get a second one. That is most likely a mistake in the name, and the report says which pin has the folder.
+- **Problems in `fleet.toml` alone** do not stop it, as long as the file can be read. A skill in a profile that has neither a pin nor a folder is one of those: the others are pinned, it is reported, and the exit code is 3.
+- **Written in one step.** After an interruption the old or the new file is there. If the program was killed, a file named `.tmp-…` can stay behind next to it, which you can remove. If `fleet.lock` is a symbolic link, the file it leads to is written. The new file has the same ordinary permissions (`rwx`), but not the group, access control lists, extended attributes or hard links of the old one. A file that is read-only is replaced too.
+- **Changed in the meantime.** If somebody else changes `fleet.lock` during the run, that change stays and Fleet asks you to try again. Only a change in the instant between that last look and the replacement is lost.
+
+The list of files has to be written as `[[package.files]]`, as below, if a file has to be added or removed.
+
+With `--json` the answer is a `fleet.config-pin` document: `packages` has the `name` of each package and its `change`, `added` or `changed`, and `check` holds what `fleet config check` says now. If there are problems and nothing was written, the answer is a [`fleet.config-check`](#problems) document instead.
+
+Exit codes 0, 2 and 3 mean the same as for the check. These two are new. With 1, 2 and 5, `--json` gives a `fleet.error` document.
+
+| Exit code | Meaning |
+|---|---|
+| 1 | The file could not be written. Only with the code `not-durable` the new file is there, but a loss of power can undo it |
+| 5 | `fleet.lock` was changed in the meantime (`busy`). Nothing was written; try again |
+
 ## Which file is used
 
 1. `--config PATH`
@@ -106,7 +137,7 @@ A lock file with 133 skills of 10 files each is about 230 KiB. The limits keep a
 
 ## What the check does not do
 
-It looks whether each pinned file exists, but does not open it. A file that no longer matches its digest is therefore not reported here.
+It looks whether each pinned file exists, but does not open it. A file that no longer matches its digest is therefore not reported here. `fleet config pin` finds those and corrects the lock file.
 
 It does not look at the targets, so it cannot tell whether a skills folder exists.
 

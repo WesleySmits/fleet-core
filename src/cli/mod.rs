@@ -38,6 +38,7 @@ Commands:
   apply --target ID --select skill:NAME [--product ID] [--config PATH]
                                   Plan and apply in one, also on a computer behind SSH
   config check [--config PATH]    Check the configuration and its lock file
+  config pin [--config PATH]      Bring the lock file in line with the folders of the skills
   explain TARGET skill:NAME [--product ID] [--config PATH]
                                   Say why a skill is or is not there
   inspect RUN                     Say what a run did and what is there now

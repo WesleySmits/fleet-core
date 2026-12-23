@@ -79,7 +79,10 @@ impl Store {
             Ok(()) => io::copy(&mut input, &mut io::sink())
                 // The process that stored it may have died before this.
                 .map(|_| dir::sync(&dir).is_ok()),
-            Err(e) if is_absent(&e) => dir::publish(&dir, name, input, RenameFlags::empty()),
+            Err(e) if is_absent(&e) => {
+                let flags = RenameFlags::empty();
+                dir::publish(&dir, name, input, dir::PRIVATE_FILE, flags, || Ok(()))
+            }
             Err(e) => return Err(e),
         };
         if durable.map_err(|e| io_failed(&what, e))? {

@@ -1,7 +1,7 @@
 //! Fleet's own files. A reader sees a complete old or a complete new value,
 //! also when the writer is killed. `docs/storage.md` lists the guarantees.
 
-mod dir;
+pub(crate) mod dir;
 mod journal;
 mod packages;
 
@@ -11,7 +11,7 @@ use std::io::{self, Read};
 use std::os::fd::OwnedFd;
 use std::path::{Path, PathBuf};
 
-use rustix::fs::{self, AtFlags, FileType, FlockOperation, OFlags, RenameFlags};
+use rustix::fs::{self, AtFlags, FileType, FlockOperation, Mode, OFlags, RenameFlags};
 use rustix::io::{Errno, retry_on_intr};
 
 use crate::contract::MAX_MESSAGE_BYTES;
@@ -289,7 +289,7 @@ impl Store {
                 Err(e) => return Err(failed(e)),
             }
         }
-        match dir::publish(&dir, name, bytes, flags) {
+        match dir::publish(&dir, name, bytes, dir::PRIVATE_FILE, flags, || Ok(())) {
             Ok(true) => Ok(()),
             Ok(false) => Err(not_durable(path)),
             Err(e) => Err(io_failed(path, e)),
@@ -379,6 +379,30 @@ fn not_a_file(path: &str) -> Error {
 fn not_durable(what: &str) -> Error {
     let message = format!("the change to {what} may not survive a loss of power");
     Error::new(ErrorCode::NotDurable, message)
+}
+
+/// Puts a file of the user in place in one step, outside the state folder,
+/// unless `check` refuses it at the last moment.
+pub(crate) fn publish(
+    path: &Path,
+    text: &str,
+    mode: Mode,
+    flags: RenameFlags,
+    check: impl FnOnce() -> Result<(), Error>,
+) -> Result<(), Error> {
+    let what = path.display().to_string();
+    let (Some(folder), Some(name)) = (path.parent(), path.file_name().and_then(OsStr::to_str))
+    else {
+        return Err(failed(&what, Errno::INVAL));
+    };
+    let folder = dir::open_path(folder).map_err(|e| failed(&what, e))?;
+    match dir::publish(&folder, name, text.as_bytes(), mode, flags, || {
+        check().map_err(io::Error::other)
+    }) {
+        Ok(true) => Ok(()),
+        Ok(false) => Err(not_durable(&what)),
+        Err(e) => Err(io_failed(&what, e)),
+    }
 }
 
 /// A reader can only fail with an `io::Error`, which may carry one of ours.

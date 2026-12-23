@@ -14,7 +14,7 @@ use rustix::path::Arg;
 
 use crate::crash;
 
-const PRIVATE_FILE: Mode = Mode::RUSR.union(Mode::WUSR);
+pub const PRIVATE_FILE: Mode = Mode::RUSR.union(Mode::WUSR);
 const PRIVATE_DIR: Mode = Mode::RWXU;
 
 /// Opens a file or folder and refuses a symbolic link in its place.
@@ -124,19 +124,23 @@ pub fn sync(file: impl AsFd) -> Result<()> {
 }
 
 /// Puts a complete file in place in one step, or changes nothing. An error from
-/// `input` means that nothing is put in place. Returns whether the result is
-/// known to be durable.
+/// `input` or `check` means that nothing is put in place. `check` comes directly
+/// before that step. Returns whether the result is known to be durable.
 pub fn publish(
     dir: &OwnedFd,
     name: &str,
     input: impl Read,
+    mode: Mode,
     flags: RenameFlags,
+    check: impl FnOnce() -> io::Result<()>,
 ) -> io::Result<bool> {
     settle(dir)?;
     crash::point("before making a temporary file");
     let (temporary, file) = make_temporary(dir)?;
-    let published = fill(&file, input).and_then(|()| {
+    let filled = fs::fchmod(&file, mode).map_err(io::Error::from);
+    let published = filled.and_then(|()| fill(&file, input)).and_then(|()| {
         crash::point("before publishing");
+        check()?;
         Ok(fs::renameat_with(dir, &temporary, dir, name, flags)?)
     });
     if let Err(e) = published {
