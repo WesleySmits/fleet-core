@@ -36,7 +36,7 @@ laptop
   CPU     5.0%                          OLD
   Memory  4.0 of 16.0 GiB (25.0%)       OLD
   Disk    100.0 of 400.0 GiB (25.0%)    OLD
-  measured 5 h ago. The last attempt, 0 s ago, failed: laptop gave no answer within 4.5 s
+  measured 5 h ago. The last attempt, 4 s ago, failed: laptop gave no answer within 4.5 s
 ```
 
 - Each computer appears as soon as it is known, so one that is off does not hold up the others. Its answer is also stored at that moment, and another `fleet status --all` can show it before this one has ended.
