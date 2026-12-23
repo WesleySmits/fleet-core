@@ -205,6 +205,10 @@ fn each_step_stands_alone_and_is_read_back() {
     fs::remove_file(files.folder.join("stopped")).unwrap();
     let done = approved(&store, &files, &operation).unwrap();
     use StepState::*;
+    assert_eq!(states(&done), [Done, Blocked, Unknown, Already, Done]);
+    // What does not stop can still do so for a while.
+    let later = NOW + container("stuck").goes_on_ms();
+    let done = settle(&store, &files, &operation.run, &|| later).unwrap();
     assert_eq!(states(&done), [Done, Blocked, Failed, Already, Done]);
     assert_eq!(done.outcome, Outcome::Partly);
     assert_eq!(done.error().unwrap().code, ErrorCode::OutdatedPlan);
@@ -334,6 +338,8 @@ fn what_can_still_go_on_has_not_failed_yet() {
     assert_eq!(later(&first, most), StepState::Done);
     assert_eq!(later(&second, most - 1), StepState::Unknown);
     assert_eq!(later(&second, most), StepState::Failed);
+    let known = report(&store, &second.run).unwrap();
+    assert_eq!(known.error().unwrap().code, ErrorCode::TimedOut);
 }
 
 #[test]
@@ -370,6 +376,10 @@ fn what_cannot_be_read_does_not_hold_up_the_next_and_is_never_told_as_not_begun(
         let next = planned(&store, &files, &["next"]);
         let done = approved(&store, &files, &next).unwrap();
         assert_eq!(done.outcome, Outcome::Done, "{damaged}");
+        let unsettled = done.course.unwrap().unsettled.unwrap();
+        let named = (damaged != "open.json").then(|| first.run.clone());
+        assert_eq!(unsettled.run, named);
+        assert_eq!(unsettled.error.code, ErrorCode::DamagedJournal);
         let again = approved(&store, &files, &first);
         match damaged {
             "open.json" => assert_eq!(again.unwrap().outcome, Outcome::Done),

@@ -35,8 +35,8 @@ pub use journal::{
 };
 pub use operation::{
     Approval, ContainerTask, Course, MAX_STEPS, OPERATION_MS, Operation, OperationBody,
-    OperationReport, Outcome, Proposal, Recovery, Refused, StepRecord, StepState, Task, Wish,
-    judge,
+    OperationReport, Outcome, Proposal, Recovery, Refused, StepRecord, StepState, Task, Unsettled,
+    Wish, judge,
 };
 pub use package::{MAX_PACKAGE_BYTES, Package, PackageFile, RelativePath, tree_digest};
 pub(crate) use package::{SKILL_FILE, is_label, path_clashes};

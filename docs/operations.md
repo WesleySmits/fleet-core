@@ -44,7 +44,7 @@ Fleet never does a step again by itself, and does not go on with the steps that 
 
 `fleet reconcile` for a plan that nobody carried out takes it back. An approval that was still on its way then does nothing. Its steps are `blocked`, with the code `withdrawn`.
 
-If the journal of the last operation cannot be read, that does not hold up the next one: no step builds on another, and each looks at what is there first. `fleet reconcile RUN` keeps saying what is wrong with it. The files are never repaired or removed.
+If the journal of the last operation cannot be read, that does not hold up the next one: no step builds on another, and each looks at what is there first. But the next one says so, with the ID, in `unsettled`. `fleet reconcile RUN` keeps saying what is wrong with it. The files are never repaired or removed.
 
 One operation at a time goes on on each computer. Another one gets `busy`.
 

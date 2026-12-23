@@ -8,7 +8,7 @@ use crate::error::{Error, ErrorCode};
 use crate::look::Progress;
 use crate::model::{
     Approval, Course, Millis, OPERATION_MS, Operation, OperationBody, OperationReport, Proposal,
-    Refused, RunId, StepRecord, StepState, Task, Wish, judge,
+    Refused, RunId, StepRecord, StepState, Task, Unsettled, Wish, judge,
 };
 use crate::plan::random;
 use crate::store::{Lock, Store};
@@ -90,9 +90,7 @@ pub fn propose(
     let body = OperationBody::new(clock(), steps);
     let operation = Operation::new(RunId::from_random(random()?), body)?;
     // It is no problem if an old one stays.
-    if let Ok(_lock) = alone(store) {
-        let _ = remove_expired(store, clock());
-    }
+    let _ = remove_expired(store, clock());
     store.create(&plan_path(&operation.run), &encode(&operation)?)?;
     Ok(Proposal {
         operation: Some(operation),
@@ -100,8 +98,8 @@ pub fn propose(
     })
 }
 
-/// Plans that nobody carried out and nobody can any more. One that cannot be read
-/// stays.
+/// Plans that nobody carried out and nobody can any more, so this needs no lock. One
+/// that cannot be read stays.
 fn remove_expired(store: &Store, now: Millis) -> Result<(), Error> {
     for name in store.list(PLANS)? {
         let Some(Ok(run)) = name.strip_suffix(".json").map(str::parse) else {
@@ -138,11 +136,14 @@ pub fn carry_out(
         return settle_one(store, hands, run, clock).map_err(|e| untold(run, &e));
     }
     let operation = report(store, run)?.operation;
-    settle_open(store, hands, clock);
+    let unsettled = settle_open(store, hands, clock);
     approval.allows(&operation, clock())?;
     // What this is based on has to be there still after a loss of power.
     store.flush(PLANS)?;
+    // And so has the end of the one before, because the name of that goes now.
+    store.flush_if_there(COURSES)?;
     let mut course = Course::new(&operation, approval, clock());
+    course.unsettled = unsettled;
     // In this order an operation that began is never without a name.
     store.replace(OPEN, &encode(&course)?)?;
     let begun = store.create(&course_path(run), &encode(&course)?);
@@ -242,17 +243,17 @@ fn settle_one(
         if !matches!(step.state, StepState::Started | StepState::Unknown) {
             continue;
         }
+        let tried = step.error.clone().map(Err);
         let is_done = hands.is_done(at(&operation, index), task);
         let now = clock();
         // Counts from its start, or else from the first time that nobody could tell.
         let passed = now.saturating_sub(step.at_ms.unwrap_or(now));
-        let (state, error) = judge(None, is_done, passed < task.goes_on_ms());
-        // The moment of one that stays unknown stays too, or it would never end.
-        let at_ms = match (step.state, state) {
-            (StepState::Unknown, StepState::Unknown) => step.at_ms.unwrap_or(now),
-            _ => now,
-        };
-        course.steps[index] = StepRecord::new(state, at_ms, error);
+        let (state, error) = judge(tried, is_done, passed < task.goes_on_ms());
+        // Its moment stays too, or it would never end.
+        if (step.state, state) == (StepState::Unknown, StepState::Unknown) {
+            continue;
+        }
+        course.steps[index] = StepRecord::new(state, now, error);
         has_changed = true;
     }
     if has_changed {
@@ -264,17 +265,22 @@ fn settle_one(
 
 /// Finds out how the last one ended, if it was stopped halfway. No step builds on
 /// another one, and each looks at what is there first. So one of which this cannot be
-/// told does not hold up the next. Its own journal still says that it did not end.
-fn settle_open(store: &Store, hands: &dyn Hands, clock: &dyn Fn() -> Millis) {
-    if let Ok(Some(open)) = load::<Course>(store, OPEN)
-        && let Ok(OperationReport {
-            course: Some(course),
-            ..
-        }) = report(store, &open.run)
-        && course.ended_at_ms.is_none()
-    {
-        let _ = settle_one(store, hands, &open.run, clock);
-    }
+/// told does not hold up the next, but that one has to say so.
+fn settle_open(store: &Store, hands: &dyn Hands, clock: &dyn Fn() -> Millis) -> Option<Unsettled> {
+    let unsettled = |run, error| Some(Unsettled { run, error });
+    let run = match load::<Course>(store, OPEN) {
+        Ok(Some(open)) => open.run,
+        Ok(None) => return None,
+        Err(e) => return unsettled(None, e),
+    };
+    // Without a journal it was stopped before it began. Settling would take it back.
+    let settled = report(store, &run).and_then(|report| match report.course {
+        Some(course) if course.ended_at_ms.is_none() => {
+            settle_one(store, hands, &run, clock).map(drop)
+        }
+        _ => Ok(()),
+    });
+    settled.map_or_else(|e| unsettled(Some(run), e), |()| None)
 }
 
 /// What is written down about an operation that was planned here. This needs no

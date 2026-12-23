@@ -292,6 +292,14 @@ impl StepRecord {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Unsettled {
+    /// `None` if even that cannot be read.
+    pub run: Option<RunId>,
+    pub error: Error,
+}
+
 /// What happened to an operation. It is written before and after each step.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -300,6 +308,9 @@ pub struct Course {
     pub operation: Digest,
     /// What allowed it. `None` if it was taken back before it began.
     pub approval: Option<Approval>,
+    /// One before this that was stopped halfway, and of which nobody can tell how it
+    /// ended.
+    pub unsettled: Option<Unsettled>,
     pub started_at_ms: Millis,
     pub ended_at_ms: Option<Millis>,
     /// In the order of the operation.
@@ -316,6 +327,7 @@ impl Course {
             run: operation.run.clone(),
             operation: operation.digest.clone(),
             approval: Some(approval.clone()),
+            unsettled: None,
             started_at_ms: now,
             ended_at_ms: None,
             steps: vec![StepRecord::waiting(); operation.body.steps.len()],
@@ -331,6 +343,7 @@ impl Course {
             run: operation.run.clone(),
             operation: operation.digest.clone(),
             approval: None,
+            unsettled: None,
             started_at_ms: now,
             ended_at_ms: Some(now),
             steps: vec![step; operation.body.steps.len()],
@@ -366,10 +379,8 @@ pub fn judge(
     match (is_done, tried) {
         // What is there counts, and not what the attempt said about it.
         (Ok(true), _) => (StepState::Done, None),
-        (Ok(false), Some(Err(e))) if goes_on && e.code == ErrorCode::TimedOut => {
-            let message = format!("{e}; it is not done, and can still go on");
-            (StepState::Unknown, Some(Error::new(e.code, message)))
-        }
+        // Not even an error says that what was asked for did not arrive.
+        (Ok(false), Some(Err(e))) if goes_on => (StepState::Unknown, Some(e)),
         (Ok(false), Some(Err(e))) => failed(e),
         (Ok(false), Some(Ok(()))) => {
             let message = "it went without an error, but it is not done";
@@ -585,14 +596,14 @@ mod tests {
                 StepState::Done
             );
             assert_eq!(state(None, Ok(true), goes_on), StepState::Done);
-            for tried in [Some(Ok(())), Some(Err(error("no")))] {
-                assert_eq!(state(tried.clone(), Ok(false), goes_on), StepState::Failed);
-                assert_eq!(state(tried, Err(error("?")), goes_on), StepState::Unknown);
-            }
+            assert_eq!(state(Some(Ok(())), Ok(false), goes_on), StepState::Failed);
         }
-        // Nobody can say yet that something else did not finish it.
-        let late = Some(Err(Error::new(ErrorCode::TimedOut, "late")));
-        for tried in [None, late] {
+        // Nobody can say yet that something else will not finish it.
+        for tried in [None, Some(Err(error("no")))] {
+            assert_eq!(
+                state(tried.clone(), Err(error("?")), false),
+                StepState::Unknown
+            );
             assert_eq!(state(tried.clone(), Ok(false), true), StepState::Unknown);
             assert_eq!(state(tried, Ok(false), false), StepState::Failed);
         }
