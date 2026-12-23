@@ -5,7 +5,7 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-use super::entry::Kind;
+use super::entry::{Entry, Kind};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -25,8 +25,8 @@ pub enum Category {
     UvCache,
     CargoRegistry,
     GoBuildCache,
-    /// The cache of some program. Only to know: nobody can say whether it can do
-    /// without.
+    /// The cache of some program, or something of which a part cannot be made again.
+    /// Only to know: nobody can say whether it can be missed.
     OtherCache,
 }
 
@@ -68,8 +68,6 @@ pub struct Sight<'a> {
     pub name: &'a str,
     /// The path from the home folder, if it is in there and not too deep.
     pub below: Option<&'a Path>,
-    /// In how many of the folders above it a lock file counts.
-    pub above: usize,
     /// What is at a path from this folder. A link is not followed.
     pub at: &'a dyn Fn(&str) -> Option<Kind>,
 }
@@ -90,6 +88,11 @@ pub fn find(sight: &Sight<'_>) -> Option<Category> {
     if let Some(category) = named.filter(|category| sight.shows(*category)) {
         return Some(category);
     }
+    // Cargo can build for many projects in one folder, so nobody knows whether all of
+    // them are still there. The rare file comes first: this is asked for every folder.
+    if sight.file(".rustc_info.json") && sight.file("CACHEDIR.TAG") {
+        return Some(Category::OtherCache);
+    }
     let below = sight.below?;
     let caches = ["Library/Caches", ".cache"].map(Path::new);
     let is_cache = below.parent().is_some_and(|above| caches.contains(&above));
@@ -98,7 +101,7 @@ pub fn find(sight: &Sight<'_>) -> Option<Category> {
     (is_cache || is_known).then_some(Category::OtherCache)
 }
 
-/// What a package manager leaves in `node_modules`, and next to it or above it.
+/// What a package manager leaves in `node_modules`, and next to it.
 const INSTALLED: [&str; 4] = [
     ".package-lock.json",
     ".modules.yaml",
@@ -128,14 +131,11 @@ impl Sight<'_> {
     /// ones.
     fn shows(&self, category: Category) -> bool {
         match category {
-            Category::RustTarget => {
-                self.file("CACHEDIR.TAG")
-                    && (self.file("../Cargo.toml") || self.file(".rustc_info.json"))
-            }
+            Category::RustTarget => self.file("CACHEDIR.TAG") && self.file("../Cargo.toml"),
             Category::NodeModules => {
                 self.file("../package.json")
                     && INSTALLED.iter().any(|name| self.file(name))
-                    && self.has_lock()
+                    && LOCKS.iter().any(|name| self.file(&format!("../{name}")))
             }
             Category::NextBuild => {
                 (self.file("BUILD_ID") || self.file("build-manifest.json"))
@@ -160,15 +160,41 @@ impl Sight<'_> {
             Category::OtherCache => true,
         }
     }
+}
 
-    fn has_lock(&self) -> bool {
-        let mut above = String::new();
-        (0..self.above.max(1)).any(|_| {
-            above += "../";
-            LOCKS
-                .iter()
-                .any(|name| self.file(&format!("{above}{name}")))
-        })
+/// What was seen in one folder of something that cannot be made again.
+#[derive(Default)]
+pub struct Lasting([bool; 3]);
+
+impl Lasting {
+    /// Whether this is something that nobody can make again, in a folder of this
+    /// category. That is a repository of commits, or what a build leaves on purpose:
+    /// measurements of before, a signed installer and results of tests.
+    pub fn is_shown_by(&mut self, category: Category, entry: &Entry<'_>) -> bool {
+        let is_folder = entry.kind == Kind::Folder;
+        let is_kept = match category {
+            Category::RustTarget => matches!(entry.name, b"criterion" | b"bundle"),
+            Category::XcodeDerivedData => entry.name.ends_with(b".xcresult"),
+            _ => false,
+        };
+        is_folder && is_kept || self.is_repository(entry)
+    }
+
+    /// An empty `.git` is none: uv has one, so that Git leaves its cache alone. The
+    /// three parts together are a repository of Git without a checkout.
+    fn is_repository(&mut self, entry: &Entry<'_>) -> bool {
+        let is_empty = entry.kind == Kind::File && entry.apparent_bytes == 0;
+        let names: [&[u8]; 4] = [b".git", b".hg", b".jj", b".svn"];
+        let is_named = |name: &&[u8]| entry.name.eq_ignore_ascii_case(name);
+        if !is_empty && names.iter().any(is_named) {
+            return true;
+        }
+        let parts: [&[u8]; 3] = [b"HEAD", b"objects", b"refs"];
+        let Some(part) = parts.iter().position(|part| *part == entry.name) else {
+            return false;
+        };
+        self.0[part] = true;
+        self.0 == [true; 3]
     }
 }
 
@@ -228,7 +254,7 @@ impl Category {
             Self::UvCache => "uv downloads again what it needs",
             Self::CargoRegistry => "Cargo downloads again what it needs",
             Self::GoBuildCache => "Go built this and builds it again",
-            Self::OtherCache => "it is in the folder for caches; look at the program first",
+            Self::OtherCache => "some program keeps this; look first at what it is",
         }
     }
 }
@@ -238,11 +264,10 @@ mod tests {
     use super::*;
 
     /// `there` are the paths from the folder. A folder ends with a slash.
-    fn seen(path: &str, above: usize, there: &[&str]) -> Option<Category> {
+    fn seen(path: &str, there: &[&str]) -> Option<Category> {
         find(&Sight {
             name: path.rsplit('/').next().unwrap(),
             below: Some(Path::new(path)),
-            above,
             at: &|wanted| {
                 there.iter().find_map(|one| match one.strip_suffix('/') {
                     Some(folder) => (folder == wanted).then_some(Kind::Folder),
@@ -254,10 +279,10 @@ mod tests {
 
     /// Every sign is needed: without one of them it is nothing, or only told.
     fn needs_all(path: &str, signs: &[&str], category: Category) {
-        assert_eq!(seen(path, 3, signs), Some(category), "{path} {signs:?}");
+        assert_eq!(seen(path, signs), Some(category), "{path} {signs:?}");
         for left_out in signs {
             let others: Vec<_> = signs.iter().filter(|s| *s != left_out).copied().collect();
-            let found = seen(path, 3, &others);
+            let found = seen(path, &others);
             let is_told = found.is_none_or(|found| !found.is_advised());
             assert!(is_told, "{path} without {left_out}");
         }
@@ -268,7 +293,6 @@ mod tests {
         let at = |name: &str| format!("code/work/app/{name}");
         let rust = Category::RustTarget;
         needs_all(&at("target"), &["CACHEDIR.TAG", "../Cargo.toml"], rust);
-        needs_all(&at("target"), &["CACHEDIR.TAG", ".rustc_info.json"], rust);
         for made in INSTALLED {
             for lock in LOCKS.map(|lock| format!("../{lock}")) {
                 let signs = ["../package.json", made, &lock];
@@ -283,27 +307,64 @@ mod tests {
         }
         // A file is no folder, and a folder no file.
         let signs = ["BUILD_ID", "../package.json", "../app"];
-        assert_eq!(seen(&at(".next"), 3, &signs), None);
+        assert_eq!(seen(&at(".next"), &signs), None);
         let signs = ["CACHEDIR.TAG/", "../Cargo.toml"];
-        assert_eq!(seen(&at("target"), 3, &signs), None);
+        assert_eq!(seen(&at("target"), &signs), None);
         // Git may have these, so they are nobody's to clean.
         for name in ["dist", "build", "out", "vendor", "Target"] {
             let all = ["../Cargo.toml", "../package.json", "CACHEDIR.TAG"];
-            assert_eq!(seen(&at(name), 3, &all), None, "{name}");
+            assert_eq!(seen(&at(name), &all), None, "{name}");
+        }
+    }
+
+    /// Somebody can have thrown away one of the projects of which this is.
+    #[test]
+    fn a_build_folder_without_its_project_is_only_told() {
+        let both = ["CACHEDIR.TAG", ".rustc_info.json"];
+        for path in ["code/app/target", "builds/app"] {
+            assert_eq!(seen(path, &both), Some(Category::OtherCache));
+            assert_eq!(seen(path, &both[..1]), None);
+            assert_eq!(seen(path, &both[1..]), None);
         }
     }
 
     #[test]
-    fn a_lock_file_counts_only_in_the_folders_that_may_be_looked_in() {
+    fn a_lock_file_of_another_project_does_not_count() {
         let path = "code/work/app/node_modules";
-        let signs = ["../package.json", ".modules.yaml", "../../../yarn.lock"];
-        assert_eq!(seen(path, 3, &signs), Some(Category::NodeModules));
-        for above in 0..3 {
-            assert_eq!(seen(path, above, &signs), None, "{above}");
+        let signs = |lock| ["../package.json", ".modules.yaml", lock];
+        assert_eq!(
+            seen(path, &signs("../yarn.lock")),
+            Some(Category::NodeModules)
+        );
+        assert_eq!(seen(path, &signs("../../yarn.lock")), None);
+        assert_eq!(seen(path, &signs("yarn.lock")), None);
+    }
+
+    #[test]
+    fn it_knows_what_cannot_be_made_again() {
+        let shows = |category, kind, apparent_bytes, name: &str| {
+            let mut stat = Entry::from_stat(b"", &rustix::fs::stat("/").unwrap());
+            (stat.name, stat.kind, stat.apparent_bytes) = (name.as_bytes(), kind, apparent_bytes);
+            Lasting::default().is_shown_by(category, &stat)
+        };
+        let (rust, xcode) = (Category::RustTarget, Category::XcodeDerivedData);
+        for name in [".git", ".GIT", ".hg", ".jj", ".svn"] {
+            assert!(shows(rust, Kind::Folder, 0, name), "{name}");
+            assert!(shows(xcode, Kind::File, 1, name), "{name}");
+            assert!(!shows(xcode, Kind::File, 0, name), "{name}");
         }
-        // The one next to it always does.
-        let signs = ["../package.json", ".modules.yaml", "../yarn.lock"];
-        assert_eq!(seen(path, 0, &signs), Some(Category::NodeModules));
+        for (category, name) in [
+            (rust, "criterion"),
+            (rust, "bundle"),
+            (xcode, "Test-App.xcresult"),
+        ] {
+            assert!(shows(category, Kind::Folder, 0, name), "{name}");
+            assert!(!shows(category, Kind::File, 1, name), "{name}");
+            assert!(!shows(Category::NodeModules, Kind::Folder, 0, name));
+        }
+        for name in ["git", ".github", "HEAD", "criterion-1", "bundles"] {
+            assert!(!shows(rust, Kind::Folder, 0, name), "{name}");
+        }
     }
 
     #[test]
@@ -324,23 +385,23 @@ mod tests {
             needs_all(place, signs, category);
             assert!(place.split('/').count() <= super::super::places::DEEPEST);
             // A known place without them is only told, and another place is nothing.
-            assert_eq!(seen(place, 3, &[]), Some(Category::OtherCache), "{place}");
+            assert_eq!(seen(place, &[]), Some(Category::OtherCache), "{place}");
             if place != ".pnpm-store" {
-                assert_eq!(seen(&format!("code/{place}"), 3, signs), None, "{place}");
+                assert_eq!(seen(&format!("code/{place}"), signs), None, "{place}");
             }
         }
         // Nobody can build again what fuzzing found.
         let go = ["README", "00/", "fuzz/"];
-        assert_eq!(seen(".cache/go-build", 3, &go), Some(Category::OtherCache));
+        assert_eq!(seen(".cache/go-build", &go), Some(Category::OtherCache));
         for place in [
             "Library/Caches/com.example",
             ".cache/thing",
             ".yarn/berry/cache",
         ] {
-            assert_eq!(seen(place, 3, &[]), Some(Category::OtherCache));
+            assert_eq!(seen(place, &[]), Some(Category::OtherCache));
         }
         for place in ["", "Library/Caches", ".cache", "Library", ".cache/a/b"] {
-            assert_eq!(seen(place, 3, &[]), None, "{place}");
+            assert_eq!(seen(place, &[]), None, "{place}");
         }
     }
 

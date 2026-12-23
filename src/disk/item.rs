@@ -121,7 +121,7 @@ pub struct Sum {
     /// The files with a name that was not seen yet, by their number, and how many of
     /// those they have.
     links: HashMap<u64, Link>,
-    /// Something in it cannot be made again, or is not of this disk.
+    /// See [`Item::is_unfit`].
     is_unfit: bool,
 }
 
@@ -220,24 +220,24 @@ impl Item {
         true
     }
 
-    /// It cannot go as a whole, because another disk or a repository is in it.
+    /// Something in it cannot be made again, or nobody can tell what is in it.
     pub fn is_unfit(&self) {
         lock(&self.sum).is_unfit = true;
     }
 
-    /// After everything in it was added. If it cannot go after all, a cache is only
-    /// told, and the rest is `None`.
-    pub fn result(&self, path: String, room: &LinkRoom) -> Option<Suggestion> {
+    pub fn category(&self) -> Category {
+        self.category
+    }
+
+    /// After everything in it was added. If it cannot go after all, it is only told.
+    pub fn result(&self, path: String, room: &LinkRoom) -> Suggestion {
         let sum = std::mem::take(&mut *lock(&self.sum));
         room.0.fetch_add(sum.links.len(), Relaxed);
-        let category = match self.category {
-            Category::RustTarget | Category::NodeModules | Category::NextBuild if sum.is_unfit => {
-                return None;
-            }
-            _ if sum.is_unfit => Category::OtherCache,
-            category => category,
+        let category = match sum.is_unfit {
+            true => Category::OtherCache,
+            false => self.category,
         };
-        Some(Suggestion {
+        Suggestion {
             category,
             path,
             device: self.identity.0,
@@ -248,7 +248,7 @@ impl Item {
             changed_at_ms: sum.changed_at_ms,
             why: category.why().into(),
             way_back: category.way_back(),
-        })
+        }
     }
 }
 
@@ -273,7 +273,7 @@ mod tests {
     }
 
     fn result(item: &Item, room: &LinkRoom) -> (u64, u64, Option<u64>) {
-        let one = item.result("/a".into(), room).unwrap();
+        let one = item.result("/a".into(), room);
         let freed = one.at_least_freed_bytes;
         (one.total.disk_bytes, one.linked_elsewhere_bytes, freed)
     }
@@ -322,15 +322,14 @@ mod tests {
     }
 
     #[test]
-    fn what_holds_something_else_is_no_suggestion() {
-        let item = Item::new(Category::RustTarget, (1, 2));
-        item.is_unfit();
-        assert_eq!(item.result("/a".into(), &LinkRoom::default()), None);
-        let cache = Item::new(Category::UvCache, (1, 2));
-        cache.is_unfit();
-        let cache = cache.result("/a".into(), &LinkRoom::default()).unwrap();
-        assert_eq!(cache.category, Category::OtherCache);
-        assert_eq!(cache.way_back, WayBack::Unknown);
+    fn what_holds_something_else_is_only_told() {
+        for category in [Category::RustTarget, Category::UvCache] {
+            let item = Item::new(category, (1, 2));
+            item.is_unfit();
+            let told = item.result("/a".into(), &LinkRoom::default());
+            assert_eq!(told.category, Category::OtherCache);
+            assert_eq!(told.way_back, WayBack::Unknown);
+        }
     }
 
     #[test]
@@ -352,8 +351,7 @@ mod tests {
     fn the_smallest_ones_are_only_counted() {
         let item = |bytes| {
             let mut one = Item::new(Category::PipCache, (1, bytes))
-                .result(format!("/{bytes}"), &LinkRoom::default())
-                .unwrap();
+                .result(format!("/{bytes}"), &LinkRoom::default());
             one.total.disk_bytes = bytes;
             one.at_least_freed_bytes = Some(1);
             one

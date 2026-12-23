@@ -70,8 +70,8 @@ The scan also lists folders that a program can make again. A name alone is never
 
 | `category` | Which folder | Signs | `way_back` |
 |---|---|---|---|
-| `rust-target` | `target` | `CACHEDIR.TAG` in it, and `Cargo.toml` next to it or `.rustc_info.json` in it | `rebuild` |
-| `node-modules` | `node_modules` | `package.json` next to it. One of `.package-lock.json`, `.modules.yaml`, `.yarn-integrity` and `.yarn-state.yml` in it. A lock file of npm, pnpm, Yarn or Bun next to it, or in a folder above it within the scan | `download` |
+| `rust-target` | `target` | `CACHEDIR.TAG` in it and `Cargo.toml` next to it | `rebuild` |
+| `node-modules` | `node_modules` | `package.json` next to it. One of `.package-lock.json`, `.modules.yaml`, `.yarn-integrity` and `.yarn-state.yml` in it. A lock file of npm, pnpm, Yarn or Bun next to it; one in a folder above it can be of something else | `download` |
 | `next-build` | `.next` | `BUILD_ID` or `build-manifest.json` in it. `package.json` and a folder `app`, `pages` or `src` next to it | `rebuild` |
 | `xcode-derived-data` | `~/Library/Developer/Xcode/DerivedData` | `ModuleCache.noindex` in it | `rebuild` |
 | `homebrew-cache` | `~/Library/Caches/Homebrew`, `~/.cache/Homebrew` | `api` and `downloads` in it | `download` |
@@ -86,22 +86,25 @@ The scan also lists folders that a program can make again. A name alone is never
 **These are never a suggestion**, whatever signs they have:
 
 - Anything in an app or another bundle, in the extensions of an editor such as `~/.vscode/extensions`, or in `Library/Application Support`. That is a part of what was installed.
-- A folder with a Git repository anywhere in it. An empty file `.git` is no repository.
-- A folder with another disk mounted anywhere in it.
+- A folder with a repository of Git, Mercurial, Jujutsu or Subversion anywhere in it. An empty file `.git` is no repository.
+- A folder with another disk mounted anywhere in it, with something in it that cannot be read, or with something that is only in the cloud: who deletes that here deletes it there too.
+- A `target` with a folder `criterion` or `bundle` anywhere in it, and DerivedData with an `.xcresult` in it. Measurements of before, a signed installer and results of tests cannot be made again.
+
+Except for the first, these are in `caches`, so that you do see how large they are.
 
 The scan does not ask Git whether it keeps a file in such a folder, because that would take a question for each one.
 
-These are in `suggestions`. **A suggestion is not a promise that you can do without.** Somebody can have put a file of their own in such a folder, or be offline when the download is needed. Look at `changed_at_ms`: what changed today is probably in use.
+The rest of the table is in `suggestions`. **A suggestion is not a promise that you can do without.** Somebody can have put a file of their own in such a folder, or be offline when the download is needed. Look at `changed_at_ms`: what changed today is probably in use.
 
-All other folders in `~/Library/Caches` and `~/.cache` are in `caches`, with the category `other-cache`. So is a place from the table without its signs or with a repository in it, and `~/.yarn/berry/cache`, which has no sign of its own. That is only to know. Some programs keep things there that they cannot get again.
+All other folders in `~/Library/Caches` and `~/.cache` are in `caches`, with the category `other-cache`. So is a place from the table without its signs, and `~/.yarn/berry/cache`, which has no sign of its own. So is a folder of Cargo, with any name, that has `CACHEDIR.TAG` and `.rustc_info.json` in it and no `Cargo.toml` next to it: it can be of a project that is gone. That is only to know. Some programs keep things there that they cannot get again.
 
 - **A suggestion inside another one is not told.** Its size is in the outer one.
 - **Its `total` is as if nothing else was scanned.** A file with a name in two suggestions is in both sizes. `linked_elsewhere_bytes` is the part with a name outside this one, so that stays if you delete only this one. With pnpm that is often almost everything.
 - **A file that changes during the scan** and has two names in a suggestion counts there as it was at the first one.
 - **`at_least_freed_bytes` leaves out everything that something else has too**: a file with another name outside, and the blocks of a clone. More can become free, for example if you delete both sides. It is `null` if the disk does not tell what is shared, as on Linux.
-- **A snapshot can hold on to all of it.** `snapshots` says how many there are of the disks that were scanned, or `null` if the system does not tell. The space becomes free when they are gone. macOS removes those of Time Machine by itself, mostly within a day.
+- **A snapshot can hold on to all of it.** `snapshots` says how many there are of the disks that were scanned, or `null` if the system does not tell, or if one of those disks was left out. The space becomes free when they are gone. macOS removes those of Time Machine by itself, mostly within a day.
 
-What is not told: `dist`, `build` and other names that a project can also have in Git, the build cache of Docker, a cache that you moved to another place, and a Cargo target folder with another name.
+What is not told: `dist`, `build` and other names that a project can also have in Git, the build cache of Docker, a cache that you moved to another place and packages that are gone from where they came from. Fleet cannot know either what you put by hand in `node_modules` or `target`.
 
 ## What could not be read
 

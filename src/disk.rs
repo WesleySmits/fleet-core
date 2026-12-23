@@ -75,7 +75,7 @@ pub struct Scan {
     pub unread: Listed,
     /// What can be made or downloaded again. None is inside another one.
     pub suggestions: Suggestions,
-    /// Other caches, only to know.
+    /// Only to know: nobody can say whether these can be missed.
     pub caches: Suggestions,
     /// How many snapshots there are of the disks that were scanned. Each can hold on
     /// to what is deleted. `None` if the system does not tell.

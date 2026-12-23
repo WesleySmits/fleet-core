@@ -26,7 +26,7 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use fleet::contract::decode;
-use fleet::disk::{Ask, Branch, Category, Disk, Scan, Total, WayBack};
+use fleet::disk::{Ask, Branch, Category, Disk, Scan, Suggestion, Suggestions, Total, WayBack};
 use fleet::error::{Error, ErrorCode};
 use fleet::look::{PACE, Question, answer};
 use fleet::measure::clock;
@@ -395,6 +395,7 @@ fn another_disk_is_told_and_left_out() {
     let image = Image::new(&world, &inside);
     let disk = work();
     assert!(scan_of(&disk).suggestions.largest.is_empty());
+    assert_eq!(scan_of(&disk).caches.largest.len(), 1);
     assert_eq!(scan_of(&disk).mount_points.paths.len(), 1);
     drop(image);
 }
@@ -905,6 +906,8 @@ fn what_looks_like_it_and_is_part_of_something_else_is_no_suggestion() {
         "Library/Application Support/Example",
         "code/with-repository",
         "code/with-bare",
+        "code/with-mercurial",
+        "code/with-secret",
         "code/real",
         "code/in-repository",
     ] {
@@ -915,41 +918,61 @@ fn what_looks_like_it_and_is_part_of_something_else_is_no_suggestion() {
     write(&modules("with-bare").join("a/HEAD"), 10);
     fs::create_dir_all(modules("with-bare").join("a/objects")).unwrap();
     fs::create_dir_all(modules("with-bare").join("a/refs")).unwrap();
+    write(&modules("with-mercurial").join("a/.hg/requires"), 10);
+    // Nobody can tell what is in this one.
+    let secret = modules("with-secret").join("a/b");
+    fs::create_dir(&secret).unwrap();
+    fs::set_permissions(&secret, fs::Permissions::from_mode(0o000)).unwrap();
+    // Cargo builds here for a project that nobody can find, and there measurements stay.
+    let [lost, measured] = ["builds/lost", "code/measured/target"].map(|path| home.join(path));
+    write(&lost.join("CACHEDIR.TAG"), 10);
+    write(&lost.join(".rustc_info.json"), 10);
+    write(&home.join("code/measured/Cargo.toml"), 10);
+    write(&measured.join("CACHEDIR.TAG"), 10);
+    write(&measured.join("criterion/first/base"), 10);
     // An empty one is a sign to Git and no repository, and one around it is normal.
     fs::write(modules("real").join("a/.git"), "").unwrap();
     write(&home.join("code/in-repository/.git/HEAD"), 10);
-    // A cache with a repository in it is only told.
     write(&home.join(".npm/_cacache/index-v5/a"), 10);
     write(&home.join(".npm/_cacache/content-v2/.git/HEAD"), 10);
 
-    let found = |disk: &Disk| {
-        let all = scan(disk).suggestions.largest.iter();
-        let paths: BTreeSet<_> = all.map(|one| PathBuf::from(&one.path)).collect();
-        paths
+    let paths = |all: &Suggestions| {
+        let paths = all.largest.iter().map(|one| PathBuf::from(&one.path));
+        paths.collect::<BTreeSet<_>>()
     };
     let disk = seen(&world, &["--refresh"]);
     assert_eq!(
-        found(&disk),
+        paths(&scan(&disk).suggestions),
         BTreeSet::from([modules("real"), modules("in-repository")])
     );
-    let [cache] = &scan(&disk).caches.largest[..] else {
-        panic!("{:?}", scan(&disk).caches);
-    };
-    assert!(cache.path.ends_with(".npm/_cacache"), "{}", cache.path);
+    // The size of these is told, and nothing more.
+    let told = &scan(&disk).caches;
+    let expected = [
+        modules("with-repository"),
+        modules("with-bare"),
+        modules("with-mercurial"),
+        modules("with-secret"),
+        home.join(".npm/_cacache"),
+        lost,
+        measured,
+    ];
+    assert_eq!(paths(told), BTreeSet::from(expected));
+    let is_known = |one: &Suggestion| one.category == Category::OtherCache;
+    assert!(told.largest.iter().all(is_known));
+    fs::set_permissions(&secret, fs::Permissions::from_mode(0o700)).unwrap();
 
     // Also if the scan begins inside.
     let inside = scanned(&world, &home.join(".vscode/extensions/example.tool-1.0.0"));
     assert!(scan_of(&inside).suggestions.largest.is_empty());
-    // A lock file outside the scan does not count.
+    // A lock file in the folder above can be of something else.
     fs::rename(
         home.join("code/real/package-lock.json"),
         home.join("code/package-lock.json"),
     )
     .unwrap();
+    let real = modules("real");
     let above = scanned(&world, &home.join("code"));
-    assert_eq!(scan_of(&above).suggestions.largest.len(), 2);
-    let below = scanned(&world, &home.join("code/real"));
-    assert!(scan_of(&below).suggestions.largest.is_empty());
+    assert!(!paths(&scan_of(&above).suggestions).contains(&real));
 }
 
 /// What it promises about free space is tried on a disk of its own.

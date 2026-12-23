@@ -18,7 +18,7 @@ use rustix::io::{Errno, retry_on_intr};
 use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
 
 use super::entry::{Entry, Kind, Links, Seen, device};
-use super::find::{Sight, find, is_sealed};
+use super::find::{Lasting, Sight, find, is_sealed};
 use super::item::{self, Item, LinkRoom, Suggestions};
 use super::places::{DEEPEST, Identity, Root, Start, would_ask};
 use super::{
@@ -179,6 +179,8 @@ struct Walk<'a> {
     links: BTreeMap<u64, Mutex<Links>>,
     /// A file smaller than this is not one of the largest.
     bar: AtomicU64,
+    /// Every folder where the scan begins was opened, and is on the disk that it was on.
+    has_all_roots: AtomicBool,
     /// For the links in items.
     link_room: LinkRoom,
     found: Mutex<Found>,
@@ -235,27 +237,10 @@ struct Contents {
     /// The folders in it, as in [`Batch`].
     names: Vec<u8>,
     folders: usize,
-    /// Which of the three things are there that make it a repository of Git without a
-    /// checkout.
-    bare: [bool; 3],
+    lasting: Lasting,
 }
 
 impl Contents {
-    /// Whether this makes the folder a repository of Git, or shows that it is one. An
-    /// empty `.git` is none: uv has one, so that Git leaves its cache alone.
-    fn is_repository(&mut self, entry: &Entry<'_>) -> bool {
-        let is_empty = entry.kind == Kind::File && entry.apparent_bytes == 0;
-        if entry.name.eq_ignore_ascii_case(b".git") && !is_empty {
-            return true;
-        }
-        let parts: [&[u8]; 3] = [b"HEAD", b"objects", b"refs"];
-        let Some(part) = parts.iter().position(|part| *part == entry.name) else {
-            return false;
-        };
-        self.bare[part] = true;
-        self.bare == [true; 3]
-    }
-
     /// The folder itself.
     fn folder(&mut self, entry: &Entry<'_>) {
         self.total = entry.total();
@@ -271,7 +256,6 @@ fn item(folder: &Folder, opened: &OwnedFd, identity: Identity) -> Option<Arc<Ite
     let category = find(&Sight {
         name: std::str::from_utf8(last(&folder.name)).ok()?,
         below: folder.below.as_deref(),
-        above: folder.level,
         at: &|path| {
             let stat = statat(opened, path, AtFlags::SYMLINK_NOFOLLOW).ok()?;
             Some(Entry::from_stat(b"", &stat).kind)
@@ -337,6 +321,7 @@ impl<'a> Walk<'a> {
                 .map(|root| (root.device, Mutex::default()))
                 .collect(),
             bar: AtomicU64::new(1),
+            has_all_roots: AtomicBool::new(start.lost.is_empty()),
             link_room: LinkRoom::default(),
             found: Mutex::default(),
         }
@@ -417,7 +402,7 @@ impl<'a> Walk<'a> {
             item: item::Sum::default(),
             names: Vec::new(),
             folders: 0,
-            bare: [false; 3],
+            lasting: Lasting::default(),
         };
         match self.open(&folder, root, inside, &next.name) {
             // It went away after its name was read.
@@ -430,6 +415,7 @@ impl<'a> Walk<'a> {
                     contents.folder(&Entry::from_stat(&folder.name, &stat));
                 }
                 contents.total.is_at_least = true;
+                self.is_unknown(&folder);
                 let why = match e {
                     WOULD_ASK => would_be_asked(),
                     e => unreadable(e),
@@ -441,7 +427,7 @@ impl<'a> Walk<'a> {
                 let device = device(&stat);
                 if device != root.device {
                     lock(&self.found).mount_point(folder.path_text());
-                    folder.item.iter().for_each(|item| item.is_unfit());
+                    self.is_unknown(&folder);
                     return self.leave(folder.parent);
                 }
                 contents.folder(&Entry::from_stat(&folder.name, &stat));
@@ -454,10 +440,20 @@ impl<'a> Walk<'a> {
                 }
                 if let Err(e) = self.list(&folder, root, &opened, &mut contents, buffer) {
                     contents.total.is_at_least = true;
+                    self.is_unknown(&folder);
                     lock(&self.found).unread(folder.path_text(), unreadable(e));
                 }
                 self.add(folder, contents, Some(opened), next.root);
             }
+        }
+    }
+
+    /// Something in this folder could not be read, and that can be anything.
+    fn is_unknown(&self, folder: &Folder) {
+        match &folder.item {
+            Some(item) => item.is_unfit(),
+            None if folder.level == 0 => self.has_all_roots.store(false, Relaxed),
+            None => {}
         }
     }
 
@@ -544,6 +540,7 @@ impl<'a> Walk<'a> {
                 Err(Errno::NOENT) => {}
                 Err(e) => {
                     contents.total.is_at_least = true;
+                    self.is_unknown(folder);
                     let message = format!("something in a folder cannot be measured: {e}");
                     let error = Error::new(ErrorCode::Unreadable, message);
                     lock(&self.found).problems.add(error);
@@ -560,8 +557,11 @@ impl<'a> Walk<'a> {
     }
 
     fn count(&self, folder: &Folder, root: &Root, entry: &Entry<'_>, contents: &mut Contents) {
+        // What is in the cloud goes there too if somebody deletes it here.
         if let Some(item) = &folder.item
-            && (entry.is_mount || contents.is_repository(entry))
+            && (entry.is_mount
+                || entry.is_cloud
+                || contents.lasting.is_shown_by(item.category(), entry))
         {
             item.is_unfit();
         }
@@ -695,9 +695,7 @@ impl<'a> Walk<'a> {
         let Some(item) = folder.item.as_ref().filter(|_| !is_inside) else {
             return;
         };
-        let Some(one) = item.result(folder.path_text(), &self.link_room) else {
-            return;
-        };
+        let one = item.result(folder.path_text(), &self.link_room);
         if one.total.disk_bytes == 0 {
             return;
         }
@@ -733,6 +731,8 @@ impl<'a> Walk<'a> {
             paths: paths.into_iter().collect(),
             others,
         };
+        // It opens the disks, which one that was left out does not want either.
+        let snapshots = || system::snapshots(self.start.roots.iter().map(|root| &*root.path));
         let scan = Scan {
             took_ms: 0,
             all,
@@ -743,7 +743,7 @@ impl<'a> Walk<'a> {
             unread: listed(found.unread, found.others[1]),
             suggestions: found.suggestions,
             caches: found.caches,
-            snapshots: system::snapshots(self.start.roots.iter().map(|root| &*root.path)),
+            snapshots: self.has_all_roots.into_inner().then(snapshots).flatten(),
         };
         (scan, found.problems)
     }
@@ -769,6 +769,7 @@ mod tests {
     use std::fs;
     use std::path::Path;
 
+    use super::super::find::Category;
     use super::super::places::start;
     use super::*;
 
@@ -832,12 +833,43 @@ mod tests {
         let (scan, problems) = elsewhere(start(&[], Some(&home)).unwrap());
         assert_eq!(paths(&scan), ["disk"]);
         assert_eq!(scan.all.files, 2, "the file and the link");
+        // Counting its snapshots would open it after all.
+        assert_eq!(scan.snapshots, None);
         assert!(scan.all.is_at_least && !problems.is_empty());
         // Here it is tried, and then it turns out to be another disk than it was.
         let named = [disk.to_str().unwrap().into()];
         let (scan, _) = elsewhere(start(&named, Some(&home)).unwrap());
         assert!(scan.unread.paths.is_empty());
         assert_eq!(scan.mount_points.paths, named);
+    }
+
+    /// It can be mounted after the folder that it is in was read.
+    #[test]
+    fn a_disk_that_comes_in_a_suggestion_during_the_scan_makes_it_unfit() {
+        let scratch = tempfile::tempdir().unwrap();
+        let top = scratch.path().canonicalize().unwrap();
+        fs::create_dir(top.join("disk")).unwrap();
+        let is_unfit = |is_other: bool| {
+            let mut start = start(&[top.to_str().unwrap().into()], None).unwrap();
+            start.roots[0].device += u64::from(is_other);
+            let walk = Walk::new(&start, true);
+            let next = walk.next().unwrap();
+            let mut folder = walk.folder(&next, &start.roots[0]);
+            let item = Arc::new(Item::new(Category::NodeModules, (1, 2)));
+            folder.item = Some(item.clone());
+            lock(&folder.sum).left = 2;
+            let next = Next {
+                parent: Some(Arc::new(folder)),
+                name: CString::new(top.join("disk").to_str().unwrap()).unwrap(),
+                ..next
+            };
+            walk.visit(next, &mut system::Buffer::default());
+            let mounts = lock(&walk.found).mount_points.len();
+            let result = item.result("/a".into(), &walk.link_room);
+            (mounts, !result.category.is_advised())
+        };
+        assert_eq!(is_unfit(true), (1, true));
+        assert_eq!(is_unfit(false), (0, false));
     }
 
     #[test]

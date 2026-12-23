@@ -186,7 +186,10 @@ fn suggested(disk: &Disk, scan: &Scan) -> String {
         }
     };
     list("Can be made or downloaded again", &scan.suggestions);
-    list("Other caches; look at the program first", &scan.caches);
+    list(
+        "Not known if these can be missed; look at them first",
+        &scan.caches,
+    );
     if let Some(count @ 1..) = scan.snapshots {
         let _ = writeln!(
             text,
