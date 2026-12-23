@@ -175,10 +175,8 @@ fn only_yes_typed_after_the_question_is_an_approval() {
         assert_eq!((world.state(), world.untouched()), before, "{keys:?}");
     }
     // Typed before the question, when nobody could have read the plan.
-    let terminal = Terminal::start(applying(&world, &plan.run, &["--json"]));
-    terminal.answer("yes\n");
-    terminal.wait();
-    // Now and then the program is slow enough to have seen all of it only later.
+    let terminal = Terminal::typed_ahead(applying(&world, &plan.run, &["--json"]), "yes\n");
+    assert!(terminal.wait());
     terminal.answer("\n");
     let done = terminal.end();
     assert_eq!(done.error(), ErrorCode::NotApproved);

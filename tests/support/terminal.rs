@@ -86,8 +86,22 @@ impl Terminal {
         Self::open(command, None, Stdio::piped())
     }
 
+    /// The keys are typed before the program starts, so surely before it asks.
+    pub fn typed_ahead(command: Command, keys: &str) -> Self {
+        Self::with(command, keys, None, Stdio::piped())
+    }
+
     /// Gives this answer as soon as the question is there.
-    pub fn open(mut command: Command, answer: Option<&'static str>, stdout: Stdio) -> Self {
+    pub fn open(command: Command, answer: Option<&'static str>, stdout: Stdio) -> Self {
+        Self::with(command, "", answer, stdout)
+    }
+
+    fn with(
+        mut command: Command,
+        ahead: &str,
+        answer: Option<&'static str>,
+        stdout: Stdio,
+    ) -> Self {
         let screen = new_terminal();
         grantpt(&screen).unwrap();
         unlockpt(&screen).unwrap();
@@ -99,6 +113,8 @@ impl Terminal {
             .unwrap()
             .into();
         let before = tcgetattr(&user).unwrap();
+        let mut screen = File::from(screen);
+        screen.write_all(ahead.as_bytes()).unwrap();
         let mut child = command
             .stdin(user.try_clone().unwrap())
             .stderr(user)
@@ -115,7 +131,6 @@ impl Terminal {
             }
             bytes
         });
-        let mut screen = File::from(screen);
         let keyboard = screen.try_clone().unwrap();
         let mut keys = screen.try_clone().unwrap();
         let (tell, asked) = channel();

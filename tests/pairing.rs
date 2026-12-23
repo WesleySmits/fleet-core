@@ -874,22 +874,17 @@ fn status_of_a_target_needs_a_configuration_that_knows_it() {
     assert!(stdout(&out).contains("fleet.toml"), "{out:?}");
 }
 
-/// What was typed or pasted before the question is not a code. Now and then the
-/// program starts so fast that it sees all of it only later, but not each time.
+/// What was typed or pasted before the question is not a code.
 #[test]
 fn what_was_typed_before_the_question_does_not_count() {
     let two = Two::new();
-    let exits = (0..5).map(|_| {
-        let terminal = Terminal::start(two.desk.command(&ACCEPT[..3]));
-        terminal.answer("early\n");
-        assert!(terminal.wait());
-        // Ctrl-D: nothing was typed. With the line from before, a wrong code, and
-        // then the program and its terminal can be gone already.
-        let _ = (&terminal.keyboard).write_all(b"\x04");
-        terminal.end().exit
-    });
-    let exits: Vec<_> = exits.collect();
-    assert!(exits.contains(&Some(4)), "{exits:?}");
+    let terminal = Terminal::typed_ahead(two.desk.command(&ACCEPT[..3]), "early\n");
+    assert!(terminal.wait());
+    // Ctrl-D: nothing was typed. With the line from before, a wrong code, and
+    // then the program and its terminal can be gone already.
+    let _ = (&terminal.keyboard).write_all(b"\x04");
+    let done = terminal.end();
+    assert_eq!(done.exit, Some(4), "{done:?}");
 }
 
 #[cfg(feature = "crash-test")]
