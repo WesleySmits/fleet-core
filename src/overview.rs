@@ -38,6 +38,9 @@ pub struct Computer {
     /// `None` for this computer if the configuration has no name for it.
     pub target: Option<TargetId>,
     pub is_here: bool,
+    /// Whether the configuration has it with transport "local". One that is not here
+    /// is then another computer, or this one cannot tell.
+    pub is_local: bool,
     /// Why it could not be asked, or why what is stored about it cannot be used.
     /// One that was asked and gave no answer has a failure at each value instead.
     pub error: Option<Error>,
@@ -54,8 +57,8 @@ pub struct Known<T> {
     pub reading: Reading<T>,
     /// See `Reading::age_ms`.
     pub age_ms: Option<Millis>,
-    /// See `Reading::is_old`.
-    pub is_old: bool,
+    /// See `Reading::is_current`.
+    pub is_current: bool,
 }
 
 /// How long a message is if whole ones do not fit in one document.
@@ -107,6 +110,7 @@ impl Computer {
 struct Who {
     target: Option<TargetId>,
     is_here: bool,
+    is_local: bool,
     refused: Option<Error>,
 }
 
@@ -131,16 +135,17 @@ impl Found {
 
     fn at(self, now: Millis) -> Computer {
         fn known<T>(reading: Reading<T>, now: Millis) -> Known<T> {
-            let (age_ms, is_old) = (reading.age_ms(now), reading.is_old(now));
+            let (age_ms, is_current) = (reading.age_ms(now), reading.is_current(now));
             Known {
                 reading,
                 age_ms,
-                is_old,
+                is_current,
             }
         }
         Computer {
             target: self.who.target,
             is_here: self.who.is_here,
+            is_local: self.who.is_local,
             error: self.error,
             lost: self.lost,
             cpu: known(self.values.cpu, now),
@@ -157,6 +162,7 @@ fn list(root: &Path, desired: &Desired) -> Result<Vec<Who>, Error> {
     let mut here = Who {
         target: None,
         is_here: true,
+        is_local: false,
         refused: None,
     };
     let mut others = Vec::new();
@@ -166,6 +172,7 @@ fn list(root: &Path, desired: &Desired) -> Result<Vec<Who>, Error> {
             (false, None) => match is_here(root, desired, id) {
                 Ok(()) => {
                     here.target = Some(id.clone());
+                    here.is_local = true;
                     continue;
                 }
                 Err(e) => Some(e),
@@ -182,6 +189,7 @@ fn list(root: &Path, desired: &Desired) -> Result<Vec<Who>, Error> {
         others.push(Who {
             target: Some(id.clone()),
             is_here: false,
+            is_local: target.route.is_none(),
             refused,
         });
     }

@@ -40,8 +40,7 @@ pub fn reply(root: &Path, desired: &Desired, refresh: bool, json: bool) -> Resul
 /// failure explains.
 fn would_help(computer: &Computer) -> bool {
     fn is_behind<T>(known: &Known<T>) -> bool {
-        let reading = &known.reading;
-        reading.failure.is_none() && (known.is_old || reading.last_good.is_none())
+        known.reading.failure.is_none() && !known.is_current
     }
     computer.error.is_none()
         && (is_behind(&computer.cpu) || is_behind(&computer.memory) || is_behind(&computer.disk))
@@ -105,7 +104,8 @@ fn line<T>(
 ) -> (String, Option<String>) {
     let good = known.reading.last_good.as_ref();
     let value = good.map_or("-".into(), |good| print(&good.value));
-    let mark = if known.is_old { "OLD" } else { "" };
+    let is_old = good.is_some() && !known.is_current;
+    let mark = if is_old { "OLD" } else { "" };
     let value = format!("{name:<8}{value:<30}{mark}").trim_end().to_owned();
     let measured = good.map(|_| format!("measured {}", ago(known.age_ms)));
     let failed = known.reading.failure.as_ref().map(|failure| {

@@ -7,83 +7,102 @@
       {
         "target": "desk",
         "is_here": true,
+        "is_local": true,
         "error": null,
         "lost": null,
-        "cpu": {"age_ms": 900, "is_old": false, "reading": {"failure": null, "last_good": {"measured_at_ms": 1789999999100, "value": 1234}}},
-        "memory": {"age_ms": 900, "is_old": false, "reading": {"failure": null, "last_good": {"measured_at_ms": 1789999999100, "value": {"total_bytes": 17179869184, "used_bytes": 4294967296}}}},
-        "disk": {"age_ms": 900, "is_old": false, "reading": {"failure": null, "last_good": {"measured_at_ms": 1789999999100, "value": {"total_bytes": 429496729600, "used_bytes": 107374182400}}}}
+        "cpu": {"age_ms": 900, "is_current": true, "reading": {"failure": null, "last_good": {"measured_at_ms": 1789999999100, "value": 1234}}},
+        "memory": {"age_ms": 900, "is_current": true, "reading": {"failure": null, "last_good": {"measured_at_ms": 1789999999100, "value": {"total_bytes": 17179869184, "used_bytes": 4294967296}}}},
+        "disk": {"age_ms": 900, "is_current": true, "reading": {"failure": null, "last_good": {"measured_at_ms": 1789999999100, "value": {"total_bytes": 429496729600, "used_bytes": 107374182400}}}}
       },
       {
         "target": "broken",
         "is_here": false,
+        "is_local": false,
         "error": null,
         "lost": null,
-        "cpu": {"age_ms": null, "is_old": false, "reading": {"failure": {"error": {"code": "not-reachable", "message": "for people"}, "failed_at_ms": 1789999997000}, "last_good": null}},
-        "memory": {"age_ms": null, "is_old": false, "reading": {"failure": {"error": {"code": "not-reachable", "message": "for people"}, "failed_at_ms": 1789999997000}, "last_good": null}},
-        "disk": {"age_ms": null, "is_old": false, "reading": {"failure": {"error": {"code": "not-reachable", "message": "for people"}, "failed_at_ms": 1789999997000}, "last_good": null}}
+        "cpu": {"age_ms": null, "is_current": false, "reading": {"failure": {"error": {"code": "not-reachable", "message": "for people"}, "failed_at_ms": 1789999997000}, "last_good": null}},
+        "memory": {"age_ms": null, "is_current": false, "reading": {"failure": {"error": {"code": "not-reachable", "message": "for people"}, "failed_at_ms": 1789999997000}, "last_good": null}},
+        "disk": {"age_ms": null, "is_current": false, "reading": {"failure": {"error": {"code": "not-reachable", "message": "for people"}, "failed_at_ms": 1789999997000}, "last_good": null}}
       },
       {
         "target": "clock",
         "is_here": false,
+        "is_local": false,
         "error": null,
         "lost": null,
-        "cpu": {"age_ms": null, "is_old": true, "reading": {"failure": null, "last_good": {"measured_at_ms": 1790003600000, "value": 500}}},
-        "memory": {"age_ms": null, "is_old": true, "reading": {"failure": null, "last_good": {"measured_at_ms": 1790003600000, "value": {"total_bytes": 17179869184, "used_bytes": 4294967296}}}},
-        "disk": {"age_ms": null, "is_old": true, "reading": {"failure": null, "last_good": {"measured_at_ms": 1790003600000, "value": {"total_bytes": 429496729600, "used_bytes": 107374182400}}}}
+        "cpu": {"age_ms": null, "is_current": false, "reading": {"failure": null, "last_good": {"measured_at_ms": 1790003600000, "value": 500}}},
+        "memory": {"age_ms": null, "is_current": false, "reading": {"failure": null, "last_good": {"measured_at_ms": 1790003600000, "value": {"total_bytes": 17179869184, "used_bytes": 4294967296}}}},
+        "disk": {"age_ms": null, "is_current": false, "reading": {"failure": null, "last_good": {"measured_at_ms": 1790003600000, "value": {"total_bytes": 429496729600, "used_bytes": 107374182400}}}}
       },
       {
         "target": "damaged",
         "is_here": false,
+        "is_local": false,
         "error": {"code": "invalid-message", "message": "for people"},
         "lost": null,
-        "cpu": {"age_ms": null, "is_old": false, "reading": {"failure": null, "last_good": null}},
-        "memory": {"age_ms": null, "is_old": false, "reading": {"failure": null, "last_good": null}},
-        "disk": {"age_ms": null, "is_old": false, "reading": {"failure": null, "last_good": null}}
+        "cpu": {"age_ms": null, "is_current": false, "reading": {"failure": null, "last_good": null}},
+        "memory": {"age_ms": null, "is_current": false, "reading": {"failure": null, "last_good": null}},
+        "disk": {"age_ms": null, "is_current": false, "reading": {"failure": null, "last_good": null}}
       },
       {
         "target": "failed",
         "is_here": false,
+        "is_local": false,
         "error": null,
         "lost": null,
-        "cpu": {"age_ms": 5000, "is_old": true, "reading": {"failure": {"error": {"code": "not-reachable", "message": "for people"}, "failed_at_ms": 1789999997000}, "last_good": {"measured_at_ms": 1789999995000, "value": 500}}},
-        "memory": {"age_ms": 5000, "is_old": true, "reading": {"failure": {"error": {"code": "not-reachable", "message": "for people"}, "failed_at_ms": 1789999997000}, "last_good": {"measured_at_ms": 1789999995000, "value": {"total_bytes": 17179869184, "used_bytes": 4294967296}}}},
-        "disk": {"age_ms": 5000, "is_old": true, "reading": {"failure": {"error": {"code": "not-reachable", "message": "for people"}, "failed_at_ms": 1789999997000}, "last_good": {"measured_at_ms": 1789999995000, "value": {"total_bytes": 429496729600, "used_bytes": 107374182400}}}}
+        "cpu": {"age_ms": 5000, "is_current": false, "reading": {"failure": {"error": {"code": "not-reachable", "message": "for people"}, "failed_at_ms": 1789999997000}, "last_good": {"measured_at_ms": 1789999995000, "value": 500}}},
+        "memory": {"age_ms": 5000, "is_current": false, "reading": {"failure": {"error": {"code": "not-reachable", "message": "for people"}, "failed_at_ms": 1789999997000}, "last_good": {"measured_at_ms": 1789999995000, "value": {"total_bytes": 17179869184, "used_bytes": 4294967296}}}},
+        "disk": {"age_ms": 5000, "is_current": false, "reading": {"failure": {"error": {"code": "not-reachable", "message": "for people"}, "failed_at_ms": 1789999997000}, "last_good": {"measured_at_ms": 1789999995000, "value": {"total_bytes": 429496729600, "used_bytes": 107374182400}}}}
       },
       {
         "target": "newer",
         "is_here": false,
+        "is_local": false,
         "error": {"code": "unsupported-version", "message": "for people"},
         "lost": null,
-        "cpu": {"age_ms": null, "is_old": false, "reading": {"failure": null, "last_good": null}},
-        "memory": {"age_ms": null, "is_old": false, "reading": {"failure": null, "last_good": null}},
-        "disk": {"age_ms": null, "is_old": false, "reading": {"failure": null, "last_good": null}}
+        "cpu": {"age_ms": null, "is_current": false, "reading": {"failure": null, "last_good": null}},
+        "memory": {"age_ms": null, "is_current": false, "reading": {"failure": null, "last_good": null}},
+        "disk": {"age_ms": null, "is_current": false, "reading": {"failure": null, "last_good": null}}
       },
       {
         "target": "partly",
         "is_here": false,
+        "is_local": false,
         "error": null,
         "lost": null,
-        "cpu": {"age_ms": 1000, "is_old": false, "reading": {"failure": null, "last_good": {"measured_at_ms": 1789999999000, "value": 500}}},
-        "memory": {"age_ms": 1000, "is_old": false, "reading": {"failure": null, "last_good": {"measured_at_ms": 1789999999000, "value": {"total_bytes": 17179869184, "used_bytes": 4294967296}}}},
-        "disk": {"age_ms": null, "is_old": false, "reading": {"failure": {"error": {"code": "internal", "message": "for people"}, "failed_at_ms": 1789999999000}, "last_good": null}}
+        "cpu": {"age_ms": 1000, "is_current": true, "reading": {"failure": null, "last_good": {"measured_at_ms": 1789999999000, "value": 500}}},
+        "memory": {"age_ms": 1000, "is_current": true, "reading": {"failure": null, "last_good": {"measured_at_ms": 1789999999000, "value": {"total_bytes": 17179869184, "used_bytes": 4294967296}}}},
+        "disk": {"age_ms": null, "is_current": false, "reading": {"failure": {"error": {"code": "internal", "message": "for people"}, "failed_at_ms": 1789999999000}, "last_good": null}}
       },
       {
         "target": "slept",
         "is_here": false,
+        "is_local": false,
         "error": null,
         "lost": null,
-        "cpu": {"age_ms": 18000000, "is_old": true, "reading": {"failure": null, "last_good": {"measured_at_ms": 1789982000000, "value": 500}}},
-        "memory": {"age_ms": 18000000, "is_old": true, "reading": {"failure": null, "last_good": {"measured_at_ms": 1789982000000, "value": {"total_bytes": 17179869184, "used_bytes": 4294967296}}}},
-        "disk": {"age_ms": 18000000, "is_old": true, "reading": {"failure": null, "last_good": {"measured_at_ms": 1789982000000, "value": {"total_bytes": 429496729600, "used_bytes": 107374182400}}}}
+        "cpu": {"age_ms": 18000000, "is_current": false, "reading": {"failure": null, "last_good": {"measured_at_ms": 1789982000000, "value": 500}}},
+        "memory": {"age_ms": 18000000, "is_current": false, "reading": {"failure": null, "last_good": {"measured_at_ms": 1789982000000, "value": {"total_bytes": 17179869184, "used_bytes": 4294967296}}}},
+        "disk": {"age_ms": 18000000, "is_current": false, "reading": {"failure": null, "last_good": {"measured_at_ms": 1789982000000, "value": {"total_bytes": 429496729600, "used_bytes": 107374182400}}}}
+      },
+      {
+        "target": "tablet",
+        "is_here": false,
+        "is_local": true,
+        "error": {"code": "wrong-target", "message": "for people"},
+        "lost": null,
+        "cpu": {"age_ms": null, "is_current": false, "reading": {"failure": null, "last_good": null}},
+        "memory": {"age_ms": null, "is_current": false, "reading": {"failure": null, "last_good": null}},
+        "disk": {"age_ms": null, "is_current": false, "reading": {"failure": null, "last_good": null}}
       },
       {
         "target": "unknown",
         "is_here": false,
+        "is_local": false,
         "error": null,
         "lost": null,
-        "cpu": {"age_ms": null, "is_old": false, "reading": {"failure": null, "last_good": null}},
-        "memory": {"age_ms": null, "is_old": false, "reading": {"failure": null, "last_good": null}},
-        "disk": {"age_ms": null, "is_old": false, "reading": {"failure": null, "last_good": null}}
+        "cpu": {"age_ms": null, "is_current": false, "reading": {"failure": null, "last_good": null}},
+        "memory": {"age_ms": null, "is_current": false, "reading": {"failure": null, "last_good": null}},
+        "disk": {"age_ms": null, "is_current": false, "reading": {"failure": null, "last_good": null}}
       }
     ]
   }

@@ -7,20 +7,22 @@
       {
         "target": "desk",
         "is_here": true,
+        "is_local": true,
         "error": null,
         "lost": {"code": "invalid-message", "message": "for people"},
-        "cpu": {"age_ms": 100, "is_old": false, "reading": {"failure": null, "last_good": {"measured_at_ms": 1789999999900, "value": 1234}}},
-        "memory": {"age_ms": 100, "is_old": false, "reading": {"failure": null, "last_good": {"measured_at_ms": 1789999999900, "value": {"total_bytes": 17179869184, "used_bytes": 4294967296}}}},
-        "disk": {"age_ms": 100, "is_old": false, "reading": {"failure": null, "last_good": {"measured_at_ms": 1789999999900, "value": {"total_bytes": 429496729600, "used_bytes": 107374182400}}}}
+        "cpu": {"age_ms": 100, "is_current": true, "reading": {"failure": null, "last_good": {"measured_at_ms": 1789999999900, "value": 1234}}},
+        "memory": {"age_ms": 100, "is_current": true, "reading": {"failure": null, "last_good": {"measured_at_ms": 1789999999900, "value": {"total_bytes": 17179869184, "used_bytes": 4294967296}}}},
+        "disk": {"age_ms": 100, "is_current": true, "reading": {"failure": null, "last_good": {"measured_at_ms": 1789999999900, "value": {"total_bytes": 429496729600, "used_bytes": 107374182400}}}}
       },
       {
         "target": "laptop",
         "is_here": false,
+        "is_local": false,
         "error": {"code": "not-paired", "message": "for people"},
         "lost": null,
-        "cpu": {"age_ms": 18000000, "is_old": true, "reading": {"failure": null, "last_good": {"measured_at_ms": 1789982000000, "value": 500}}},
-        "memory": {"age_ms": 18000000, "is_old": true, "reading": {"failure": null, "last_good": {"measured_at_ms": 1789982000000, "value": {"total_bytes": 17179869184, "used_bytes": 4294967296}}}},
-        "disk": {"age_ms": 18000000, "is_old": true, "reading": {"failure": null, "last_good": {"measured_at_ms": 1789982000000, "value": {"total_bytes": 429496729600, "used_bytes": 107374182400}}}}
+        "cpu": {"age_ms": 18000000, "is_current": false, "reading": {"failure": null, "last_good": {"measured_at_ms": 1789982000000, "value": 500}}},
+        "memory": {"age_ms": 18000000, "is_current": false, "reading": {"failure": null, "last_good": {"measured_at_ms": 1789982000000, "value": {"total_bytes": 17179869184, "used_bytes": 4294967296}}}},
+        "disk": {"age_ms": 18000000, "is_current": false, "reading": {"failure": null, "last_good": {"measured_at_ms": 1789982000000, "value": {"total_bytes": 429496729600, "used_bytes": 107374182400}}}}
       }
     ]
   }

@@ -40,7 +40,7 @@ A time is from the start of the program to its end, with only the variables that
 - **Your computer.** A slow disk, a virus scanner or other work can make every number higher.
 - **Your network.** Both sides of B4 and B5 are on one computer. A real connection adds its own delay to every question and answer.
 - **The first time.** Only repeated runs count, when the system has the files in memory already.
-- **Many computers.** B5 has three. A test has a hundred, of which 98 are silent, and wants the same 5 seconds.
+- **Many computers.** B5 has three. A test has a hundred, of which 98 are silent, and only proves that they do not wait for each other.
 - **Large packages on their way.** B4 sends 5 KiB. No limit says how long an installation of 6.5 MB takes, or how much memory `fleet apply` needs.
 - **A loss of power.** The recovery row kills the program, not the computer.
 - **Every moment of a crash.** The kills come at random steps, and most hit the early ones. The tests cover each step, without measuring time.

@@ -10,18 +10,27 @@ For programs that show or use what Fleet knows, such as a desktop app. Start `fl
 | `fleet config check --json` | `fleet.config-check` | At once |
 | `fleet status --all --json` | `fleet.overview`: what is stored about all computers | At once, without a connection |
 | `fleet status --all --refresh --json` | `fleet.overview`, after measuring all of them | At least a second, at most 5 |
+| `fleet status --refresh --json` | [`fleet.status`](status.md#json), after measuring only this computer. Works without a configuration, and `--all` does not | About a second |
 | `fleet status --target ID --refresh --json` | [`fleet.status`](status.md#json), after measuring one | At least a second, at most 5 |
 
-The configuration comes from `--config PATH`, or else from `FLEET_CONFIG` or [the usual place](configuration.md). None of these commands asks a question or reads its input. An app that was not started from a terminal has to pass on `HOME`, and `SSH_AUTH_SOCK` if the keys are in an agent.
+The 5 seconds are for one call. Many calls at the same time can take longer, because they store their answers one by one. More than about ten computers behind one host need [a setting there](status.md#all-computers-at-once).
+
+The configuration comes from `--config PATH`, or else from `FLEET_CONFIG` or [the usual place](configuration.md). None of these commands asks a question or reads its input.
+
+An app that was not started from a terminal can lack variables that Fleet needs. Pass on:
+
+- `HOME`, always.
+- `FLEET_HOME`, `FLEET_CONFIG` and `XDG_STATE_HOME` if they are set. Without them the app can show another state than the command line does.
+- `SSH_AUTH_SOCK` if the keys are in an agent, and `PATH` if the SSH configuration has a `ProxyCommand`.
 
 ## Read the answer
 
 There is exactly one document on standard output, also after an error. In this order:
 
-1. **`version.major`** has to be one that you know. If not, stop and say so.
-2. **`schema`** says what you got. Instead of the document in the table it can be:
-   - `fleet.config-check` with exit code 3: there is no configuration, or it is wrong. `problems` says what, with a `code` for each. A missing file is `missing-file`.
+1. **`schema`** says what you got. Instead of the document in the table it can be:
+   - `fleet.config-check` with exit code 3: there is no configuration, or it is wrong. `problems` says what, with a `code` for each. If a file does not exist, that is `missing-file`, and `problems[].file` says which: `config` or `lock`.
    - `fleet.error`: the command failed as a whole. It has a `code`.
+2. **`version.major`** has to be one that you know for this schema. If not, stop and say so.
 3. **Ignore fields that you do not know.** They can be new.
 4. **Treat an unknown error code as an error**, and show its `message`. Never read anything out of a `message` or out of the output without `--json`: those are for people and can change.
 
@@ -35,23 +44,39 @@ No document at all means that Fleet was stopped or could not start.
 
 ## Show a computer
 
-`computers` in `fleet.overview` has this computer first (`is_here`), and then all others by name. `target` is the name, or `null` if the configuration has none for this computer. Look at `error` first, and then at `cpu`, `memory` and `disk` one by one, because each can have its own story:
+`computers` in `fleet.overview` has this computer first (`is_here`), and then all others by name. `target` is the name, or `null` if the configuration has none for this computer. Look at `error` first, and then at `cpu`, `memory` and `disk` one by one, because each can have its own story.
 
 | What you see | What it means |
 |---|---|
+| `is_current` is `true` | The value says how the computer is now |
 | `last_good` and `failure` are `null`, and so is `error` | Never measured |
-| `last_good`, and `is_old` is `false` | This is how the computer is now |
-| `is_old` is `true`, `failure` is `null` | The last measurement went well, but was too long ago. If `age_ms` is `null`, the clock was set back and nobody knows how long |
-| `failure` is not `null` | The last attempt failed, at `failed_at_ms`. `last_good` is the value from before, or `null` if there never was one. A computer that is off has this at all three values |
-| `failure` at one or two of the three | Only those could not be measured |
-| `error` is `wrong-target` and there are no values | The configuration calls it `local`, but it is another computer than this one. It is never measured |
-| `error` without `--refresh` | What is stored about it cannot be used. `unsupported-version`: a newer Fleet stored it, and nothing replaces it. Any other code: it is damaged, and the next `--refresh` replaces it |
-| `error` with `--refresh` | It was not asked, or the answer could not be stored. `not-paired`: [pair with it](pairing.md) first. `wrong-target`, `foreign-owner` or `not-permitted`: the configuration changed since, so pair again. `busy`: somebody paired again at this moment, so ask again |
+| `last_good` is there, `is_current` is `false`, `failure` is `null` | The last measurement went well, but was too long ago. If `age_ms` is `null`, the clock was set back and nobody knows how long |
+| `failure` is not `null` | It was asked, and the last attempt failed at `failed_at_ms`. `last_good` is the value from before, or `null` if there never was one. If only one or two of the three have this, the others were measured |
+| `error` is not `null` | It could not be asked, or what is stored about it cannot be used. The values from before are still there if Fleet can read them |
 | `lost` is not `null` | The values from before were damaged and are gone. Only said once, by the refresh that replaced them |
 
-With an `error` the values from before are still there if Fleet can read them. Without `--refresh` nobody looks at the pairing, so a computer that was never paired is just never measured.
+**Use `is_current`, not a rule of your own.** It is `true` only if there is a value, the last attempt went well, and the value is known to be at most 30 seconds old at `now_ms`. If you keep a document on the screen for longer, ask again. `fleet.status` does not have this field: right after a `--refresh`, a value without a `failure` is the current one.
 
-- **Use `is_old`, not a rule of your own.** It is `true` if the last attempt failed, if the age is unknown, or if the value is more than 30 seconds old. It counts at `now_ms`. If you keep a document on the screen for longer, ask again.
+### Why an attempt failed
+
+`failure.error.code` says it. A computer that is off has the same one at all three values:
+
+- `not-reachable`: it is off, or there was no connection or no answer in time.
+- `not-paired`: it answered, but does not know this computer any more. [Pair again](pairing.md).
+- Any other: show the `message`.
+
+### Why there is an error
+
+`is_local` says whether the configuration has the computer with `transport = "local"`. It is `false` for this computer if it has no name there.
+
+- **`is_local` without `is_here`**: the configuration calls it local, but it is another computer, or Fleet cannot tell. It is never measured here. The code is mostly `wrong-target`. If the file that says who this computer is cannot be used, the code tells that, and this computer is in the list without a name.
+- **After `--refresh`, not `is_local`**: `not-paired` means [pair with it](pairing.md) first. `wrong-target`, `foreign-owner` and `not-permitted` mean that the configuration changed since, so pair again. `busy` means that somebody paired again at this moment, so ask again.
+- **Any other**: a refresh replaces stored values that are damaged. If the error is still there after one refresh, a person has to look, and the `message` says where. Do not refresh again and again for it.
+
+Without `--refresh` nobody looks at the pairing, so a computer that was never paired is just never measured.
+
+### Times and numbers
+
 - `now_ms` and all other times come from the clock of this computer, also for values of others.
 - `cpu` is in steps of 0.01%, so 10000 is all of it. `memory` and `disk` are in bytes.
 
@@ -60,4 +85,4 @@ With an `error` the values from before are still there if Fleet can read them. W
 - **Fleet sends no notifications and measures nothing by itself.** Ask as often as you want to know.
 - **Calls may overlap**, also with those of other programs and of a person. The newest measurement wins.
 - **Show what works before the rest.** Every answer is stored as soon as it is there. While `--refresh` still waits for a computer that is off, `fleet status --all --json` in another process already has the new values of the others.
-- If you stop a `--refresh` halfway, what was stored stays. `ssh` can then stay for up to 45 seconds with a computer that is silent.
+- If you stop a `--refresh` halfway, what was stored stays. `ssh` can then stay for about a minute with a computer that is silent.
