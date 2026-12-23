@@ -16,15 +16,17 @@ use crate::store::{Lock, Store};
 /// Whoever has it is the only one that carries out an operation. Not the lock of
 /// the runs, because an operation can take minutes.
 const LOCK: &str = "operations";
+/// Holds the last operation that began.
 const OPEN: &str = "operations/open.json";
 const PLANS: &str = "operations/plans";
+const COURSES: &str = "operations/courses";
 
 fn plan_path(run: &RunId) -> String {
     format!("{PLANS}/{run}.json")
 }
 
 fn course_path(run: &RunId) -> String {
-    format!("operations/courses/{run}.json")
+    format!("{COURSES}/{run}.json")
 }
 
 /// What a wish comes down to on this computer.
@@ -85,13 +87,12 @@ pub fn propose(
             refused,
         });
     }
-    let body = OperationBody {
-        made_at_ms: clock(),
-        steps,
-    };
+    let body = OperationBody::new(clock(), steps);
     let operation = Operation::new(RunId::from_random(random()?), body)?;
     // It is no problem if an old one stays.
-    let _ = remove_expired(store, clock());
+    if let Ok(_lock) = alone(store) {
+        let _ = remove_expired(store, clock());
+    }
     store.create(&plan_path(&operation.run), &encode(&operation)?)?;
     Ok(Proposal {
         operation: Some(operation),
@@ -99,30 +100,31 @@ pub fn propose(
     })
 }
 
-/// Plans that nobody carried out and nobody can any more.
+/// Plans that nobody carried out and nobody can any more. One that cannot be read
+/// stays.
 fn remove_expired(store: &Store, now: Millis) -> Result<(), Error> {
     for name in store.list(PLANS)? {
         let Some(Ok(run)) = name.strip_suffix(".json").map(str::parse) else {
             continue;
         };
-        if store.read(&course_path(&run))?.is_some() {
+        let Ok(None) = store.read(&course_path(&run)) else {
             continue;
-        }
-        let Some(operation) = load::<Operation>(store, &plan_path(&run))? else {
+        };
+        let Ok(Some(operation)) = load::<Operation>(store, &plan_path(&run)) else {
             continue;
         };
         let age = now.checked_sub(operation.body.made_at_ms);
-        // Twice, so that whoever is carrying it out now has written that down.
         if age.is_some_and(|age| age > 2 * OPERATION_MS) {
-            store.remove(&plan_path(&run))?;
+            let _ = store.remove(&plan_path(&run));
         }
     }
     Ok(())
 }
 
 /// Carries out an operation that was planned here, once. If it was carried out
-/// before, this only tells how that went. `OutcomeUnknown` means that it began and
-/// that nobody can say how it ended, and after any other error it did not begin.
+/// before, this only tells how that went. `OutcomeUnknown` means that it began, now
+/// or before, and that nobody can say how it ended. After any other error it did
+/// not begin.
 pub fn carry_out(
     store: &Store,
     hands: &dyn Hands,
@@ -131,20 +133,24 @@ pub fn carry_out(
     tell: &mut Tell<'_>,
 ) -> Result<OperationReport, Error> {
     let run = &approval.run;
-    let lock = alone(store)?;
-    settle_open(store, &lock, hands, clock)?;
-    let report = settle_one(store, hands, run, clock)?;
-    if report.course.is_some() {
-        return Ok(report);
+    let _lock = alone(store)?;
+    if !matches!(store.read(&course_path(run)), Ok(None)) {
+        return settle_one(store, hands, run, clock).map_err(|e| untold(run, &e));
     }
-    let operation = report.operation;
+    let operation = report(store, run)?.operation;
+    settle_open(store, hands, clock);
     approval.allows(&operation, clock())?;
     // What this is based on has to be there still after a loss of power.
     store.flush(PLANS)?;
-    let mut course = Course::new(&operation, clock());
+    let mut course = Course::new(&operation, approval, clock());
     // In this order an operation that began is never without a name.
     store.replace(OPEN, &encode(&course)?)?;
-    store.create(&course_path(run), &encode(&course)?)?;
+    let begun = store.create(&course_path(run), &encode(&course)?);
+    // It can be there and not be certain to last. It did nothing yet.
+    begun.map_err(|e| match e.code {
+        ErrorCode::NotDurable => untold(run, &e),
+        _ => e,
+    })?;
     let result = steps(store, hands, &operation, &mut course, clock, tell);
     result.map_err(|e| untold(run, &e))?;
     OperationReport::new(operation, Some(course))
@@ -160,6 +166,14 @@ fn steps(
 ) -> Result<(), Error> {
     for (index, task) in operation.body.steps.iter().enumerate() {
         let at = at(operation, index);
+        // Looking can take a while too.
+        let mut alive = || {
+            tell(Progress {
+                items: index as u64,
+                ..Progress::default()
+            });
+        };
+        alive();
         let (state, error) = match hands.check(at, task) {
             Ok(Ready::Already) => (StepState::Already, None),
             Err(e) => (StepState::Blocked, Some(e)),
@@ -169,7 +183,8 @@ fn steps(
                 crash::point("before a step of an operation");
                 let tried = hands.carry_out(at, task, tell);
                 crash::point("after a step of an operation");
-                judge(Some(tried), hands.is_done(at, task))
+                tell(Progress::default());
+                judge(Some(tried), hands.is_done(at, task), task.goes_on_ms() > 0)
             }
         };
         course.steps[index] = StepRecord::new(state, clock(), error);
@@ -191,14 +206,12 @@ fn save(store: &Store, course: &Course) -> Result<(), Error> {
 
 fn end(store: &Store, course: &mut Course, now: Millis) -> Result<(), Error> {
     course.ended_at_ms = Some(now);
-    save(store, course)?;
-    // It has ended whether or not this works. The next one replaces the name.
-    let _ = store.remove(OPEN);
-    Ok(())
+    save(store, course)
 }
 
-/// Finds out how an operation ended that was stopped halfway. It takes no step: not
-/// again, and not one that was still to come.
+/// Finds out how an operation ended that was stopped halfway, or of which that could
+/// not be told before. It takes no step: not again, and not one that was still to
+/// come. One that never began is taken back.
 pub fn settle(
     store: &Store,
     hands: &dyn Hands,
@@ -215,36 +228,53 @@ fn settle_one(
     run: &RunId,
     clock: &dyn Fn() -> Millis,
 ) -> Result<OperationReport, Error> {
-    let report = report(store, run)?;
-    let Some(mut course) = report.course.filter(|course| course.ended_at_ms.is_none()) else {
-        return self::report(store, run);
+    let OperationReport {
+        operation, course, ..
+    } = report(store, run)?;
+    let Some(mut course) = course else {
+        let course = Course::withdrawn(&operation, clock());
+        store.create(&course_path(run), &encode(&course)?)?;
+        return OperationReport::new(operation, Some(course));
     };
-    let operation = report.operation;
+    let mut has_changed = course.ended_at_ms.is_none();
     for (index, task) in operation.body.steps.iter().enumerate() {
-        if course.steps[index].state == StepState::Started {
-            let (state, error) = judge(None, hands.is_done(at(&operation, index), task));
-            course.steps[index] = StepRecord::new(state, clock(), error);
+        let step = &course.steps[index];
+        if !matches!(step.state, StepState::Started | StepState::Unknown) {
+            continue;
         }
+        let is_done = hands.is_done(at(&operation, index), task);
+        let now = clock();
+        // Counts from its start, or else from the first time that nobody could tell.
+        let passed = now.saturating_sub(step.at_ms.unwrap_or(now));
+        let (state, error) = judge(None, is_done, passed < task.goes_on_ms());
+        // The moment of one that stays unknown stays too, or it would never end.
+        let at_ms = match (step.state, state) {
+            (StepState::Unknown, StepState::Unknown) => step.at_ms.unwrap_or(now),
+            _ => now,
+        };
+        course.steps[index] = StepRecord::new(state, at_ms, error);
+        has_changed = true;
     }
-    end(store, &mut course, clock())?;
+    if has_changed {
+        let ended = course.ended_at_ms.unwrap_or_else(clock);
+        end(store, &mut course, ended)?;
+    }
     OperationReport::new(operation, Some(course))
 }
 
-/// One that was stopped halfway does not hold up the next one.
-fn settle_open(
-    store: &Store,
-    _: &Lock,
-    hands: &dyn Hands,
-    clock: &dyn Fn() -> Millis,
-) -> Result<(), Error> {
-    let Some(open) = load::<Course>(store, OPEN)? else {
-        return Ok(());
-    };
-    // Without a journal it was stopped before it began.
-    if store.read(&course_path(&open.run))?.is_some() {
-        settle_one(store, hands, &open.run, clock)?;
+/// Finds out how the last one ended, if it was stopped halfway. No step builds on
+/// another one, and each looks at what is there first. So one of which this cannot be
+/// told does not hold up the next. Its own journal still says that it did not end.
+fn settle_open(store: &Store, hands: &dyn Hands, clock: &dyn Fn() -> Millis) {
+    if let Ok(Some(open)) = load::<Course>(store, OPEN)
+        && let Ok(OperationReport {
+            course: Some(course),
+            ..
+        }) = report(store, &open.run)
+        && course.ended_at_ms.is_none()
+    {
+        let _ = settle_one(store, hands, &open.run, clock);
     }
-    store.remove(OPEN)
 }
 
 /// What is written down about an operation that was planned here. This needs no

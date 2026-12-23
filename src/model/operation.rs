@@ -4,7 +4,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::{Digest, MAX_CLOCK_SKEW_MS, Millis, RunId, Target, TargetId};
+use super::{Digest, MAX_CLOCK_SKEW_MS, Millis, RunId};
 use crate::contract::{self, Message};
 use crate::error::{Error, ErrorCode};
 
@@ -12,8 +12,13 @@ use crate::error::{Error, ErrorCode};
 /// lasts.
 pub const OPERATION_MS: Millis = 15 * 60_000;
 
-/// More than anybody can judge at once, and it always fits in a document.
+/// More than anybody can judge at once.
 pub const MAX_STEPS: usize = 200;
+
+/// The most bytes of a plan, and the most characters of the error of a step. With
+/// these, what happened always fits in one document next to the plan.
+const MAX_BODY: usize = 400_000;
+const MAX_ERROR: usize = 300;
 
 /// What somebody asks for. The computer itself finds out what that means there.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -69,13 +74,41 @@ impl Task {
             Self::StopContainer(_) => Recovery::Compensable,
         }
     }
+
+    /// How long it can still go on after Fleet itself was stopped, because something
+    /// else is doing it.
+    pub fn goes_on_ms(&self) -> Millis {
+        match self {
+            // Docker finishes what it was asked to.
+            Self::StopContainer(step) => (Millis::from(step.patience_s) + 30) * 1000,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct OperationBody {
     pub made_at_ms: Millis,
+    /// Of all steps together: that of the worst one.
+    pub recovery: Recovery,
     pub steps: Vec<Task>,
+}
+
+impl OperationBody {
+    pub fn new(made_at_ms: Millis, steps: Vec<Task>) -> Self {
+        Self {
+            made_at_ms,
+            recovery: worst(&steps),
+            steps,
+        }
+    }
+}
+
+fn worst(steps: &[Task]) -> Recovery {
+    [Recovery::Irreversible, Recovery::Compensable]
+        .into_iter()
+        .find(|worst| steps.iter().any(|step| step.recovery() == *worst))
+        .unwrap_or(Recovery::Reversible)
 }
 
 /// A plan that is kept on the computer that it is about. Only that computer makes
@@ -99,29 +132,25 @@ impl Message for Operation {
 
 impl Operation {
     pub fn new(run: RunId, body: OperationBody) -> Result<Self, Error> {
+        let is_small = contract::encode(&body)?.len() <= MAX_BODY;
+        if !(1..=MAX_STEPS).contains(&body.steps.len()) || !is_small {
+            let message = "this is too much at once; ask for a part of it";
+            return Err(Error::new(ErrorCode::InvalidValue, message));
+        }
         let digest = contract::digest(&body)?;
-        let operation = Self { run, digest, body };
-        operation.check()?;
-        Ok(operation)
+        Ok(Self { run, digest, body })
     }
 
     /// For one that was stored or came from another computer.
     pub fn check(&self) -> Result<(), Error> {
-        let steps = self.body.steps.len();
-        if contract::digest(&self.body)? != self.digest || !(1..=MAX_STEPS).contains(&steps) {
-            let message = format!("the operation {} is not as Fleet made it", self.run);
-            return Err(Error::new(ErrorCode::DamagedPlan, message));
+        let same = Self::new(self.run.clone(), self.body.clone());
+        if same.is_ok_and(|same| same.digest == self.digest)
+            && self.body.recovery == worst(&self.body.steps)
+        {
+            return Ok(());
         }
-        Ok(())
-    }
-
-    /// The worst of all steps.
-    pub fn recovery(&self) -> Recovery {
-        let all = || self.body.steps.iter().map(Task::recovery);
-        [Recovery::Irreversible, Recovery::Compensable]
-            .into_iter()
-            .find(|worst| all().any(|recovery| recovery == *worst))
-            .unwrap_or(Recovery::Reversible)
+        let message = format!("the operation {} is not as Fleet made it", self.run);
+        Err(Error::new(ErrorCode::DamagedPlan, message))
     }
 }
 
@@ -161,12 +190,21 @@ pub struct Approval {
 }
 
 impl Approval {
-    pub fn new(operation: &Operation, is_confirmed: bool, now: Millis) -> Self {
+    /// For what can be undone or made good: that somebody asked for it is enough.
+    pub fn new(operation: &Operation, now: Millis) -> Self {
         Self {
             run: operation.run.clone(),
             operation: operation.digest.clone(),
-            is_confirmed,
+            is_confirmed: false,
             given_at_ms: now,
+        }
+    }
+
+    /// Only after a person saw what cannot be undone, and typed `yes`.
+    pub fn confirmed(operation: &Operation, now: Millis) -> Self {
+        Self {
+            is_confirmed: true,
+            ..Self::new(operation, now)
         }
     }
 
@@ -179,7 +217,7 @@ impl Approval {
                 "the approval is for another operation",
             );
         }
-        if operation.recovery() == Recovery::Irreversible && !self.is_confirmed {
+        if operation.body.recovery == Recovery::Irreversible && !self.is_confirmed {
             let message = "this cannot be undone, so a person has to confirm it";
             return deny(ErrorCode::ApprovalRequired, message);
         }
@@ -212,9 +250,10 @@ pub enum StepState {
     Already,
     /// It is not what was planned any more, so nothing was done.
     Blocked,
-    /// It was tried, and is not or not completely done.
+    /// It was tried, and is not or not completely done. It never will be.
     Failed,
-    /// It was tried, and nobody can tell what is there now.
+    /// It was tried, and nobody can tell yet whether it was done. Looking again later
+    /// can help.
     Unknown,
 }
 
@@ -238,6 +277,13 @@ impl StepRecord {
     }
 
     pub fn new(state: StepState, at_ms: Millis, error: Option<Error>) -> Self {
+        let error = error.map(|e| {
+            let text = e.to_string();
+            match text.char_indices().nth(MAX_ERROR) {
+                Some((end, _)) => Error::new(e.code, format!("{}…", &text[..end])),
+                None => e,
+            }
+        });
         Self {
             state,
             at_ms: Some(at_ms),
@@ -252,6 +298,8 @@ impl StepRecord {
 pub struct Course {
     pub run: RunId,
     pub operation: Digest,
+    /// What allowed it. `None` if it was taken back before it began.
+    pub approval: Option<Approval>,
     pub started_at_ms: Millis,
     pub ended_at_ms: Option<Millis>,
     /// In the order of the operation.
@@ -263,13 +311,29 @@ impl Message for Course {
 }
 
 impl Course {
-    pub fn new(operation: &Operation, now: Millis) -> Self {
+    pub fn new(operation: &Operation, approval: &Approval, now: Millis) -> Self {
         Self {
             run: operation.run.clone(),
             operation: operation.digest.clone(),
+            approval: Some(approval.clone()),
             started_at_ms: now,
             ended_at_ms: None,
             steps: vec![StepRecord::waiting(); operation.body.steps.len()],
+        }
+    }
+
+    /// One that will never begin, also if an approval is still on its way.
+    pub fn withdrawn(operation: &Operation, now: Millis) -> Self {
+        let message = "this was taken back before anybody carried it out";
+        let error = Error::new(ErrorCode::Withdrawn, message);
+        let step = StepRecord::new(StepState::Blocked, now, Some(error));
+        Self {
+            run: operation.run.clone(),
+            operation: operation.digest.clone(),
+            approval: None,
+            started_at_ms: now,
+            ended_at_ms: Some(now),
+            steps: vec![step; operation.body.steps.len()],
         }
     }
 
@@ -291,24 +355,35 @@ impl Course {
 }
 
 /// What became of a step, from what the attempt said and what is there now.
-/// `tried` is `None` if the process died during the attempt.
+/// `tried` is `None` if the process died during the attempt. `goes_on` tells whether
+/// something else can still be doing it.
 pub fn judge(
     tried: Option<Result<(), Error>>,
     is_done: Result<bool, Error>,
+    goes_on: bool,
 ) -> (StepState, Option<Error>) {
+    let failed = |e| (StepState::Failed, Some(e));
     match (is_done, tried) {
         // What is there counts, and not what the attempt said about it.
         (Ok(true), _) => (StepState::Done, None),
-        (Ok(false), Some(Err(e))) => (StepState::Failed, Some(e)),
+        (Ok(false), Some(Err(e))) if goes_on && e.code == ErrorCode::TimedOut => {
+            let message = format!("{e}; it is not done, and can still go on");
+            (StepState::Unknown, Some(Error::new(e.code, message)))
+        }
+        (Ok(false), Some(Err(e))) => failed(e),
         (Ok(false), Some(Ok(()))) => {
             let message = "it went without an error, but it is not done";
-            let error = Error::new(ErrorCode::Internal, message);
-            (StepState::Failed, Some(error))
+            failed(Error::new(ErrorCode::Internal, message))
+        }
+        (Ok(false), None) if goes_on => {
+            let message =
+                "Fleet was stopped while it did this. It is not done, and can still go on";
+            let error = Error::new(ErrorCode::Interrupted, message);
+            (StepState::Unknown, Some(error))
         }
         (Ok(false), None) => {
             let message = "Fleet was stopped while it did this. It is not done, or only in part";
-            let error = Error::new(ErrorCode::Interrupted, message);
-            (StepState::Failed, Some(error))
+            failed(Error::new(ErrorCode::Interrupted, message))
         }
         (Err(e), Some(Err(first))) if first != e => {
             let message = format!("{first}; and what is there now cannot be read: {e}");
@@ -396,26 +471,6 @@ fn outcome(course: Option<&Course>) -> Outcome {
     }
 }
 
-/// An operation on another computer, and the way to it. Stored before it can be
-/// carried out there.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct SentOperation {
-    pub route: super::Route,
-    pub target: Target,
-    pub operation: Operation,
-}
-
-impl Message for SentOperation {
-    const SCHEMA: &'static str = "fleet.sent-operation";
-}
-
-impl SentOperation {
-    pub fn id(&self) -> &TargetId {
-        &self.target.id
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -434,10 +489,7 @@ mod tests {
     }
 
     fn operation(steps: Vec<Task>) -> Operation {
-        let body = OperationBody {
-            made_at_ms: 1_000_000,
-            steps,
-        };
+        let body = OperationBody::new(1_000_000, steps);
         Operation::new(RunId::from_random([1; 16]), body).unwrap()
     }
 
@@ -445,11 +497,11 @@ mod tests {
     fn an_operation_is_as_final_as_its_worst_step() {
         let [stop, lose] = [false, true].map(container);
         assert_eq!(
-            operation(vec![stop.clone()]).recovery(),
+            operation(vec![stop.clone()]).body.recovery,
             Recovery::Compensable
         );
         let worst = operation(vec![stop.clone(), lose, stop]);
-        assert_eq!(worst.recovery(), Recovery::Irreversible);
+        assert_eq!(worst.body.recovery, Recovery::Irreversible);
     }
 
     #[test]
@@ -458,13 +510,34 @@ mod tests {
         let mut changed = good.clone();
         changed.body.steps = vec![container(true)];
         assert_eq!(changed.check().unwrap_err().code, ErrorCode::DamagedPlan);
-        for steps in [vec![], vec![container(false); MAX_STEPS + 1]] {
-            let body = OperationBody {
-                steps,
-                ..good.body.clone()
-            };
-            assert!(Operation::new(good.run.clone(), body).is_err());
+        // Not even if the digest is right.
+        let mut lying = operation(vec![container(true)]);
+        lying.body.recovery = Recovery::Reversible;
+        lying.digest = contract::digest(&lying.body).unwrap();
+        assert_eq!(lying.check().unwrap_err().code, ErrorCode::DamagedPlan);
+        let mut long = container(false);
+        let Task::StopContainer(step) = &mut long;
+        step.name = "x".repeat(MAX_BODY);
+        for steps in [vec![], vec![container(false); MAX_STEPS + 1], vec![long]] {
+            let body = OperationBody::new(1, steps);
+            let error = Operation::new(good.run.clone(), body).unwrap_err();
+            assert_eq!(error.code, ErrorCode::InvalidValue);
         }
+    }
+
+    #[test]
+    fn whatever_happens_to_the_largest_plan_can_be_written_down() {
+        let mut step = container(false);
+        let Task::StopContainer(task) = &mut step;
+        task.name = "\u{1}".repeat(270);
+        let plan = operation(vec![step; MAX_STEPS]);
+        assert!(contract::encode(&plan.body).unwrap().len() > MAX_BODY * 9 / 10);
+        let mut course = Course::new(&plan, &Approval::new(&plan, 1), 1);
+        let error = Error::new(ErrorCode::OutdatedPlan, "\u{10ffff}".repeat(1000));
+        let last = StepRecord::new(StepState::Failed, Millis::MAX, Some(error));
+        course.steps = vec![last; MAX_STEPS];
+        let report = OperationReport::new(plan, Some(course)).unwrap();
+        contract::encode(&report).unwrap();
     }
 
     #[test]
@@ -474,7 +547,7 @@ mod tests {
             operation(vec![container(false)]),
             operation(vec![container(true)]),
         );
-        let given = Approval::new(&stop, false, made + 10);
+        let given = Approval::new(&stop, made + 10);
         let code = |approval: &Approval, operation, now| {
             let result = approval.allows(operation, now);
             result.err().map(|e| e.code)
@@ -496,23 +569,34 @@ mod tests {
         let early = made - MAX_CLOCK_SKEW_MS - 1;
         assert_eq!(code(&given, &stop, early), Some(ErrorCode::NotPermitted));
 
-        let asked = Approval::new(&lose, false, made);
+        let asked = Approval::new(&lose, made);
         assert_eq!(code(&asked, &lose, made), Some(ErrorCode::ApprovalRequired));
-        let typed = Approval::new(&lose, true, made);
+        let typed = Approval::confirmed(&lose, made);
         assert_eq!(code(&typed, &lose, made), None);
     }
 
     #[test]
     fn what_is_there_decides_what_became_of_a_step() {
         let error = |text: &str| Error::new(ErrorCode::Internal, text);
-        let state = |tried, found| judge(tried, found).0;
-        assert_eq!(state(Some(Err(error("no"))), Ok(true)), StepState::Done);
-        assert_eq!(state(None, Ok(true)), StepState::Done);
-        for tried in [None, Some(Ok(())), Some(Err(error("no")))] {
-            assert_eq!(state(tried.clone(), Ok(false)), StepState::Failed);
-            assert_eq!(state(tried, Err(error("?"))), StepState::Unknown);
+        let state = |tried, found, goes_on| judge(tried, found, goes_on).0;
+        for goes_on in [false, true] {
+            assert_eq!(
+                state(Some(Err(error("no"))), Ok(true), goes_on),
+                StepState::Done
+            );
+            assert_eq!(state(None, Ok(true), goes_on), StepState::Done);
+            for tried in [Some(Ok(())), Some(Err(error("no")))] {
+                assert_eq!(state(tried.clone(), Ok(false), goes_on), StepState::Failed);
+                assert_eq!(state(tried, Err(error("?")), goes_on), StepState::Unknown);
+            }
         }
-        let (_, why) = judge(Some(Err(error("no"))), Err(error("?")));
+        // Nobody can say yet that something else did not finish it.
+        let late = Some(Err(Error::new(ErrorCode::TimedOut, "late")));
+        for tried in [None, late] {
+            assert_eq!(state(tried.clone(), Ok(false), true), StepState::Unknown);
+            assert_eq!(state(tried, Ok(false), false), StepState::Failed);
+        }
+        let (_, why) = judge(Some(Err(error("no"))), Err(error("?")), false);
         assert_eq!(
             why.unwrap().to_string(),
             "no; and what is there now cannot be read: ?"
@@ -524,7 +608,7 @@ mod tests {
         use StepState::*;
         let stop = operation(vec![container(false); 2]);
         let outcome = |states: [StepState; 2], ended| {
-            let mut course = Course::new(&stop, 1);
+            let mut course = Course::new(&stop, &Approval::new(&stop, 1), 1);
             course.steps = states.map(|s| StepRecord::new(s, 2, None)).to_vec();
             course.ended_at_ms = ended;
             OperationReport::new(stop.clone(), Some(course)).map(|r| r.outcome)

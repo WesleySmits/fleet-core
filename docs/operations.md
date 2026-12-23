@@ -12,7 +12,7 @@ An operation changes something on a computer that is not a skill, such as stoppi
 
 ## Can it be undone
 
-Every plan says it, in one of three words:
+Every plan says it as `recovery`, in one of three words:
 
 | Word | Meaning | What you have to do |
 |---|---|---|
@@ -33,14 +33,18 @@ Each step stands alone. If one is blocked or fails, the others go on.
 | `done` | It was read back |
 | `already` | It was so already, and nothing was done |
 | `blocked` | It is not what was planned any more, or nobody could tell, so nothing was done |
-| `failed` | It was tried, and it is not done, or only in part |
-| `unknown` | It was tried, and nobody can tell what is there now |
+| `failed` | It was tried, and it is not done, or only in part. That will not change any more |
+| `unknown` | It was tried, and nobody can tell yet. It cannot be looked up now, or something else, such as Docker, can still be doing it |
 
 The whole is `not-started`, `unfinished`, `done`, `partly`, `not-done` or `unknown`.
 
 ## If Fleet is stopped halfway
 
-Fleet never does a step again by itself, and does not go on with the steps that were still to come. The next operation, or `fleet reconcile`, looks what became of the step that was going on, writes that down and ends the operation. To do the rest, give the command again. That makes a new plan of what is there then.
+Fleet never does a step again by itself, and does not go on with the steps that were still to come. The next operation looks what became of the step that was going on, writes that down and ends the operation. `fleet reconcile RUN` does the same for one operation, and also looks again at steps that are `unknown`. To do the rest, give the command again. That makes a new plan of what is there then.
+
+`fleet reconcile` for a plan that nobody carried out takes it back. An approval that was still on its way then does nothing. Its steps are `blocked`, with the code `withdrawn`.
+
+If the journal of the last operation cannot be read, that does not hold up the next one: no step builds on another, and each looks at what is there first. `fleet reconcile RUN` keeps saying what is wrong with it. The files are never repaired or removed.
 
 One operation at a time goes on on each computer. Another one gets `busy`.
 

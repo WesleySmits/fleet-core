@@ -10,6 +10,7 @@ use std::fs;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
+use fleet::contract::{Message, decode, encode};
 use fleet::error::{Error, ErrorCode};
 use fleet::model::*;
 use fleet::operate::{At, Found, Hands, Ready, Tell, carry_out, propose, report, settle};
@@ -94,6 +95,9 @@ impl Hands for Files {
             .open(self.folder.join("log"))
             .unwrap();
         writeln!(log, "{} {} {}", at.run, at.number, task.name).unwrap();
+        if task.name.starts_with("slow") {
+            return Err(Error::new(ErrorCode::TimedOut, "it takes long"));
+        }
         if task.name.starts_with("stuck") {
             return Err(Error::new(ErrorCode::Internal, "it does not stop"));
         }
@@ -132,7 +136,7 @@ fn planned(store: &Store, files: &Files, names: &[&str]) -> Operation {
 }
 
 fn approved(store: &Store, files: &Files, operation: &Operation) -> Result<OperationReport, Error> {
-    let approval = Approval::new(operation, true, NOW);
+    let approval = Approval::confirmed(operation, NOW);
     carry_out(store, files, &approval, &|| NOW, &mut |_| ())
 }
 
@@ -160,6 +164,12 @@ fn other_process() {
         eprintln!("reported: Internal");
     }
     assert_eq!(states(&result.unwrap()), [StepState::Done; 2]);
+}
+
+fn edit<T: Message>(path: &Path, change: impl FnOnce(&mut T)) {
+    let mut value: T = decode(&fs::read(path).unwrap()).unwrap();
+    change(&mut value);
+    fs::write(path, encode(&value).unwrap()).unwrap();
 }
 
 fn code_of<T>(result: &Result<T, Error>) -> Option<ErrorCode> {
@@ -226,18 +236,18 @@ fn nothing_begins_without_a_fresh_approval_of_exactly_this() {
     let files = Files::new(&root);
     let operation = planned(&store, &files, &["web", "temporary"]);
     let other = planned(&store, &files, &["other"]);
-    let mut wrong = Approval::new(&operation, true, NOW);
+    let mut wrong = Approval::confirmed(&operation, NOW);
     wrong.operation = other.digest.clone();
     let late = NOW + OPERATION_MS;
     for (approval, now, expected) in [
         (
-            Approval::new(&operation, false, NOW),
+            Approval::new(&operation, NOW),
             NOW,
             ErrorCode::ApprovalRequired,
         ),
         (wrong, NOW, ErrorCode::NotPermitted),
         (
-            Approval::new(&operation, true, late),
+            Approval::confirmed(&operation, late),
             late,
             ErrorCode::ExpiredPlan,
         ),
@@ -245,7 +255,7 @@ fn nothing_begins_without_a_fresh_approval_of_exactly_this() {
         let result = carry_out(&store, &files, &approval, &|| now, &mut |_| ());
         assert_eq!(code(result), expected);
     }
-    let mut unknown = Approval::new(&operation, true, NOW);
+    let mut unknown = Approval::confirmed(&operation, NOW);
     unknown.run = RunId::from_random([9; 16]);
     let result = carry_out(&store, &files, &unknown, &|| NOW, &mut |_| ());
     assert_eq!(code(result), ErrorCode::UnknownRun);
@@ -297,6 +307,76 @@ fn what_cannot_be_read_back_is_unknown_and_not_done() {
         (Outcome::Unknown, vec![StepState::Unknown])
     );
     assert_eq!(done.error().unwrap().code, ErrorCode::TimedOut);
+    // Later somebody can, and that changes no more than what is written down.
+    files.looks.set(u32::MAX);
+    let known = settle(&store, &files, &operation.run, &|| NOW).unwrap();
+    assert_eq!((known.outcome, files.log().len()), (Outcome::Done, 1));
+}
+
+/// Docker can still be at it when nobody waits for it any more.
+#[test]
+fn what_can_still_go_on_has_not_failed_yet() {
+    let (_scratch, root, store) = empty_store();
+    let files = Files::new(&root);
+    let [first, second] = [["slow-1"], ["slow-2"]].map(|names| planned(&store, &files, &names));
+    for operation in [&first, &second] {
+        let done = approved(&store, &files, operation).unwrap();
+        assert_eq!(states(&done), [StepState::Unknown]);
+        assert_eq!(done.error().unwrap().code, ErrorCode::TimedOut);
+    }
+    let later = |operation: &Operation, passed| {
+        let known = settle(&store, &files, &operation.run, &|| NOW + passed);
+        states(&known.unwrap())[0]
+    };
+    let most = container("slow").goes_on_ms();
+    assert_eq!(later(&first, most / 2), StepState::Unknown);
+    fs::remove_file(files.folder.join("slow-1")).unwrap();
+    assert_eq!(later(&first, most), StepState::Done);
+    assert_eq!(later(&second, most - 1), StepState::Unknown);
+    assert_eq!(later(&second, most), StepState::Failed);
+}
+
+#[test]
+fn a_plan_that_was_taken_back_never_begins() {
+    let (_scratch, root, store) = empty_store();
+    let files = Files::new(&root);
+    let operation = planned(&store, &files, &["web"]);
+    let known = settle(&store, &files, &operation.run, &|| NOW).unwrap();
+    assert_eq!(known.outcome, Outcome::NotDone);
+    assert_eq!(known.error().unwrap().code, ErrorCode::Withdrawn);
+    // An approval that was still on its way.
+    assert_eq!(approved(&store, &files, &operation).unwrap(), known);
+    assert!(files.runs("web") && files.log().is_empty());
+}
+
+/// The last operation was stopped halfway, and then its files were damaged.
+#[test]
+fn what_cannot_be_read_does_not_hold_up_the_next_and_is_never_told_as_not_begun() {
+    for damaged in ["open.json", "plans", "courses"] {
+        let (_scratch, root, store) = empty_store();
+        let files = Files::new(&root);
+        let first = planned(&store, &files, &["one"]);
+        approved(&store, &files, &first).unwrap();
+        let course = format!("operations/courses/{}.json", first.run);
+        edit::<Course>(&root.join(&course), |course| {
+            course.ended_at_ms = None;
+            course.steps[0].state = StepState::Started;
+        });
+        let path = match damaged {
+            "open.json" => root.join("operations/open.json"),
+            folder => root.join(format!("operations/{folder}/{}.json", first.run)),
+        };
+        fs::write(path, "{}").unwrap();
+        let next = planned(&store, &files, &["next"]);
+        let done = approved(&store, &files, &next).unwrap();
+        assert_eq!(done.outcome, Outcome::Done, "{damaged}");
+        let again = approved(&store, &files, &first);
+        match damaged {
+            "open.json" => assert_eq!(again.unwrap().outcome, Outcome::Done),
+            _ => assert_eq!(code(again), ErrorCode::OutcomeUnknown),
+        }
+        assert_eq!(files.log().len(), 2);
+    }
 }
 
 #[test]
@@ -307,10 +387,14 @@ fn old_plans_that_nobody_carried_out_do_not_pile_up() {
     approved(&store, &files, &done).unwrap();
     let later = NOW + 2 * OPERATION_MS + 1;
     files.add("new");
+    // One that cannot be read is in nobody's way.
+    let broken = format!("{}.json", "0".repeat(32));
+    fs::write(root.join("operations/plans").join(&broken), "{}").unwrap();
     propose(&store, &files, &wish(&["new"]), &|| later).unwrap();
     assert_eq!(code(report(&store, &old.run)), ErrorCode::UnknownRun);
     assert_eq!(report(&store, &done.run).unwrap().outcome, Outcome::Done);
-    assert_eq!(store.list("operations/plans").unwrap().len(), 2);
+    let left = store.list("operations/plans").unwrap();
+    assert!(left.len() == 3 && left.contains(&broken), "{left:?}");
 }
 
 /// Killed at every point, and with every flush that can fail.
@@ -320,8 +404,8 @@ fn an_operation_that_is_stopped_anywhere_is_never_repeated_and_never_lies() {
     support::interrupt_at_every_point(
         "operate",
         20,
-        24,
-        1,
+        23,
+        0,
         |store| {
             // The process makes its own containers.
             let other = tempfile::tempdir().unwrap();
@@ -353,10 +437,15 @@ fn an_operation_that_is_stopped_anywhere_is_never_repeated_and_never_lies() {
             for (step, runs) in course.steps.iter().zip(left) {
                 match step.state {
                     StepState::Done => assert!(!runs),
-                    StepState::Failed | StepState::Waiting => assert!(runs),
+                    StepState::Unknown | StepState::Waiting => assert!(runs),
                     other => panic!("{other:?}"),
                 }
             }
+            assert_eq!(settle(store, &files, &run, &|| NOW).unwrap(), known);
+            // Docker had its time, so what is not done now never will be.
+            let later = NOW + known.operation.body.steps[0].goes_on_ms();
+            let known = settle(store, &files, &run, &|| later).unwrap();
+            assert_ne!(known.outcome, Outcome::Unknown);
             // Asking again changes nothing any more.
             assert_eq!(settle(store, &files, &run, &|| NOW).unwrap(), known);
             assert_eq!(approved(store, &files, &known.operation).unwrap(), known);
