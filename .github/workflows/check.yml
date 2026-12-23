@@ -1,8 +1,9 @@
 name: check
 
 # Once, for what goes to main. Other branches are tested on a computer of their
-# author, because the minutes here are limited. main itself takes only commits that
-# were checked here.
+# author, because the minutes here are limited. Nothing enforces that main takes only
+# commits that were checked here. A pull request that gets main as its base later is
+# not checked before the next push.
 on:
   pull_request:
     branches: [main]
