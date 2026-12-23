@@ -115,6 +115,9 @@ pub struct Failure {
     pub failed_at_ms: Millis,
 }
 
+/// How old a value can be and still say how the computer is now.
+pub const FRESH_MS: Millis = 30_000;
+
 /// What is known about one thing that Fleet measures.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -171,6 +174,13 @@ impl<T> Reading<T> {
             Some(failure) if failure.failed_at_ms < at => None,
             _ => now.checked_sub(at),
         }
+    }
+
+    /// Whether there is a value that does not say how the computer is now: the
+    /// last attempt failed, or the value is too old or nobody can tell its age.
+    pub fn is_old(&self, now: Millis) -> bool {
+        let is_recent = self.age_ms(now).is_some_and(|age| age <= FRESH_MS);
+        self.last_good.is_some() && (self.failure.is_some() || !is_recent)
     }
 }
 

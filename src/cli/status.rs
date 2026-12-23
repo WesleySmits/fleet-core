@@ -4,22 +4,23 @@ use std::path::Path;
 
 use fleet::error::Error;
 use fleet::measure;
-use fleet::model::{Millis, Observation, TargetId, Usage};
+use fleet::model::{Attempt, Millis, Observation, TargetId, Usage};
 use fleet::plan;
 use fleet::remote::{self, STATUS_LIMIT};
 use fleet::status::{self, Shown, Status};
 use fleet::store::{Store, state_root};
 use lexopt::{Arg, ValueExt as _};
 
-use super::{Reply, config, once, usage};
+use super::{Reply, config, once, overview, usage};
 
 /// `fleet status` only reads what is stored. With `--refresh` it measures and
 /// stores first, and the exit code tells whether every value was measured.
-pub fn run(mut args: lexopt::Parser) -> Result<Reply, Error> {
-    let (mut refresh, mut target, mut option) = (false, None, None);
+pub fn run(mut args: lexopt::Parser, json: bool) -> Result<Reply, Error> {
+    let (mut refresh, mut all, mut target, mut option) = (false, false, None, None);
     while let Some(arg) = args.next().map_err(usage)? {
         match arg {
             Arg::Long("refresh") if !refresh => refresh = true,
+            Arg::Long("all") if !all => all = true,
             Arg::Long("target") => {
                 let value = args.value().map_err(usage)?;
                 once(&mut target, "--target", value.parse().map_err(usage)?)?;
@@ -28,10 +29,20 @@ pub fn run(mut args: lexopt::Parser) -> Result<Reply, Error> {
             other => return Err(usage(other.unexpected())),
         }
     }
+    if all && target.is_some() {
+        return Err(usage("--all and --target cannot be used together"));
+    }
     let root = state_root(|name| var_os(name))?;
+    if all {
+        let checked = config::load(option)?;
+        return match &checked.desired {
+            Some(desired) => overview::reply(&root, desired, refresh, json),
+            None => config::reply(&checked),
+        };
+    }
     let Some(target) = target else {
         if option.is_some() {
-            return Err(usage("--config is only for --target"));
+            return Err(usage("--config is only for --target and --all"));
         }
         return reply(&here(&root, refresh)?, refresh, None);
     };
@@ -52,14 +63,16 @@ pub fn run(mut args: lexopt::Parser) -> Result<Reply, Error> {
 
 fn here(root: &Path, refresh: bool) -> Result<Status, Error> {
     if refresh {
-        let home = var_os("HOME");
-        let measure = || measure::this_computer(home.as_deref().map(Path::new));
         return status::refresh(&Store::open(root)?, None, measure, measure::clock);
     }
     match Store::open_existing(root)? {
         Some(store) => status::stored(&store, None, measure::clock),
         None => Ok(Status::new(Observation::NEVER, None, measure::clock())),
     }
+}
+
+pub fn measure() -> Attempt {
+    measure::this_computer(var_os("HOME").as_deref().map(Path::new))
 }
 
 fn reply(status: &Status, refresh: bool, target: Option<&TargetId>) -> Result<Reply, Error> {
@@ -110,7 +123,7 @@ fn line<T>(name: &str, shown: &Shown<T>, now: Millis, print: impl Fn(&T) -> Stri
     text
 }
 
-fn amount(usage: &Usage) -> String {
+pub fn amount(usage: &Usage) -> String {
     let (used, total) = (usage.used_bytes(), usage.total_bytes());
     let gib = |bytes: u64| {
         let tenths = (u128::from(bytes) * 10) >> 30;
@@ -120,7 +133,7 @@ fn amount(usage: &Usage) -> String {
     format!("{} of {} GiB ({})", gib(used), gib(total), percentage(part))
 }
 
-fn percentage(basis_points: u128) -> String {
+pub fn percentage(basis_points: u128) -> String {
     format!("{}.{}%", basis_points / 100, basis_points / 10 % 10)
 }
 

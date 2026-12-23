@@ -6,6 +6,7 @@ mod ask;
 mod config;
 mod explain;
 mod inspect;
+mod overview;
 mod pair;
 mod plan;
 mod reconcile;
@@ -50,6 +51,8 @@ Commands:
   rollback RUN                    Put back what a run changed, after approval
   status [--target ID [--config PATH]] [--refresh]
                                   Show processor, memory and disk use; --refresh measures first
+  status --all [--config PATH] [--refresh]
+                                  The same for this computer and all targets at once
   version                         Show the program version, protocol version and platform
   worker                          Answer another Fleet program over standard input and output.
                                   It has no --json: every answer is a document already
@@ -105,7 +108,7 @@ pub fn main(mut args: Vec<OsString>) -> ExitCode {
             Err(error) => fail(&error, false),
         };
     }
-    let reply = match run(args) {
+    let reply = match run(args, json) {
         Ok(reply) => reply,
         Err(error) => return fail(&error, json),
     };
@@ -116,7 +119,8 @@ pub fn main(mut args: Vec<OsString>) -> ExitCode {
     }
 }
 
-fn run(mut args: Vec<OsString>) -> Result<Reply, Error> {
+/// `json` is only for a command that shows a part of its text before its end.
+fn run(mut args: Vec<OsString>, json: bool) -> Result<Reply, Error> {
     let command = if args.is_empty() {
         "help".into()
     } else {
@@ -139,7 +143,7 @@ fn run(mut args: Vec<OsString>) -> Result<Reply, Error> {
         Some("plan") => plan::run(args),
         Some("reconcile") => reconcile::run(args),
         Some("rollback") => rollback::run(args),
-        Some("status") => status::run(args),
+        Some("status") => status::run(args, json),
         Some("version") => version::run(args),
         _ => Err(usage(format!(
             "unknown command {:?}",

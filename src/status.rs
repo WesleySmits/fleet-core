@@ -60,6 +60,17 @@ impl Status {
         }
     }
 
+    /// What is known, without what depends on the time, and why older values are
+    /// gone.
+    pub(crate) fn into_known(self) -> (Observation, Option<Error>) {
+        let known = Observation {
+            cpu: self.cpu.reading,
+            memory: self.memory.reading,
+            disk: self.disk.reading,
+        };
+        (known, self.lost)
+    }
+
     pub fn is_empty(&self) -> bool {
         self.cpu.reading == Reading::NEVER
             && self.memory.reading == Reading::NEVER
@@ -80,18 +91,23 @@ pub fn stored(
     target: Option<&TargetId>,
     clock: impl FnOnce() -> Millis,
 ) -> Result<Status, Error> {
-    match load(store, &file(target)) {
-        // The clock comes after the file, or a value that another process stored
-        // in between would seem to lie in the future.
-        Ok(known) => Ok(Status::new(known, None, clock())),
-        Err(e) if is_damage(e.code) => {
-            let which = target.map_or(String::new(), |id| format!(" --target {id}"));
-            let message =
-                format!("{e}; 'fleet status{which} --refresh' measures again and replaces it");
-            Err(Error::new(e.code, message))
+    let known = known(store, target)?;
+    // The clock comes after the file, or a value that another process stored in
+    // between would seem to lie in the future.
+    Ok(Status::new(known, None, clock()))
+}
+
+/// The same without the time.
+pub(crate) fn known(store: &Store, target: Option<&TargetId>) -> Result<Observation, Error> {
+    load(store, &file(target)).map_err(|e| {
+        if !is_damage(e.code) {
+            return e;
         }
-        Err(e) => Err(e),
-    }
+        let which = target.map_or(String::new(), |id| format!(" --target {id}"));
+        let message =
+            format!("{e}; 'fleet status{which} --refresh' measures again and replaces it");
+        Error::new(e.code, message)
+    })
 }
 
 /// Measures and stores nothing.

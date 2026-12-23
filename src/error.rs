@@ -235,6 +235,22 @@ impl Error {
     }
 }
 
+impl Error {
+    /// The same with a message of at most this many characters. One that lost its
+    /// end says so.
+    pub fn shortened(&self, most: usize) -> Self {
+        let mut message = self.message.clone();
+        if let Some((end, _)) = message.char_indices().nth(most) {
+            let kept = message[..end].chars().count().saturating_sub(1);
+            message = message.chars().take(kept).chain(['…']).collect();
+        }
+        Self {
+            code: self.code,
+            message,
+        }
+    }
+}
+
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.message)

@@ -25,7 +25,7 @@ toml = { version = "1.2.3", default-features = false, features = ["parse", "std"
 libc = "0.2.192"
 
 [dev-dependencies]
-rustix = { version = "1.1.7", features = ["pty"] }
+rustix = { version = "1.1.7", features = ["net", "pty"] }
 tempfile = { version = "3.27.0", default-features = false }
 
 # Measures the program: `cargo bench --bench limits`.
