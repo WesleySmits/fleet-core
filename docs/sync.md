@@ -47,7 +47,7 @@ Everything else is the same as with `apply`. Each skill is a run of its own, wit
 - **A computer is off.** That is an `error` at that computer. All computers are done at the same time, so the others do not wait for it.
 - **The connection breaks after a run was allowed to start.** That skill is `unknown`, with the ID of its run, and nothing more is tried on that computer. `fleet inspect RUN` tells how it ended, [once there is a connection](remote.md#when-the-connection-is-lost).
 - **An earlier run on a computer is not finished.** Nothing is tried there. The error names the command that solves it, [`fleet reconcile RUN`](recovery.md#after-an-interruption).
-- **Two of these commands run at once.** At each computer the second one waits for the first, and then finds everything right.
+- **Two of these commands run at once,** also the undo of a sync. The second one waits until the first is done, says so on standard error, and only then reads the configuration or what there is to undo.
 
 `not tried` counts the skills that this kept from their turn. After you solved it, run `fleet sync` again.
 
@@ -70,11 +70,13 @@ It does not touch `fleet.lock` or the folders of your skills. So **the next `syn
 
 **If a `sync` is stopped halfway,** for example with Ctrl-C, this works too. The ID is on standard error before the first run starts, and each run is written down before it starts. If a run was not finished, `rollback` names the `fleet reconcile RUN` that has to come first. A run that never started is taken back, so that it cannot start later either, and counts as `unchanged`.
 
+**If the undo itself is stopped halfway,** give the same command again, with the same ID. Standard error says that too.
+
 If a later `sync` changed the same skill, that one has to be undone first. The answer gives its ID.
 
 ## For programs
 
-`--json` gives a `fleet.sync` document. `id` is what `rollback` needs, or `null` if there is nothing that it can undo. `pinned` has the `name` and `change` (`added` or `changed`) of each package that was updated in `fleet.lock`; after an undo it is empty. `undo_first` has the IDs of later syncs that have to be undone before this one. If the configuration has a problem, the answer is a [document of `fleet config pin`](configuration.md#add-or-change-a-skill) instead. Each of the `computers` has:
+`--json` gives a `fleet.sync` document. `id` is what `rollback` needs, or `null` if there is nothing that it can undo. `pinned` has the `name` and `change` (`added` or `changed`) of each package that was updated in `fleet.lock`; after an undo it is empty. `undo_first` has the IDs of later syncs that have to be undone before this one. Their order means nothing. If the configuration has a problem, the answer is a [document of `fleet config pin`](configuration.md#add-or-change-a-skill) instead. Each of the `computers` has:
 
 | Field | Meaning |
 |---|---|

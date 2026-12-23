@@ -17,7 +17,7 @@ mod terminal;
 mod world;
 
 use std::fs;
-use std::io::{self, Write};
+use std::io::{self, BufRead, Write};
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
 use std::thread;
@@ -31,7 +31,7 @@ use fleet::error::{Error, ErrorCode};
 use fleet::measure::clock;
 use fleet::model::*;
 use fleet::plan::{self, Answer};
-use fleet::sync::{Outcome, Synced};
+use fleet::sync::{LOCK, Outcome, Synced};
 use fleet::worker::Reply;
 use route::*;
 use talk::{answers, next, reply};
@@ -535,6 +535,8 @@ fn a_sync_that_is_stopped_while_a_computer_is_silent_can_be_undone() {
     let out = child.wait_with_output().unwrap();
     let id = announced(&stderr(&out)).to_owned();
     let out = two.desk.fleet(&["rollback", &id, "--json"]);
+    let again = "If this stops halfway, give the same command again: fleet rollback";
+    assert_eq!(stderr(&out), format!("{again} {id}\n"));
     let (exit, back) = read(&out);
     assert_eq!((exit, outcomes(&back)), (Some(0), vec![Changed, Changed]));
     assert_eq!(versions(&two.desk), [None, None]);
@@ -612,6 +614,39 @@ fn a_run_of_which_the_journal_is_lost_is_not_told_as_undone() {
         assert_eq!(reason.code, ErrorCode::DamagedJournal);
         assert_eq!(versions(world), [Some("1.0.0".into()), None]);
     }
+}
+
+/// Neither of the two uses what it could read before it had to wait.
+#[test]
+fn a_sync_and_an_undo_wait_for_the_one_that_is_going_on() {
+    let world = one();
+    let during = |args: &[&str], change: &dyn Fn()| {
+        let lock = world.store().lock(LOCK).unwrap();
+        let mut command = world.command(&[args, &["--json"]].concat());
+        let command = command.stdout(Stdio::piped()).stderr(Stdio::piped());
+        let mut child = command.spawn().unwrap();
+        let mut line = String::new();
+        let errors = child.stderr.as_mut().unwrap();
+        io::BufReader::new(errors).read_line(&mut line).unwrap();
+        assert!(line.starts_with("Waiting until another "), "{line}");
+        change();
+        drop(lock);
+        read(&child.wait_with_output().unwrap())
+    };
+    let (exit, synced) = during(&["sync"], &|| world.pin_alone("2.0.0"));
+    assert_eq!((exit, versions(&world)), (Some(0), all_at("2.0.0")));
+
+    // The sync only wrote down its first run yet.
+    let id = synced.id.unwrap();
+    let record = world.root().join(format!("syncs/{id}.json"));
+    let all = fs::read_to_string(&record).unwrap();
+    let mut first: serde_json::Value = serde_json::from_str(&all).unwrap();
+    first["data"]["runs"].as_array_mut().unwrap().truncate(1);
+    fs::write(&record, first.to_string()).unwrap();
+    let (exit, back) = during(&["rollback", id.as_str()], &|| {
+        fs::write(&record, &all).unwrap()
+    });
+    assert_eq!((exit, outcomes(&back)), (Some(0), vec![Changed, Changed]));
 }
 
 #[test]

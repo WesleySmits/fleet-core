@@ -5,8 +5,8 @@ use std::io::{self, Write as _};
 use fleet::config::pin;
 use fleet::error::{Error, ErrorCode};
 use fleet::model::RunId;
-use fleet::store::state_root;
-use fleet::sync::{Computer, Outcome, Skill, Synced, sync};
+use fleet::store::{Lock, Store, state_root};
+use fleet::sync::{Computer, LOCK, Outcome, Skill, Synced, sync};
 use lexopt::{Arg, ValueExt as _};
 
 use super::{Lost, Reply, config, once, usage};
@@ -26,6 +26,8 @@ pub fn run(mut args: lexopt::Parser) -> Result<Reply, Error> {
         }
     }
     let root = state_root(|name| var_os(name))?;
+    let store = Store::open(&root)?;
+    let _alone = alone(&store)?;
     let pinned = pin(&config::locate(option)?)
         .map_err(|e| Error::new(e.code, format!("{e}; no skill was placed")))?;
     let Some(desired) = &pinned.checked.desired else {
@@ -34,7 +36,14 @@ pub fn run(mut args: lexopt::Parser) -> Result<Reply, Error> {
         return Ok(reply);
     };
     let sources = pinned.checked.folder.to_string_lossy();
-    let synced = sync(&root, desired, &sources, target.as_ref(), &announce);
+    // As soon as there can be something to undo.
+    let tell = |id: &RunId| {
+        say(&format!(
+            "If this stops halfway: fleet rollback {}",
+            short(id)
+        ))
+    };
+    let synced = sync(&root, &store, desired, &sources, target.as_ref(), &tell);
     let mut synced = synced.map_err(|e| match pinned.packages[..] {
         [] => e,
         _ => Error::new(e.code, format!("{e}; before that, fleet.lock was updated")),
@@ -43,14 +52,24 @@ pub fn run(mut args: lexopt::Parser) -> Result<Reply, Error> {
     reply(&synced, false)
 }
 
-/// Says how to undo it as soon as there can be something to undo.
-pub fn announce(id: &RunId) {
-    let text = format!("If this stops halfway: fleet rollback {}\n", short(id));
-    // Nobody may be listening.
-    let _ = io::stderr().write_all(text.as_bytes());
+/// Waits until no other sync or undo of one is going on.
+pub fn alone(store: &Store) -> Result<Lock, Error> {
+    store.try_lock(LOCK).or_else(|e| match e.code {
+        ErrorCode::Busy => {
+            say("Waiting until another fleet sync or rollback is done");
+            store.lock(LOCK)
+        }
+        _ => Err(e),
+    })
 }
 
-fn short(id: &RunId) -> &str {
+/// While the command goes on.
+pub fn say(line: &str) {
+    // Nobody may be listening.
+    let _ = io::stderr().write_all(format!("{line}\n").as_bytes());
+}
+
+pub fn short(id: &RunId) -> &str {
     &id.as_str()[..8]
 }
 

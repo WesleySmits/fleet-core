@@ -24,6 +24,10 @@ use crate::remote::{self, Ended, Finished};
 use crate::rollback;
 use crate::store::{ADVICE, STORE_LOCK, Store, unfinished};
 
+/// The lock for all of a sync and all of an undo. The second one then finds the work
+/// of the first, instead of being in its way.
+pub const LOCK: &str = "sync";
+
 /// The answer to `fleet sync`, and to `fleet rollback` with the ID of a sync.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -132,9 +136,11 @@ pub fn made(store: &Store, id: &RunId) -> Result<Option<Made>, Error> {
 }
 
 /// Places everything that the configuration asks for, on all targets or only on
-/// this one. `sources` is the folder of the lock file.
+/// this one. `sources` is the folder of the lock file. The caller has [`LOCK`] since
+/// before it read the configuration.
 pub fn sync(
     root: &Path,
+    store: &Store,
     desired: &Desired,
     sources: &str,
     only: Option<&TargetId>,
@@ -143,7 +149,6 @@ pub fn sync(
     if let Some(id) = only {
         plan::target(desired, id)?;
     }
-    let store = Store::open(root)?;
     let all = desired.targets.iter();
     let all: Vec<_> = all
         .filter(|(id, _)| only.is_none_or(|only| only == *id))
@@ -167,11 +172,11 @@ pub fn sync(
             target.products.keys().flat_map(skills).collect::<Vec<_>>(),
         )
     });
-    at_once(&store, jobs.collect(), tell, |id, asks, log, skills| {
+    at_once(store, jobs.collect(), tell, |id, asks, log, skills| {
         let told = |ask: &Ask, ended| skills.push(Skill::new(ask, ended));
         if plan::target(desired, id)?.route.is_some() {
             let start = |ask: &Ask, run: &RunId| log.add(ask, run, true);
-            return remote::install_all(&store, desired, sources, id, asks, start, told);
+            return remote::install_all(store, desired, sources, id, asks, start, told);
         }
         is_here(root, desired, id)?;
         if here.len() > 1 {
@@ -184,11 +189,12 @@ pub fn sync(
         }
         let propose = |ask: &Ask| propose(root, desired, Some(sources), ask.clone(), clock);
         let start = |ask: &Ask, run: &RunId| log.add(ask, run, false);
-        each(&store, root, asks, propose, start, told)
+        each(store, root, asks, propose, start, told)
     })
 }
 
-/// Undoes every run of the sync with this ID, the newest first.
+/// Undoes every run of the sync with this ID, the newest first. The caller has
+/// [`LOCK`] since before it read `made`.
 pub fn undo(
     root: &Path,
     store: &Store,
@@ -284,9 +290,7 @@ impl Log<'_> {
     }
 }
 
-/// Works on all computers at the same time. Two of these commands wait for each
-/// other at each computer, so that the second one finds the work of the first
-/// instead of being in its way.
+/// Works on all computers at the same time.
 fn at_once<T: Send + Sync>(
     store: &Store,
     jobs: Vec<(TargetId, Vec<T>)>,
@@ -302,8 +306,7 @@ fn at_once<T: Send + Sync>(
     allow_many_files();
     let one = |(target, items): (TargetId, Vec<T>)| {
         let mut skills = Vec::new();
-        let lock = store.lock(&format!("sync-{target}"));
-        let result = lock.and_then(|_lock| work(&target, &items, &log, &mut skills));
+        let result = work(&target, &items, &log, &mut skills);
         Computer {
             target,
             error: result.err(),

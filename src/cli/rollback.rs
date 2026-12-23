@@ -18,8 +18,16 @@ use super::{Reply, find_with, plan, sync};
 /// gives this command wants to go back.
 pub fn run(args: lexopt::Parser) -> Result<Reply, Error> {
     let (root, store, run) = find_with(args, "fleet rollback RUN", Store::find_run_or_sync)?;
-    if let Some(made) = made(&store, &run)? {
-        return sync::reply(&undo(&root, &store, &run, made, &sync::announce)?, true);
+    if made(&store, &run)?.is_some() {
+        let _alone = sync::alone(&store)?;
+        // It can have been going on until now. One that started nothing is gone.
+        let made = made(&store, &run)?.unwrap_or_default();
+        let again = format!(
+            "If this stops halfway, give the same command again: fleet rollback {}",
+            sync::short(&run)
+        );
+        let tell = |_: &RunId| sync::say(&again);
+        return sync::reply(&undo(&root, &store, &run, made, &tell)?, true);
     }
     let sent = remote::sent(&store, &run)?;
     let route = sent.as_ref().map(|sent| &sent.route);
