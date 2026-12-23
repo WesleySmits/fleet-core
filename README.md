@@ -62,6 +62,8 @@ cargo fmt --check && cargo clippy --all-targets && cargo test --features crash-t
 ci/scan.sh && ci/deps.sh
 ```
 
+GitHub checks a pull request to `main` on Linux only. `ci/macos.sh` is the same for a Mac.
+
 `ci/scan.sh` reads the whole Git history and refuses home folders, email addresses, keys and private network addresses. Use `example` names in code, tests and commits.
 
 [Fixed limits](docs/limits.md) say how fast and how small Fleet has to stay, and `cargo bench --bench limits` measures them on your computer.
