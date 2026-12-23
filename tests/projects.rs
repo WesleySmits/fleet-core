@@ -785,7 +785,8 @@ fn the_tasks_of_a_checkout_are_counted_without_touching_the_app() {
     app.task("eeeee", Some(Path::new("/nowhere")), "\"fork\"", "null");
     app.does(
         "insert into orchestration_v2_projection_runs values ('a', 'completed'),
-         ('bb', 'failed'), ('ccc', 'completed'), ('ccc', 'running'), ('dddd', 'running');
+         ('bb', 'failed'), ('ccc', 'completed'), ('ccc', 'running'), ('dddd', 'running'),
+         ('eeeee', 'queued');
          insert into orchestration_v2_projection_runtime_requests values ('a', 'resolved'),
          ('ccc', 'pending');",
     );
@@ -803,14 +804,14 @@ fn the_tasks_of_a_checkout_are_counted_without_touching_the_app() {
         (found.tasks, found.running, found.waiting, last)
     };
     assert_eq!(counted(&shop), (1, 0, 0, 1000));
-    assert_eq!(counted(&side), (1, 1, 1, 3000));
-    assert_eq!(
-        (tasks(&seen).checkouts.len(), tasks(&seen).elsewhere),
-        (2, 1)
-    );
+    // The one that somebody archived while it was at work still is.
+    assert_eq!(counted(&side), (1, 2, 1, 4000));
+    let elsewhere = tasks(&seen).elsewhere;
+    assert_eq!((elsewhere.tasks, elsewhere.running), (1, 1));
+    assert_eq!(tasks(&seen).checkouts.len(), 2);
     let (text, out) = world.both(&["projects"]);
     assert!(
-        text.contains(" 2      2  1 waiting for you, 1 at"),
+        text.contains(" 2      2  1 waiting for you, 2 at"),
         "{text}"
     );
     assert!(
@@ -828,6 +829,27 @@ fn the_tasks_of_a_checkout_are_counted_without_touching_the_app() {
     }
     assert_eq!(look(&world).tasks.unwrap().data(), Some(tasks(&seen)));
     assert_eq!(fs::read_dir(&folder).unwrap().count(), 1);
+}
+
+#[test]
+fn with_too_many_folders_those_at_work_come_first() {
+    let world = world();
+    let shop = home(&world).join("shop");
+    repository(&shop);
+    let mut app = App::new(&world);
+    app.task("a", Some(&shop), "null", "null");
+    app.does(
+        "insert into orchestration_v2_projection_runs values ('a', 'running');
+         insert into orchestration_v2_projection_threads
+         with recursive n(i) as (select 1 union all select i + 1 from n where i < 5001)
+         select 'n' || i, 'p', '', '2026-02-01T00:00:00Z', null, null,
+             json_object('worktreePath', '/nowhere/' || i, 'lineage', json_object()) from n;",
+    );
+    let seen = look(&world);
+    let source = seen.tasks.as_ref().unwrap();
+    assert_eq!(source.state(), SourceState::Partial);
+    assert_eq!(tasks(&seen).checkouts[0].running, 1);
+    assert_eq!(tasks(&seen).elsewhere.tasks, 4999);
 }
 
 #[test]

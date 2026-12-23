@@ -2,12 +2,12 @@
 //! making it fit in one document.
 
 use std::cmp::Reverse;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-use super::{Attention, Checkout, CheckoutTasks, Project, Tasks};
+use super::{Attention, Checkout, Project, Tasks};
 use crate::contract::Room;
 use crate::error::{Error, ErrorCode};
 
@@ -174,14 +174,13 @@ impl Listing {
         });
         let mut all = vec![0; self.projects.len()];
         checkouts.iter().for_each(|(index, _)| all[*index] += 1);
-        let count = |all: &[CheckoutTasks]| all.iter().map(|t| u64::from(t.tasks)).sum::<u64>();
-        let before = count(&tasks.checkouts);
-        let known = std::mem::take(&mut tasks.checkouts).into_iter();
-        let mut known: BTreeMap<_, _> = known.map(|t| (t.checkout.clone(), t)).collect();
+        let before = std::mem::take(&mut tasks.checkouts);
+        let known = before.iter().map(|tasks| (&tasks.checkout, tasks));
+        let mut known: BTreeMap<_, _> = known.collect();
         let checkouts = checkouts.into_iter();
         let mut checkouts: Vec<_> = checkouts
             .map(|(index, checkout)| {
-                let tasks = known.remove(&checkout.id);
+                let tasks = known.remove(&checkout.id).cloned();
                 (index, checkout, tasks)
             })
             .collect();
@@ -192,9 +191,10 @@ impl Listing {
             self.projects[index].checkouts.push(checkout);
         }
         tasks.checkouts.sort_by(|a, b| a.checkout.cmp(&b.checkout));
-        let gone = before.saturating_sub(count(&tasks.checkouts));
-        let gone = u32::try_from(gone).unwrap_or(u32::MAX);
-        tasks.elsewhere = tasks.elsewhere.saturating_add(gone);
+        let kept: BTreeSet<_> = tasks.checkouts.iter().map(|t| &t.checkout).collect();
+        for gone in before.iter().filter(|t| !kept.contains(&t.checkout)) {
+            tasks.elsewhere.add(gone.tasks, gone.running, gone.waiting);
+        }
         for (project, gone) in self.projects.iter_mut().zip(all) {
             project.checkouts_left_out = project.checkouts_left_out.saturating_add(gone);
             sort(&mut project.checkouts);
@@ -211,8 +211,8 @@ impl Listing {
 
 #[cfg(test)]
 mod tests {
-    use super::super::ProjectId;
     use super::super::project::tests::checkout;
+    use super::super::{CheckoutTasks, Elsewhere, ProjectId};
     use super::*;
 
     const ROOT: &str = "/disk/projects";
@@ -379,9 +379,14 @@ mod tests {
             waiting: 0,
             last_active_ms: 5,
         };
+        let elsewhere = |tasks, running| Elsewhere {
+            tasks,
+            running,
+            waiting: 0,
+        };
         let mut tasks = Tasks {
             checkouts: vec![working("/tmp/01", 3), working("/tmp/07", 4)],
-            elsewhere: 2,
+            elsewhere: elsewhere(2, 0),
         };
         tasks.checkouts.sort_by(|a, b| a.checkout.cmp(&b.checkout));
         let all = tasks.clone();
@@ -397,7 +402,7 @@ mod tests {
         };
         listing.fit(&mut tasks, &mut filled(5000)).unwrap();
         assert_eq!(tasks.checkouts, [working("/tmp/07", 4)]);
-        assert_eq!(tasks.elsewhere, 5);
+        assert_eq!(tasks.elsewhere, elsewhere(5, 1));
         let two = &listing.projects[1];
         assert_eq!(two.checkouts.len() as u32 + two.checkouts_left_out, 51);
         assert_eq!(listing.left_out(), (0, two.checkouts_left_out));
@@ -409,6 +414,9 @@ mod tests {
 
         listing.fit(&mut tasks, &mut filled(100)).unwrap();
         assert_eq!(listing.left_out(), (2, 0));
-        assert_eq!((tasks.checkouts.len(), tasks.elsewhere), (0, 9));
+        assert_eq!(
+            (tasks.checkouts.len(), tasks.elsewhere),
+            (0, elsewhere(9, 2))
+        );
     }
 }

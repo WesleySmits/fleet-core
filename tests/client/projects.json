@@ -112,7 +112,7 @@
             "last_active_ms": 1767225470000
           }
         ],
-        "elsewhere": 2
+        "elsewhere": {"tasks": 2, "running": 1, "waiting": 0}
       },
       "problems": []
     }

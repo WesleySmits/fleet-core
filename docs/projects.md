@@ -63,7 +63,7 @@ A project with a task that waits for you comes before all others, see [Tasks](#t
 If you use the T3 Code app on that computer, each `--refresh` also counts its tasks for each checkout: how many there are, how many are at work, how many wait for an answer of a person, and when something last happened.
 
 - **Only numbers and times.** Fleet asks for no title and no message, and shows none.
-- **Which tasks.** Those that are not archived. One that another task started is not counted as a task, but if it is at work or waits for a person, that does count. So there can be more at work than there are tasks.
+- **Which tasks.** Those that are not archived. One that another task started is not counted as a task. If such a one, or one that is archived, is at work or waits for a person, that does count. So there can be more at work than there are tasks.
 - **Where.** A task belongs to the nearest checkout around its folder. The others are in `elsewhere`.
 - **The app does not notice.** Fleet opens its database only to read, for at most five seconds. It makes and changes no files there.
 - **If the app stores its tasks in another form than Fleet knows**, this source is `failed`, and the projects are still there. Fleet does not guess. Without the app the source is `absent`, which only `--json` says.
@@ -137,6 +137,6 @@ The disk of a project can hang, such as a network disk without a server. Git is 
 | Field of `tasks.data` | Meaning |
 |---|---|
 | `checkouts` | For each `checkout` in this document that has any, by its `id`: `tasks`, `running`, `waiting` and `last_active_ms` |
-| `elsewhere` | How many tasks belong to no checkout in this document |
+| `elsewhere` | `tasks`, `running` and `waiting` of what belongs to no checkout in this document. With more than 5,000 folders with tasks the source is `partial`: those where one is at work were read first, and a checkout without numbers can have older tasks |
 
 The exit code is 1 if one of the two is `failed`, and 0 if only a part is missing.

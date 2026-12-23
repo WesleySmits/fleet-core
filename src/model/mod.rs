@@ -68,7 +68,7 @@ pub use source::{Problem, Problems, Source, SourceState};
 pub use status::{
     Attempt, BasisPoints, FRESH_MS, Failure, Measured, Observation, Reading, Ticks, Usage,
 };
-pub use task::{CheckoutTasks, Tasks};
+pub use task::{CheckoutTasks, Elsewhere, Tasks};
 
 /// Milliseconds since the Unix epoch, UTC. Field names end in `_ms`.
 pub type Millis = u64;

@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use crate::error::{Error, ErrorCode};
-use crate::model::{CheckoutId, CheckoutTasks, Listing, Millis, Problems, Tasks};
+use crate::model::{CheckoutId, CheckoutTasks, Elsewhere, Listing, Millis, Problems, Tasks};
 use crate::tool::{self, Told, Tool};
 
 const SQLITE: &str = "/usr/bin/sqlite3";
@@ -46,7 +46,9 @@ select json_array(folder, sum(is_task), sum(is_running), sum(is_waiting), max(ac
 from (
   select
     coalesce(json_extract(t.payload_json, '$.worktreePath'), p.workspace_root, '') as folder,
-    json_extract(t.payload_json, '$.lineage.relationshipToParent') is not 'subagent' as is_task,
+    json_extract(t.payload_json, '$.lineage.relationshipToParent') is not 'subagent'
+      and t.archived_at is null as is_task,
+    t.archived_at is null as is_kept,
     exists (select 1 from orchestration_v2_projection_runs r
       where r.thread_id = t.thread_id
         and r.status in ('queued', 'preparing', 'starting', 'running', 'waiting')) as is_running,
@@ -55,8 +57,9 @@ from (
     strftime('%s', t.updated_at) * 1000 as active
   from orchestration_v2_projection_threads t
   left join projection_projects p on p.project_id = t.project_id
-  where t.deleted_at is null and t.archived_at is null)
-group by folder order by max(active) desc limit 5001;";
+  where t.deleted_at is null)
+where is_kept or is_running or is_waiting
+group by folder order by max(is_running or is_waiting) desc, max(active) desc limit 5001;";
 
 /// One folder as the app wrote it, with the tasks in it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -175,17 +178,20 @@ fn folders(output: &[u8]) -> Result<Vec<Folder>, Error> {
 /// Gives each folder to the checkout that it is, or is in.
 pub fn link(folders: Vec<Folder>, listing: &Listing, problems: &mut Problems) -> Tasks {
     if folders.len() > MAX_FOLDERS {
-        let message = format!("only the {MAX_FOLDERS} folders with the newest tasks were read");
+        let message = format!(
+            "only {MAX_FOLDERS} folders with tasks were read: first those where one is at work, \
+             and then the newest"
+        );
         problems.add(Error::new(ErrorCode::MessageTooLarge, message));
     }
     let checkouts = listing.projects.iter().flat_map(|p| &p.checkouts);
     let checkouts: BTreeMap<_, _> = checkouts.map(|c| (Path::new(&c.path), &c.id)).collect();
     let mut linked: BTreeMap<CheckoutId, CheckoutTasks> = BTreeMap::new();
-    let mut elsewhere = 0_u32;
+    let mut elsewhere = Elsewhere::default();
     for folder in folders.into_iter().take(MAX_FOLDERS) {
         let path = real(Path::new(&folder.path));
         let Some(id) = path.ancestors().find_map(|path| checkouts.get(path)) else {
-            elsewhere = elsewhere.saturating_add(folder.tasks);
+            elsewhere.add(folder.tasks, folder.running, folder.waiting);
             continue;
         };
         let found = CheckoutTasks {
@@ -293,7 +299,8 @@ mod tests {
         let mut problems = Problems::default();
         let tasks = link(folders, &listing, &mut problems);
         assert!(problems.is_empty());
-        assert_eq!(tasks.elsewhere, 24);
+        let elsewhere = tasks.elsewhere;
+        assert_eq!((elsewhere.tasks, elsewhere.running), (24, 2));
         let of = |path: &str| {
             let id = CheckoutId::of(path);
             let mut all = tasks.checkouts.iter();
@@ -306,6 +313,6 @@ mod tests {
         let many = (0..=MAX_FOLDERS).map(|n| folder(&format!("/nowhere/{n}"), 1, 1));
         let tasks = link(many.collect(), &listing, &mut problems);
         assert!(!problems.is_empty());
-        assert_eq!(tasks.elsewhere as usize, MAX_FOLDERS);
+        assert_eq!(tasks.elsewhere.tasks as usize, MAX_FOLDERS);
     }
 }
