@@ -64,6 +64,8 @@ fn a_wrong_answer_is_never_fast() {
         *) exec "$fleet" "$@";; esac"#;
     is_refused("B1", status, "assertion");
     is_refused("B2", "echo '{}'", "expected a fleet.plan-answer");
+    let both = r#""$fleet" "$@" | /usr/bin/sed 's/"is_here":true/"is_here":false/'"#;
+    is_refused("B5", both, "is_here: false");
     // Other contents than the lock file has.
     let plan = r#""$fleet" "$@" | /usr/bin/sed 's/"after":"sha256:..../"after":"sha256:0000/g'"#;
     is_refused("B2", plan, "assertion");
@@ -123,6 +125,9 @@ fn every_limit_is_the_promised_one() {
         ("B4.time", 30, 29, 2000 * ms),
         ("B4.bytes", 30, 30, 128 * kib),
         ("B4.connections", 30, 30, 1),
+        ("B5.fresh", 30, 29, 2500 * ms),
+        ("B5.healthy", 10, 10, 2500 * ms),
+        ("B5.silent", 10, 10, 5000 * ms),
         ("B7.status", 100, 100, 64 * kib * kib),
         ("B7.plan", 100, 100, 64 * kib * kib),
         ("B8", 100, 95, 150 * ms),

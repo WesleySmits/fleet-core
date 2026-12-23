@@ -1,0 +1,45 @@
+{
+  "schema": "fleet.overview",
+  "version": {"major": 1, "minor": 0},
+  "data": {
+    "now_ms": 1790000000000,
+    "computers": [
+      {
+        "target": "desk",
+        "is_here": true,
+        "error": null,
+        "lost": {"code": "invalid-message", "message": "for people"},
+        "cpu": {"age_ms": 100, "is_old": false, "reading": {"failure": null, "last_good": {"measured_at_ms": 1789999999900, "value": 1234}}},
+        "memory": {"age_ms": 100, "is_old": false, "reading": {"failure": null, "last_good": {"measured_at_ms": 1789999999900, "value": {"total_bytes": 17179869184, "used_bytes": 4294967296}}}},
+        "disk": {"age_ms": 100, "is_old": false, "reading": {"failure": null, "last_good": {"measured_at_ms": 1789999999900, "value": {"total_bytes": 429496729600, "used_bytes": 107374182400}}}},
+        "history": {
+          "start_ms": 1789913700000,
+          "step_ms": 900000,
+          "cpu": [null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,1234],
+          "memory": [null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,2500],
+          "disk": [null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,2500],
+          "failed": [false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false]
+        },
+        "history_error": {"code": "invalid-message", "message": "for people"}
+      },
+      {
+        "target": "laptop",
+        "is_here": false,
+        "error": {"code": "not-paired", "message": "for people"},
+        "lost": null,
+        "cpu": {"age_ms": 18000000, "is_old": true, "reading": {"failure": null, "last_good": {"measured_at_ms": 1789982000000, "value": 500}}},
+        "memory": {"age_ms": 18000000, "is_old": true, "reading": {"failure": null, "last_good": {"measured_at_ms": 1789982000000, "value": {"total_bytes": 17179869184, "used_bytes": 4294967296}}}},
+        "disk": {"age_ms": 18000000, "is_old": true, "reading": {"failure": null, "last_good": {"measured_at_ms": 1789982000000, "value": {"total_bytes": 429496729600, "used_bytes": 107374182400}}}},
+        "history": {
+          "start_ms": 1789913700000,
+          "step_ms": 900000,
+          "cpu": [null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,500,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null],
+          "memory": [null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,2500,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null],
+          "disk": [null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,2500,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null],
+          "failed": [false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false]
+        },
+        "history_error": null
+      }
+    ]
+  }
+}

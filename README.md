@@ -47,7 +47,7 @@ target/release/fleet status --refresh
 
 [Pair it](docs/pairing.md) once, and `fleet status --target laptop --refresh` measures that one over your own SSH connection. [`fleet worker`](docs/worker.md) is what answers there: a fixed list of questions, only for the computer that it is paired with.
 
-`fleet status --all --refresh` shows [all your computers at once](docs/status.md#all-computers-at-once) within 5 seconds. One that is off is marked and does not hold up the others.
+`fleet status --all --refresh` shows [all your computers at once](docs/status.md#all-computers-at-once) within 5 seconds. One that is off is marked and does not hold up the others. [A program of your own](docs/client.md) can read the same as JSON.
 
 ```sh
 target/release/fleet status --all --refresh

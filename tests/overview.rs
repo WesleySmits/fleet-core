@@ -371,7 +371,7 @@ fn refreshed(world: &World, attempt: Attempt) -> Overview {
 /// Every case that a client has to tell apart, without a connection.
 fn all_cases() -> World {
     let world = with_others(&[
-        "broken", "clock", "damaged", "failed", "newer", "partly", "slept", "unknown",
+        "broken", "clock", "damaged", "failed", "newer", "no-day", "partly", "slept", "unknown",
     ]);
     keep(&world, None, attempt(NOW - 900, 1234));
     keep(&world, Some("slept"), attempt(NOW - 5 * HOUR, 500));
@@ -388,12 +388,75 @@ fn all_cases() -> World {
     keep(&world, Some("partly"), partly);
     let store = world.store();
     store.replace(&status_file("damaged"), b"{").unwrap();
+    // Only its history is damaged.
+    keep(&world, Some("no-day"), attempt(NOW - 1000, 500));
+    store.replace("history/targets/no-day.json", b"{").unwrap();
     let newer = String::from_utf8(old_values()).unwrap();
     let newer = newer.replace("\"major\":1", "\"major\":2");
     store
         .replace(&status_file("newer"), newer.as_bytes())
         .unwrap();
     world
+}
+
+/// Compares with a document in `tests/client`. Clients read these fields, so a
+/// change of one that is there needs another major version. Texts are for people
+/// and may change, so they are left out.
+fn is_promised(name: &str, document: &[u8]) {
+    fn without_texts(value: &mut serde_json::Value) {
+        match value {
+            serde_json::Value::Object(fields) => {
+                for (name, value) in fields {
+                    match name.as_str() {
+                        "message" => *value = "for people".into(),
+                        _ => without_texts(value),
+                    }
+                }
+            }
+            serde_json::Value::Array(all) => all.iter_mut().for_each(without_texts),
+            _ => {}
+        }
+    }
+    let path = format!("{}/tests/client/{name}.json", env!("CARGO_MANIFEST_DIR"));
+    let mut now = serde_json::from_slice(document).unwrap();
+    without_texts(&mut now);
+    let promised = fs::read(&path).unwrap_or_default();
+    let promised: serde_json::Value = serde_json::from_slice(&promised).unwrap_or_default();
+    let shown = serde_json::to_string_pretty(&now).unwrap();
+    assert!(
+        now == promised,
+        "{path} promises something else than:\n{shown}"
+    );
+}
+
+#[test]
+fn clients_can_rely_on_these_documents() {
+    let world = all_cases();
+    is_promised("overview-stored", &encode(&stored(&world)).unwrap());
+    let failed = "failed".parse().unwrap();
+    let one = status::stored(&world.store(), Some(&failed), || NOW).unwrap();
+    is_promised("status", &encode(&one).unwrap());
+
+    // None of the others is paired, and all that was known here is damaged.
+    let world = with_others(&["laptop"]);
+    keep(&world, Some("laptop"), attempt(NOW - 5 * HOUR, 500));
+    for folder in ["status", "history"] {
+        let file = format!("{folder}/this-computer.json");
+        world.store().replace(&file, b"{").unwrap();
+    }
+    let all = refreshed(&world, attempt(NOW - 100, 1234));
+    is_promised("overview-refreshed", &encode(&all).unwrap());
+
+    fs::remove_file(world.path("fleet.toml")).unwrap();
+    let out = world.fleet(&STORED);
+    assert_eq!(out.status.code(), Some(3));
+    let folder = world.path("").display().to_string();
+    let text = stdout(&out).replace(&folder, "/Users/example/");
+    is_promised("no-configuration", text.as_bytes());
+
+    let out = world.fleet(&["status", "--all", "--target", "x", "--json"]);
+    assert_eq!(out.status.code(), Some(2));
+    is_promised("error", &out.stdout);
 }
 
 #[test]

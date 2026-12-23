@@ -36,7 +36,7 @@ laptop
   CPU     5.0%                        OLD  ▁▁▁▁▁··········▂▂▂▂xxxxx
   Memory  4.0 of 16.0 GiB (25.0%)     OLD  ▃▃▃▃▃··········▃▃▃▃xxxxx
   Disk    100.0 of 400.0 GiB (25.0%)  OLD  ▃▃▃▃▃··········▃▃▃▃xxxxx
-  measured 5 h ago. The last attempt, 0 s ago, failed: laptop gave no answer within 4.5 s
+  measured 5 h ago. The last attempt, 4 s ago, failed: laptop gave no answer within 4.5 s
 Last 24 hours, the highest of each: ▁ 0%, █ 100%, · nobody measured, x no value.
 ```
 
@@ -113,17 +113,10 @@ A `fleet.overview` document, from `--all`, has one `now_ms` and a list `computer
 - `history`: the last day. If nobody ever measured, it is a day without values.
 - `history_error`: what is wrong with the history, or `null`. It says nothing about the values.
 
-| `history` | `history_error` | Meaning |
-|---|---|---|
-| a day | `null` | All is well |
-| a day | an error | It is shown, but it was damaged and starts again, or it did not get this measurement or can still lose it. The message says which |
-| `null` | an error | It cannot be used |
-| `null` | `null` | Nothing can be told about this computer, and `error` says why |
-
 A `history` has:
 
 - `start_ms`, when the first step starts, and `step_ms`, how long each takes. There are 96, and `now_ms` is in the last one.
 - `cpu`, `memory` and `disk`: the highest share in each step, from 0 to 10000 in steps of 0.01%, or `null` if there is none.
 - `failed`: for each step, `true` if an attempt gave no value for at least one of the three. So `null` with `false` means that nobody measured, and `null` with `true` that somebody tried.
 
-A document has room for 1 MiB. If a hundred computers have such long errors that they do not fit, every message is cut to 300 characters and ends with `…`.
+[Build a program on Fleet](client.md) says what each combination means. A document has room for 1 MiB. If a hundred computers have such long errors that they do not fit, every message is cut to 300 characters and ends with `…`.
