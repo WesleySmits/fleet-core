@@ -17,7 +17,7 @@ This checks both files, shows which ones it used and why, and lists the problems
 
 ## Add or change a skill
 
-You never have to type a digest. Edit the files of a skill and run:
+You never have to type a digest. [`fleet sync`](sync.md) does what is described here by itself, before it places the skills. To update only the lock file, and place nothing, edit the files of a skill and run:
 
 ```sh
 fleet config pin [--config PATH] [--json]
@@ -52,7 +52,7 @@ Exit codes 0, 2 and 3 mean the same as for the check. These two are new. With 1,
 2. `FLEET_CONFIG`, which must be an absolute path
 3. `~/.config/fleet/fleet.toml`
 
-Fleet never picks up a `fleet.toml` from the current folder by itself. Otherwise a cloned repository could decide what is installed.
+Fleet never picks up a `fleet.toml` from the current folder by itself. Otherwise a cloned repository could decide what is installed: `fleet sync` places what is in the configuration and in the skill folders next to it without a question.
 
 If `fleet.toml` is a symbolic link, Fleet uses the `fleet.lock` next to the link, not the one next to the file it points to.
 

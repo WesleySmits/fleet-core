@@ -45,7 +45,7 @@ A check that ran and found problems did not fail. It prints its own document, wh
 
 A grant names the run, plan digest, owner, target, actor and actions. If any of them differs from the request, Fleet refuses it.
 
-The owner gives permission in one of three ways: by what is in the configuration, for [`fleet sync`](sync.md#the-configuration-is-the-permission); by typing `yes`, for `fleet apply`; or by asking to undo something, for `fleet rollback`. So whoever can change the configuration decides what is placed. Fleet reads it from a fixed place or from where you say, and never from the current folder.
+The owner gives permission in one of three ways: by what is in `fleet.toml` and the folders of the skills next to it, for [`fleet sync`](sync.md#the-configuration-is-the-permission); by typing `yes`, for `fleet apply`; or by asking to undo something, for `fleet rollback`. So whoever can write there decides what is placed. Fleet reads it from a fixed place or from where you say, and never from the current folder.
 
 Fleet accepts no grant in the name of an agent or of anyone but the owner. That is a rule inside Fleet, not a wall: a program that runs under your account can give the same commands and change the same files as you.
 

@@ -16,7 +16,7 @@ You type on one computer, the **controller**. The skill goes to another one, the
 
    Fleet asks the target for [a plan](plan.md), checks that it is what you asked for, and shows it. Read it and type `yes`. Only then are the files sent that the target does not have yet, and only those of this plan. At the end you see the outcome and the ID of the run.
 
-   For an update, change `fleet.lock` and give the same command again. If everything is right already, Fleet says so and asks nothing.
+   For an update, edit the skill, run `fleet config pin` and give the same command again. If everything is right already, Fleet says so and asks nothing.
 
 4. **Look, or undo it.** The controller remembers which computer a run was for, so the ID is enough:
 

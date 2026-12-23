@@ -4,9 +4,18 @@
 fleet sync [--target ID] [--config PATH] [--json]
 ```
 
-`sync` places every skill that [the configuration](configuration.md) asks for, on this computer and on every other one that is [paired](pairing.md). What is right already stays as it is. It asks nothing and needs no terminal, so a script or an agent can run it.
+## Add or change a skill
+
+1. **To add one,** put its folder in `skills` next to `fleet.toml`, for example `skills/format-note` with a `SKILL.md` in it. Name it in a profile in `fleet.toml`: `"example/format-note"`.
+2. **To change one,** edit the files in its folder. That is all.
+3. Run `fleet sync`.
+
+## What it does
+
+First it brings `fleet.lock` in line with the folders of the skills, exactly like [`fleet config pin`](configuration.md#add-or-change-a-skill). Then it places every skill that [the configuration](configuration.md) asks for on this computer and on every other one that is [paired](pairing.md). What is right already stays as it is. It asks nothing and needs no terminal, so a script or an agent can run it.
 
 ```text
+fleet.lock: added example/format-note
 desk
   placed: example/format-note for codex
   right already: 3
@@ -14,16 +23,16 @@ laptop
   refused: example/format-note for codex
     not-managed: /home/example/.codex/skills/format-note: a file that Fleet did not make is in the way
   right already: 3
-To undo all of this: fleet rollback 65e814b7
+To undo all of this on the computers: fleet rollback 65e814b7
 ```
 
-If you change a skill and `fleet.lock`, the next `sync` puts the new version in the place of the old one. A second `sync` right after it changes nothing and says so.
+A changed skill comes in the place of the old one. A second `sync` right after it changes nothing and says so.
 
 **A skill that you take out of the configuration stays on the computers.** `sync` does not remove skills yet.
 
 ## The configuration is the permission
 
-For [`fleet apply`](apply.md) somebody reads the plan and types `yes`. For `sync`, what is in `fleet.toml` and `fleet.lock` is the `yes`. So **whoever can change these two files decides what is placed on all your computers.** Keep them where only you can write, and look at a change that somebody else made before you run `sync`. An agent that follows a skill does what is in it.
+For [`fleet apply`](apply.md) somebody reads the plan and types `yes`. For `sync`, what is in `fleet.toml` and in the folders of the skills next to it is the `yes`. So **whoever can write there decides what is placed on all your computers.** Every file in the folder of a skill goes along, except `.DS_Store`, so keep notes and secrets out of it. Keep all of it where only you can write, and look at a change that somebody else made before you run `sync`. An agent that follows a skill does what is in it.
 
 That is also why Fleet never picks up a configuration from the folder where you happen to be. A repository that you cloned could then bring its own skills to your computers. [Where Fleet looks](configuration.md) is fixed, unless you name another file yourself with `--config` or `FLEET_CONFIG`.
 
@@ -31,6 +40,8 @@ Everything else is the same as with `apply`. Each skill is a run of its own, wit
 
 ## What goes wrong stays small
 
+- **The configuration has a problem,** such as a mistake in a name. No skill is placed anywhere, and the report is that of `fleet config pin`. The lock file can have been updated for other skills.
+- **`fleet.lock` cannot be updated,** for example because you saved it at that moment (`busy`). No skill is placed either. Run `fleet sync` again.
 - **Something that Fleet did not make is in the way.** It stays. That skill is `refused` with the path and the reason, and all others go on.
 - **A computer is off.** That is an `error` at that computer. All computers are done at the same time, so the others do not wait for it.
 - **The connection breaks after a run was allowed to start.** That skill is `unknown`, with the ID of its run, and nothing more is tried on that computer. `fleet inspect RUN` tells how it ended, [once there is a connection](remote.md#when-the-connection-is-lost).
@@ -42,9 +53,9 @@ Everything else is the same as with `apply`. Each skill is a run of its own, wit
 | Exit code | Meaning |
 |---|---|
 | 0 | Everything is as the configuration says |
-| 5 | Something was refused, or a computer could not be used |
+| 5 | Something was refused, a computer could not be used, or `fleet.lock` was changed in the meantime |
 | 6 | Nobody here knows how something ended, or an earlier run is not finished |
-| 1, 2, 3 | As [everywhere](contracts.md#errors). Nothing was changed |
+| 1, 2, 3 | As [everywhere](contracts.md#errors). No skill was placed |
 
 ## Undo it
 
@@ -54,13 +65,13 @@ fleet rollback 65e814b7
 
 With the ID of a `sync`, `rollback` [undoes](recovery.md#undo-a-run) every run that it made, on all computers, the newest first. If one is refused, the others go on. The answer looks like that of `sync` and has the same exit codes, and what it changed can be undone in the same way.
 
-**The next `sync` places the skills again**, unless you change the configuration too.
+It does not touch `fleet.lock` or the folders of your skills. So **the next `sync` places the new text again**, unless you put the folder of the skill back too, or take a new skill out of `fleet.toml`.
 
 If Fleet is killed during a `sync`, there is no ID for all of it. Every run that was made can still be undone by its own ID: the names in `runs/` and `sent/` in [the state folder](storage.md).
 
 ## For programs
 
-`--json` gives a `fleet.sync` document. `id` is what `rollback` needs, or `null` if nothing was changed. Each of the `computers` has:
+`--json` gives a `fleet.sync` document. `id` is what `rollback` needs, or `null` if nothing was changed on the computers. `pinned` has the `name` and `change` (`added` or `changed`) of each package that was updated in `fleet.lock`; after an undo it is empty. If the configuration has a problem, the answer is a [document of `fleet config pin`](configuration.md#add-or-change-a-skill) instead. Each of the `computers` has:
 
 | Field | Meaning |
 |---|---|
