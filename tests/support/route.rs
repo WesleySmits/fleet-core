@@ -16,11 +16,13 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use fleet::contract::decode;
 use fleet::error::Error;
+use fleet::look::{PACE, Progress};
 use fleet::measure::clock;
 use fleet::model::*;
 use fleet::remote;
 use fleet::status::Status;
 use fleet::version::platform;
+use fleet::worker::Reply;
 
 use crate::talk::*;
 use crate::terminal::{Done, Terminal};
@@ -389,7 +391,9 @@ const SLOW_ANSWER: Duration = Duration::from_millis(1500);
 /// A worker that says as many things as asked, and then stays silent until the
 /// other side goes away. Or `slow`: it says all, but takes its time before it
 /// answers a proof and a question. Or `deaf`: it stays a while after the other
-/// side has gone, and so keeps a connection that nobody ended.
+/// side has gone, and so keeps a connection that nobody ended. Or `chatty`: it says
+/// three times how far it is before it answers a question. Or `endless`: it never
+/// stops saying that.
 fn only_first(job: &str) {
     let mut child = Command::new(env!("CARGO_BIN_EXE_fleet"))
         .arg("worker")
@@ -403,13 +407,28 @@ fn only_first(job: &str) {
     let mut answers = third();
     let waits = match job {
         "slow" => vec![Duration::ZERO, SLOW_PROOF, SLOW_ANSWER],
-        "deaf" => vec![Duration::ZERO; 2],
+        "deaf" | "endless" => vec![Duration::ZERO; 2],
+        "chatty" => vec![Duration::ZERO; 3],
         count => vec![Duration::ZERO; count.parse().unwrap()],
     };
-    for wait in waits {
+    let progress = reply(&Reply::Progress(Progress {
+        items: 7,
+        bytes: 3 << 30,
+        at: Some("/a\n\u{1b}[2J/".to_owned() + &"日本".repeat(60)),
+    }));
+    for (count, wait) in waits.into_iter().enumerate() {
         input.write_all(&next(&mut io::stdin())).unwrap();
         thread::sleep(wait);
+        if job == "chatty" && count == 2 {
+            for _ in 0..3 {
+                answers.write_all(&progress).unwrap();
+                thread::sleep(PACE + Duration::from_millis(50));
+            }
+        }
         answers.write_all(&next(&mut output)).unwrap();
+    }
+    while job == "endless" && answers.write_all(&progress).is_ok() {
+        thread::sleep(Duration::from_millis(20));
     }
     let _ = io::copy(&mut io::stdin(), &mut io::sink());
     if job == "deaf" {

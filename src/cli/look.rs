@@ -56,7 +56,16 @@ pub fn ask(
         };
         title = format!("Target: {target}\n");
         if plan::target(desired, &target)?.route.is_some() {
-            let seen = remote::look(&root, desired, &target, question, LIMIT, |p| line.show(&p));
+            let seen = {
+                // Another computer can say as much as it likes.
+                let mut show = paced(|progress| {
+                    line.show(&progress);
+                    Ok(())
+                });
+                remote::look(&root, desired, &target, question, LIMIT, |progress| {
+                    let _ = show(progress);
+                })
+            };
             line.clear();
             return reply(seen?, &title);
         }
@@ -88,8 +97,21 @@ struct Line {
     is_shown: bool,
 }
 
-/// Fits next to the numbers on a line of 80.
+/// The columns that fit next to the numbers on a line of 80.
 const MAX_AT: usize = 44;
+
+/// The end of a text that takes at most this many columns. Any character that is
+/// not plain counts as a wide one, so it can end up shorter.
+fn end_of(text: &str, most: usize) -> &str {
+    let mut used = 0;
+    for (place, character) in text.char_indices().rev() {
+        used += if character.is_ascii() { 1 } else { 2 };
+        if used > most {
+            return &text[place + character.len_utf8()..];
+        }
+    }
+    text
+}
 
 impl Line {
     fn new(json: bool) -> Self {
@@ -109,9 +131,8 @@ impl Line {
         }
         if let Some(at) = &progress.at {
             let at = quoted(at);
-            let count = at.chars().count();
-            let end: String = at.chars().skip(count.saturating_sub(MAX_AT)).collect();
-            let cut = if count > MAX_AT { "…" } else { "" };
+            let end = end_of(&at, MAX_AT);
+            let cut = if end.len() < at.len() { "…" } else { "" };
             let _ = write!(text, "  {cut}{end}");
         }
         // If it cannot be shown, the work is no less useful.
@@ -178,5 +199,14 @@ mod tests {
         ] {
             assert_eq!(size(bytes), shown);
         }
+    }
+
+    #[test]
+    fn a_line_of_progress_is_cut_to_what_fits() {
+        assert_eq!(end_of("/a/b", 4), "/a/b");
+        assert_eq!(end_of("/a/bc", 4), "a/bc");
+        assert_eq!(end_of("/a/日本", 4), "日本");
+        assert_eq!(end_of("/a/日本", 5), "/日本");
+        assert_eq!(end_of("日本", 3), "本");
     }
 }

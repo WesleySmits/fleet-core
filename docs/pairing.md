@@ -107,7 +107,7 @@ Only you can read these files (mode 0600). Fleet changes nothing in `~/.ssh`, op
 - **Fleet leaves no process behind when it ends by itself**, also after an error or its time limit. This does not hold for everything:
   - If Fleet is killed from outside, `ssh` sees the end of its input, and then the worker ends too. With a target that is silent, `ssh` gives up after about a minute.
   - A `ProxyCommand` of yours that goes on after its connection was closed is not stopped.
-  - After a connection that breaks, a worker can stay on the target until the SSH server there notices. It does nothing in that time.
+  - After a connection that breaks, a worker can stay on the target until the SSH server there notices. While it [looks at something](readers.md#another-computer), it goes on until it wants to say how far it is. Otherwise it does nothing in that time.
 - **If you kill Fleet from outside while it waits for the code**, the terminal can stay without echo. Type `stty sane`. Ctrl-C puts it back.
 
 ## When it does not work

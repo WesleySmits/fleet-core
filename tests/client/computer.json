@@ -1,0 +1,37 @@
+{
+  "schema": "fleet.computer",
+  "version": {"major": 1, "minor": 0},
+  "data": {
+    "now_ms": 1767225600000,
+    "system": {
+      "state": "complete",
+      "read_at_ms": 1767225599990,
+      "data": {
+        "host": "desk.example",
+        "platform": "macos-arm64",
+        "name": "macOS 27.0",
+        "build": "26A428",
+        "kernel": "Darwin 27.0.0",
+        "started_at_ms": 1767000000000
+      },
+      "problems": []
+    },
+    "hardware": {
+      "state": "partial",
+      "read_at_ms": 1767225599990,
+      "data": {
+        "model": null,
+        "processor": "Example M1",
+        "logical_cores": 8,
+        "physical_cores": 8,
+        "memory_bytes": 17179869184
+      },
+      "problems": [
+        {
+          "error": {"code": "internal", "message": "for people"},
+          "count": 1
+        }
+      ]
+    }
+  }
+}

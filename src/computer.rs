@@ -27,17 +27,18 @@ impl Message for Computer {
 #[serde(deny_unknown_fields)]
 pub struct System {
     /// How the computer calls itself on the network.
-    pub host: String,
+    pub host: Option<String>,
     /// `macos-arm64` or `linux-x86_64`, as in the configuration.
     pub platform: String,
     /// The name and version of the system, for people.
     pub name: Option<String>,
+    /// Always `None` on Linux, and there that is no problem.
     pub build: Option<String>,
     pub kernel: String,
     pub started_at_ms: Option<Millis>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Hardware {
     pub model: Option<String>,
@@ -55,7 +56,7 @@ pub fn read(clock: impl Fn() -> Millis) -> Computer {
 
     let mut problems = Problems::default();
     let system = System {
-        host: text(kernel.nodename()),
+        host: problems.keep(about::named("network name", &text(kernel.nodename()))),
         platform: crate::version::platform().into(),
         name: problems.keep(about::system_name()),
         build: problems.keep(about::build()).flatten(),
@@ -74,9 +75,11 @@ pub fn read(clock: impl Fn() -> Millis) -> Computer {
         physical_cores: problems.keep(about::physical_cores()),
         memory_bytes: problems.keep(about::memory_bytes()),
     };
+    let nothing = Hardware::default();
+    let hardware = Some(hardware).filter(|hardware| *hardware != nothing);
     Computer {
         now_ms: clock(),
         system,
-        hardware: Source::new(at, hardware, problems),
+        hardware: Source::known(at, hardware, problems),
     }
 }

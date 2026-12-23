@@ -164,8 +164,9 @@ pub fn refresh(
     status::refresh_if(&store, Some(id), ask, still_paired, &clock)
 }
 
-/// Lets this target look at something, and stores nothing here. It gets `limit`
-/// again each time that it says how far it is. If this ends, so does the looking.
+/// Lets this target look at something, and stores nothing here. For a question that
+/// is slow it gets `limit` again each time that it says how far it is. If this ends,
+/// the looking there ends at the next moment that it wants to say something.
 pub fn look(
     root: &Path,
     desired: &Desired,
@@ -181,7 +182,9 @@ pub fn look(
         let (mut client, _) = Client::open(connection, connection, &paired)?;
         connection.more_time();
         client.look(question, |progress| {
-            connection.more_time();
+            if question.is_slow() {
+                connection.more_time();
+            }
             show(progress);
         })
     });

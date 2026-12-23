@@ -26,6 +26,16 @@ pub fn run(mut args: lexopt::Parser, json: bool) -> Result<Reply, Error> {
     })
 }
 
+/// Whatever is known of the two.
+fn with(first: Option<impl ToString>, second: Option<String>) -> Option<String> {
+    let all: Vec<_> = first
+        .map(|first| first.to_string())
+        .into_iter()
+        .chain(second)
+        .collect();
+    Some(all.join(" ")).filter(|text| !text.is_empty())
+}
+
 fn text(computer: &Computer) -> String {
     let mut text = String::new();
     let mut line = |name: &str, value: Option<String>| {
@@ -33,10 +43,12 @@ fn text(computer: &Computer) -> String {
         let _ = writeln!(text, "{name:<11}{value}");
     };
     if let Some(system) = computer.system.data() {
-        line("Computer", Some(system.host.clone()));
+        line("Computer", system.host.clone());
         let build = system.build.as_ref();
-        let build = build.map_or(String::new(), |build| format!(" ({build})"));
-        line("System", system.name.clone().map(|name| name + &build));
+        line(
+            "System",
+            with(system.name.as_ref(), build.map(|b| format!("({b})"))),
+        );
         line("Kernel", Some(system.kernel.clone()));
         let started = system.started_at_ms;
         line("Started", started.map(|at| since(computer.now_ms, at)));
@@ -45,9 +57,8 @@ fn text(computer: &Computer) -> String {
         line("Model", hardware.model.clone());
         line("Processor", hardware.processor.clone());
         let physical = hardware.physical_cores;
-        let physical = physical.map_or(String::new(), |count| format!(" ({count} physical)"));
-        let logical = hardware.logical_cores;
-        line("Cores", logical.map(|count| format!("{count}{physical}")));
+        let physical = physical.map(|count| format!("({count} physical)"));
+        line("Cores", with(hardware.logical_cores, physical));
         line("Memory", hardware.memory_bytes.map(size));
     }
     text += &state("System", &computer.system);

@@ -35,6 +35,17 @@ impl Seen {
     }
 }
 
+impl Question {
+    /// Whether it can take longer than [`remote::LIMIT`](crate::remote::LIMIT).
+    /// Then the other computer gets that time again each time that it says how far
+    /// it is, without an end.
+    pub fn is_slow(&self) -> bool {
+        match self {
+            Self::Computer => false,
+        }
+    }
+}
+
 /// How far a question is that takes long. Only to show: the numbers can stand
 /// still, and nobody knows how much there is.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -75,8 +86,11 @@ pub fn answer(
 /// How often it helps to hear about progress.
 pub const PACE: Duration = Duration::from_millis(250);
 
-/// Passes on at most one progress each [`PACE`], so that a reader can tell as
-/// often as it likes.
+/// The most characters of [`Progress::at`] that are passed on. The end says most.
+const MAX_AT: usize = 500;
+
+/// Passes on at most one progress each [`PACE`], and nothing long, so that a reader
+/// can tell what it likes as often as it likes.
 pub fn paced(
     mut tell: impl FnMut(Progress) -> Result<(), Error>,
 ) -> impl FnMut(Progress) -> Result<(), Error> {
@@ -86,11 +100,41 @@ pub fn paced(
             return Ok(());
         }
         last = Some(Instant::now());
-        tell(progress)
+        let at = progress.at.map(|at| {
+            let more = at.chars().count().saturating_sub(MAX_AT);
+            at.chars().skip(more).collect()
+        });
+        tell(Progress { at, ..progress })
     }
 }
 
 /// For a caller that got the answer to another question, which cannot happen.
 pub fn mixed_up() -> Error {
     Error::new(ErrorCode::Internal, "the answer is about something else")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn progress_is_passed_on_now_and_then_and_short() {
+        let mut told = Vec::new();
+        let mut tell = paced(|progress| {
+            told.push(progress);
+            Ok(())
+        });
+        let long = |items| Progress {
+            items,
+            bytes: 0,
+            at: Some("é".repeat(100_000) + "end"),
+        };
+        for items in 0..100 {
+            tell(long(items)).unwrap();
+        }
+        drop(tell);
+        assert!(told.len() < 20, "{}", told.len());
+        let at = told[0].at.as_ref().unwrap();
+        assert!(at.ends_with("éend") && at.chars().count() == MAX_AT);
+    }
 }

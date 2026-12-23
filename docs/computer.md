@@ -28,7 +28,7 @@ How busy the computer is, is in [`fleet status`](status.md).
 |---|---|
 | `host` | The name that the computer has on its network. It can differ from the name in `fleet.toml` |
 | `platform` | As in [the configuration](configuration.md), such as `macos-arm64` |
-| `name`, `build` | The operating system for people, such as `macOS 27.0`, and its exact build. Linux often has no build |
+| `name`, `build` | The operating system for people, such as `macOS 27.0`, and its exact build. On Linux `build` is always `null` |
 | `kernel` | The kernel and its release |
 | `started_at_ms` | When the computer started |
 
@@ -38,4 +38,4 @@ How busy the computer is, is in [`fleet status`](status.md).
 | `physical_cores`, `logical_cores` | A core that runs two things at once counts as two logical ones |
 | `memory_bytes` | All memory. Linux leaves out what it keeps for itself |
 
-Any of these except `host`, `platform` and `kernel` can be `null`. Then either the computer does not say it, or `problems` tells why.
+Any of these except `platform` and `kernel` can be `null`, and `problems` tells why. Only `build` on Linux has no problem with it. If nothing of the hardware can be read, that source is `failed`.

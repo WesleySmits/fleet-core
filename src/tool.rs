@@ -1,18 +1,21 @@
 //! Asks a program of the system something. It gets fixed arguments, almost no
-//! environment and no input, and it cannot run or talk without end.
+//! environment and no input, and it cannot run or talk without end. Nothing that
+//! it started stays behind either.
 
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::io::{self, ErrorKind, Read as _};
 use std::os::fd::OwnedFd;
+use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::{Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
+use rustix::process::{Pid, Signal, WaitId, WaitIdOptions, kill_process_group, waitid};
 
 use crate::error::{Error, ErrorCode, quoted};
 
@@ -22,6 +25,15 @@ const PATH: &str = "/usr/bin:/bin:/usr/sbin:/sbin";
 
 /// How much of what a program says about an error is kept: the end.
 const MAX_TOLD: usize = 600;
+
+/// How often a caller can say that nobody waits for the answer any more.
+const BEAT: Duration = Duration::from_secs(1);
+
+/// How often to look whether the program has ended, if it does not say so itself.
+const STEP: Duration = Duration::from_millis(50);
+
+/// How long something that it started may still talk after it has ended.
+const GRACE: Duration = Duration::from_millis(200);
 
 /// One question to one program.
 pub struct Tool {
@@ -99,10 +111,66 @@ impl Tool {
 
     /// Runs it to its end. The errors are `not-installed` if there is no such
     /// program, `unreadable` if it may not be started, `timed-out`,
-    /// `message-too-large` and `internal`. It has ended when this returns.
+    /// `message-too-large` and `internal`. It has ended when this returns, and so
+    /// has everything that it started.
     pub fn run(&self) -> Result<Told, Error> {
+        self.run_while(&mut || Ok(()))
+    }
+
+    /// The same, and asks about every second whether to go on. An error of
+    /// `go_on` stops the program and comes back.
+    pub fn run_while(&self, go_on: &mut dyn FnMut() -> Result<(), Error>) -> Result<Told, Error> {
         let name = self.program.display().to_string();
         let failed = |e: io::Error| Error::new(ErrorCode::Internal, format!("{name}: {e}"));
+        let deadline = Instant::now() + self.limit;
+        let mut child = self.start(&name)?;
+        let mut output = Stream::new(child.child.stdout.take()).map_err(failed)?;
+        let mut errors = Stream::new(child.child.stderr.take()).map_err(failed)?;
+        let (mut ended, mut asked) = (None::<Instant>, Instant::now());
+        let mut is_talking = true;
+        loop {
+            if ended.is_none() && child.has_ended().map_err(failed)? {
+                ended = Some(Instant::now());
+            }
+            let is_over = output.is_over && errors.is_over;
+            // What it started can keep the streams open. All that it said itself
+            // is there already.
+            if ended.is_some_and(|at| is_over || !is_talking && at.elapsed() >= GRACE) {
+                break;
+            }
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                let limit = self.limit.as_secs_f64();
+                let message = format!("{name} gave no answer within {limit} s");
+                return Err(Error::new(ErrorCode::TimedOut, message));
+            }
+            if asked.elapsed() >= BEAT {
+                go_on()?;
+                asked = Instant::now();
+            }
+            if is_over {
+                thread::sleep(Duration::from_millis(1));
+                continue;
+            }
+            await_any(&[&output, &errors], left.min(STEP)).map_err(failed)?;
+            is_talking = output.take().map_err(failed)?;
+            is_talking |= errors.take().map_err(failed)?;
+            if output.taken.len() > self.most {
+                let message = format!("{name} said more than {} bytes", self.most);
+                return Err(Error::new(ErrorCode::MessageTooLarge, message));
+            }
+            let old = errors.taken.len().saturating_sub(MAX_TOLD);
+            errors.taken.drain(..old);
+        }
+        Ok(Told {
+            code: child.end().map_err(failed)?.code(),
+            output: output.taken,
+            errors: String::from_utf8_lossy(&errors.taken).into_owned(),
+            program: name,
+        })
+    }
+
+    fn start(&self, name: &str) -> Result<Running, Error> {
         let mut command = Command::new(&self.program);
         command
             .args(&self.args)
@@ -117,9 +185,10 @@ impl Tool {
             .current_dir("/")
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        let deadline = Instant::now() + self.limit;
-        let mut child = spawn(&mut command).map(Running).map_err(|e| {
+            .stderr(Stdio::piped())
+            // A group of its own, to end all of it at once.
+            .process_group(0);
+        let child = spawn(&mut command).map_err(|e| {
             let code = match e.kind() {
                 ErrorKind::NotFound => ErrorCode::NotInstalled,
                 ErrorKind::PermissionDenied => ErrorCode::Unreadable,
@@ -127,50 +196,33 @@ impl Tool {
             };
             Error::new(code, format!("cannot start {name}: {e}"))
         })?;
-        let mut output = Stream::new(child.0.stdout.take()).map_err(failed)?;
-        let mut errors = Stream::new(child.0.stderr.take()).map_err(failed)?;
-        let late = || {
-            let limit = self.limit.as_secs_f64();
-            let message = format!("{name} gave no answer within {limit} s");
-            Error::new(ErrorCode::TimedOut, message)
-        };
-        while !(output.is_over && errors.is_over) {
-            let left = deadline.saturating_duration_since(Instant::now());
-            if left.is_zero() {
-                return Err(late());
-            }
-            await_any(&[&output, &errors], left).map_err(failed)?;
-            output.take().map_err(failed)?;
-            errors.take().map_err(failed)?;
-            if output.taken.len() > self.most {
-                let message = format!("{name} said more than {} bytes", self.most);
-                return Err(Error::new(ErrorCode::MessageTooLarge, message));
-            }
-            let old = errors.taken.len().saturating_sub(MAX_TOLD);
-            errors.taken.drain(..old);
-        }
-        let status = loop {
-            if let Some(status) = child.0.try_wait().map_err(failed)? {
-                break status;
-            }
-            if Instant::now() >= deadline {
-                return Err(late());
-            }
-            thread::sleep(Duration::from_millis(1));
-        };
-        Ok(Told {
-            code: status.code(),
-            output: output.taken,
-            errors: String::from_utf8_lossy(&errors.taken).into_owned(),
-            program: name,
+        Ok(Running {
+            child,
+            is_known: true,
         })
     }
 }
 
-/// The first of these programs that is there. `None` if none is.
-pub fn first<'a>(places: &[&'a str]) -> Option<&'a Path> {
-    let mut places = places.iter().copied().map(Path::new);
-    places.find(|place| place.is_file())
+/// The first of these programs that is there. The error is `not-installed` if none
+/// is, and `unreadable` if nobody can tell.
+pub fn first<P: AsRef<Path>>(places: &[P]) -> Result<&Path, Error> {
+    for place in places.iter().map(AsRef::as_ref) {
+        match place.metadata() {
+            Ok(there) if there.is_file() => return Ok(place),
+            Ok(_) => {}
+            Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {}
+            Err(e) => {
+                let message = format!("cannot look at {}: {e}", place.display());
+                return Err(Error::new(ErrorCode::Unreadable, message));
+            }
+        }
+    }
+    let places: Vec<_> = places
+        .iter()
+        .map(|p| p.as_ref().to_string_lossy())
+        .collect();
+    let message = format!("there is no {}", places.join(" or "));
+    Err(Error::new(ErrorCode::NotInstalled, message))
 }
 
 /// Starts one program at a time. macOS makes a pipe and marks it as not for other
@@ -182,13 +234,44 @@ pub(crate) fn spawn(command: &mut Command) -> io::Result<Child> {
     command.spawn()
 }
 
-/// Whatever happens, the process does not stay behind and is waited for.
-struct Running(Child);
+/// Whatever happens, the process does not stay behind, and neither does its group.
+struct Running {
+    child: Child,
+    /// Until it was waited for, its number cannot belong to another process.
+    is_known: bool,
+}
+
+impl Running {
+    fn pid(&self) -> Pid {
+        Pid::from_child(&self.child)
+    }
+
+    /// Looks without waiting for it, so that its number stays its own.
+    fn has_ended(&self) -> io::Result<bool> {
+        let how = WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT;
+        Ok(waitid(WaitId::Pid(self.pid()), how)?.is_some())
+    }
+
+    /// For one that has ended.
+    fn end(&mut self) -> io::Result<ExitStatus> {
+        let _ = kill_process_group(self.pid(), Signal::KILL);
+        self.is_known = false;
+        self.child.wait()
+    }
+}
 
 impl Drop for Running {
     fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
+        if !self.is_known {
+            return;
+        }
+        let _ = kill_process_group(self.pid(), Signal::KILL);
+        // One that hangs in the system does not even listen to that, and Fleet
+        // must not hang with it.
+        let deadline = Instant::now() + Duration::from_secs(1);
+        while matches!(self.child.try_wait(), Ok(None)) && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(1));
+        }
     }
 }
 
@@ -209,19 +292,23 @@ impl Stream {
         })
     }
 
-    /// Takes one part of what is there, and never waits.
-    fn take(&mut self) -> io::Result<()> {
+    /// Takes one part of what is there, and never waits. Says if there was one.
+    fn take(&mut self) -> io::Result<bool> {
         if self.is_over {
-            return Ok(());
+            return Ok(false);
         }
         let mut part = [0; 16 * 1024];
         match self.file.read(&mut part) {
             Ok(0) => self.is_over = true,
-            Ok(count) => self.taken.extend(&part[..count]),
-            Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted) => {}
+            Ok(count) => {
+                self.taken.extend(&part[..count]);
+                return Ok(true);
+            }
+            Err(e) if e.kind() == ErrorKind::Interrupted => return Ok(true),
+            Err(e) if e.kind() == ErrorKind::WouldBlock => {}
             Err(e) => return Err(e),
         }
-        Ok(())
+        Ok(false)
     }
 }
 
@@ -266,6 +353,67 @@ mod tests {
         assert_eq!(error.code, ErrorCode::NotInstalled);
         let error = Tool::new("/etc/hosts").run().unwrap_err();
         assert_eq!(error.code, ErrorCode::Unreadable);
+
+        let places = ["/nowhere/tool", "/etc/hosts/tool", "/bin", "/bin/sh"];
+        assert_eq!(first(&places).unwrap(), Path::new("/bin/sh"));
+        let error = first(&places[..2]).unwrap_err();
+        assert_eq!(error.code, ErrorCode::NotInstalled);
+        // Nobody can tell what is behind a link that leads to itself.
+        let folder = tempfile::tempdir().unwrap();
+        let link = folder.path().join("link");
+        std::os::unix::fs::symlink(&link, &link).unwrap();
+        let error = first(&[&link, Path::new("/bin/sh")]).unwrap_err();
+        assert_eq!(error.code, ErrorCode::Unreadable);
+    }
+
+    /// Whether this process is still there. One that ended counts as gone, also if
+    /// nobody waited for it yet.
+    fn is_there(pid: &str) -> bool {
+        let told = Tool::new("/bin/ps").args(["-o", "stat=", "-p", pid]).run();
+        let state = String::from_utf8(told.unwrap().output).unwrap();
+        !matches!(state.trim().chars().next(), None | Some('Z'))
+    }
+
+    fn is_gone(pid: &str) {
+        let start = Instant::now();
+        while is_there(pid) {
+            assert!(start.elapsed() < Duration::from_secs(10), "{pid} is there");
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    #[test]
+    fn what_a_program_started_does_not_outlive_it_or_hold_up_its_answer() {
+        let start = Instant::now();
+        let told = shell("sleep 20 & echo $!").run().unwrap();
+        assert_eq!(told.code, Some(0));
+        is_gone(std::str::from_utf8(&told.output).unwrap().trim());
+
+        // Also if the program itself is stopped.
+        let folder = tempfile::tempdir().unwrap();
+        let note = folder.path().join("pid");
+        let script = "sleep 20 & echo $! > \"$NOTE\"; wait";
+        let tool = shell(script).env("NOTE", &note);
+        let error = tool.limit(Duration::from_millis(500)).run().unwrap_err();
+        assert_eq!(error.code, ErrorCode::TimedOut);
+        is_gone(std::fs::read_to_string(&note).unwrap().trim());
+        assert!(start.elapsed() < Duration::from_secs(15));
+    }
+
+    #[test]
+    fn it_stops_as_soon_as_nobody_waits_any_more() {
+        let start = Instant::now();
+        let mut left = 2;
+        let mut go_on = || {
+            left -= 1;
+            match left {
+                0 => Err(Error::new(ErrorCode::NotPaired, "gone")),
+                _ => Ok(()),
+            }
+        };
+        let error = shell("exec sleep 20").run_while(&mut go_on).unwrap_err();
+        assert_eq!(error.code, ErrorCode::NotPaired);
+        assert!(start.elapsed() >= 2 * BEAT && start.elapsed() < Duration::from_secs(9));
     }
 
     #[test]

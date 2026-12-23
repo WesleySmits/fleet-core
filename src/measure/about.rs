@@ -1,10 +1,21 @@
 //! What a computer is, in contrast to how busy it is.
 
+use super::failed;
+use crate::error::Error;
+
 #[cfg(target_os = "macos")]
 pub use macos::*;
 
 #[cfg(target_os = "linux")]
 pub use linux::*;
+
+/// A text that says something. An empty one is as good as none.
+pub fn named(what: &str, text: &str) -> Result<String, Error> {
+    match text.trim() {
+        "" => Err(failed(format!("the system gives no {what}"))),
+        text => Ok(text.to_owned()),
+    }
+}
 
 #[cfg(target_os = "macos")]
 mod macos {
@@ -59,7 +70,7 @@ mod linux {
     use std::collections::BTreeSet;
 
     use crate::error::{Error, ErrorCode};
-    use crate::measure::failed;
+    use crate::measure::{about::named, failed};
     use crate::model::Millis;
 
     fn read(path: &str) -> Result<String, Error> {
@@ -82,13 +93,15 @@ mod linux {
 
     pub fn model() -> Result<String, Error> {
         let path = "/sys/devices/virtual/dmi/id/product_name";
-        read(path).map(|name| name.trim().to_owned())
+        named("model", &read(path)?)
     }
 
     pub fn processor() -> Result<String, Error> {
         let text = read("/proc/cpuinfo")?;
-        let name = values(&text, "model name").next().map(str::to_owned);
-        name.ok_or_else(|| failed("/proc/cpuinfo has no name of the processor"))
+        named(
+            "processor",
+            values(&text, "model name").next().unwrap_or(""),
+        )
     }
 
     pub fn logical_cores() -> Result<u32, Error> {
@@ -163,6 +176,8 @@ mod linux {
             assert_eq!(values(&all, "processor").count(), 4);
             assert_eq!(values(&all, "model name").next(), Some("Example 1"));
             assert!(cores_in("processor\t: 0\n").is_err());
+            assert_eq!(named("model", " Example 1\n").unwrap(), "Example 1");
+            assert!(named("model", " \n").is_err());
         }
     }
 }

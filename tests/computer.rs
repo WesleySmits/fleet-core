@@ -17,17 +17,17 @@ mod terminal;
 mod world;
 
 use std::fs;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use fleet::computer::Computer;
 use fleet::contract::decode;
 use fleet::error::{Error, ErrorCode};
-use fleet::look::{Progress, Question, Seen};
+use fleet::look::{PACE, Progress, Question, Seen};
 use fleet::measure::clock;
 use fleet::model::SourceState;
 use fleet::pair;
-use fleet::worker::{Client, Reply, Request, serve};
-use route::{Two, id, perform, silent_after};
+use fleet::worker::{Client, Reply, Request, serve, telling};
+use route::{Two, id, perform, run, with_worker};
 use talk::*;
 use world::*;
 
@@ -66,6 +66,13 @@ fn it_says_what_this_computer_is_and_stores_nothing() {
     // A virtual Linux computer often does not say its model.
     if cfg!(target_os = "macos") {
         assert_eq!(computer.hardware.state(), SourceState::Complete, "{text}");
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let version = run("/usr/bin/sw_vers", &["-productVersion"]);
+        let version = String::from_utf8(version).unwrap();
+        let name = computer.system.data().unwrap().name.clone().unwrap();
+        assert_eq!(name, format!("macOS {}", version.trim()));
     }
     let hardware = computer.hardware.data().unwrap();
     assert!(hardware.memory_bytes.unwrap() >= 1 << 29);
@@ -217,23 +224,100 @@ impl<R: std::io::Read> std::io::Read for GreetedBy<'_, R> {
     }
 }
 
+/// One that says nothing any more, and one that never stops saying how far it is
+/// with a question that is not slow.
 #[test]
-fn a_computer_that_falls_silent_is_given_up() {
+fn a_computer_that_gives_no_answer_is_given_up() {
     let two = Two::new();
     two.pair();
-    // It still says who it is.
-    silent_after(&two, 2);
-    let desired = two.desired();
-    let started = std::time::Instant::now();
-    let answer = fleet::remote::look(
-        &two.desk.root(),
-        &desired,
-        &id(),
-        &Question::Computer,
-        Duration::from_secs(2),
-        |_| {},
-    );
-    assert_eq!(answer.unwrap_err().code, ErrorCode::NotReachable);
-    assert!(started.elapsed() < Duration::from_secs(15));
-    two.is_quiet();
+    for job in ["2", "endless"] {
+        with_worker(&two, job);
+        let desired = two.desired();
+        let started = Instant::now();
+        let answer = fleet::remote::look(
+            &two.desk.root(),
+            &desired,
+            &id(),
+            &Question::Computer,
+            Duration::from_secs(2),
+            |_| {},
+        );
+        assert_eq!(answer.unwrap_err().code, ErrorCode::NotReachable, "{job}");
+        assert!(started.elapsed() < Duration::from_secs(15), "{job}");
+        two.is_quiet();
+    }
+}
+
+#[test]
+fn a_person_sees_how_far_it_is_and_then_only_the_answer() {
+    let two = Two::new();
+    two.pair();
+    with_worker(&two, "chatty");
+    let done = two.typed(&two.desk, &THERE[..3], "");
+    let text = String::from_utf8(done.stdout).unwrap();
+    assert!(text.starts_with("Target: laptop\nComputer "), "{text}");
+    let lines: Vec<_> = done.screen.split("\r\u{1b}[K").collect();
+    assert!(lines.len() >= 4, "{:?}", done.screen);
+    assert_eq!((lines[0], *lines.last().unwrap()), ("", ""));
+    for line in &lines[1..lines.len() - 1] {
+        assert!(line.starts_with("7 items, 3.0 GiB  …本日本"), "{line}");
+        assert!(
+            line.chars()
+                .map(|c| 1 + usize::from(!c.is_ascii()))
+                .sum::<usize>()
+                < 80
+        );
+        assert!(!line.contains(['\n', '\u{1b}']), "{line:?}");
+    }
+    // Not for a program.
+    let out = two.fleet(&two.desk, &THERE);
+    assert!(out.status.success() && out.stderr.is_empty(), "{out:?}");
+}
+
+#[test]
+fn a_reader_stops_as_soon_as_nobody_listens_or_may() {
+    let world = World::new();
+    let known = paired(&world);
+    let (root, pairing) = (world.root(), &known.enrolment.pairing);
+    let mut told = Vec::new();
+    {
+        let mut tell = telling(&root, pairing, &mut told);
+        tell(Progress::default()).unwrap();
+        // Too soon to say it again.
+        tell(Progress::default()).unwrap();
+        std::thread::sleep(PACE);
+        pair::revoke(&root).unwrap();
+        let error = tell(Progress::default()).unwrap_err();
+        assert_eq!(error.code, ErrorCode::NotPaired);
+    }
+    assert_eq!(answers(&told), [Reply::Progress(Progress::default())]);
+
+    let known = paired(&world);
+    let (reader, mut gone) = std::io::pipe().unwrap();
+    drop(reader);
+    let mut tell = telling(&root, &known.enrolment.pairing, &mut gone);
+    assert!(tell(Progress::default()).is_err());
+}
+
+/// The names of the fields that a client can count on.
+#[test]
+fn clients_can_rely_on_this_document() {
+    fn names(value: &serde_json::Value) -> serde_json::Value {
+        let fields = |fields: &serde_json::Map<_, _>| {
+            let names = fields
+                .iter()
+                .map(|(name, value)| (name.clone(), names(value)));
+            names.collect()
+        };
+        match value {
+            serde_json::Value::Object(all) => serde_json::Value::Object(fields(all)),
+            _ => serde_json::Value::Null,
+        }
+    }
+    let promised = include_bytes!("client/computer.json");
+    decode::<Computer>(promised).unwrap();
+    let out = World::new().fleet(&["computer", "--json"]);
+    let [now, promised] =
+        [&out.stdout[..], promised].map(|bytes| names(&serde_json::from_slice(bytes).unwrap()));
+    assert_eq!(now, promised);
 }

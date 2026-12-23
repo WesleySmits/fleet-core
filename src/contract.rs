@@ -74,6 +74,55 @@ pub fn digest<T: Message>(data: &T) -> Result<Digest, Error> {
     .map(|bytes| Digest::of(&bytes))
 }
 
+/// How much of one document is left for its lists. A quarter is kept for all that
+/// is around them, also in the message to another computer.
+#[derive(Debug)]
+pub struct Room {
+    bytes: usize,
+    values: usize,
+}
+
+impl Default for Room {
+    fn default() -> Self {
+        Self {
+            bytes: MAX_MESSAGE_BYTES / 4 * 3,
+            values: MAX_VALUES / 4 * 3,
+        }
+    }
+}
+
+impl Room {
+    /// Takes room for the first items, and cuts off those that do not fit. So sort
+    /// the most important ones to the front. Gives how many are gone, which the
+    /// document has to say.
+    pub fn fit<T: Serialize>(&mut self, list: &mut Vec<T>) -> Result<u32, Error> {
+        let mut kept = 0;
+        for item in list.iter() {
+            let value = to_value(item)?;
+            // And the comma after it.
+            let bytes = write(value.clone())?.len() + 1;
+            let values = count(&value);
+            if bytes > self.bytes || values > self.values {
+                break;
+            }
+            self.bytes -= bytes;
+            self.values -= values;
+            kept += 1;
+        }
+        let gone = list.len() - kept;
+        list.truncate(kept);
+        Ok(u32::try_from(gone).unwrap_or(u32::MAX))
+    }
+}
+
+fn count(value: &Value) -> usize {
+    1 + match value {
+        Value::Array(items) => items.iter().map(count).sum(),
+        Value::Object(fields) => fields.values().map(count).sum(),
+        _ => 0,
+    }
+}
+
 fn to_value<T: Serialize>(data: &T) -> Result<Value, Error> {
     serde_json::to_value(data).map_err(|e| Error::new(ErrorCode::Internal, e.to_string()))
 }
@@ -251,5 +300,33 @@ impl<'de> Visitor<'de> for Strict<'_> {
             map.insert(key, value);
         }
         Ok(map.into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_list_keeps_what_fits_from_the_front() {
+        // Limited by its bytes, and by its values.
+        let long: Vec<_> = (0..300).map(|n| (n, "é".repeat(5000))).collect();
+        let many: Vec<_> = (0..40_000).map(|n| (n, String::new())).collect();
+        for all in [long, many] {
+            let mut list = all.clone();
+            let gone = Room::default().fit(&mut list).unwrap() as usize;
+            assert!(gone > 0 && list.len() > 50);
+            assert_eq!(list[..], all[..all.len() - gone]);
+            let bytes = write(to_value(&list).unwrap()).unwrap();
+            assert!(bytes.len() < MAX_MESSAGE_BYTES * 4 / 5);
+            assert_eq!(parse_strict(&bytes).unwrap(), to_value(&list).unwrap());
+        }
+
+        // Two lists share the same room.
+        let mut room = Room::default();
+        let mut first = vec!["x".repeat(700_000)];
+        let mut second = vec!["x".repeat(80_000); 2];
+        assert_eq!(room.fit(&mut first), Ok(0));
+        assert_eq!((room.fit(&mut second), second.len()), (Ok(1), 1));
     }
 }

@@ -1,5 +1,5 @@
 //! A conversation between two Fleet programs. One asks, the other answers from
-//! a closed list and starts nothing. `docs/worker.md` describes the format.
+//! a closed list. `docs/worker.md` describes the format.
 
 mod client;
 mod work;
@@ -299,12 +299,7 @@ fn answer(
             let work = Work { root, pairing };
             match request {
                 Request::Look { question } => while_paired(root, pairing, || {
-                    // If nobody listens any more, the reader stops.
-                    let mut tell = paced(|progress| {
-                        let progress = encoded(&Reply::Progress(progress))?;
-                        write_frame(output, DOCUMENT, &progress)
-                            .map_err(|e| failed("cannot tell how far it is", e))
-                    });
+                    let mut tell = telling(root, pairing, output);
                     let seen = look::answer(&question, here, &mut tell)?;
                     Ok(Reply::Seen(Box::new(seen)))
                 }),
@@ -338,6 +333,20 @@ fn while_paired(
     // And it can have been taken back during the work.
     is_paired()?;
     reply
+}
+
+/// Passes on how far a reader is, and gives an error if it has to stop: nobody
+/// listens any more, or the one that listens may not.
+pub fn telling(
+    root: &Path,
+    pairing: &PairingId,
+    output: &mut impl Write,
+) -> impl FnMut(Progress) -> Result<(), Error> {
+    paced(move |progress| {
+        pair::find(root, pairing)?.ok_or_else(not_paired)?;
+        let progress = encoded(&Reply::Progress(progress))?;
+        write_frame(output, DOCUMENT, &progress).map_err(|e| failed("cannot tell how far it is", e))
+    })
 }
 
 fn not_paired() -> Error {

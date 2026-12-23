@@ -71,24 +71,26 @@ impl<T> TryFrom<Untrusted<T>> for Source<T> {
 }
 
 /// Collects what goes wrong while a source is read. The same error counts once.
+/// After the first different ones, all others with the same code count as one.
 #[derive(Debug, Default)]
 pub struct Problems(Vec<Problem>);
 
 /// More different errors than this say nothing more, and have to fit somewhere.
 const MAX_PROBLEMS: usize = 20;
+const OTHERS: &str = "there were other problems of this kind";
 
 impl Problems {
     pub fn add(&mut self, error: Error) {
-        let is_same = |known: &&mut Problem| known.error == error;
-        if let Some(known) = self.0.iter_mut().find(is_same) {
-            known.count = known.count.saturating_add(1);
-        } else if self.0.len() < MAX_PROBLEMS {
-            self.0.push(Problem { error, count: 1 });
-        } else if let Some(last) = self.0.last_mut() {
-            // The last one stands for all the others.
-            let message = "there were other problems too";
-            last.error = Error::new(ErrorCode::Internal, message);
-            last.count = last.count.saturating_add(1);
+        let known = |list: &[Problem], error: &Error| list.iter().position(|p| p.error == *error);
+        let mut place = known(&self.0, &error);
+        let mut error = error;
+        if place.is_none() && self.0.len() >= MAX_PROBLEMS {
+            error = Error::new(error.code, OTHERS);
+            place = known(&self.0, &error);
+        }
+        match place {
+            Some(place) => self.0[place].count = self.0[place].count.saturating_add(1),
+            None => self.0.push(Problem { error, count: 1 }),
         }
     }
 
@@ -105,15 +107,33 @@ impl Problems {
 impl<T> Source<T> {
     /// Complete without problems, and partial with them.
     pub fn new(read_at_ms: Millis, data: T, problems: Problems) -> Self {
-        let state = match problems.is_empty() {
-            true => SourceState::Complete,
-            false => SourceState::Partial,
+        Self::known(read_at_ms, Some(data), problems)
+    }
+
+    /// For one that can give nothing at all: then it failed, with these problems.
+    pub fn known(read_at_ms: Millis, data: Option<T>, mut problems: Problems) -> Self {
+        if data.is_none() && problems.is_empty() {
+            problems.add(Error::new(ErrorCode::Internal, "nobody knows why"));
+        }
+        let state = match (&data, problems.is_empty()) {
+            (None, _) => SourceState::Failed,
+            (_, true) => SourceState::Complete,
+            (_, false) => SourceState::Partial,
         };
         Self {
             state,
             read_at_ms,
-            data: Some(data),
+            data,
             problems: problems.0,
+        }
+    }
+
+    /// For one that could not be read at all. A program that is not on this
+    /// computer is no failure.
+    pub fn without(read_at_ms: Millis, why: Error) -> Self {
+        match why.code {
+            ErrorCode::NotInstalled => Self::absent(read_at_ms, why),
+            _ => Self::failed(read_at_ms, why),
         }
     }
 
@@ -191,8 +211,33 @@ mod tests {
 
         let mut many = Problems::default();
         (0..100).for_each(|n| many.add(error(&n.to_string())));
-        assert_eq!(many.0.len(), MAX_PROBLEMS);
-        assert_eq!(many.0.iter().map(|p| p.count).sum::<u32>(), 100);
+        many.add(Error::new(ErrorCode::Busy, "x"));
+        many.add(error("3"));
+        // The code of each one is still there.
+        let last: Vec<_> = many.0[MAX_PROBLEMS..].iter().collect();
+        let of = |code, count| Problem {
+            error: Error::new(code, OTHERS),
+            count,
+        };
+        assert_eq!(
+            last,
+            [&of(ErrorCode::Unreadable, 80), &of(ErrorCode::Busy, 1)]
+        );
+        assert_eq!(many.0.iter().map(|p| p.count).sum::<u32>(), 102);
+    }
+
+    #[test]
+    fn nothing_at_all_is_a_failure_and_not_partial() {
+        let mut problems = Problems::default();
+        problems.add(error("a"));
+        let source = Source::<u8>::known(5, None, problems);
+        assert_eq!(source.state(), SourceState::Failed);
+        assert_eq!(source.problems()[0].error, error("a"));
+        assert!(Source::<u8>::known(5, None, Problems::default()).has_failed());
+
+        let none = Error::new(ErrorCode::NotInstalled, "x");
+        assert_eq!(Source::<u8>::without(5, none).state(), SourceState::Absent);
+        assert!(Source::<u8>::without(5, error("x")).has_failed());
     }
 
     #[test]
