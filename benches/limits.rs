@@ -21,16 +21,22 @@ mod world;
 
 use std::collections::BTreeMap;
 use std::fs::{self, File};
+use std::net::{TcpListener, TcpStream};
 use std::os::unix::fs::{MetadataExt, symlink};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::thread;
 use std::time::Instant;
 
-use fleet::contract::{Message, decode};
+use fleet::contract::{Message, decode, encode};
+use fleet::error::{Error, ErrorCode};
 use fleet::inspect::{Now, RunReport};
-use fleet::model::{Digest, Plan, RunId, RunState};
+use fleet::measure::clock;
+use fleet::model::{
+    Attempt, BasisPoints, DayHistory, Digest, Millis, Observation, Plan, RunId, RunState, Usage,
+};
+use fleet::overview::Overview;
 use fleet::plan::{Answer, Outcome};
 use fleet::status::Status;
 use route::Two;
@@ -64,7 +70,7 @@ const MS: u64 = 1000;
 const KIB: u64 = 1024;
 
 #[rustfmt::skip]
-const LIMITS: [Row; 11] = [
+const LIMITS: [Row; 12] = [
     ("B1", "stored status", Micros, &[(P95, 75 * MS)]),
     ("B2", "plan one skill of 134", Micros, &[(Median, 102 * MS), (P95, 200 * MS)]),
     ("B3.run", "apply a finished run again", Micros, &[(P95, 250 * MS)]),
@@ -75,6 +81,7 @@ const LIMITS: [Row; 11] = [
     ("B4.connections", "connections for that", Count, &[(Most, 1)]),
     ("B7.status", "peak memory of status", Bytes, &[(Most, 64 * KIB * KIB)]),
     ("B7.plan", "peak memory of plan", Bytes, &[(Most, 64 * KIB * KIB)]),
+    ("B8", "stored status of 101, a day", Micros, &[(P95, 150 * MS)]),
     ("recovery", "reconcile after a kill", Micros, &[(P95, 1000 * MS)]),
 ];
 
@@ -83,12 +90,13 @@ type Measured = (&'static str, Vec<u64>, String);
 
 type Group = (&'static str, fn() -> Vec<Measured>);
 
-const GROUPS: [Group; 6] = [
+const GROUPS: [Group; 7] = [
     ("B1", status),
     ("B2", plan),
     ("B3", repeat),
     ("B4", second_computer),
     ("B7", memory),
+    ("B8", all_computers),
     ("recovery", recovery),
 ];
 
@@ -627,6 +635,102 @@ fn memory() -> Vec<Measured> {
         ("B7.status", status, String::new()),
         ("B7.plan", plan, String::new()),
     ]
+}
+
+/// A full day of invented values that end now, of which some attempts failed.
+fn invented(number: u64, now: Millis) -> (Observation, DayHistory) {
+    let mut known = Observation::NEVER;
+    let mut history = DayHistory::empty(now);
+    for quarter in (0..96).rev() {
+        let part = (quarter * 97 + number * 131) % 10_000;
+        let mut attempt = Attempt {
+            at_ms: now - quarter * 15 * 60 * MS,
+            cpu: BasisPoints::try_from(part as u16),
+            memory: Usage::new(part << 20, 10_000 << 20),
+            disk: Usage::new(part << 24, 10_000 << 24),
+        };
+        history.record(&attempt, now);
+        if number.is_multiple_of(5) && quarter < 8 {
+            attempt.cpu = Err(Error::new(ErrorCode::NotReachable, "no connection"));
+            history.record(&attempt, now);
+        }
+        known.record(attempt, now);
+    }
+    (known, history)
+}
+
+/// All computers that a configuration can have, while a refresh of one of them
+/// waits for an answer that never comes.
+fn all_computers() -> Vec<Measured> {
+    let two = Two::new();
+    two.pair();
+    let silent = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = silent.local_addr().unwrap().port();
+    let config = fs::read_to_string(two.ssh("config")).unwrap();
+    let own = format!("Host desk\nHostName 127.0.0.1\nPort {port}\nProxyCommand none\n\n");
+    fs::write(two.ssh("config"), own + &config).unwrap();
+    let store = two.desk.store();
+    let now = clock();
+    let mut targets = String::new();
+    let mut expected = Vec::new();
+    for number in 0..101 {
+        let (name, file) = match number {
+            0 => (None, "this-computer".into()),
+            100 => (Some("laptop".to_owned()), "targets/laptop".to_owned()),
+            _ => {
+                let name = format!("computer-{number:02}");
+                targets += &format!(
+                    "[targets.{name}]\nplatform = \"linux-x86_64\"\ntransport = \"ssh\"\n\
+                     ssh = \"example\"\nfleet = \"/opt/fleet\"\n\n"
+                );
+                (Some(name.clone()), format!("targets/{name}"))
+            }
+        };
+        let (known, history) = invented(number, now);
+        for (folder, bytes) in [("status", encode(&known)), ("history", encode(&history))] {
+            let path = format!("{folder}/{file}.json");
+            store.replace(&path, &bytes.unwrap()).unwrap();
+        }
+        expected.push((name, known, history));
+    }
+    let profiles = "[profiles.work]";
+    two.configure(&[(profiles, &format!("{targets}{profiles}"))]);
+    let check = |answer: &Ended| {
+        let all: Overview = answer.answer();
+        assert_eq!(all.computers.len(), expected.len());
+        for (one, (name, known, history)) in all.computers.iter().zip(&expected) {
+            assert_eq!(one.target.as_ref().map(|id| id.as_str()), name.as_deref());
+            assert_eq!(one.memory.reading.last_good, known.memory.last_good);
+            let day = one.history.as_ref().unwrap();
+            assert_eq!(day.lines(), history.moved_to(all.now_ms).lines());
+            // To this one the refresh that waits adds a failure in the end.
+            if name.as_deref() != Some("laptop") {
+                assert_eq!((&one.error, &one.cpu.reading), (&None, &known.cpu));
+                assert_eq!(*day, history.moved_to(all.now_ms));
+            }
+        }
+    };
+    let mut waiting: Option<(Child, TcpStream)> = None;
+    let times = warm(MANY, || {
+        loop {
+            let (refresh, _) = waiting.get_or_insert_with(|| {
+                let mut refresh =
+                    command(&two.desk, &["status", "--target", "laptop", "--refresh"]);
+                let refresh = refresh.stdout(Stdio::null()).spawn().unwrap();
+                (refresh, silent.accept().unwrap().0)
+            });
+            let answer = fleet(&two.desk, &["status", "--all", "--json"]);
+            check(&answer);
+            if refresh.try_wait().unwrap().is_none() {
+                return answer.micros;
+            }
+            // It gave up in the meantime, so this one does not count.
+            waiting = None;
+        }
+    });
+    let (mut refresh, _connection) = waiting.unwrap();
+    assert_eq!(refresh.wait().unwrap().code(), Some(1));
+    vec![("B8", times, String::new())]
 }
 
 /// Into how many steps the time of one whole run is divided.

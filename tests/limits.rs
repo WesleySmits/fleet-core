@@ -6,6 +6,8 @@ include!("../benches/limits.rs");
 /// The measurement, in a process of its own, for the tests below.
 #[test]
 fn other_process() {
+    // The connection of `ssh` is this program again, also for a measurement.
+    route::perform();
     if let Ok(row) = std::env::var("TEST_LIMITS") {
         std::process::exit(run(["--bench".into(), row].into_iter()));
     }
@@ -91,6 +93,21 @@ fn a_change_too_many_is_found() {
     is_refused("B3", &owners, "assertion");
 }
 
+/// A value of a history is missing, or a computer has the name of another one.
+#[test]
+fn a_history_that_is_not_whole_is_found() {
+    for change in [
+        r#"s/"cpu":\[[0-9]*,/"cpu":[null,/"#,
+        r#"s/computer-57/computer-58/"#,
+    ] {
+        let script = format!(
+            r#"case $* in 'status --all --json') "$fleet" "$@" | /usr/bin/sed '{change}';;
+            *) exec "$fleet" "$@";; esac"#
+        );
+        is_refused("B8", &script, "assertion");
+    }
+}
+
 /// Reaching a limit is allowed, and one more is not. The number is which value,
 /// from small to large, decides.
 #[test]
@@ -108,6 +125,7 @@ fn every_limit_is_the_promised_one() {
         ("B4.connections", 30, 30, 1),
         ("B7.status", 100, 100, 64 * kib * kib),
         ("B7.plan", 100, 100, 64 * kib * kib),
+        ("B8", 100, 95, 150 * ms),
         ("recovery", 30, 29, 1000 * ms),
     ] {
         let broken = |small: usize, value| {
