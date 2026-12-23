@@ -4,6 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, Metadata};
 use std::io::ErrorKind;
+use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::Duration;
@@ -56,6 +57,16 @@ pub struct Told {
     pub hidden: Option<Error>,
 }
 
+/// The folders that can be made again, by device and number. A name can be written in
+/// more than one way.
+type Made = BTreeSet<(u64, u64)>;
+
+/// One worktree after Git was asked.
+pub struct Asked {
+    pub found: Worktree,
+    made: Made,
+}
+
 /// What other programs do in a set of folders.
 pub struct Around {
     pub tasks: Source<u32>,
@@ -101,7 +112,7 @@ impl Look<'_> {
 
     /// All that Git knows. `late` counts how often it gave no answer in time for this
     /// repository.
-    pub fn ask_git(&self, known: &Known, late: &AtomicU32) -> Worktree {
+    pub fn ask_git(&self, known: &Known, late: &AtomicU32) -> Asked {
         let nobody = Error::new(ErrorCode::Internal, "Git was not asked");
         let mut found = Worktree {
             id: CheckoutId::of(&known.path),
@@ -118,6 +129,7 @@ impl Look<'_> {
             problems: Vec::new(),
         };
         found.facts.is_list_whole = known.is_list_whole;
+        let mut made = Made::new();
         let path = Path::new(&known.path);
         if is_missing(path) {
             if path.parent().is_some_and(Path::is_dir) {
@@ -129,7 +141,7 @@ impl Look<'_> {
                 let error = Error::new(ErrorCode::MissingFile, message);
                 found.problems.push(error);
             }
-            return found;
+            return Asked { found, made };
         }
         let asked = match late.load(Ordering::Relaxed) >= PATIENCE {
             true => {
@@ -137,7 +149,7 @@ impl Look<'_> {
                                answer in time";
                 Err(Error::new(ErrorCode::TimedOut, message))
             }
-            false => self.state(&mut found, Path::new(&known.git_dir)),
+            false => self.state(&mut found, &mut made, Path::new(&known.git_dir)),
         };
         if let Err(e) = asked {
             if e.code == ErrorCode::TimedOut {
@@ -146,11 +158,11 @@ impl Look<'_> {
             found.facts.merge = Merge::unknown(e.clone());
             found.problems.push(e);
         }
-        found
+        Asked { found, made }
     }
 
     /// Fills in what Git knows. An error means that all the rest stays unknown.
-    fn state(&self, found: &mut Worktree, git_dir: &Path) -> Result<(), Error> {
+    fn state(&self, found: &mut Worktree, made: &mut Made, git_dir: &Path) -> Result<(), Error> {
         let path = PathBuf::from(&found.path);
         let git = self.git.within(LIMIT);
         let dirs = git::dirs(&path)?;
@@ -167,7 +179,7 @@ impl Look<'_> {
             conflicted: status.conflicted,
         });
         facts.operation = Some(git::operation(&dirs.own).map_or(Halfway::No, Halfway::In));
-        facts.local_files = Some(local_files(&path, &ignored)?);
+        facts.local_files = Some(local_files(&path, &ignored, made)?);
         let quiet = git.quiet_files(&path)?;
         facts.hidden_files = Some(there(&path, &quiet.hidden)?);
         let mut submodules = Paths::default();
@@ -208,11 +220,12 @@ impl Look<'_> {
     /// then. Gives an error only if `tell` does.
     pub fn read_contents(
         &self,
-        found: &mut Worktree,
+        asked: Asked,
         tell: &mut dyn FnMut(Progress) -> Result<(), Error>,
-    ) -> Result<(), Error> {
+    ) -> Result<Worktree, Error> {
+        let Asked { mut found, made } = asked;
         if found.facts.place == Place::Missing || is_missing(Path::new(&found.path)) {
-            return Ok(());
+            return Ok(found);
         }
         let mut stopped = None;
         let read = disk::contents(&found.path, self.home, &mut |progress| {
@@ -225,7 +238,7 @@ impl Look<'_> {
             Ok(read) => read,
             Err(e) => {
                 found.problems.push(e);
-                return Ok(());
+                return Ok(found);
             }
         };
         let reasons = Source::new(0, (), problems);
@@ -242,13 +255,26 @@ impl Look<'_> {
         found.facts.is_whole = contents.is_whole;
         found.facts.repositories = Some(below(&found.path, &contents.repositories));
         found.facts.mount_points = Some(below(&found.path, &contents.mount_points));
-        match self.last_change(found, contents.newest_ms) {
+        if let Some(local_files) = &mut found.facts.local_files {
+            let root = Path::new(&found.path);
+            for path in &contents.secrets.paths {
+                let inside = Path::new(path)
+                    .strip_prefix(root)
+                    .unwrap_or(Path::new(path));
+                if is_in_made(root, inside, &made) {
+                    local_files.add(|| inside.display().to_string());
+                }
+            }
+            // Nobody knows where these are.
+            local_files.count += contents.secrets.others;
+        }
+        match self.last_change(&found, contents.newest_ms) {
             Ok(at) => found.facts.last_change_ms = Some(at),
             // Git can have failed for the same reason.
             Err(e) if found.problems.contains(&e) => {}
             Err(e) => found.problems.push(e),
         }
-        Ok(())
+        Ok(found)
     }
 
     /// The last moment that Git did something here, or that a file changed.
@@ -376,7 +402,8 @@ fn at(path: &Path) -> Result<Option<Metadata>, Error> {
 }
 
 /// Which ignored files would be lost. A link is not, because what it leads to stays.
-fn local_files(folder: &Path, ignored: &[PathBuf]) -> Result<Paths, Error> {
+/// Adds the folders that can be made again to `made`.
+fn local_files(folder: &Path, ignored: &[PathBuf], made: &mut Made) -> Result<Paths, Error> {
     let mut found = Paths::default();
     for path in ignored {
         // Git ends the name of a folder with a slash.
@@ -384,11 +411,23 @@ fn local_files(folder: &Path, ignored: &[PathBuf]) -> Result<Paths, Error> {
         let Some(stat) = at(&whole)?.filter(|stat| !stat.is_symlink()) else {
             continue;
         };
-        if !can_be_made_again(&whole, stat.is_dir()) {
-            found.add(|| path.to_string_lossy().into_owned());
+        match can_be_made_again(&whole, stat.is_dir()) {
+            true => drop(made.insert((stat.dev(), stat.ino()))),
+            false => found.add(|| path.to_string_lossy().into_owned()),
         }
     }
     Ok(found)
+}
+
+/// Whether this file is in a folder that can be made again. If it is not, Git told about
+/// it already. If nobody can tell, it counts.
+fn is_in_made(root: &Path, inside: &Path, made: &Made) -> bool {
+    let above = inside.ancestors().skip(1);
+    let mut above = above.filter(|path| !path.as_os_str().is_empty());
+    above.any(|folder| {
+        let stat = fs::symlink_metadata(root.join(folder));
+        stat.map_or(true, |stat| made.contains(&(stat.dev(), stat.ino())))
+    })
 }
 
 /// Those that exist. A part of the files that is not checked out has nothing to hide.

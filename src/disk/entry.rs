@@ -62,6 +62,13 @@ impl<'a> Entry<'a> {
         }
     }
 
+    /// Whether it is a file with passwords or a private key, by its name.
+    pub fn is_secret(&self) -> bool {
+        let name = self.name.to_ascii_lowercase();
+        let is_one = name == b".env" || name.starts_with(b".env.");
+        self.kind == Kind::File && (is_one || name.ends_with(b".pem") || name.ends_with(b".key"))
+    }
+
     /// What it adds to everything. A folder has no length of its own.
     pub fn total(&self) -> Total {
         let is_folder = self.kind == Kind::Folder;

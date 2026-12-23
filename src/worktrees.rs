@@ -125,14 +125,14 @@ pub fn examine(
         Error::new(ErrorCode::ContentMismatch, message)
     })?;
     // Git can take a while, and somebody can stop waiting for it.
-    let mut found = each(
+    let asked = each(
         &stop,
         &[known],
         |known| look.ask_git(known, &AtomicU32::new(0)),
         |_| tell(Progress::default()),
     )?
     .remove(0);
-    look.read_contents(&mut found, tell)?;
+    let mut found = look.read_contents(asked, tell)?;
     found.problems.extend(told.hidden);
     // The last things to look at are those that can begin at any moment.
     let folders = BTreeSet::from([PathBuf::from(&found.path)]);
@@ -286,16 +286,17 @@ fn look_at_all(
     // is slow does not take all places at once.
     work.sort_by_key(|(number, index, _)| (*number, *index));
     let late: Vec<_> = listing.projects.iter().map(|_| AtomicU32::new(0)).collect();
-    let mut found = each(
+    let asked = each(
         look.stop,
         &work,
         |(_, index, known)| look.ask_git(known, &late[*index]),
         |done| progress(done.map(|(.., known)| known.path.clone())),
     )?;
     let (mut items, mut bytes) = (items, 0);
-    for one in &mut found {
+    let mut found = Vec::new();
+    for one in asked {
         let mut last = (0, 0);
-        look.read_contents(one, &mut |now| {
+        let mut one = look.read_contents(one, &mut |now| {
             last = (now.items, now.bytes);
             tell(Progress {
                 items: items + now.items,
@@ -304,12 +305,13 @@ fn look_at_all(
             })
         })?;
         (items, bytes) = (items + last.0, bytes + last.1);
-        around.add_to(one);
+        around.add_to(&mut one);
         one.verdict = judge(&one.facts, read_at_ms);
         for e in &one.problems {
             let message = "a worktree could not be read completely, and says why itself";
             problems.add(Error::new(e.code, message));
         }
+        found.push(one);
     }
     Ok((found, around.tasks, around.processes))
 }

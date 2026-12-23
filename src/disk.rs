@@ -291,6 +291,9 @@ pub struct Contents {
     /// Folders below it that are a repository or a checkout themselves.
     pub repositories: Listed,
     pub mount_points: Listed,
+    /// Files that by their name hold passwords or a private key. Not those of a package
+    /// in `node_modules`, which come from the internet.
+    pub secrets: Listed,
 }
 
 /// The last moment that something happened to one file or folder.
@@ -314,6 +317,7 @@ pub fn contents(
         newest_ms: watched.newest_ms,
         repositories: watched.repositories,
         mount_points: scan.mount_points,
+        secrets: watched.secrets,
     };
     Ok((contents, problems))
 }

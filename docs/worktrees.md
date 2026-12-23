@@ -43,7 +43,7 @@ If none of the reasons below is there. **What Fleet could not find out always ke
 | `recently-active` | Something happened in the last [24 hours](#when-something-last-happened) |
 | `conflicted`, `uncommitted`, `staged`, `untracked` | Changes that are in no commit. If only the mode of a file changed, that counts too, also if the repository says that it does not |
 | `operation-in-progress` | Git stopped in the middle of something, such as a rebase or a bisect |
-| `local-files` | Files that Git ignores and that [nothing can make again](#files-that-git-ignores), such as `.env` |
+| `local-files` | Files that Git ignores and that [nothing can make again](#files-that-git-ignores), such as `.env`, or one with a password or key in a folder that a program can make again |
 | `hidden-changes` | Git was told not to look at some files (`skip-worktree` or `assume-unchanged`), so it does not say whether they changed. Those of a part that is not checked out do not count |
 | `only-here` | [Commits that only the worktree knows](#commits-that-only-the-worktree-knows) |
 | `not-merged`, `merge-unknown` | See [Is the work merged?](#is-the-work-merged) |
@@ -98,7 +98,9 @@ Git does not say anything about these when you remove a worktree. An `.env` with
 | `.DS_Store`, `.eslintcache`, `.stylelintcache`, `*.pyc`, `*.pyo`, `*.tsbuildinfo` | Always |
 | A link | Always. What it leads to stays |
 
-This only counts if Git ignores it. A `dist` that is not ignored is `untracked`. **Fleet does not look inside these folders.** If you keep something of your own in an ignored `dist`, this list is wrong for you.
+This only counts if Git ignores it. A `dist` that is not ignored is `untracked`.
+
+**Passwords and keys count in these folders too.** A file with the name `.env`, `.env.*`, `*.pem` or `*.key` keeps the worktree, for example `dist/.env`. There are two exceptions: all below a `node_modules`, and the public certificates that come with some packages (`certifi/cacert.pem` and `ca-bundle/res/cacert.pem`). Fleet looks only at the name. If you keep another file of your own in an ignored `dist`, this list is wrong for you.
 
 You see how many files there are and the names of the first five, and never what is in them.
 

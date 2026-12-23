@@ -145,7 +145,7 @@ fn own(path: &Path) -> PathBuf {
 #[test]
 fn each_reason_that_git_knows_keeps_a_worktree() {
     type Case = (&'static str, fn(&Path), Reason);
-    let cases: [Case; 18] = [
+    let cases: [Case; 20] = [
         (
             "locked",
             |at| drop(git(at, &["worktree", "lock", "."])),
@@ -200,6 +200,22 @@ fn each_reason_that_git_knows_keeps_a_worktree() {
         (
             "local",
             |at| fs::write(at.join(".env.test"), "TOKEN=secret").unwrap(),
+            Reason::LocalFiles,
+        ),
+        (
+            "secret",
+            |at| {
+                fs::create_dir_all(at.join("dist/server")).unwrap();
+                fs::write(at.join("dist/server/.env.test"), "TOKEN=secret").unwrap();
+            },
+            Reason::LocalFiles,
+        ),
+        (
+            "key",
+            |at| {
+                fs::create_dir(at.join("dist")).unwrap();
+                fs::write(at.join("dist/server.KEY"), "secret").unwrap();
+            },
             Reason::LocalFiles,
         ),
         (
@@ -283,6 +299,8 @@ fn check(name: &str, found: &Worktree) {
             assert_eq!(at(&found.facts.local_files), [".env.test"]);
             assert!(!format!("{found:?}").contains("secret"));
         }
+        "secret" => assert_eq!(at(&found.facts.local_files), ["dist/server/.env.test"]),
+        "key" => assert_eq!(at(&found.facts.local_files), ["dist/server.KEY"]),
         "skipped" | "assumed" => assert_eq!(at(&found.facts.hidden_files), ["a"]),
         "nested" | "bare" => assert_eq!(at(&found.facts.repositories), ["node_modules/part"]),
         "unread" => assert!(!found.problems.is_empty() && found.size.unwrap().is_at_least),
@@ -335,6 +353,12 @@ fn what_can_be_made_again_does_not_keep_a_worktree() {
     assert!(found.size.unwrap().disk_bytes > 100_000);
     assert_eq!(found.facts.place, Place::Linked);
     assert_eq!(found.facts.merge.is_unused, Some(true));
+
+    // A package has these from the internet, and one that Git knows is in a commit.
+    fs::write(side.join("node_modules/x/test.pem"), "").unwrap();
+    fs::create_dir_all(side.join("dist/python/certifi")).unwrap();
+    fs::write(side.join("dist/python/certifi/cacert.pem"), "").unwrap();
+    assert_eq!(shop.reasons(&side), []);
 
     // The same names say nothing if nothing is there to make them from.
     fs::create_dir(side.join("docs")).unwrap();

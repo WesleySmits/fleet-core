@@ -42,6 +42,7 @@ pub struct Watched {
     pub newest_ms: Millis,
     /// Repositories and checkouts of Git below a root.
     pub repositories: Listed,
+    pub secrets: Listed,
 }
 
 /// Scans everything below these folders. If `tell` gives an error it stops and
@@ -205,8 +206,9 @@ struct Found {
     caches: Suggestions,
     /// Folders below a root that are one.
     repositories: BTreeSet<String>,
+    secrets: BTreeSet<String>,
     /// What did not fit in these three, which keep the first of the alphabet.
-    others: [u64; 3],
+    others: [u64; 4],
     newest_ms: Millis,
     problems: Problems,
 }
@@ -571,6 +573,22 @@ impl<'a> Walk<'a> {
         result
     }
 
+    fn secret(&self, path: PathBuf) {
+        let is_package = path
+            .components()
+            .any(|part| part.as_os_str() == "node_modules");
+        // The certificates that everybody has, which come with a package.
+        let is_public = ["certifi/cacert.pem", "ca-bundle/res/cacert.pem"];
+        if is_package || is_public.iter().any(|end| path.ends_with(end)) {
+            return;
+        }
+        let mut found = lock(&self.found);
+        let Found {
+            secrets, others, ..
+        } = &mut *found;
+        remember(secrets, &mut others[3], path.to_string_lossy().into_owned());
+    }
+
     fn count(&self, folder: &Folder, root: &Root, entry: &Entry<'_>, contents: &mut Contents) {
         contents.newest_ms = contents.newest_ms.max(entry.active_at_ms());
         let is_repository = contents.lasting.is_repository(entry);
@@ -592,6 +610,9 @@ impl<'a> Walk<'a> {
                 ..
             } = &mut *found;
             remember(repositories, &mut others[2], folder.path_text());
+        }
+        if entry.is_secret() {
+            self.secret(folder.path().join(OsStr::from_bytes(entry.name)));
         }
         if entry.is_mount {
             return lock(&self.found).mount_point(folder.path_of(entry.name));
@@ -780,6 +801,7 @@ impl<'a> Walk<'a> {
         let watched = Watched {
             newest_ms: found.newest_ms,
             repositories: listed(found.repositories, found.others[2]),
+            secrets: listed(found.secrets, found.others[3]),
         };
         (scan, watched, found.problems)
     }
