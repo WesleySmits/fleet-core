@@ -92,7 +92,12 @@ impl Hands for Files {
         })
     }
 
-    fn carry_out(&self, at: At<'_>, task: &Task, _: &mut Tell<'_>) -> Result<(), Error> {
+    fn carry_out(
+        &self,
+        at: At<'_>,
+        task: &Task,
+        _: &mut Tell<'_>,
+    ) -> Result<Option<String>, Error> {
         let Task::StopContainer(task) = task else {
             panic!()
         };
@@ -110,15 +115,10 @@ impl Hands for Files {
             return Err(Error::new(ErrorCode::Internal, "it does not stop"));
         }
         fs::remove_file(self.folder.join(&task.name)).unwrap();
-        Ok(())
+        Ok(None)
     }
 
-    fn is_done(
-        &self,
-        _: At<'_>,
-        task: &Task,
-        _: Option<&Result<(), Error>>,
-    ) -> Result<After, Error> {
+    fn is_done(&self, _: At<'_>, task: &Task, _: bool) -> Result<After, Error> {
         self.look(task).map(|runs| After::from(!runs))
     }
 }

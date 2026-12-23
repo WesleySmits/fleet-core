@@ -30,7 +30,7 @@ Each step stands alone. If one is blocked or fails, the others go on.
 |---|---|
 | `waiting` | Not begun. If the operation has ended, it never will |
 | `started` | It is going on, or Fleet was stopped during it |
-| `done` | It was read back |
+| `done` | It was read back. Only of [letting macOS choose](snapshots.md#let-macos-choose-free) it means that macOS ended it without an error |
 | `already` | It was so already, and nothing was done |
 | `blocked` | It is not what was planned any more, or nobody could tell, so nothing was done |
 | `failed` | It was tried, and it is not done, or only in part. `fleet reconcile` still finds out if it was done later than anybody expected. It cannot tell who did it, so a container that somebody stopped by hand in the meantime is `done` too |

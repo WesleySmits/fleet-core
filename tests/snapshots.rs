@@ -563,9 +563,68 @@ fn free_that_was_cut_off_is_only_done_if_all_are_gone() {
     assert_eq!(step(&report).0, StepState::Unknown);
     assert_eq!(gone(&report), [uuid(1)]);
     assert_eq!(step(&mac.settled(&operation, LONG)).0, StepState::Failed);
+    assert_eq!(mac.settled(&operation, LONG).outcome, Outcome::Partly);
     mac.stand.hold(5, &[]);
     let known = mac.settled(&operation, LONG);
     assert_eq!((step(&known).0, gone(&known).len()), (StepState::Done, 2));
+}
+
+#[test]
+fn free_that_failed_after_it_removed_one_is_done_in_part() {
+    let mac = Mac::new();
+    let operation = mac.planned(&FREE);
+    mac.on_change(&[NEW], "echo broke >&2; exit 1");
+    let report = mac.approved(&operation);
+    assert_eq!(
+        step(&report),
+        (StepState::Failed, Some(ErrorCode::Internal))
+    );
+    assert_eq!((report.outcome, gone(&report).len()), (Outcome::Partly, 1));
+    let why = report.error().unwrap().to_string();
+    assert!(
+        why.contains("ended this with error 1") && why.contains("broke"),
+        "{why}"
+    );
+}
+
+#[test]
+fn what_is_gone_later_is_written_down_also_if_the_state_stays() {
+    let later = (6, "com.apple.TimeMachine.2026-01-05-163040.local");
+    for (end, state) in [
+        ("kill -9 $$", StepState::Unknown),
+        ("exit 1", StepState::Failed),
+    ] {
+        let mac = Mac::new();
+        mac.stand.hold(5, &[OLD, NEW, later]);
+        let operation = mac.planned(&FREE);
+        mac.on_change(&[NEW, later], end);
+        let first = mac.approved(&operation);
+        assert_eq!((step(&first).0, gone(&first).len()), (state, 1));
+        mac.stand.hold(5, &[later]);
+        let known = mac.settled(&operation, 0);
+        assert_eq!((step(&known).0, gone(&known).len()), (state, 2));
+        // The moment of the first look stays, or it would never end.
+        let moment = |report: &OperationReport| report.course.as_ref().unwrap().steps[0].at_ms;
+        assert_eq!(moment(&known), moment(&first));
+        // And a list that cannot be read takes nothing back.
+        mac.stand.mount(&[]);
+        assert_eq!(gone(&mac.settled(&operation, 0)).len(), 2);
+    }
+}
+
+#[test]
+fn free_that_ended_well_is_not_failed_because_the_list_was_not_there_for_a_moment() {
+    let mac = Mac::new();
+    let operation = mac.planned(&FREE);
+    let there = fs::read_to_string(mac.stand.folder.join("list")).unwrap();
+    mac.stand.set("change", "echo nothing to do; echo >list");
+    let report = mac.approved(&operation);
+    assert_eq!(step(&report).0, StepState::Unknown);
+    mac.stand.set("list", &there);
+    let known = mac.settled(&operation, LONG);
+    assert_eq!((step(&known).0, gone(&known).len()), (StepState::Done, 0));
+    let said = &known.course.unwrap().steps[0].said;
+    assert_eq!(said.as_deref(), Some("nothing to do"));
 }
 
 #[test]

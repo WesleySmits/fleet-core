@@ -168,7 +168,7 @@ impl Disks {
     ) -> Result<(), Error> {
         let args = delete_args(planned);
         let by_hand = format!("/usr/sbin/diskutil {}", args.join(" "));
-        change(Tool::new(&self.diskutil).args(args), &by_hand, beat)
+        change(Tool::new(&self.diskutil).args(args), &by_hand, beat).map(drop)
     }
 
     pub(crate) fn is_deleted(&self, planned: &SnapshotTask) -> Result<bool, Error> {
@@ -225,7 +225,7 @@ impl Disks {
         })
     }
 
-    pub(crate) fn thin(&self, planned: &ThinTask, beat: &mut dyn FnMut()) -> Result<(), Error> {
+    pub(crate) fn thin(&self, planned: &ThinTask, beat: &mut dyn FnMut()) -> Result<String, Error> {
         let args = thin_args(planned);
         let by_hand = format!("/usr/bin/tmutil {}", args.join(" "));
         change(Tool::new(&self.tmutil).args(&args), &by_hand, beat)
@@ -246,27 +246,27 @@ impl Disks {
     }
 }
 
-/// `by_hand` is what a person can do if macOS does not let Fleet do it.
-fn change(tool: Tool, by_hand: &str, beat: &mut dyn FnMut()) -> Result<(), Error> {
+/// Gives what the program said. `by_hand` is what a person can do if macOS does not let
+/// Fleet do it.
+fn change(tool: Tool, by_hand: &str, beat: &mut dyn FnMut()) -> Result<String, Error> {
     let told = tool
         .limit(Duration::from_millis(SNAPSHOT_MS))
         .run_while(&mut || {
             beat();
             Ok(())
         })?;
+    let output = String::from_utf8_lossy(&told.output);
+    let (output, errors) = (output.trim(), told.errors.trim());
+    let first = |one: &str, other: &str| if one.is_empty() { other } else { one }.to_owned();
     let (code, message) = match told.code {
-        Some(0) => return Ok(()),
+        Some(0) => return Ok(first(output, errors)),
+        // It can have done a part before that.
         Some(code) => {
-            let output = String::from_utf8_lossy(&told.output);
-            let said = match told.errors.trim() {
-                "" => output.trim(),
-                errors => errors,
-            };
             // The journal cuts off the end, so what to do comes first.
             let message = format!(
-                "macOS did not do it. Somebody with the rights of root can try '{by_hand}' in a \
-                 terminal. It ended with {code}: {}",
-                quoted(said)
+                "macOS ended this with error {code}. Somebody with the rights of root can try '{by_hand}' in a \
+                 terminal. It says {}",
+                quoted(&first(errors, output))
             );
             (ErrorCode::Internal, message)
         }

@@ -65,17 +65,17 @@ pub trait Hands {
 
     /// Takes the step. It has to protect itself against what changes at the same
     /// moment. If a step takes long, it tells something at least every ten seconds.
-    fn carry_out(&self, at: At<'_>, task: &Task, tell: &mut Tell<'_>) -> Result<(), Error>;
-
-    /// Whether the step is done, by looking. It changes nothing. `tried` is how the
-    /// attempt ended. After a crash it is `None`, and later it can be an error of an
-    /// earlier look.
-    fn is_done(
+    /// What it gives is for [`StepRecord::said`].
+    fn carry_out(
         &self,
         at: At<'_>,
         task: &Task,
-        tried: Option<&Result<(), Error>>,
-    ) -> Result<After, Error>;
+        tell: &mut Tell<'_>,
+    ) -> Result<Option<String>, Error>;
+
+    /// Whether the step is done, by looking. It changes nothing. `ended_well` is
+    /// `false` too if nobody knows how the attempt ended.
+    fn is_done(&self, at: At<'_>, task: &Task, ended_well: bool) -> Result<After, Error>;
 }
 
 /// What is there after a step.
@@ -214,22 +214,28 @@ fn steps(
             });
         };
         alive();
-        let ((state, error), gone) = match hands.check(at, task) {
-            Ok(Ready::Already) => ((StepState::Already, None), Vec::new()),
-            Err(e) => ((StepState::Blocked, Some(e)), Vec::new()),
+        let record = match hands.check(at, task) {
+            Ok(Ready::Already) => StepRecord::new(StepState::Already, clock(), None),
+            Err(e) => StepRecord::new(StepState::Blocked, clock(), Some(e)),
             Ok(Ready::Yes) => {
                 course.steps[index] = StepRecord::new(StepState::Started, clock(), None);
                 save(store, course)?;
                 crash::point("before a step of an operation");
-                let tried = hands.carry_out(at, task, tell);
+                let ended = hands.carry_out(at, task, tell);
                 crash::point("after a step of an operation");
                 tell(Progress::default());
-                let (is_done, gone) = looked(hands.is_done(at, task, Some(&tried)));
+                let (is_done, gone) = looked(hands.is_done(at, task, ended.is_ok()));
+                let (said, tried) = match ended {
+                    Ok(said) => (said, Ok(())),
+                    Err(e) => (None, Err(e)),
+                };
                 let goes_on = task.goes_on_after(&tried);
-                (judge(Some(tried), is_done, goes_on), gone)
+                let (state, error) = judge(Some(tried), is_done, goes_on);
+                let record = StepRecord::new(state, clock(), error);
+                record.with_said(said).with_gone(gone)
             }
         };
-        course.steps[index] = StepRecord::new(state, clock(), error).with_gone(gone);
+        course.steps[index] = record;
         save(store, course)?;
     }
     end(store, course, clock())
@@ -288,7 +294,7 @@ fn settle_one(
             continue;
         }
         let tried = step.error.clone().map(Err);
-        let after = hands.is_done(at(&operation, index), task, tried.as_ref());
+        let after = hands.is_done(at(&operation, index), task, step.said.is_some());
         let (is_done, gone) = looked(after);
         let now = clock();
         // Counts from its start, or else from the first time that nobody could tell.
@@ -299,9 +305,16 @@ fn settle_one(
         if (step.state, state) == (StepState::Unknown, StepState::Unknown)
             || can_be_late && state != StepState::Done
         {
+            // But more can be gone by now.
+            if gone.len() > step.gone.len() {
+                course.steps[index].gone = gone;
+                has_changed = true;
+            }
             continue;
         }
-        course.steps[index] = StepRecord::new(state, now, error).with_gone(gone);
+        let said = step.said.clone();
+        let record = StepRecord::new(state, now, error);
+        course.steps[index] = record.with_said(said).with_gone(gone);
         has_changed = true;
     }
     if has_changed {

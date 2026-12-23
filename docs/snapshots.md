@@ -62,8 +62,9 @@ Both are [an operation](operations.md): planned, looked at again, written down, 
 
 - **macOS itself chooses which snapshots go**, how many, and whether any go at all. The plan names all that can go, and you say yes to losing every one of them.
 - If there is a snapshot of Time Machine by then that the plan does not name, the step is `blocked`, with `outdated-plan`. If there are fewer than in the plan, it goes on.
-- **`done` means that macOS ended it without an error and that the list could be read afterwards.** It does not mean that so much room is free now. The answer names the ones that are gone. If macOS found that none had to go, or could, it says that.
-- If Fleet did not see how it ended, it is only `done` if all of them are gone.
+- **`done` means that macOS ended it without an error and that the list could be read afterwards.** Nobody can check whether macOS did as much as you asked, so Fleet does not say so. The answer has what `tmutil` said, and how many of the planned snapshots were gone when Fleet looked: some, all or none. macOS can still be removing more then, so look again with `fleet snapshots`.
+- If macOS ended it with an error, or Fleet did not see how it ended, it is only `done` if all of them are gone. If some are, the step is `failed` or `unknown`, and the answer names them. An operation that failed like that is `partly` done.
+- If the list could not be read right afterwards, the step is `unknown`. `fleet reconcile RUN` reads it again, and still knows that macOS ended it without an error.
 
 ### If it does not work
 
@@ -73,7 +74,12 @@ Each step gets 5 minutes. After that, or if Fleet is stopped, macOS can go on. T
 
 ### The answer as JSON
 
-The answer is a `fleet.proposal` or a `fleet.operation-report`, with the same exit codes as [stopping a container](services.md#json). A step of `free` has `gone`, with the UUIDs of the snapshots in the plan that are not there any more. It is left out if there are none.
+The answer is a `fleet.proposal` or a `fleet.operation-report`, with the same exit codes as [stopping a container](services.md#json). A step of `free` can have two fields more:
+
+| Field | Meaning |
+|---|---|
+| `gone` | The UUIDs of the snapshots in the plan that were not there any more when Fleet looked. Left out if there were none |
+| `said` | What `tmutil` said, at most 300 characters. It can be empty. Left out if it did not end without an error, or if nobody saw how it ended |
 
 ### What you cannot rely on
 

@@ -58,7 +58,12 @@ impl Hands for System<'_> {
         }
     }
 
-    fn carry_out(&self, _: At<'_>, task: &Task, tell: &mut Tell<'_>) -> Result<(), Error> {
+    fn carry_out(
+        &self,
+        _: At<'_>,
+        task: &Task,
+        tell: &mut Tell<'_>,
+    ) -> Result<Option<String>, Error> {
         let mut beat = |name: &str| {
             tell(Progress {
                 at: Some(name.to_owned()),
@@ -68,33 +73,28 @@ impl Hands for System<'_> {
         match task {
             Task::StopContainer(planned) => {
                 let docker = self.docker(planned)?;
-                docker.stop(&planned.id, planned.patience_s, &mut || beat(&planned.name))
+                docker.stop(&planned.id, planned.patience_s, &mut || beat(&planned.name))?;
+                Ok(None)
             }
             Task::DeleteSnapshot(planned) => {
-                self.disks.delete(planned, &mut || beat(&planned.name))
+                self.disks.delete(planned, &mut || beat(&planned.name))?;
+                Ok(None)
             }
             Task::ThinSnapshots(planned) => {
                 let at = &planned.volume.mount_point;
-                self.disks.thin(planned, &mut || beat(at))
+                self.disks.thin(planned, &mut || beat(at)).map(Some)
             }
         }
     }
 
-    fn is_done(
-        &self,
-        _: At<'_>,
-        task: &Task,
-        tried: Option<&Result<(), Error>>,
-    ) -> Result<After, Error> {
+    fn is_done(&self, _: At<'_>, task: &Task, ended_well: bool) -> Result<After, Error> {
         match task {
             Task::StopContainer(planned) => {
                 let container = self.docker(planned)?.container(&planned.id)?;
                 Ok(container.is_none_or(|one| !one.is_running).into())
             }
             Task::DeleteSnapshot(planned) => self.disks.is_deleted(planned).map(After::from),
-            Task::ThinSnapshots(planned) => self
-                .disks
-                .is_thinned(planned, matches!(tried, Some(Ok(())))),
+            Task::ThinSnapshots(planned) => self.disks.is_thinned(planned, ended_well),
         }
     }
 }

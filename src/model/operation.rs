@@ -414,6 +414,10 @@ pub struct StepRecord {
     /// step that lets macOS choose, and only if there are any.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub gone: Vec<String>,
+    /// What the program said when it ended without an error. Only for a step of which
+    /// that is all that anybody can tell, because macOS chooses what it does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub said: Option<String>,
 }
 
 impl StepRecord {
@@ -423,28 +427,36 @@ impl StepRecord {
             at_ms: None,
             error: None,
             gone: Vec::new(),
+            said: None,
         }
     }
 
     pub fn new(state: StepState, at_ms: Millis, error: Option<Error>) -> Self {
-        let error = error.map(|e| {
-            let text = e.to_string();
-            match text.char_indices().nth(MAX_ERROR) {
-                Some((end, _)) => Error::new(e.code, format!("{}…", &text[..end])),
-                None => e,
-            }
-        });
+        let error = error.map(|e| Error::new(e.code, short(e.to_string())));
         Self {
             state,
             at_ms: Some(at_ms),
             error,
             gone: Vec::new(),
+            said: None,
         }
+    }
+
+    pub fn with_said(mut self, said: Option<String>) -> Self {
+        self.said = said.map(short);
+        self
     }
 
     pub fn with_gone(mut self, gone: Vec<String>) -> Self {
         self.gone = gone;
         self
+    }
+}
+
+fn short(text: String) -> String {
+    match text.char_indices().nth(MAX_ERROR) {
+        Some((end, _)) => format!("{}…", &text[..end]),
+        None => text,
     }
 }
 
@@ -629,11 +641,13 @@ fn outcome(course: Option<&Course>) -> Outcome {
         steps.filter(|step| states.contains(&step.state)).count()
     };
     let done = count(&[StepState::Done, StepState::Already]);
+    // One that failed can have lost something for good before that.
+    let has_lost = course.steps.iter().any(|step| !step.gone.is_empty());
     match course.ended_at_ms {
         None => Outcome::Unfinished,
         Some(_) if count(&[StepState::Unknown]) > 0 => Outcome::Unknown,
         Some(_) if done == course.steps.len() => Outcome::Done,
-        Some(_) if done > 0 => Outcome::Partly,
+        Some(_) if done > 0 || has_lost => Outcome::Partly,
         Some(_) => Outcome::NotDone,
     }
 }

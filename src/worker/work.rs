@@ -168,17 +168,17 @@ impl Hands for WhilePaired<'_> {
         Ok(ready)
     }
 
-    fn carry_out(&self, at: At<'_>, task: &Task, tell: &mut Tell<'_>) -> Result<(), Error> {
-        self.hands.carry_out(at, task, tell)
-    }
-
-    fn is_done(
+    fn carry_out(
         &self,
         at: At<'_>,
         task: &Task,
-        tried: Option<&Result<(), Error>>,
-    ) -> Result<After, Error> {
-        self.hands.is_done(at, task, tried)
+        tell: &mut Tell<'_>,
+    ) -> Result<Option<String>, Error> {
+        self.hands.carry_out(at, task, tell)
+    }
+
+    fn is_done(&self, at: At<'_>, task: &Task, ended_well: bool) -> Result<After, Error> {
+        self.hands.is_done(at, task, ended_well)
     }
 }
 
