@@ -257,16 +257,20 @@ fn change(tool: Tool, by_hand: &str, beat: &mut dyn FnMut()) -> Result<String, E
         })?;
     let output = String::from_utf8_lossy(&told.output);
     let (output, errors) = (output.trim(), told.errors.trim());
-    let first = |one: &str, other: &str| if one.is_empty() { other } else { one }.to_owned();
+    // Either can say why nothing happened, also after a good end. What is too long loses
+    // its end, so the errors come first.
+    let said = [errors, output].map(str::to_owned);
+    let said = said.into_iter().filter(|text| !text.is_empty());
+    let said = said.collect::<Vec<_>>().join("\n");
     let (code, message) = match told.code {
-        Some(0) => return Ok(first(output, errors)),
+        Some(0) => return Ok(said),
         // It can have done a part before that.
         Some(code) => {
             // The journal cuts off the end, so what to do comes first.
             let message = format!(
                 "macOS ended this with error {code}. Somebody with the rights of root can try '{by_hand}' in a \
                  terminal. It says {}",
-                quoted(&first(errors, output))
+                quoted(&said)
             );
             (ErrorCode::Internal, message)
         }

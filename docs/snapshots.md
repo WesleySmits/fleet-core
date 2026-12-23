@@ -21,7 +21,7 @@ Showing them reads everything at this moment and changes nothing. With `--target
 
 ## Which volumes
 
-All APFS volumes that are mounted, except for those below `/System/` that only macOS itself uses. `/System/Volumes/Data` has your files, so that one is there. If two mounted volumes have the same UUID, such as a disk and an exact copy of it, `diskutil` may not know which one Fleet asks about. They can then be `failed`, or both show the snapshots of one of them. Fleet removes nothing from either. Take one of the two away and look again.
+All APFS volumes that are mounted, except for those below `/System/` that only macOS itself uses. `/System/Volumes/Data` has your files, so that one is there. If two volumes have the same UUID, such as a disk and an exact copy of it, also if one of them is not mounted, `diskutil` may not know which one Fleet asks about. They can then be `failed`, or both show the snapshots of one of them. Fleet removes nothing from either. Take one of the two away and look again.
 
 macOS does not tell what is on a volume that is not mounted, such as a disk that is locked, so Fleet does not show it at all.
 
@@ -81,7 +81,7 @@ The answer is a `fleet.proposal` or a `fleet.operation-report`, with the same ex
 | Field | Meaning |
 |---|---|
 | `gone` | The UUIDs of the snapshots in the plan that were not there any more when Fleet looked. Left out if there were none |
-| `said` | What `tmutil` said, at most 300 characters. It can be empty. Left out if it did not end without an error, or if nobody saw how it ended |
+| `said` | What `tmutil` said, its errors first, at most 300 characters. It can be empty, and it can have any character, so make it safe before you show it. Left out if it did not end without an error, or if nobody saw how it ended |
 
 ### What you cannot rely on
 

@@ -214,14 +214,24 @@ impl Task {
         }
     }
 
-    /// Whether this can be what a step of it says about what is gone.
-    fn can_lose(&self, gone: &[String]) -> bool {
-        let named = |uuid: &String| match self {
-            Self::ThinSnapshots(step) => step.snapshots.iter().any(|one| one.uuid == *uuid),
-            _ => false,
+    /// Whether a step of it can have this about what is gone, and these words of a
+    /// program that ended well. Only one that lets macOS choose has them, once tried.
+    fn can_have(&self, step: &StepRecord) -> bool {
+        use StepState::{Done, Failed, Unknown};
+        if step.gone.is_empty() && step.said.is_none() {
+            return true;
+        }
+        let Self::ThinSnapshots(task) = self else {
+            return false;
         };
-        let once: BTreeSet<_> = gone.iter().collect();
-        once.len() == gone.len() && gone.iter().all(named)
+        let named = |uuid: &String| task.snapshots.iter().any(|one| one.uuid == *uuid);
+        let once: BTreeSet<_> = step.gone.iter().collect();
+        // One character more, for the sign that something was left out.
+        let is_short = |said: &String| said.chars().count() <= MAX_ERROR + 1;
+        matches!(step.state, Done | Failed | Unknown)
+            && once.len() == step.gone.len()
+            && step.gone.iter().all(named)
+            && step.said.as_ref().is_none_or(is_short)
     }
 
     /// How long it can still go on after Fleet itself was stopped, because something
@@ -242,10 +252,11 @@ impl Task {
             // Not even an error says that Docker did not get the question.
             Self::StopContainer(_) => true,
             // If these end by themselves, an error is a refusal. Only one that was cut off
-            // says nothing.
-            Self::DeleteSnapshot(_) | Self::ThinSnapshots(_) => tried
-                .as_ref()
-                .is_err_and(|e| matches!(e.code, ErrorCode::TimedOut | ErrorCode::Interrupted)),
+            // says nothing, also if that was because it said too much.
+            Self::DeleteSnapshot(_) | Self::ThinSnapshots(_) => tried.as_ref().is_err_and(|e| {
+                use ErrorCode::{Interrupted, MessageTooLarge, TimedOut};
+                matches!(e.code, TimedOut | Interrupted | MessageTooLarge)
+            }),
         }
     }
 }
@@ -550,7 +561,7 @@ impl Course {
             && self.operation == operation.digest
             && self.steps.len() == operation.body.steps.len()
             && (operation.body.steps.iter().zip(&self.steps))
-                .all(|(task, step)| task.can_lose(&step.gone))
+                .all(|(task, step)| task.can_have(step))
             && !(self.ended_at_ms.is_some()
                 && self.steps.iter().any(|s| s.state == StepState::Started));
         if fits {
@@ -820,14 +831,33 @@ mod tests {
     }
 
     #[test]
-    fn only_what_was_planned_can_be_gone() {
-        let code = |task: Task, gone: &[u8]| {
+    fn only_what_was_planned_can_be_gone_and_only_such_a_step_says_something() {
+        let checked = |task: Task, step: StepRecord| {
             let operation = operation(vec![task]);
             let mut course = Course::new(&operation, &Approval::confirmed(&operation, 1), 1);
-            course.steps[0].gone = gone.iter().map(|number| uuid(*number)).collect();
+            course.steps = vec![step];
             course.check(&operation).map_err(|e| e.code)
         };
+        let code = |task, gone: &[u8]| {
+            let gone = gone.iter().map(|number| uuid(*number)).collect();
+            let step = StepRecord::new(StepState::Done, 1, None);
+            checked(task, step.with_gone(gone))
+        };
         assert_eq!(code(thin(DATA, &[1, 2]), &[2, 1]), Ok(()));
+        let says = |state, text: String| StepRecord::new(state, 1, None).with_said(Some(text));
+        let long = says(StepState::Done, "x".repeat(700_000));
+        assert_eq!(checked(thin(DATA, &[1]), long.clone()), Ok(()));
+        let longer = StepRecord {
+            said: Some("x".repeat(MAX_ERROR + 2)),
+            ..long.clone()
+        };
+        for (task, step) in [
+            (thin(DATA, &[1]), longer),
+            (thin(DATA, &[1]), says(StepState::Blocked, "a".into())),
+            (container(false), long),
+        ] {
+            assert_eq!(checked(task, step), Err(ErrorCode::DamagedJournal));
+        }
         for (task, gone) in [
             (thin(DATA, &[1, 2]), &[3][..]),
             (thin(DATA, &[1, 2]), &[1, 1]),

@@ -48,6 +48,15 @@ fn uuid(number: usize) -> String {
     format!("00000000-0000-4000-8000-{number:012}")
 }
 
+/// A disk of this computer can come or go while a test looks. So it looks again, a few
+/// times, until one whole look is right.
+fn again<T>(look: impl Fn() -> T, is_right: impl Fn(&T) -> bool) -> T {
+    let mut looks = (0..5).map(|_| look());
+    looks
+        .find(is_right)
+        .expect("five looks, and none was right")
+}
+
 /// The stand-in, and the folder with its answers.
 struct Stand {
     folder: PathBuf,
@@ -194,9 +203,17 @@ fn a_disk_that_hangs_does_not_cost_the_answer_about_the_others() {
 fn it_shows_the_volumes_of_a_mac_and_stores_nothing() {
     let world = World::new();
     let before = snapshot(&world.path(""));
-    let (text, json) = world.both(&["snapshots"]);
-    let all: Snapshots = decode(&json.stdout).unwrap();
-    if cfg!(target_os = "macos") {
+    let is_mac = cfg!(target_os = "macos");
+    let look = || {
+        let [text, json] = [&["snapshots"][..], &["snapshots", "--json"]].map(|a| world.fleet(a));
+        let all: Snapshots = decode(&json.stdout).unwrap();
+        (text, json, all)
+    };
+    let (text, json, all) = again(look, |(text, json, all)| {
+        text.status == json.status && (!is_mac || all.volumes.data().is_some())
+    });
+    let text = stdout(&text);
+    if is_mac {
         let volumes = all.volumes.data().unwrap();
         // Not a snapshot that it runs from, and not twice.
         let count = |at: &str| volumes.iter().filter(|v| v.mount_point == at).count();
@@ -217,18 +234,22 @@ fn it_shows_the_volumes_of_a_mac_and_stores_nothing() {
 fn another_computer_answers_the_same() {
     let two = Two::new();
     two.pair();
-    let out = two.fleet(&two.desk, &["snapshots", "--target", "laptop", "--json"]);
-    let there: Snapshots = decode(&out.stdout).unwrap();
-    let here = two.laptop.fleet(&["snapshots", "--json"]);
-    let here: Snapshots = decode(&here.stdout).unwrap();
-    // Snapshots can come and go in the meantime, but the volumes stay.
+    let look = || {
+        let there = two.fleet(&two.desk, &["snapshots", "--target", "laptop", "--json"]);
+        let here = two.laptop.fleet(&["snapshots", "--json"]);
+        [there, here].map(|out| decode::<Snapshots>(&out.stdout).unwrap())
+    };
+    // Snapshots can come and go in the meantime.
     let volumes = |all: &Snapshots| {
         let all = all.volumes.data().into_iter().flatten();
         all.map(|v| (v.uuid.clone(), v.mount_point.clone()))
             .collect::<Vec<_>>()
     };
-    assert_eq!(volumes(&there), volumes(&here));
-    assert_eq!(there.volumes.state(), here.volumes.state());
+    again(look, |[there, here]| {
+        volumes(there) == volumes(here)
+            && there.volumes.state() == here.volumes.state()
+            && (cfg!(target_os = "linux") || !volumes(here).is_empty())
+    });
 }
 
 /// The names of the fields that a client can count on.
@@ -627,6 +648,29 @@ fn free_that_ended_well_is_not_failed_because_the_list_was_not_there_for_a_momen
     assert_eq!(said.as_deref(), Some("nothing to do"));
 }
 
+/// Fleet stops a program that says too much, but macOS can still go on.
+#[test]
+fn free_that_said_too_much_is_not_over_yet() {
+    let mac = Mac::new();
+    let operation = mac.planned(&FREE);
+    mac.stand.set("change", "head -c 5000000 /dev/zero");
+    let report = mac.approved(&operation);
+    let told = (StepState::Unknown, Some(ErrorCode::MessageTooLarge));
+    assert_eq!(step(&report), told);
+    assert_eq!(step(&mac.settled(&operation, LONG)).0, StepState::Failed);
+}
+
+#[test]
+fn free_tells_an_error_also_if_it_ended_well() {
+    let mac = Mac::new();
+    let operation = mac.planned(&FREE);
+    mac.stand
+        .set("change", "echo Thinned:; echo not permitted >&2");
+    let course = mac.approved(&operation).course.unwrap();
+    let said = course.steps[0].said.as_deref();
+    assert_eq!(said, Some("not permitted\nThinned:"));
+}
+
 #[test]
 fn free_names_the_list_and_blocks_if_it_got_longer() {
     let mac = Mac::new();
@@ -664,9 +708,15 @@ fn without_the_programs_of_a_mac_it_is_not_installed() {
 #[test]
 fn what_is_no_snapshot_or_no_size_is_refused() {
     let world = World::new();
-    let out = world.fleet(&["snapshots", "delete", &uuid(1), "--dry-run", "--json"]);
     if cfg!(target_os = "macos") {
-        let proposal: Proposal = decode(&out.stdout).unwrap();
+        let one = uuid(1);
+        let args = ["snapshots", "delete", &one, "--dry-run", "--json"];
+        let look = || {
+            let out = world.fleet(&args);
+            (decode::<Proposal>(&out.stdout), out)
+        };
+        let (proposal, out) = again(look, |(proposal, _)| proposal.is_ok());
+        let proposal = proposal.unwrap();
         assert_eq!((proposal.operation, proposal.refused.len()), (None, 1));
         assert!(!out.status.success());
     } else {
