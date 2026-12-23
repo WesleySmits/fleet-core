@@ -19,7 +19,7 @@ use super::{Reply, find_with, plan, sync};
 pub fn run(args: lexopt::Parser) -> Result<Reply, Error> {
     let (root, store, run) = find_with(args, "fleet rollback RUN", Store::find_run_or_sync)?;
     if let Some(made) = made(&store, &run)? {
-        return sync::reply(&undo(&root, &store, made, &sync::announce)?, true);
+        return sync::reply(&undo(&root, &store, &run, made, &sync::announce)?, true);
     }
     let sent = remote::sent(&store, &run)?;
     let route = sent.as_ref().map(|sent| &sent.route);

@@ -77,6 +77,13 @@ pub fn reply(synced: &Synced, is_undo: bool) -> Result<Reply, Error> {
         [] => "",
         _ => " on the computers",
     };
+    for id in &synced.undo_first {
+        let _ = writeln!(
+            text,
+            "First undo the later sync: fleet rollback {}",
+            short(id)
+        );
+    }
     let mut skills = synced.computers.iter().flat_map(|c| &c.skills);
     let has_conflict = skills.clone().any(|s| s.outcome == Outcome::Conflict);
     text += &match (&synced.id, synced.exit_code()) {

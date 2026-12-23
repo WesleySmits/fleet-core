@@ -622,6 +622,24 @@ fn nothing_starts_that_could_not_be_undone() {
 }
 
 #[test]
+fn a_later_sync_that_is_in_the_way_is_named_once() {
+    let world = one();
+    let (_, first) = sync(&world);
+    world.pin_alone("2.0.0");
+    let (_, second) = sync(&world);
+    let (text, out) = world.both(&["rollback", first.id.unwrap().as_str()]);
+    let (exit, back) = read(&out);
+    assert_eq!((exit, outcomes(&back)), (Some(5), vec![Refused, Refused]));
+    let later = second.id.unwrap();
+    assert_eq!(back.undo_first, vec![later.clone()]);
+    let line = format!(
+        "First undo the later sync: fleet rollback {}\n",
+        &later.as_str()[..8]
+    );
+    assert_eq!(text.matches(&line).count(), 1, "{text}");
+}
+
+#[test]
 fn a_run_is_never_told_about_another_skill() {
     let two = two();
     let folder = two.ssh("");

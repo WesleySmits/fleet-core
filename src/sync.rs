@@ -33,6 +33,9 @@ pub struct Synced {
     pub id: Option<RunId>,
     /// What was updated in the lock file first. Always empty for an undo.
     pub pinned: Vec<PinnedPackage>,
+    /// Only for an undo: later syncs that changed the same skills and have to be
+    /// undone before this one.
+    pub undo_first: Vec<RunId>,
     pub computers: Vec<Computer>,
 }
 
@@ -185,14 +188,20 @@ pub fn sync(
     })
 }
 
-/// Undoes every run of a sync, the newest first.
-pub fn undo(root: &Path, store: &Store, made: Made, tell: Tell) -> Result<Synced, Error> {
+/// Undoes every run of the sync with this ID, the newest first.
+pub fn undo(
+    root: &Path,
+    store: &Store,
+    id: &RunId,
+    made: Made,
+    tell: Tell,
+) -> Result<Synced, Error> {
     let mut jobs = BTreeMap::<TargetId, Vec<(Ask, RunId)>>::new();
     for (ask, run) in made.runs.into_iter().rev() {
         jobs.entry(ask.target.clone()).or_default().push((ask, run));
     }
     let jobs = jobs.into_iter().collect();
-    at_once(store, jobs, tell, |id, runs, log, skills| {
+    let mut answer = at_once(store, jobs, tell, |id, runs, log, skills| {
         if made.remote.contains(id) {
             let start = |ask: &Ask, run: &RunId| log.add(ask, run, true);
             let told = |ask: &Ask, ended| skills.push(Skill::new(ask, ended));
@@ -209,7 +218,33 @@ pub fn undo(root: &Path, store: &Store, made: Made, tell: Tell) -> Result<Synced
         let start = |(ask, _): &(Ask, RunId), run: &RunId| log.add(ask, run, false);
         let told = |(ask, _): &(Ask, RunId), ended| skills.push(Skill::new(ask, ended));
         each(store, root, runs, propose, start, told)
-    })
+    })?;
+    answer.undo_first = in_the_way(store, id, &answer);
+    Ok(answer)
+}
+
+/// The later syncs with a run that stands in the way of undoing this one. What the
+/// other computer says about it is text, so the runs are looked for in there.
+fn in_the_way(store: &Store, undone: &RunId, answer: &Synced) -> Vec<RunId> {
+    let reasons = answer.computers.iter().flat_map(|c| &c.skills);
+    let reasons = reasons.filter_map(|skill| skill.reason.as_ref());
+    let reasons = reasons.filter(|reason| reason.code == ErrorCode::OutdatedPlan);
+    let reasons: Vec<_> = reasons.map(Error::to_string).collect();
+    if reasons.is_empty() {
+        return Vec::new();
+    }
+    let ids = store.list("syncs").unwrap_or_default();
+    let ids = ids.iter().filter_map(|name| name.strip_suffix(".json"));
+    let ids = ids.filter_map(|id| id.parse().ok());
+    ids.filter(|id| id != undone)
+        .filter(|id| {
+            let made = made(store, id).ok().flatten();
+            made.is_some_and(|made| {
+                let is_named = |run: &RunId| reasons.iter().any(|r| r.contains(run.as_str()));
+                made.runs.iter().any(|(_, run)| is_named(run))
+            })
+        })
+        .collect()
 }
 
 /// Hears the ID of a sync when its first run is about to start.
@@ -291,6 +326,7 @@ fn at_once<T: Send + Sync>(
     Ok(Synced {
         id: skills().any(can_undo).then_some(log.id),
         pinned: Vec::new(),
+        undo_first: Vec::new(),
         computers,
     })
 }
