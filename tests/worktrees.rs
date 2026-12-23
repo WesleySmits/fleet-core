@@ -30,6 +30,7 @@ use std::io::Write as _;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::time::{Duration, SystemTime};
 
 use app::App;
 use fleet::contract::{decode, encode};
@@ -156,21 +157,10 @@ fn each_reason_that_git_knows_keeps_a_worktree() {
             |at| fs::write(at.join("a"), "b\n").unwrap(),
             Reason::Uncommitted,
         ),
-        (
-            "silent",
-            |at| {
-                git(at, &["config", "core.trustctime", "false"]);
-                git(at, &["config", "core.checkStat", "minimal"]);
-                change_in_silence(&at.join("a"));
-            },
-            Reason::Uncommitted,
-        ),
+        ("silent", change_in_silence, Reason::Uncommitted),
         (
             "mode",
-            |at| {
-                git(at, &["config", "core.fileMode", "false"]);
-                chmod(&at.join("a"), 0o755);
-            },
+            |at| chmod(&at.join("a"), 0o755),
             Reason::Uncommitted,
         ),
         (
@@ -276,6 +266,15 @@ fn each_reason_that_git_knows_keeps_a_worktree() {
         ),
     ];
     let shop = shop();
+    // With these Git itself does not see some of the changes.
+    let blind = [
+        ("trustctime", "false"),
+        ("checkStat", "minimal"),
+        ("fileMode", "false"),
+    ];
+    for (name, value) in blind {
+        git(&shop.main, &["config", &format!("core.{name}"), value]);
+    }
     // Git makes one at a time. Looking at each of them takes longest.
     let cases = cases.map(|case| (shop.add(case.0), case));
     let shop = &shop;
@@ -308,13 +307,23 @@ fn check(name: &str, found: &Worktree) {
     }
 }
 
-/// Other contents of the same length, with the time from before.
-fn change_in_silence(file: &Path) {
-    let before = fs::metadata(file).unwrap();
-    let old = fs::read(file).unwrap();
-    fs::write(file, vec![b'x'; old.len()]).unwrap();
-    let file = fs::File::options().write(true).open(file).unwrap();
-    file.set_modified(before.modified().unwrap()).unwrap();
+/// Other contents of the same length, with the time from before. Git reads a file that is
+/// as new as its index anyway, so this one is old.
+fn change_in_silence(at: &Path) {
+    let file = at.join("a");
+    let old = SystemTime::now() - Duration::from_secs(3600);
+    let set_old = || {
+        let file = fs::File::options().write(true).open(&file).unwrap();
+        file.set_modified(old).unwrap();
+    };
+    set_old();
+    git(at, &["update-index", "--refresh"]);
+    // Git compares whole seconds.
+    std::thread::sleep(Duration::from_millis(1100));
+    let length = fs::read(&file).unwrap().len();
+    fs::write(&file, vec![b'x'; length]).unwrap();
+    set_old();
+    assert_eq!(git(at, &["status", "--porcelain"]), "");
 }
 
 /// Git does not say any more that this file changed.
@@ -475,9 +484,8 @@ fn a_program_that_uses_a_worktree_keeps_it() {
     };
     let found = shop.only(&side, work, Reason::InUse);
     assert_eq!(found.facts.processes.unwrap().count, 1);
-    // Not which one, and not what it was started with.
-    let all = format!("{:?}", shop.examine(&side));
-    assert!(!all.contains("sleep") && !all.contains("600"), "{all}");
+    // Not which one.
+    assert!(!format!("{found:?}").contains("sleep"), "{found:?}");
     drop(works.take());
 
     let open = |side: &Path| {

@@ -53,6 +53,8 @@ If none of the reasons below is there. **What Fleet could not find out always ke
 | `activity-unknown` | It is not known whether something happens in it, for example because the tasks could not be read, or because one of your own programs does not show what it uses |
 | `incomplete` | Something else could not be read. `problems` says what |
 
+Git finds a changed file by its size and its times, and compares whole seconds. So it misses a change that keeps the size, puts the exact time back, and is made in the same second in which Git looked at the file before.
+
 A worktree that is on a disk that is away is `incomplete`, and not `folder-missing`. So is a folder that is no longer what Git means, for example because another repository is there now. A copy that was made without Git is not in the list.
 
 Git says nothing about a worktree of which its own notes in `.git/worktrees` are damaged. If Fleet finds more notes than Git tells about, or cannot read them, the list has a problem, and all worktrees of that repository are `incomplete`.
