@@ -4,7 +4,7 @@ use std::path::Path;
 
 use fleet::error::Error;
 use fleet::measure;
-use fleet::model::{Millis, Observation, TargetId, Usage};
+use fleet::model::{BasisPoints, Millis, Observation, TargetId, Usage};
 use fleet::plan;
 use fleet::remote::{self, LIMIT};
 use fleet::status::{self, Refreshed, Shown, Status};
@@ -50,7 +50,7 @@ pub fn run(mut args: lexopt::Parser) -> Result<Reply, Error> {
     reply(known, refresh, Some(&target))
 }
 
-/// What to show, and why the history did not get this measurement, if it did not.
+/// What to show, and what went wrong with the history.
 struct Known(Status, Option<Error>);
 
 impl From<Status> for Known {
@@ -61,7 +61,7 @@ impl From<Status> for Known {
 
 impl From<Refreshed> for Known {
     fn from(refreshed: Refreshed) -> Self {
-        Self(refreshed.status, refreshed.history.err())
+        Self(refreshed.status, refreshed.history_error)
     }
 }
 
@@ -80,10 +80,10 @@ fn here(root: &Path, refresh: bool) -> Result<Known, Error> {
 }
 
 fn reply(known: Known, refresh: bool, target: Option<&TargetId>) -> Result<Reply, Error> {
-    let Known(status, unkept) = known;
+    let Known(status, history_error) = known;
     let mut text = text(&status, target);
-    if let Some(error) = unkept {
-        let _ = writeln!(text, "The history did not get this measurement: {error}");
+    if let Some(error) = history_error {
+        let _ = writeln!(text, "{}", sentence(&error));
     }
     let mut reply = Reply::new(&status, text)?;
     reply.exit = u8::from(refresh && status.has_failure());
@@ -104,9 +104,7 @@ fn text(status: &Status, target: Option<&TargetId>) -> String {
         let _ = writeln!(text, "The values from before are gone: {error}");
     }
     let now = status.now_ms;
-    text += &line("CPU", &status.cpu, now, |cpu| {
-        percentage(u16::from(*cpu).into())
-    });
+    text += &line("CPU", &status.cpu, now, |cpu| percentage(*cpu));
     text += &line("Memory", &status.memory, now, amount);
     text += &line("Disk", &status.disk, now, amount);
     text
@@ -138,12 +136,21 @@ fn amount(usage: &Usage) -> String {
         let tenths = (u128::from(bytes) * 10) >> 30;
         format!("{}.{}", tenths / 10, tenths % 10)
     };
-    let part = u128::from(used) * 10_000 / u128::from(total);
-    format!("{} of {} GiB ({})", gib(used), gib(total), percentage(part))
+    let part = percentage(usage.share());
+    format!("{} of {} GiB ({part})", gib(used), gib(total))
 }
 
-fn percentage(basis_points: u128) -> String {
+fn percentage(part: BasisPoints) -> String {
+    let basis_points = u16::from(part);
     format!("{}.{}%", basis_points / 100, basis_points / 10 % 10)
+}
+
+/// An error on a line of its own.
+fn sentence(error: &Error) -> String {
+    let message = error.to_string();
+    let mut rest = message.chars();
+    let first = rest.next().map(|c| c.to_ascii_uppercase());
+    first.into_iter().chain(rest).collect()
 }
 
 pub fn ago(age: Option<Millis>) -> String {

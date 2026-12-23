@@ -50,14 +50,14 @@ A measurement counts at the time that it was made, also if it is stored later. W
 
 A new [pairing](pairing.md) under the same name starts an empty history.
 
-No command shows the history yet. If `--refresh` cannot add to it, the values are stored and shown all the same, and the text says why.
+No command shows the history yet. If `--refresh` cannot add to it, the values are stored and shown all the same, and the text says so.
 
 ## When the stored file cannot be used
 
 - **Damaged:** `fleet status`, with or without `--target`, reports an error with exit code 3 and shows no numbers. `--refresh` replaces the file and says once that the old values are gone.
 - **Written by a newer version of Fleet:** both report `unsupported-version` with exit code 3 and leave the file alone.
 
-The history has a file of its own with the same two rules, but it never keeps the values from being shown. `--refresh` replaces a damaged one and says so once, together with the values. It leaves one of a newer version alone.
+The history has a file of its own with the same two rules, but it never keeps the values from being shown. `--refresh` replaces a damaged one and says once that it starts again. It leaves one of a newer version alone.
 
 ## Clocks and simultaneous measurements
 

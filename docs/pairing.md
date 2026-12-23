@@ -128,7 +128,7 @@ Only you can read these files (mode 0600). Fleet changes nothing in `~/.ssh`, op
 
 It ends with the exit code of the table if it did not ask at all, because this computer has no pairing with that target or the configuration changed since. If you paired again while it was asking, it stores nothing and ends with `busy`, exit code 5. Ask again.
 
-If `accept` finds that the target is not what the configuration says, or cannot store the pairing here, the target has already used up its offer. It then has a pairing that no controller can use. A new offer replaces it, and `fleet pair revoke` there removes it.
+If `accept` finds that the target is not what the configuration says, or cannot store the pairing here, for example because something is in the way of the folder `status` or `history`, the target has already used up its offer. It then has a pairing that no controller can use. A new offer replaces it, and `fleet pair revoke` there removes it.
 
 ## The conversation
 
