@@ -81,14 +81,23 @@ pub struct Status {
     pub conflicted: u32,
 }
 
+/// What Git says about the checkouts of one repository.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Worktrees {
+    /// The main one first.
+    pub all: Vec<Worktree>,
+    /// How many have a path that is no text.
+    pub unnamed: u32,
+    /// Why there can be more than Git says.
+    pub hidden: Option<Error>,
+}
+
 /// The settings of a repository that Fleet needs.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Settings {
     /// Each filter that is a program. Git takes any bytes as a name, and one that was
     /// changed into text would name another filter.
     filters: BTreeSet<OsString>,
-    /// Branches that follow another branch of this same repository.
-    local_followers: BTreeSet<OsString>,
     /// Name and address. An address can hold a password, so never show it.
     remotes: Vec<(String, String)>,
 }
@@ -161,19 +170,22 @@ impl Git {
         tool.args([OsString::from("-C"), folder.into()]).args(args)
     }
 
-    /// All checkouts of a repository, the main one first. The second value is how
-    /// many have a path that is no text.
-    pub fn worktrees(&self, folder: &Path) -> Result<(Vec<Worktree>, u32), Error> {
+    /// All checkouts of a repository.
+    pub fn worktrees(&self, folder: &Path) -> Result<Worktrees, Error> {
+        let shared = dirs(folder)?.shared;
+        let before = registered(&shared);
         let told = self.ask(folder, &["worktree", "list", "--porcelain", "-z"])?;
         if told.code == Some(129) {
             let message = "this version of Git is too old; Fleet needs 2.36 or newer";
             return Err(Error::new(ErrorCode::UnsupportedVersion, message));
         }
-        worktrees(&success(told)?)
+        let mut found = worktrees(&success(told)?)?;
+        found.hidden = hidden(&found, before, &shared);
+        Ok(found)
     }
 
     pub fn settings(&self, folder: &Path) -> Result<Settings, Error> {
-        let wanted = r"^(filter\..*\.(clean|process)|remote\..*\.url|branch\..*\.remote)$";
+        let wanted = r"^(filter\..*\.(clean|process)|remote\..*\.url)$";
         let told = self.ask(folder, &["config", "-z", "--get-regexp", wanted])?;
         // That there is none is no error.
         if told.code == Some(1) && told.output.is_empty() {
@@ -187,13 +199,10 @@ impl Git {
     /// another commit of it is checked out: Fleet does not look inside.
     ///
     /// A branch that follows one of the same repository has no upstream here, because
-    /// that says nothing about whether its commits are anywhere else.
+    /// that says nothing about whether its commits are anywhere else. A remote can also
+    /// be set to change the own branches, and then a branch follows itself.
     pub fn status(&self, folder: &Path) -> Result<Status, Error> {
-        let Settings {
-            filters,
-            local_followers,
-            ..
-        } = self.settings(folder)?;
+        let Settings { filters, .. } = self.settings(folder)?;
         if filters.len() > MAX_FILTERS {
             let message = format!("the repository has more than {MAX_FILTERS} filters");
             return Err(Error::new(ErrorCode::NotPermitted, message));
@@ -238,9 +247,13 @@ impl Git {
             return Err(Error::new(ErrorCode::Unreadable, message));
         }
         let mut found = status(&success(told)?)?;
-        let branch = found.branch.as_ref();
-        if branch.is_some_and(|branch| local_followers.contains(OsStr::new(branch))) {
-            found.upstream = None;
+        if let (Some(branch), Some(_)) = (&found.branch, &found.upstream) {
+            // The name that Git gave is a short one, and can be of either kind.
+            let branch = format!("refs/heads/{branch}");
+            let asked = ["for-each-ref", "--format=%(upstream)", &branch];
+            if success(self.ask(folder, &asked)?)?.starts_with(b"refs/heads/") {
+                found.upstream = None;
+            }
         }
         Ok(found)
     }
@@ -380,7 +393,58 @@ fn several(todo: &Path) -> Option<GitOperation> {
     }
 }
 
-fn worktrees(output: &[u8]) -> Result<(Vec<Worktree>, u32), Error> {
+/// The folder that each linked checkout has in the repository.
+fn registered(shared: &Path) -> Result<BTreeSet<OsString>, Error> {
+    let folder = shared.join("worktrees");
+    let entries = match fs::read_dir(&folder) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(BTreeSet::new()),
+        entries => entries.map_err(|e| failed(&folder, &e))?,
+    };
+    let mut found = BTreeSet::new();
+    for entry in entries {
+        let entry = entry.map_err(|e| failed(&folder, &e))?;
+        if entry.file_type().map_err(|e| failed(&folder, &e))?.is_dir() {
+            found.insert(entry.file_name());
+        }
+    }
+    Ok(found)
+}
+
+/// Git leaves out what it cannot read there, and does not say so. `before` is from
+/// before it was asked: only what was there all the time has to be in the answer.
+fn hidden(
+    found: &Worktrees,
+    before: Result<BTreeSet<OsString>, Error>,
+    shared: &Path,
+) -> Option<Error> {
+    let known = before.and_then(|before| {
+        let after = registered(shared)?;
+        Ok(before.intersection(&after).count())
+    });
+    // The first one is what the repository was made with.
+    let listed = found.all.len() + found.unnamed as usize - 1;
+    match known {
+        Err(e) => Some(Error::new(
+            e.code,
+            format!("Git does not say which checkouts it left out: {e}"),
+        )),
+        Ok(known) if known > listed => {
+            let message = format!(
+                "Git left out {} without saying so, because of what is in {}; 'git worktree \
+                 repair' in such a checkout can put that right",
+                match known - listed {
+                    1 => "a checkout".into(),
+                    more => format!("{more} checkouts"),
+                },
+                shared.join("worktrees").display()
+            );
+            Some(Error::new(ErrorCode::Unreadable, message))
+        }
+        Ok(_) => None,
+    }
+}
+
+fn worktrees(output: &[u8]) -> Result<Worktrees, Error> {
     let (mut all, mut unnamed) = (Vec::new(), 0);
     let mut lines = output.split(|b| *b == 0).peekable();
     while lines.peek().is_some_and(|line| !line.is_empty()) {
@@ -417,7 +481,11 @@ fn worktrees(output: &[u8]) -> Result<(Vec<Worktree>, u32), Error> {
     }
     match all.is_empty() && unnamed == 0 {
         true => Err(not_understood("the checkouts")),
-        false => Ok((all, unnamed)),
+        false => Ok(Worktrees {
+            all,
+            unnamed,
+            hidden: None,
+        }),
     }
 }
 
@@ -442,13 +510,6 @@ fn settings(output: &[u8]) -> Settings {
         match &key[..first] {
             b"filter" => {
                 found.filters.insert(name.into());
-            }
-            // The last one counts.
-            b"branch" if value == b"." => {
-                found.local_followers.insert(name.into());
-            }
-            b"branch" => {
-                found.local_followers.remove(name);
             }
             _ => {
                 let text = |bytes| String::from_utf8_lossy(bytes).into_owned();
@@ -530,8 +591,9 @@ mod tests {
              worktree /tmp/new\nHEAD {}\nbranch refs/heads/main\nlocked\n\n",
             "0".repeat(40)
         );
-        let (found, unnamed) = worktrees(&lines(&text)).unwrap();
-        assert_eq!((found.len(), unnamed), (3, 0));
+        let told = worktrees(&lines(&text)).unwrap();
+        let found = told.all;
+        assert_eq!((found.len(), told.unnamed), (3, 0));
         assert_eq!(found[0].path, "/home/example/my shop");
         assert_eq!(found[0].branch.as_deref(), Some("a/b"));
         assert_eq!(found[0].head.as_deref(), Some(&*commit));
@@ -539,10 +601,10 @@ mod tests {
         assert!(found[1].is_locked && found[1].is_detached && found[1].branch.is_none());
         assert!(found[2].is_locked && found[2].head.is_none());
 
-        let bare = worktrees(b"worktree /srv/shop.git\0bare\0\0").unwrap().0;
+        let bare = worktrees(b"worktree /srv/shop.git\0bare\0\0").unwrap().all;
         assert!(bare[0].is_bare);
         let odd = worktrees(b"worktree /a/\xff\0HEAD 1\0\0worktree /b\0\0").unwrap();
-        assert_eq!((odd.0.len(), odd.1), (1, 1));
+        assert_eq!((odd.all.len(), odd.unnamed), (1, 1));
         for wrong in [&b""[..], b"worktree a\0\0", b"hello\0\0"] {
             assert_eq!(
                 worktrees(wrong).unwrap_err().code,
@@ -595,8 +657,7 @@ mod tests {
         let found = settings(
             b"remote.a.b.url\nhttps://x\0remote.origin.url\nwork:shop\0\
               filter.lfs.clean\ngit-lfs clean\0filter.a=b.process\nx\0filter.empty.clean\0\
-              filter.\xff.clean\nx\0filter.clean\nx\0branch.a.b.remote\n.\0\
-              branch.c.remote\n.\0branch.c.remote\norigin\0",
+              filter.\xff.clean\nx\0filter.clean\nx\0",
         );
         assert_eq!(found.remote(), Some("work:shop"));
         let names = |set: &BTreeSet<OsString>| {
@@ -605,7 +666,6 @@ mod tests {
         };
         let filters = [&b"a=b"[..], b"empty", b"lfs", b"\xff"];
         assert_eq!(names(&found.filters), filters);
-        assert_eq!(names(&found.local_followers), [b"a.b"]);
         assert_eq!(settings(b"").remote(), None);
         assert_eq!(settings(b"remote.b.url\nx:y\0").remote(), Some("x:y"));
     }

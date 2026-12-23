@@ -269,6 +269,8 @@ struct Listed {
     trees: Vec<Tree>,
     times: BTreeMap<String, Millis>,
     has_remote: bool,
+    /// Whether these are all checkouts that it has.
+    is_whole: bool,
 }
 
 struct Tree {
@@ -334,6 +336,8 @@ impl Look {
                 progress(done.map(|&(tree, index)| listed[index].trees[tree].tree.path.as_str()))
             },
         )?;
+        let half = listed.iter().filter(|listed| !listed.is_whole);
+        let half_listed = half.map(|listed| listed.project.id.clone()).collect();
         let mut projects: Vec<_> = listed.into_iter().map(|listed| listed.project).collect();
         for ((_, index), checkout) in work.into_iter().zip(checkouts) {
             projects[index].checkouts.push(checkout);
@@ -342,6 +346,7 @@ impl Look {
             roots: places.roots,
             projects,
             unread: places.unread,
+            half_listed,
         };
         Ok((found, places.problems))
     }
@@ -409,9 +414,17 @@ impl Look {
         };
         let folder = Path::new(&places[0]);
         let (mut trees, mut times, mut has_remote) = (Vec::new(), BTreeMap::new(), true);
+        let (mut has_bare, mut hidden) = (false, None);
         match git.worktrees(folder) {
-            Ok((found, unnamed)) => {
-                trees = known_paths(found, git_dir, places);
+            Ok(git::Worktrees {
+                all,
+                unnamed,
+                hidden: left_out,
+            }) => {
+                has_bare = all.iter().any(|tree| tree.is_bare);
+                trees = known_paths(all, git_dir, places);
+                project.problems.extend(left_out.clone());
+                hidden = left_out;
                 if unnamed > 0 {
                     let message = format!("{unnamed} checkouts have a path that is not UTF-8");
                     project
@@ -445,13 +458,24 @@ impl Look {
             // Moved or copied without telling Git, which only knows the old place.
             let listed: BTreeSet<_> = trees.iter().map(|tree| tree.tree.path.as_str()).collect();
             let others = places.iter().filter(|path| !listed.contains(path.as_str()));
-            let others = others.filter(|path| !git::is_bare(Path::new(path)));
-            let why = || {
+            // The folder around a bare repository can lead to it, so that people can use
+            // Git there. It is no checkout, and Git does not know it.
+            let is_around = |path: &str| {
+                let dirs = git::dirs(Path::new(path));
+                has_bare && dirs.is_ok_and(|dirs| dirs.own == dirs.shared)
+            };
+            let others = others.filter(|path| !git::is_bare(Path::new(path)) && !is_around(path));
+            let moved = || {
                 let message = "Git does not know this checkout, because it was moved or copied; \
                                'git worktree repair' in it can put that right";
                 Error::new(ErrorCode::ContentMismatch, message)
             };
-            project.checkouts = others.map(|path| unread(path, why())).collect();
+            let one = |path: &String| Checkout {
+                // It can also be one of those that Git left out. Then what was known stays.
+                is_seen: hidden.is_none(),
+                ..unread(path, hidden.clone().unwrap_or_else(moved))
+            };
+            project.checkouts = others.map(one).collect();
         }
         let main = trees.iter().find(|tree| tree.is_main);
         project.name = name(main.map(|main| main.tree.path.as_str()), git_dir);
@@ -460,6 +484,7 @@ impl Look {
             trees,
             times,
             has_remote,
+            is_whole: hidden.is_none(),
         }
     }
 

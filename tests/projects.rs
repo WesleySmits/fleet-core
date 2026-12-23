@@ -387,6 +387,16 @@ fn a_checkout_that_was_moved_without_git_does_not_disappear() {
     let new = checkout(shop, &moved);
     assert_eq!(new.attention, [Attention::Unreadable]);
     assert!(new.problems[0].to_string().contains("worktree repair"));
+
+    // Also not if its new folder cannot be read the next time.
+    chmod(&moved, 0);
+    let seen = look(&world);
+    chmod(&moved, 0o755);
+    assert_eq!(state(&seen), SourceState::Partial);
+    let shop = project(&seen, "shop");
+    assert_eq!(shop.checkouts.len(), 3);
+    assert!(!checkout(shop, &moved).is_seen);
+
     git(&moved, &["worktree", "repair"]);
     let seen = look(&world);
     let shop = project(&seen, "shop");
@@ -431,6 +441,130 @@ fn links_and_filled_folders_are_not_followed_and_nested_ones_are_found() {
     );
     assert_eq!(state(&seen), SourceState::Complete);
     assert_eq!(project(&seen, "store").checkouts, []);
+}
+
+#[test]
+fn a_repository_inside_a_folder_without_permission_does_not_disappear() {
+    let world = world();
+    let paths = ["outer/inner", "a/node_modules", ".settings"].map(|path| home(&world).join(path));
+    repository(&home(&world).join("outer"));
+    paths.iter().for_each(|path| repository(path));
+    let before = look(&world);
+    assert_eq!(state(&before), SourceState::Complete);
+
+    paths.iter().for_each(|path| chmod(path, 0));
+    let half = look(&world);
+    assert_eq!(state(&half), SourceState::Partial);
+    let expected = [
+        (".settings", false),
+        ("inner", false),
+        ("node_modules", false),
+        ("outer", true),
+    ];
+    assert_eq!(names(&half), expected);
+    paths.iter().for_each(|path| chmod(path, 0o755));
+    assert_eq!(listing(&look(&world)).projects.len(), 4);
+}
+
+#[test]
+fn a_checkout_that_git_leaves_out_does_not_disappear() {
+    let world = world();
+    let shop = home(&world).join("shop");
+    repository(&shop);
+    // One that Fleet also finds itself, and two that only Git knows.
+    let sides = [
+        home(&world).join("one"),
+        world.path("two"),
+        world.path("three"),
+    ];
+    for side in &sides {
+        git(&shop, &["worktree", "add", side.to_str().unwrap()]);
+        fs::write(side.join("new"), "").unwrap();
+    }
+    let whole = look(&world);
+    assert_eq!(state(&whole), SourceState::Complete);
+    let whole = project(&whole, "shop").clone();
+    let is_kept = |seen: &Projects, side: &Path| {
+        let now = checkout(project(seen, "shop"), side);
+        assert_eq!(now.state, checkout(&whole, side).state);
+        assert!(!now.is_missing && now.attention.contains(&Attention::Uncommitted));
+        !now.is_seen && now.attention.contains(&Attention::Unreadable)
+    };
+
+    // What a computer that stops at the wrong moment can leave.
+    let own = shop.join(".git/worktrees");
+    fs::write(own.join("one/gitdir"), "").unwrap();
+    fs::write(own.join("two/gitdir"), "").unwrap();
+    for _ in 0..2 {
+        let seen = look(&world);
+        assert_eq!(state(&seen), SourceState::Partial);
+        assert_eq!(project(&seen, "shop").checkouts.len(), 4);
+        assert_eq!(
+            sides.each_ref().map(|side| is_kept(&seen, side)),
+            [true, true, false]
+        );
+        let why = project(&seen, "shop").problems[0].to_string();
+        assert!(why.contains("left out 2 checkouts"), "{why}");
+    }
+    chmod(&own, 0);
+    let seen = look(&world);
+    chmod(&own, 0o755);
+    assert_eq!(state(&seen), SourceState::Partial);
+    assert_eq!(sides.each_ref().map(|side| is_kept(&seen, side)), [true; 3]);
+
+    for side in &sides[..2] {
+        git(side, &["worktree", "repair"]);
+    }
+    let seen = look(&world);
+    assert_eq!(state(&seen), SourceState::Complete);
+    assert_eq!(project(&seen, "shop").checkouts, whole.checkouts);
+    // One that was removed is really gone, and a file there is no checkout.
+    fs::write(own.join("stray"), "").unwrap();
+    let path = sides[1].to_str().unwrap();
+    git(&shop, &["worktree", "remove", "--force", path]);
+    let seen = look(&world);
+    assert_eq!(state(&seen), SourceState::Complete);
+    assert_eq!(project(&seen, "shop").checkouts.len(), 3);
+}
+
+#[test]
+fn the_folder_around_a_bare_repository_is_not_a_checkout_that_was_moved() {
+    let world = world();
+    let home = home(&world);
+    repository(&world.path("origin"));
+    for (shop, inside) in [("shop", ".bare"), ("store", ".git")] {
+        let (shop, inside) = (home.join(shop), home.join(shop).join(inside));
+        fs::create_dir(&shop).unwrap();
+        let to = inside.to_str().unwrap();
+        git(
+            &world.path(""),
+            &["clone", "--quiet", "--bare", "origin", to],
+        );
+        if !shop.join(".git").exists() {
+            fs::write(shop.join(".git"), "gitdir: ./.bare\n").unwrap();
+        }
+        let side = shop.join("side");
+        git(
+            &shop,
+            &["worktree", "add", "--quiet", side.to_str().unwrap()],
+        );
+    }
+    let seen = look(&world);
+    assert_eq!(state(&seen), SourceState::Complete, "{seen:?}");
+    assert_eq!(names(&seen), [("shop", true), ("store", true)]);
+    for name in ["shop", "store"] {
+        let paths: Vec<_> = project(&seen, name)
+            .checkouts
+            .iter()
+            .map(|c| &c.path)
+            .collect();
+        assert_eq!(paths, [home.join(name).join("side").to_str().unwrap()]);
+    }
+    // One that was moved is still told.
+    fs::rename(home.join("shop/side"), home.join("moved")).unwrap();
+    let seen = look(&world);
+    let moved = checkout(project(&seen, "shop"), &home.join("moved"));
+    assert!(moved.problems[0].to_string().contains("moved or copied"));
 }
 
 #[test]

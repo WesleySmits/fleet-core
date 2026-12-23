@@ -198,15 +198,29 @@ impl Walk<'_> {
                     if depth < MAX_DEPTH {
                         open.push((inner, depth + 1));
                     }
-                } else if depth < MAX_DEPTH && inner.join(".git").is_dir() {
-                    // Directly in another repository, or in a folder that is skipped.
-                    // Not if `.git` is a file: that is a submodule, or a checkout
-                    // that its own repository knows.
-                    self.add(&inner);
+                } else if depth < MAX_DEPTH {
+                    self.look_at(&inner);
                 }
             }
         }
         Ok(())
+    }
+
+    /// A folder directly in another repository, or one that is skipped. It counts if
+    /// it is a repository itself. Not if `.git` is a file: that is a submodule, or a
+    /// checkout that its own repository knows.
+    fn look_at(&mut self, folder: &Path) {
+        use io::ErrorKind::{NotADirectory, NotFound};
+        match fs::metadata(folder.join(".git")) {
+            Ok(found) if found.is_dir() => self.add(folder),
+            Ok(_) => {}
+            Err(e) if matches!(e.kind(), NotFound | NotADirectory) => {}
+            Err(e) => {
+                let (code, reason) = unreadable(&e);
+                let message = format!("{} {reason}", folder.display());
+                self.unread(folder, Error::new(code, message));
+            }
+        }
     }
 
     fn read(&self, folder: &Path) -> io::Result<Contents> {

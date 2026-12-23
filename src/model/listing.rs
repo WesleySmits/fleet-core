@@ -7,7 +7,7 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-use super::{Attention, Checkout, Project, Tasks};
+use super::{Attention, Checkout, Project, ProjectId, Tasks};
 use crate::contract::Room;
 use crate::error::{Error, ErrorCode};
 
@@ -44,13 +44,16 @@ pub struct Found {
     pub projects: Vec<Project>,
     /// Folders of which the contents are not known, with everything below them.
     pub unread: Vec<String>,
+    /// Projects that can have more checkouts than Git told.
+    pub half_listed: BTreeSet<ProjectId>,
 }
 
 impl Found {
     /// Joins this with what was known. A project that was not found only
     /// disappears if every place where it could be was read. If Git could not list
     /// the checkouts of one that was found (`is_seen` is false), the ones from
-    /// before stay.
+    /// before stay. Of one that was found, a checkout also only disappears if Git told
+    /// all of them and its place was read.
     pub fn join(mut self, known: Listing) -> Listing {
         let places: BTreeMap<_, _> = known.roots.iter().map(|root| (&root.path, root)).collect();
         // Whether there is a place that nobody knows, so that anything can be in it.
@@ -71,12 +74,19 @@ impl Found {
         let mut all: BTreeMap<_, _> = self.projects.drain(..).map(|p| (p.id.clone(), p)).collect();
         for mut before in known.projects {
             match all.get_mut(&before.id) {
-                Some(now) if now.is_seen => now.checkouts.iter_mut().for_each(|checkout| {
-                    let known = before.checkouts.iter_mut().find(|c| c.id == checkout.id);
-                    if let Some(known) = known {
-                        remember(checkout, known);
+                Some(now) if now.is_seen => {
+                    let known = before.checkouts.into_iter();
+                    let mut known: BTreeMap<_, _> = known.map(|c| (c.id.clone(), c)).collect();
+                    for checkout in &mut now.checkouts {
+                        if let Some(before) = known.remove(&checkout.id) {
+                            remember(checkout, before);
+                        }
                     }
-                }),
+                    let is_half = self.half_listed.contains(&before.id);
+                    let others = known.into_values();
+                    let others = others.filter(|c| is_half || self.is_unread(&c.path));
+                    now.checkouts.extend(others.map(unseen));
+                }
                 Some(now) => {
                     before.is_seen = false;
                     before.problems = std::mem::take(&mut now.problems);
@@ -113,16 +123,42 @@ impl Found {
         let paths = paths.chain([project.git_dir.as_str()]);
         let real_paths = self.roots.iter().filter_map(|r| r.real_path.as_deref());
         let real_paths: Vec<_> = real_paths.collect();
-        let is_in = |path: &str, folder: &str| Path::new(path).starts_with(folder);
         let mut asked = paths.filter(|path| real_paths.iter().any(|root| is_in(path, root)));
         // The one in a root can be among those that were left out.
-        project.checkouts_left_out == 0
-            && asked.all(|path| !self.unread.iter().any(|folder| is_in(path, folder)))
+        project.checkouts_left_out == 0 && asked.all(|path| !self.is_unread(path))
+    }
+
+    fn is_unread(&self, path: &str) -> bool {
+        self.unread.iter().any(|folder| is_in(path, folder))
     }
 }
 
+fn is_in(path: &str, folder: &str) -> bool {
+    Path::new(path).starts_with(folder)
+}
+
+/// One that was known, and that nobody can say anything about now.
+fn unseen(mut before: Checkout) -> Checkout {
+    before.is_seen = false;
+    before.is_missing = false;
+    before.attention = with_unreadable(before.attention);
+    let message = "it was not seen this time, but it can still be there: Git did not tell all \
+                   checkouts, or its folder could not be read";
+    before.problems = vec![Error::new(ErrorCode::Unreadable, message)];
+    before
+}
+
+/// What was known, with that it is not known now.
+fn with_unreadable(mut reasons: Vec<Attention>) -> Vec<Attention> {
+    reasons.retain(|reason| *reason != Attention::FolderMissing);
+    reasons.push(Attention::Unreadable);
+    reasons.sort();
+    reasons.dedup();
+    reasons
+}
+
 /// Keeps what was known of a checkout if the disk that it was on is not there.
-fn remember(now: &mut Checkout, before: &mut Checkout) {
+fn remember(now: &mut Checkout, before: Checkout) {
     // The folder where that disk used to be can still be there, on this one.
     let was_elsewhere = before.is_other_disk == Some(true) && now.is_other_disk == Some(false);
     if now.is_missing && was_elsewhere {
@@ -136,13 +172,8 @@ fn remember(now: &mut Checkout, before: &mut Checkout) {
         return;
     }
     now.is_other_disk = before.is_other_disk;
-    now.state = before.state.take();
-    let mut reasons = std::mem::take(&mut before.attention);
-    reasons.retain(|reason| *reason != Attention::FolderMissing);
-    reasons.push(Attention::Unreadable);
-    reasons.sort();
-    reasons.dedup();
-    now.attention = reasons;
+    now.state = before.state;
+    now.attention = with_unreadable(before.attention);
 }
 
 /// The main one first, and the others by their path.
@@ -212,7 +243,7 @@ impl Listing {
 #[cfg(test)]
 mod tests {
     use super::super::project::tests::checkout;
-    use super::super::{CheckoutTasks, Elsewhere, ProjectId};
+    use super::super::{CheckoutTasks, Elsewhere};
     use super::*;
 
     const ROOT: &str = "/disk/projects";
@@ -255,6 +286,7 @@ mod tests {
             roots: vec![root(Some(ROOT))],
             projects: folders.iter().map(|folder| project(folder)).collect(),
             unread: unread.iter().map(|path| path.to_string()).collect(),
+            half_listed: BTreeSet::new(),
         }
     }
 

@@ -101,7 +101,7 @@ fn a_repository_cannot_start_a_program() {
     let head = status.head.unwrap();
     let times = reader().commit_times(&shop, &[&*head].into()).unwrap();
     assert_eq!(times[&head], 1_700_000_000_000);
-    assert_eq!(reader().worktrees(&shop).unwrap().0.len(), 1);
+    assert_eq!(reader().worktrees(&shop).unwrap().all.len(), 1);
     assert_eq!(snapshot(&path), before);
     assert!(!sign.exists());
 
@@ -158,6 +158,29 @@ fn a_branch_of_the_same_repository_is_no_upstream() {
     let says = git(&path, &["status", "--porcelain=v2", "--branch"]);
     assert!(says.contains("# branch.ab +0 -0"), "{says}");
     assert_eq!(reader().status(&path).unwrap().upstream, None);
+}
+
+#[test]
+fn a_branch_that_follows_itself_has_no_upstream() {
+    let (_scratch, path) = scratch();
+    let (origin, shop) = (path.join("origin"), path.join("shop"));
+    repository(&origin);
+    git(&path, &["clone", "--quiet", "origin", "shop"]);
+    let upstream = || reader().status(&shop).unwrap().upstream;
+    assert_eq!(upstream().unwrap().name, "origin/main");
+
+    let all = "+refs/heads/*:refs/heads/*";
+    git(&shop, &["config", "remote.origin.fetch", all]);
+    commit_more(&shop);
+    // Git itself says that there is nothing to push.
+    let says = git(&shop, &["status", "--porcelain=v2", "--branch"]);
+    assert!(says.contains("# branch.ab +0 -0"), "{says}");
+    assert_eq!(upstream(), None);
+}
+
+fn commit_more(shop: &Path) {
+    fs::write(shop.join("a"), "more\n").unwrap();
+    commit(shop);
 }
 
 #[test]
