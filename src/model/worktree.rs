@@ -184,12 +184,6 @@ impl Facts {
             is_whole: false,
         }
     }
-
-    /// The last sign of life, as far as anybody knows.
-    pub fn last_active_ms(&self) -> Option<Millis> {
-        let task = self.tasks.and_then(|tasks| tasks.last_active_ms);
-        self.last_change_ms.max(task)
-    }
 }
 
 /// Takes the facts apart without `..`, so that a new one is not forgotten here.

@@ -98,7 +98,9 @@ fn stored(here: &Here<'_>) -> Result<Worktrees, Error> {
 
 /// Looks at one worktree at this moment, without anything that is stored. `path` can
 /// lead to it over a link. Whoever is going to change it has to do this directly
-/// before, and to look at the verdict of this answer.
+/// before, and to look at the verdict of this answer. No command does that yet. It is
+/// here because it has to stay the same look as the one for the list, and the tests of
+/// each reason use it.
 ///
 /// An error means that Git knows no such worktree, or that nobody can tell.
 pub fn examine(
