@@ -20,13 +20,17 @@ use crate::tool::{self, Told, Tool};
 const GIT: &str = "/usr/bin/git";
 
 /// These win from the settings of the repository and of the user. The first three
-/// name programs, the last two make Git start itself or reach for a network.
-const SETTINGS: [&str; 5] = [
+/// name programs, the next two make Git start itself or reach for a network. With
+/// another value of the last two Git does not see a change that keeps the size and
+/// puts the time back.
+const SETTINGS: [&str; 7] = [
     "core.fsmonitor=false",
     "core.hooksPath=/dev/null",
     "log.showSignature=false",
     "status.submoduleSummary=false",
     "protocol.allow=never",
+    "core.trustctime=true",
+    "core.checkStat=default",
 ];
 
 const VARIABLES: [(&str, &str); 7] = [
@@ -226,16 +230,25 @@ impl Git {
     /// that says nothing about whether its commits are anywhere else. A remote can also
     /// be set to change the own branches, and then a branch follows itself.
     pub fn status(&self, folder: &Path) -> Result<Status, Error> {
-        self.look(folder, "--ignored=no").map(|(status, _)| status)
+        self.look(folder, &[], "--ignored=no")
+            .map(|(status, _)| status)
     }
 
     /// The same with the files and folders that Git ignores, below this one. A folder
-    /// is there once if a rule is about the folder itself.
+    /// is there once if a rule is about the folder itself. Here it also counts if only
+    /// the mode of a file changed, or a link became a file, whatever the settings say.
+    /// On a disk that cannot keep these every file can seem to be changed.
     pub fn status_with_ignored(&self, folder: &Path) -> Result<(Status, Vec<PathBuf>), Error> {
-        self.look(folder, "--ignored=matching")
+        let strict = ["-c", "core.fileMode=true", "-c", "core.symlinks=true"];
+        self.look(folder, &strict, "--ignored=matching")
     }
 
-    fn look(&self, folder: &Path, ignored: &str) -> Result<(Status, Vec<PathBuf>), Error> {
+    fn look(
+        &self,
+        folder: &Path,
+        settings: &[&str],
+        ignored: &str,
+    ) -> Result<(Status, Vec<PathBuf>), Error> {
         let Settings { filters, .. } = self.settings(folder)?;
         if filters.len() > MAX_FILTERS {
             let message = format!("the repository has more than {MAX_FILTERS} filters");
@@ -253,6 +266,7 @@ impl Git {
             ignored,
         ];
         // The repository can say that its files are in another folder.
+        let args = [settings, &args].concat();
         let mut tool = self.tool(folder, &args).env("GIT_WORK_TREE", folder);
         // Not with `-c`: the name of a filter can hold a `=`.
         let off = [("clean", ""), ("process", ""), ("required", "false")];

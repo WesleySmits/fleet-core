@@ -16,6 +16,9 @@ pub const QUIET_MS: Millis = 24 * 60 * 60 * 1000;
 #[serde(deny_unknown_fields)]
 pub struct Facts {
     pub place: Place,
+    /// Whether Git told all worktrees of the repository. If something is wrong with
+    /// what it keeps for one, that can be about this one.
+    pub is_list_whole: bool,
     /// Somebody told Git to keep it.
     pub is_locked: Option<bool>,
     /// What T3 Code does in it.
@@ -163,6 +166,7 @@ impl Facts {
     pub fn unknown(problem: Error) -> Self {
         Self {
             place: Place::Unknown,
+            is_list_whole: false,
             is_locked: None,
             tasks: None,
             processes: None,
@@ -191,6 +195,7 @@ impl Facts {
 pub fn judge(facts: &Facts, now_ms: Millis) -> Verdict {
     let Facts {
         place,
+        is_list_whole,
         is_locked,
         tasks,
         processes,
@@ -221,6 +226,7 @@ pub fn judge(facts: &Facts, now_ms: Millis) -> Verdict {
     found.when(is_locked.unwrap_or_default(), Reason::Locked);
     let is_known = [
         *place != Place::Unknown,
+        *is_list_whole,
         is_locked.is_some(),
         changes.is_some(),
         operation.is_some(),
@@ -363,6 +369,7 @@ mod tests {
     fn harmless() -> Facts {
         Facts {
             place: Place::Linked,
+            is_list_whole: true,
             is_locked: Some(false),
             tasks: Some(Tasks {
                 tasks: 3,
@@ -415,7 +422,7 @@ mod tests {
         fn tasks(facts: &mut Facts) -> &mut Tasks {
             facts.tasks.as_mut().unwrap()
         }
-        let cases: [(Reason, Change); 25] = [
+        let cases: [(Reason, Change); 26] = [
             (MainCheckout, |f| f.place = Place::Main),
             (FolderMissing, |f| f.place = Place::Missing),
             (Locked, |f| f.is_locked = Some(true)),
@@ -445,6 +452,7 @@ mod tests {
             (ActivityUnknown, |f| f.tasks = None),
             (Incomplete, |f| f.is_whole = false),
             (Incomplete, |f| f.place = Place::Unknown),
+            (Incomplete, |f| f.is_list_whole = false),
         ];
         assert_eq!(judge(&harmless(), NOW), Verdict::Removable);
         for (reason, change) in cases {

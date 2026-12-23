@@ -23,7 +23,7 @@ use crate::model::{Listing, Millis, Problems, Project, Source};
 use crate::projects;
 use crate::status::{is_damage, load, usable};
 use crate::store::Store;
-use look::Look;
+use look::{Look, Told};
 
 const FILE: &str = "worktrees/this-computer.json";
 
@@ -118,8 +118,8 @@ pub fn examine(
     let missing = |e| Error::new(ErrorCode::MissingFile, format!("{}: {e}", path.display()));
     let real = projects::text(&path.canonicalize().map_err(missing)?)?;
     let git_dir = projects::text(&git::dirs(Path::new(&real))?.shared)?;
-    let (all, _) = look.list(&git_dir, None, std::slice::from_ref(&real))?;
-    let known = all.into_iter().find(|known| known.path == real);
+    let told = look.list(&git_dir, None, std::slice::from_ref(&real))?;
+    let known = told.known.into_iter().find(|known| known.path == real);
     let known = known.ok_or_else(|| {
         let message = format!("{real} is no checkout that its repository knows");
         Error::new(ErrorCode::ContentMismatch, message)
@@ -133,6 +133,7 @@ pub fn examine(
     )?
     .remove(0);
     look.read_contents(&mut found, tell)?;
+    found.problems.extend(told.hidden);
     // The last things to look at are those that can begin at any moment.
     let folders = BTreeSet::from([PathBuf::from(&found.path)]);
     let around = look.around(&folders, now_ms, tell)?;
@@ -177,6 +178,7 @@ fn refresh(
         Ok(git) => git,
         Err(e) => return Ok(nothing(e)),
     };
+    store.clear_scratch()?;
     let look = Look {
         git,
         store: &store,
@@ -246,7 +248,15 @@ fn look_at_all(
     let mut work = Vec::new();
     for (index, (project, list)) in listing.projects.iter().zip(lists).enumerate() {
         match list {
-            Ok((known, unnamed)) => {
+            Ok(Told {
+                known,
+                unnamed,
+                hidden,
+            }) => {
+                if let Some(e) = hidden {
+                    let message = format!("not all worktrees of {} are known: {e}", project.name);
+                    problems.add(Error::new(e.code, message));
+                }
                 if unnamed > 0 {
                     let message = format!("{unnamed} checkouts have a path that is not UTF-8");
                     problems.add(Error::new(ErrorCode::InvalidValue, message));

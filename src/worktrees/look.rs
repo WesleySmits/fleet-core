@@ -44,6 +44,16 @@ pub struct Known {
     is_locked: bool,
     branch: Option<String>,
     head: Option<String>,
+    is_list_whole: bool,
+}
+
+/// What Git says about the worktrees of one repository.
+pub struct Told {
+    pub known: Vec<Known>,
+    /// How many have a path that is no text.
+    pub unnamed: u32,
+    /// Why there can be more.
+    pub hidden: Option<Error>,
 }
 
 /// What other programs do in a set of folders.
@@ -55,16 +65,18 @@ pub struct Around {
 }
 
 impl Look<'_> {
-    /// All checkouts of the repository, and how many have a path that is no text.
-    /// `places` are those that Fleet found itself.
+    /// All checkouts of the repository. `places` are those that Fleet found itself.
     pub fn list(
         &self,
         git_dir: &str,
         project_name: Option<&str>,
         places: &[String],
-    ) -> Result<(Vec<Known>, u32), Error> {
-        let git::Worktrees { all, unnamed, .. } =
-            self.git.within(LIMIT).worktrees(Path::new(git_dir))?;
+    ) -> Result<Told, Error> {
+        let git::Worktrees {
+            all,
+            unnamed,
+            hidden,
+        } = self.git.within(LIMIT).worktrees(Path::new(git_dir))?;
         let trees = known_paths(all, git_dir, places);
         let main = trees.iter().find(|tree| tree.is_main);
         let own_name = || name(main.map(|main| main.tree.path.as_str()), git_dir);
@@ -77,8 +89,13 @@ impl Look<'_> {
             is_locked: tree.tree.is_locked,
             branch: tree.tree.branch,
             head: tree.tree.head,
+            is_list_whole: hidden.is_none() && unnamed == 0,
         });
-        Ok((known.collect(), unnamed))
+        Ok(Told {
+            known: known.collect(),
+            unnamed,
+            hidden,
+        })
     }
 
     /// All that Git knows. `late` counts how often it gave no answer in time for this
@@ -99,6 +116,7 @@ impl Look<'_> {
             size: None,
             problems: Vec::new(),
         };
+        found.facts.is_list_whole = known.is_list_whole;
         let path = Path::new(&known.path);
         if is_missing(path) {
             if path.parent().is_some_and(Path::is_dir) {
@@ -138,8 +156,7 @@ impl Look<'_> {
         let place = place(&path, &dirs, git_dir)?;
         let facts = &mut found.facts;
         facts.place = place;
-        let locked = dirs.own.join("locked");
-        facts.is_locked = Some(locked.try_exists().map_err(|e| cannot_read(&locked, &e))?);
+        facts.is_locked = Some(at(&dirs.own.join("locked"))?.is_some());
 
         let (status, ignored) = git.status_with_ignored(&path)?;
         facts.changes = Some(Changes {
@@ -157,7 +174,7 @@ impl Look<'_> {
             submodules.add(|| one.to_string_lossy().into_owned());
         }
         // What was checked out here before can still be in the folder of the worktree.
-        if place != Place::Main && dirs.own.join("modules").exists() {
+        if place != Place::Main && at(&dirs.own.join("modules"))?.is_some() {
             submodules.add(|| ".git/modules".into());
         }
         facts.submodules = Some(submodules);

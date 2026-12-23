@@ -145,7 +145,7 @@ fn own(path: &Path) -> PathBuf {
 #[test]
 fn each_reason_that_git_knows_keeps_a_worktree() {
     type Case = (&'static str, fn(&Path), Reason);
-    let cases: [Case; 16] = [
+    let cases: [Case; 18] = [
         (
             "locked",
             |at| drop(git(at, &["worktree", "lock", "."])),
@@ -154,6 +154,23 @@ fn each_reason_that_git_knows_keeps_a_worktree() {
         (
             "changed",
             |at| fs::write(at.join("a"), "b\n").unwrap(),
+            Reason::Uncommitted,
+        ),
+        (
+            "silent",
+            |at| {
+                git(at, &["config", "core.trustctime", "false"]);
+                git(at, &["config", "core.checkStat", "minimal"]);
+                change_in_silence(&at.join("a"));
+            },
+            Reason::Uncommitted,
+        ),
+        (
+            "mode",
+            |at| {
+                git(at, &["config", "core.fileMode", "false"]);
+                chmod(&at.join("a"), 0o755);
+            },
             Reason::Uncommitted,
         ),
         (
@@ -271,6 +288,15 @@ fn check(name: &str, found: &Worktree) {
         "unread" => assert!(!found.problems.is_empty() && found.size.unwrap().is_at_least),
         _ => {}
     }
+}
+
+/// Other contents of the same length, with the time from before.
+fn change_in_silence(file: &Path) {
+    let before = fs::metadata(file).unwrap();
+    let old = fs::read(file).unwrap();
+    fs::write(file, vec![b'x'; old.len()]).unwrap();
+    let file = fs::File::options().write(true).open(file).unwrap();
+    file.set_modified(before.modified().unwrap()).unwrap();
 }
 
 /// Git does not say any more that this file changed.
@@ -664,6 +690,55 @@ fn the_list_has_every_worktree_and_shows_what_was_stored() {
         "{text}"
     );
     assert_eq!(shop.reasons(&large), [Reason::Untracked]);
+}
+
+#[test]
+fn a_worktree_that_git_leaves_out_is_told_and_keeps_the_others() {
+    let shop = shop();
+    let [side, lost] = ["side", "lost"].map(|name| shop.add(name));
+    fs::write(lost.join("new"), "").unwrap();
+    assert_eq!(shop.reasons(&side), []);
+    let all = shop.main.join(".git/worktrees");
+    let look = || {
+        let seen = shop.refresh();
+        let source = seen.worktrees.as_ref().unwrap();
+        let told = source.problems().iter();
+        let told = told.filter(|p| p.error.to_string().contains("not all worktrees of shop"));
+        assert_eq!(list(&seen).removable, 0, "{seen:?}");
+        assert_eq!((source.state(), told.count()), (SourceState::Partial, 1));
+        list(&seen).worktrees.len()
+    };
+    // As a crash can leave it.
+    let file = all.join("lost/gitdir");
+    let before = fs::read(&file).unwrap();
+    fs::write(&file, "").unwrap();
+    assert_eq!(look(), 1);
+    let found = shop.examine(&side);
+    assert_eq!(reasons(&found), [Reason::Incomplete]);
+    assert!(
+        found.problems[0]
+            .to_string()
+            .contains("left out a checkout")
+    );
+    fs::write(&file, before).unwrap();
+
+    chmod(&all, 0);
+    assert_eq!(look(), 0);
+    assert!(shop.try_examine(&side).is_err());
+    chmod(&all, 0o755);
+    assert_eq!(shop.reasons(&side), []);
+}
+
+#[test]
+fn what_a_killed_look_left_behind_is_removed() {
+    let shop = shop();
+    shop.add("side");
+    shop.refresh();
+    let left = shop.world.root().join("scratch-7");
+    fs::create_dir(&left).unwrap();
+    fs::write(left.join("theirs"), "private").unwrap();
+    shop.refresh();
+    assert!(!left.exists());
 }
 
 #[test]

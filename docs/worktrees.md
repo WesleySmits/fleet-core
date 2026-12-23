@@ -40,19 +40,21 @@ If none of the reasons below is there. **What Fleet could not find out always ke
 | `task-active` | A task of T3 Code in it is at work or waits for you |
 | `in-use` | A program has it as its current folder, or has a file in it open |
 | `recently-active` | Something happened in the last [24 hours](#when-something-last-happened) |
-| `conflicted`, `uncommitted`, `staged`, `untracked` | Changes that are in no commit |
+| `conflicted`, `uncommitted`, `staged`, `untracked` | Changes that are in no commit. If only the mode of a file changed, that counts too, also if the repository says that it does not |
 | `operation-in-progress` | Git stopped in the middle of something, such as a rebase or a bisect |
 | `local-files` | Files that Git ignores and that [nothing can make again](#files-that-git-ignores), such as `.env` |
 | `hidden-changes` | Git was told not to look at some files (`skip-worktree` or `assume-unchanged`), so it does not say whether they changed. Those of a part that is not checked out do not count |
 | `only-here` | [Commits that only the worktree knows](#commits-that-only-the-worktree-knows) |
 | `not-merged`, `merge-unknown` | See [Is the work merged?](#is-the-work-merged) |
 | `submodules` | It has submodules, or had them. They can hold work of their own |
-| `nested-repository` | There is another repository or checkout in it |
+| `nested-repository` | There is another repository or checkout in it, of Git, Mercurial, Jujutsu or Subversion |
 | `other-disk` | Another disk begins in it |
 | `activity-unknown` | It is not known whether something happens in it, for example because the tasks could not be read |
 | `incomplete` | Something else could not be read. `problems` says what |
 
 A worktree that is on a disk that is away is `incomplete`, and not `folder-missing`. So is a folder that is no longer what Git means, for example because another repository is there now. A copy that was made without Git is not in the list.
+
+Git says nothing about a worktree of which its own notes in `.git/worktrees` are damaged. If Fleet finds more notes than Git tells about, or cannot read them, the list has a problem, and all worktrees of that repository are `incomplete`.
 
 ## When something last happened
 
@@ -108,7 +110,7 @@ This is what [`fleet disk`](disk.md) says about the folder, with [the same limit
 | `projects_read_at_ms` | When somebody looked for the projects |
 | `removable`, `removable_size` | How many can go, and their sizes added up |
 | `worktrees[].verdict` | `state` is `removable`, or `protected` with all `reasons` |
-| `worktrees[].facts` | What the verdict comes from. `null` means that nobody knows |
+| `worktrees[].facts` | What the verdict comes from. `null` means that nobody knows. `is_list_whole` is `false` if Git did not tell all worktrees of the repository |
 | `worktrees[].size` | `null` if it was not measured |
 | `worktrees[].problems` | What could not be read |
 | `left_out` | How many did not fit. They do count in `removable` |
