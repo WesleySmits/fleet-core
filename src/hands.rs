@@ -106,8 +106,8 @@ impl Hands for System<'_> {
                 let at = &planned.volume.mount_point;
                 self.disks.thin(planned, &mut || beat(at)).map(Some)
             }
-            Task::CleanFolder(planned) => match self.held.take() {
-                Some(held) => clean::remove(held, planned, tell).map(|()| None),
+            Task::CleanFolder(_) => match self.held.take() {
+                Some(held) => clean::remove(held, tell).map(|()| None),
                 None => Err(outdated("nobody looked at this folder first")),
             },
         }

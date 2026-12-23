@@ -16,7 +16,6 @@ use super::{refuse, system};
 use crate::crash;
 use crate::error::{Error, ErrorCode, quoted};
 use crate::look::Progress;
-use crate::model::FolderTask;
 use crate::operate::Tell;
 
 /// How many names of one folder are in memory at the same time.
@@ -31,26 +30,29 @@ struct Stopped {
 struct Removal<'a, 'b> {
     held: &'a Held,
     buffer: system::Buffer,
+    /// The names of files that are gone. A file with more names counts for each one.
     gone: u64,
+    /// The same with folders, to know when to tell.
+    steps: u64,
     tell: &'a mut Tell<'b>,
 }
 
-pub fn remove(held: Held, planned: &FolderTask, tell: &mut Tell<'_>) -> Result<(), Error> {
+pub fn remove(held: Held, tell: &mut Tell<'_>) -> Result<(), Error> {
     held.is_in_place()?;
     let mut removal = Removal {
         held: &held,
         buffer: system::Buffer::default(),
         gone: 0,
+        steps: 0,
         tell,
     };
     let result = removal.everything();
     result.or_else(|Stopped { why, at }| {
         // With the path last, because a long message loses its end.
         let message = format!(
-            "{why}, so Fleet stopped. {} of {} files are gone. Look at it; the same command \
-             deletes the rest: {}",
+            "{why}, so Fleet stopped. It deleted {} names of files. Look at it; the same command \
+             deletes the rest, if nothing in it changed for 10 minutes: {}",
             removal.gone,
-            planned.files,
             quoted(&at.to_string_lossy())
         );
         refuse(ErrorCode::OutdatedPlan, message)
@@ -61,19 +63,41 @@ impl Removal<'_, '_> {
     fn everything(&mut self) -> Result<(), Stopped> {
         let held = self.held;
         self.empty(&held.folder, &mut held.path.clone())?;
-        // By these it is known, so they go last. What is in a folder goes before the
-        // folder.
+        // By these it is known, so they go last. Nearly everything can be in one of them,
+        // so all of them are emptied before the first one goes.
+        for sign in &held.signs {
+            let path = held.path.join(sign);
+            let above = self.above(sign, &path)?;
+            let (above, name) = (above.as_ref().unwrap_or(&held.folder), name(sign));
+            if self.kind(above, name, &path)? == Some(Kind::Folder) {
+                let below = self.open(above, name, &path)?;
+                self.empty(&below, &mut path.clone())?;
+            }
+        }
+        // What is in a folder goes before the folder.
         for sign in held.signs.iter().rev() {
             let path = held.path.join(sign);
-            let above = sign.parent().unwrap_or(Path::new(""));
-            let inside = match above == Path::new("") {
-                true => None,
-                false => Some(self.open(&held.folder, above.as_os_str(), &path)?),
-            };
-            let inside = inside.as_ref().unwrap_or(&held.folder);
-            self.one(inside, sign.file_name().unwrap_or_default(), &path)?;
+            let above = self.above(sign, &path)?;
+            self.one(above.as_ref().unwrap_or(&held.folder), name(sign), &path)?;
         }
         self.delete(&held.above, held.name(), Kind::Folder, &held.path)
+    }
+
+    /// The folder that this sign is in. `None` if that is the whole one.
+    fn above(&self, sign: &Path, path: &Path) -> Result<Option<OwnedFd>, Stopped> {
+        let above = sign.parent().filter(|above| *above != Path::new(""));
+        above
+            .map(|above| self.open(&self.held.folder, above.as_os_str(), path))
+            .transpose()
+    }
+
+    /// `None` if it is gone. Somebody else can have deleted it, which is what this is for.
+    fn kind(&self, folder: &OwnedFd, name: &OsStr, path: &Path) -> Result<Option<Kind>, Stopped> {
+        match statat(folder, name, AtFlags::SYMLINK_NOFOLLOW) {
+            Ok(stat) => Ok(Some(Entry::from_stat(b"", &stat).kind)),
+            Err(Errno::NOENT) => Ok(None),
+            Err(e) => Err(stopped(format!("it cannot be read ({e})"), path)),
+        }
     }
 
     /// Deletes everything in this folder but the signs, until nothing else is left.
@@ -97,6 +121,12 @@ impl Removal<'_, '_> {
         let failed = |e: Errno| stopped(format!("a folder cannot be read ({e})"), path);
         // The one that is open remembers how far it was read.
         let again = open_in(folder.as_fd(), OsStr::new(".")).map_err(failed)?;
+        // A disk that was mounted over it just now has other names, which are not there
+        // for the folder that is open. So this would never end.
+        let number = |folder: &OwnedFd| fstat(folder).map(|stat| (device(&stat), stat.st_ino));
+        if number(&again).map_err(failed)? != number(folder).map_err(failed)? {
+            return Err(stopped("another disk was mounted there".into(), path));
+        }
         let (mut names, mut error) = (Vec::new(), None);
         let held = self.held;
         let is_kept = |name: &[u8]| held.is_sign(&path.join(OsStr::from_bytes(name)));
@@ -119,13 +149,9 @@ impl Removal<'_, '_> {
     /// Deletes one file, or a folder with everything in it.
     fn one(&mut self, folder: &OwnedFd, name: &OsStr, path: &Path) -> Result<(), Stopped> {
         crash::point("before something is deleted");
-        let stat = match statat(folder, name, AtFlags::SYMLINK_NOFOLLOW) {
-            Ok(stat) => stat,
-            // Somebody else deleted it, which is what this is for.
-            Err(Errno::NOENT) => return Ok(()),
-            Err(e) => return Err(stopped(format!("it cannot be read ({e})"), path)),
+        let Some(kind) = self.kind(folder, name, path)? else {
+            return Ok(());
         };
-        let kind = Entry::from_stat(b"", &stat).kind;
         if kind == Kind::Folder {
             let below = self.open(folder, name, path)?;
             self.empty(&below, &mut path.to_path_buf())?;
@@ -193,18 +219,21 @@ impl Removal<'_, '_> {
             }
             Err(e) => return Err(failed(e)),
         }
-        if kind != Kind::Folder {
-            self.gone += 1;
-            if self.gone.is_multiple_of(256) {
-                (self.tell)(Progress {
-                    items: self.gone,
-                    bytes: 0,
-                    at: Some(path.to_string_lossy().into_owned()),
-                });
-            }
+        self.gone += u64::from(kind != Kind::Folder);
+        self.steps += 1;
+        if self.steps.is_multiple_of(256) {
+            (self.tell)(Progress {
+                items: self.gone,
+                bytes: 0,
+                at: Some(path.to_string_lossy().into_owned()),
+            });
         }
         Ok(())
     }
+}
+
+fn name(sign: &Path) -> &OsStr {
+    sign.file_name().unwrap_or_default()
 }
 
 fn stopped(why: String, at: &Path) -> Stopped {

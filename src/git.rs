@@ -377,18 +377,20 @@ impl Git {
     /// The first file in the folder `below` this repository that Git keeps. `is_it` says
     /// whether a path from the repository leads to that folder. Only the disk knows: Git
     /// can have written the same name with other capitals, or its accents in another way.
+    /// An error if the repository has its files in another folder.
     pub fn first_kept(
         &self,
         folder: &Path,
         below: &Path,
         is_it: impl Fn(&Path) -> bool,
     ) -> Result<Option<String>, Error> {
+        self.is_at_home(folder)?;
         // What Git finds by itself is this much of the path.
         let plain = below.iter().take_while(|part| part.is_ascii());
         let mut wanted = OsString::from(":(top,icase,literal)");
         wanted.push(plain.collect::<PathBuf>());
         let tool = self.tool(folder, &["ls-files", "-z", "--cached", "--"]);
-        // The repository can say that its files are in another folder.
+        // Also of a repository that says it has no files.
         let told = self.run(&tool.args([wanted]).env("GIT_WORK_TREE", folder))?;
         let (output, depth) = (success(told)?, below.iter().count());
         let mut seen = BTreeSet::new();
@@ -398,6 +400,27 @@ impl Git {
             start.iter().count() == depth && seen.insert(start.clone()) && is_it(&start)
         });
         Ok(first.map(|name| String::from_utf8_lossy(name).into_owned()))
+    }
+
+    /// An error if a setting puts the files of this repository in another folder. The
+    /// names that Git keeps are then not below this one.
+    fn is_at_home(&self, folder: &Path) -> Result<(), Error> {
+        let told = self.ask(folder, &["config", "-z", "--get", "core.worktree"])?;
+        if told.code == Some(1) && told.output.is_empty() {
+            return Ok(());
+        }
+        let output = success(told)?;
+        let there = Path::new(OsStr::from_bytes(
+            output.strip_suffix(b"\0").unwrap_or(&output),
+        ));
+        let there = dirs(folder)?.own.join(there).canonicalize();
+        match there.is_ok_and(|there| folder.canonicalize().is_ok_and(|here| here == there)) {
+            true => Ok(()),
+            false => {
+                let message = "its setting core.worktree says that its files are in another folder";
+                Err(Error::new(ErrorCode::NotPermitted, message))
+            }
+        }
     }
 
     /// When these commits were made. One that is not there is left out.

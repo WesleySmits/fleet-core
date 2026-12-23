@@ -430,6 +430,41 @@ fn another_disk_is_never_a_part_of_it() {
 }
 
 #[test]
+fn a_disk_that_works_in_another_way_is_left_alone() {
+    let world = World::new();
+    let at = world.path("private/disk");
+    fs::create_dir(&at).unwrap();
+    let _image = Image::of_kind(&world, &at, "HFS+");
+    let target = at.join("app/target");
+    write(&at.join("app/Cargo.toml"), 10);
+    write(&target.join("CACHEDIR.TAG"), 10);
+    is_refused(&world, &target, ErrorCode::WrongTarget, "only on APFS");
+    assert!(target.join("CACHEDIR.TAG").exists());
+}
+
+/// What is behind a link is not a part of the folder, so it says nothing about it.
+#[test]
+fn a_folder_is_not_known_by_what_is_behind_a_link() {
+    let world = World::new();
+    let home = world.path("private");
+    let store = home.join("code/.pnpm-store");
+    write(&store.join("v10/files/00/one"), 100_000);
+    write(&store.join("more"), 100_000);
+    age(&store);
+    let plan = || world.fleet(&clean(&[&store], &["--dry-run", "--json"]));
+    assert!(planned(&plan()).operation.is_some());
+    fs::rename(store.join("v10"), home.join("aside")).unwrap();
+    symlink(home.join("aside"), store.join("v10")).unwrap();
+    age(&store);
+    is_refused(
+        &world,
+        &store,
+        ErrorCode::NotPermitted,
+        "whether it can be missed",
+    );
+}
+
+#[test]
 fn what_git_keeps_stays() {
     use ErrorCode::*;
     let world = World::new();
@@ -466,8 +501,14 @@ fn what_git_keeps_stays() {
     git(&home, &["update-index", "--add", "--cacheinfo", &entry]);
     refused(NotPermitted, "keeps something in it");
     fs::remove_dir_all(home.join(".git")).unwrap();
-    // A program that the repository names is never started.
     fs::rename(home.join("aside"), site.join(".git")).unwrap();
+    // Its names can be about another folder than the one around it.
+    git(&site, &["config", "core.worktree", ".."]);
+    assert!(is_planned());
+    git(&site, &["config", "core.worktree", "../.."]);
+    refused(NotPermitted, "its files are in another folder");
+    git(&site, &["config", "--unset", "core.worktree"]);
+    // A program that the repository names is never started.
     let trap = home.join("trap");
     fs::write(&trap, format!("#!/bin/sh\ntouch {}/ran\n", home.display())).unwrap();
     chmod(&trap, 0o755);
@@ -495,7 +536,7 @@ fn a_folder_that_is_in_use_or_that_fleet_needs_is_left() {
     let refused = |code, reason| is_refused(&world, &target, code, reason);
     let lock = File::open(target.join("debug/.cargo-lock")).unwrap();
     flock(&lock, FlockOperation::NonBlockingLockShared).unwrap();
-    refused(Busy, "Cargo is building");
+    refused(Busy, "Cargo or another Fleet is busy");
     drop(lock);
 
     let here = |variable: &str, below: &str| {
@@ -545,12 +586,16 @@ fn if_one_folder_is_refused_all_of_them_stay() {
 /// What somebody can do between the plan and the `yes`, and what Fleet says of it.
 type Act = (&'static str, fn(&World, &Path));
 
-const ACTS: [Act; 13] = [
+const ACTS: [Act; 14] = [
     ("another folder came in its place", |_, target| {
         let aside = target.with_file_name("aside");
         fs::rename(target, &aside).unwrap();
         run("/bin/cp", &["-Rp", text(&aside), text(target)]);
         age(target);
+    }),
+    ("something else is there now", |_, target| {
+        fs::remove_dir_all(target).unwrap();
+        built(target.parent().unwrap());
     }),
     ("a link or something else", |_, target| {
         let aside = target.with_file_name("aside");
@@ -644,7 +689,7 @@ fn a_disk_or_a_build_that_comes_before_the_yes_stops_it_too() {
     let terminal = started();
     let lock = File::open(target.join("debug/.cargo-lock")).unwrap();
     flock(&lock, FlockOperation::NonBlockingLockExclusive).unwrap();
-    is_blocked(terminal, "Cargo is building");
+    is_blocked(terminal, "Cargo or another Fleet is busy");
     drop(lock);
     let terminal = started();
     let image = Image::new(&world, &target.join("disk"));
@@ -952,6 +997,85 @@ mod interrupted {
         let (killed, halfway) = *killed.lock().unwrap();
         println!("{killed} killed, of which {halfway} halfway");
         assert!(killed < numbers.len() && halfway >= 5);
+    }
+
+    /// Nearly all of these is in the folders by which Fleet knows them.
+    #[test]
+    fn a_cache_that_is_known_by_its_folders_can_be_finished_too() {
+        let caches: [(&str, [&str; 2]); 3] = [
+            (".npm/_cacache", ["content-v2", "index-v5"]),
+            (".cargo/registry", ["cache", "index"]),
+            ("code/.pnpm-store", ["v10/files", "v10/index"]),
+        ];
+        let work: Vec<_> = (0..caches.len())
+            .flat_map(|cache| (40..=84).step_by(4).map(move |at| (cache, at)))
+            .collect();
+        let halfway = std::sync::atomic::AtomicUsize::new(0);
+        each(&work, |&(cache, at)| {
+            let (place, folders) = caches[cache];
+            let world = World::new();
+            let home = world.path("private");
+            let cache = home.join(place);
+            for number in 0..20 {
+                write(
+                    &cache.join(folders[number % 2]).join(format!("{number}/a")),
+                    9,
+                );
+            }
+            age(&cache);
+            let kill = [("FLEET_CRASH_AT", at.to_string())];
+            let done = quickly(command(&world, &cache), &kill).end();
+            if done.signal.is_none() {
+                assert_eq!(report(&done).outcome, Outcome::Done);
+                return;
+            }
+            if !cache.exists() {
+                return;
+            }
+            let left = kept(&cache, &[]).len();
+            let again = cleaned(&world, &[&cache]);
+            match decode::<OperationReport>(&again.stdout) {
+                Ok(report) => {
+                    assert_eq!(report.outcome, Outcome::Done, "{place} {at}");
+                    halfway.fetch_add(usize::from(left < 40), std::sync::atomic::Ordering::Relaxed);
+                }
+                Err(_) => {
+                    let plan: Proposal = decode(&again.stdout).unwrap();
+                    let error = plan.refused[0].error.to_string();
+                    let is_end = left <= 2 && error.contains("almost nothing");
+                    assert!(is_end, "{place} {at}: {left} left, {error}");
+                }
+            }
+        });
+        assert!(halfway.into_inner() >= 15);
+    }
+
+    /// Fleet has the folder open, and the disk comes over it.
+    #[test]
+    fn a_disk_that_is_mounted_during_the_deletion_stops_it() {
+        let numbers: Vec<usize> = (1..=9).collect();
+        let over_open = std::sync::atomic::AtomicUsize::new(0);
+        each(&numbers, |&at| {
+            let (world, target) = start();
+            let place = target.join("debug/deps");
+            let mut image = None;
+            let done = disturbed(&world, &target, at, || {
+                if place.exists() {
+                    image = Some(Image::new(&world, &place));
+                    write(&place.join("photo"), 10);
+                }
+            });
+            let (state, error) = ended(&done.unwrap());
+            println!("{at}: {state:?} {error}");
+            if image.is_some() {
+                assert_eq!(state, StepState::Failed, "{at}");
+                assert!(place.join("photo").exists(), "{at}");
+            }
+            if error.contains("another disk was mounted") {
+                over_open.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
+        });
+        assert!(over_open.into_inner() > 0);
     }
 
     #[test]

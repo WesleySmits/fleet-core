@@ -91,10 +91,18 @@ pub fn check(
     tell: &mut Tell<'_>,
 ) -> Result<Option<Held>, Error> {
     is_mac()?;
-    if is_gone(planned)? {
-        return Ok(None);
-    }
     let path = Path::new(&planned.path);
+    if is_gone(planned)? {
+        // Somebody who sees a folder there has to know that it is not the one that went.
+        return match path.symlink_metadata() {
+            Ok(_) => refuse(
+                ErrorCode::OutdatedPlan,
+                "it was deleted or moved, and something else is there now; look at it, and plan \
+                 it again",
+            ),
+            Err(_) => Ok(None),
+        };
+    }
     let (now, held) = look::look(places, &planned.asked, path, &mut |progress| {
         tell(progress);
         Ok(())
@@ -108,8 +116,8 @@ pub fn check(
     }
 }
 
-pub fn remove(held: Held, planned: &FolderTask, tell: &mut Tell<'_>) -> Result<(), Error> {
-    remove::remove(held, planned, tell)
+pub fn remove(held: Held, tell: &mut Tell<'_>) -> Result<(), Error> {
+    remove::remove(held, tell)
 }
 
 /// What is not as it was planned.

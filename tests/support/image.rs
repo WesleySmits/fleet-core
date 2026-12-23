@@ -11,8 +11,12 @@ pub struct Image(String);
 
 impl Image {
     pub fn new(world: &World, at: &Path) -> Self {
+        Self::of_kind(world, at, "APFS")
+    }
+
+    pub fn of_kind(world: &World, at: &Path, kind: &str) -> Self {
         let file = world.path("disk.dmg").to_str().unwrap().to_owned();
-        let kind = ["-size", "20m", "-fs", "APFS", "-volname", "example"];
+        let kind = ["-size", "20m", "-fs", kind, "-volname", "example"];
         run(
             "/usr/bin/hdiutil",
             &[&["create", "-quiet"], &kind[..], &[&file]].concat(),

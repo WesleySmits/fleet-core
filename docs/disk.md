@@ -127,7 +127,7 @@ Fleet does not use the last scan for this. It looks at everything in the folder 
 - **It is no suggestion** by [the rules above](#what-can-be-made-or-downloaded-again), or it is a part of one. A folder from `caches` is refused too.
 - **It is a link**, or another disk begins there or in it.
 - **Git keeps something in it.** Fleet asks every repository around the folder. It also refuses if one of them cannot answer, and if there is one of Mercurial, Jujutsu or Subversion, because Fleet cannot ask those.
-- **It is in use**: something in it changed or came there less than 10 minutes ago, or Cargo is building in it. As long as Fleet is busy with it, Cargo waits.
+- **It is in use**: something in it changed or came there less than 10 minutes ago, or Cargo or another Fleet is busy in it. As long as Fleet is busy with it, Cargo waits.
 - **Something in it cannot go**: it is locked, it belongs to another user, it has special access rights, or Fleet may not read or change it. Fleet finds that out before it deletes the first file.
 - **Your home folder, the state or configuration of Fleet, or the program itself is in it.**
 - **Something is not as it was in the plan**: another folder with that name, or any file that came, went or changed. Give the command again to see what is there now.
@@ -136,17 +136,18 @@ Fleet does not use the last scan for this. It looks at everything in the folder 
 ### What happens during the deletion
 
 - **Links are not followed.** A link in the folder goes, and what it leads to stays. A file that also has a name somewhere else stays there.
-- **Everything is compared again directly before it goes.** If something is new or changed, or a folder was moved or replaced, Fleet stops there. The step is `failed`, and says how much is gone and where it stopped. What is new is never deleted by force.
-- **The files by which Fleet knows the folder go last.** So if Fleet is stopped, by Ctrl-C, a crash or a loss of power, the same command deletes the rest. Only at the very end so little can be left, such as an empty folder, that Fleet does not know it any more. It says so, and you can delete that yourself.
+- **Everything is compared again directly before it goes.** If something is new or changed, or a folder was moved or replaced, Fleet stops there. The step is `failed`, and says how much it deleted and where it stopped. The same command can go on when nothing in the folder changed for 10 minutes. What is new is never deleted by force.
+- **The files by which Fleet knows the folder go last.** So if Fleet is stopped, by Ctrl-C, a crash or a loss of power, the same command deletes the rest. Only at the very end so little can be left, such as an empty folder, that Fleet does not know it any more. It says so. Look at it, and delete it yourself.
 - **If the connection to a paired computer is lost**, that computer goes on with what you approved. `fleet reconcile RUN` tells later how it ended.
-- **It is `done` if that one folder is not on its disk any more**, wherever somebody moved it. If the disk is not connected, the step is `unknown`.
+- **It is `done` if that one folder is not on its disk any more**, wherever somebody moved it. If it was gone before Fleet began and something else has its path now, the step is `blocked`. If the disk is not connected, the step is `unknown`.
 
 `fleet disk` shows the folder until the next `--refresh`.
 
 ### What you cannot rely on
 
 - **What Fleet cannot see is gone.** That is a file of your own that you put by hand in `node_modules` or `target` and that is in no repository, and a package that is no longer where it came from. Fleet cannot find these. Look at the folder first if you are not sure.
-- **A repository that has its files somewhere else.** Fleet finds a repository by a `.git` in one of the folders around it. If you use Git with another folder for that, Fleet does not know.
+- **A repository that has its files somewhere else.** Fleet finds a repository by a `.git` in one of the folders around it. If you use Git with another folder for that, Fleet does not know. It refuses if the setting `core.worktree` of a repository around the folder leads somewhere else.
+- **An edit that hides itself.** If a file has more than one name, Fleet sees a change by the time that somebody wrote in it. It misses one between the plan and the `yes` that puts the old time back.
 - **There is a moment between the last look at a file and its deletion**, of some microseconds. Another program that puts a new file under the same name exactly then loses it.
 - **Space that becomes free.** Fleet says "at least" only for what nothing else has. If the disk has [snapshots](snapshots.md), nothing has to become free before those are gone, and the plan says so. Fleet does not measure afterwards how much it was, because other programs use the disk too.
 - **Two folders that share files.** If you delete both in one command, the second one can be `blocked`, because a file in it changed when its other name went. Give the command again.

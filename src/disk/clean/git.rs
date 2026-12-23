@@ -13,8 +13,8 @@ use crate::git::{Git, is_bare};
 use crate::look::Progress;
 use crate::operate::Ask;
 
-/// Less than how long somebody waits without hearing anything.
-const LIMIT: Duration = Duration::from_secs(20);
+/// Whoever waits has to hear something at least every ten seconds.
+const LIMIT: Duration = Duration::from_secs(9);
 
 /// An error if a repository around this folder has something in it, or if that
 /// cannot be told of any of them.

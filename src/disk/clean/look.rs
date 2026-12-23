@@ -382,6 +382,11 @@ fn category(
         // What is next to it stays anyway.
         if !wanted.starts_with("..") {
             let parts = wanted.ancestors().filter(|part| *part != Path::new(""));
+            // Over a link it is in another place, and says nothing about this folder.
+            let mut above = parts.clone().skip(1);
+            if !above.all(|part| kind(folder.as_fd(), part) == Some(Kind::Folder)) {
+                return None;
+            }
             signs.borrow_mut().extend(parts.map(Path::to_path_buf));
         }
         Some(found)
@@ -390,8 +395,9 @@ fn category(
         Some(category) if category.is_advised() => Ok((category, signs.into_inner())),
         _ if is_only_a_rest(folder) => refuse(
             ErrorCode::NotPermitted,
-            "almost nothing is in it, so there is nothing to win. If Fleet was stopped while it \
-             deleted this, what is left can go; do that yourself",
+            "almost nothing is in it, so there is nothing to win. It can be the end of what Fleet \
+             deleted before, but Fleet cannot tell. Look at it, and delete it yourself if you \
+             do not need it",
         ),
         Some(_) => refuse(
             ErrorCode::NotPermitted,
@@ -622,7 +628,7 @@ impl Inventory<'_, '_> {
         match flock(&file, FlockOperation::NonBlockingLockExclusive) {
             Ok(()) => self.locks.push(file),
             Err(Errno::WOULDBLOCK) => {
-                let message = "Cargo is building in it; try again when that is done";
+                let message = "Cargo or another Fleet is busy in it; try again when that is done";
                 return wrong(ErrorCode::Busy, message, path);
             }
             Err(e) => return unopened(e, path),
