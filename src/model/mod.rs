@@ -12,6 +12,7 @@ mod operation;
 mod package;
 mod pairing;
 mod plan;
+mod preference;
 mod project;
 mod recovery;
 mod rollback;
@@ -52,6 +53,10 @@ pub use pairing::{
 pub use plan::{
     Decision, Folder, Identity, IntactLink, LinkChange, Observed, ObservedLink, OwnerRecord,
     PLAN_MS, Place, Plan, PlanAction, PlanBody, Recorded, Refusal, decide, release_path,
+};
+pub use preference::{
+    ByProject, Edit, MAX_PREFERENCES, Part, Preference, PreferenceChange, Preferences,
+    ProjectState, find_checkout, find_project, standing,
 };
 pub(crate) use project::not_understood;
 #[cfg(test)]

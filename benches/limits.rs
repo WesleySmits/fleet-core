@@ -45,6 +45,7 @@ use fleet::model::{
 use fleet::overview::{Computer, Overview};
 use fleet::plan::{Answer, Outcome};
 use fleet::projects::Projects;
+use fleet::projects::prefer::Shown;
 use fleet::status::Status;
 use many::{Many, measured_at, named};
 use route::Two;
@@ -78,7 +79,7 @@ const MS: u64 = 1000;
 const KIB: u64 = 1024;
 
 #[rustfmt::skip]
-const LIMITS: [Row; 16] = [
+const LIMITS: [Row; 17] = [
     ("B1", "stored status", Micros, &[(P95, 75 * MS)]),
     ("B2", "plan one skill of 134", Micros, &[(Median, 102 * MS), (P95, 200 * MS)]),
     ("B3.run", "apply a finished run again", Micros, &[(P95, 250 * MS)]),
@@ -92,6 +93,7 @@ const LIMITS: [Row; 16] = [
     ("B5.silent", "until that one is given up", Micros, &[(Most, 5000 * MS)]),
     ("B7.status", "peak memory of status", Bytes, &[(Most, 64 * KIB * KIB)]),
     ("B7.plan", "peak memory of plan", Bytes, &[(Most, 64 * KIB * KIB)]),
+    ("B7.projects", "peak memory of projects", Bytes, &[(Most, 64 * KIB * KIB)]),
     ("B8.status", "stored status of 101, a day", Micros, &[(P95, 150 * MS)]),
     ("B8.projects", "stored projects, a full list", Micros, &[(P95, 150 * MS)]),
     ("recovery", "reconcile after a kill", Micros, &[(P95, 1000 * MS)]),
@@ -712,9 +714,17 @@ fn memory() -> Vec<Measured> {
         planned(&answer, &world.path("skills"), &expected);
         bytes
     });
+    let world = World::new();
+    let (seen, _) = full_list(&world);
+    let projects = warm(MANY, || {
+        let (answer, bytes) = peak(&world, &["projects", "--json"]);
+        check_list(&seen, &answer);
+        bytes
+    });
     vec![
         ("B7.status", status, String::new()),
         ("B7.plan", plan, String::new()),
+        ("B7.projects", projects, String::new()),
     ]
 }
 
@@ -831,30 +841,51 @@ fn stored_day() -> Measured {
     ("B8.status", times, String::new())
 }
 
-/// As many checkouts as fit in one document, while another process looks and waits
-/// for one that gives no answer.
+const LIST: &str = "projects/this-computer.json";
+
+fn look(world: &World) -> Command {
+    command(world, &["projects", "--refresh", "--json"])
+}
+
+/// Stores a list with as many checkouts as fit in one document, and as many
+/// preferences as there can be. Gives that list, also as it is stored.
+fn full_list(world: &World) -> (Shown, Vec<u8>) {
+    fs::remove_file(world.path("fleet.toml")).unwrap();
+    repository::repository(&world.path("private/Projects/shop"));
+    let seen: Projects = repository::printed(&look(world).output().unwrap());
+    let seen = repository::large(&seen);
+    let bytes = encode(&seen).unwrap();
+    let preferences = repository::many_preferences(&seen);
+    let store = world.store();
+    store.replace(LIST, &bytes).unwrap();
+    let file = "projects/preferences.json";
+    store.replace(file, &encode(&preferences).unwrap()).unwrap();
+    (Shown::new(seen, Ok(preferences.of(None).clone())), bytes)
+}
+
+fn check_list(expected: &Shown, answer: &Ended) {
+    let shown: Shown = answer.answer();
+    assert_eq!(shown.projects, expected.projects);
+    assert_eq!(shown.preferences, expected.preferences);
+}
+
+/// While another process looks and waits for a project that gives no answer.
 fn stored_projects() -> Measured {
-    const FILE: &str = "projects/this-computer.json";
     let world = World::new();
     let shop = world.path("private/Projects/shop");
-    fs::remove_file(world.path("fleet.toml")).unwrap();
-    repository::repository(&shop);
-    let look = || command(&world, &["projects", "--refresh", "--json"]);
-    let seen = repository::large(&timed(&world, look()).answer());
-    let bytes = encode(&seen).unwrap();
+    let (seen, bytes) = full_list(&world);
     repository::make_slow(&shop);
     let mut waiting: Option<Child> = None;
     let times = warm(MANY, || {
         loop {
             let refresh = waiting.get_or_insert_with(|| {
-                world.store().replace(FILE, &bytes).unwrap();
-                look().stdout(Stdio::null()).spawn().unwrap()
+                world.store().replace(LIST, &bytes).unwrap();
+                look(&world).stdout(Stdio::null()).spawn().unwrap()
             });
             let answer = fleet(&world, &["projects", "--json"]);
             // It is ready after some time, and then stores what it saw itself.
             if refresh.try_wait().unwrap().is_none() {
-                let stored: Projects = answer.answer();
-                assert_eq!(stored.projects, seen.projects);
+                check_list(&seen, &answer);
                 return answer.micros;
             }
             waiting = None;

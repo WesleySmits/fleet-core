@@ -33,8 +33,9 @@ use fleet::measure::clock;
 use fleet::model::{
     Attention, Checkout, CheckoutId, Listing, Problems, Project, Source, SourceState, Tasks,
 };
+use fleet::projects::prefer::Shown;
 use fleet::projects::{Projects, refresh};
-use repository::{commit, git, large, let_go, make_slow, repository};
+use repository::{commit, git, large, let_go, make_slow, printed, repository};
 use route::{Two, perform};
 use world::*;
 
@@ -62,7 +63,7 @@ fn home(world: &World) -> PathBuf {
 fn look(world: &World) -> Projects {
     let out = world.fleet(&[&REFRESH[..], &["--json"]].concat());
     assert_eq!(out.status.code(), Some(0), "{out:?}");
-    decode(&out.stdout).unwrap()
+    printed(&out)
 }
 
 fn listing(projects: &Projects) -> &Listing {
@@ -115,7 +116,7 @@ fn it_shows_every_checkout_with_its_state_and_changes_nothing() {
 
     let (text, out) = world.both(&["projects"]);
     assert!(text.contains("Nobody looked for projects yet"), "{text}");
-    let none: Projects = decode(&out.stdout).unwrap();
+    let none = printed(&out);
     assert!(none.projects.is_none() && !world.root().exists());
 
     let before = [snapshot(&home(&world)), snapshot(&side), snapshot(&origin)];
@@ -163,7 +164,7 @@ fn it_shows_every_checkout_with_its_state_and_changes_nothing() {
     // The same is stored, privately, and shown without looking again.
     fs::rename(&shop, world.path("moved")).unwrap();
     let (text, out) = world.both(&["projects"]);
-    let stored: Projects = decode(&out.stdout).unwrap();
+    let stored = printed(&out);
     assert_eq!(stored.projects, seen.projects);
     assert!(stored.now_ms >= seen.now_ms);
     let file = world.root().join(RESULT);
@@ -252,7 +253,7 @@ fn a_disk_that_is_away_is_not_an_empty_list() {
     let failed = || {
         let (text, out) = world.both(&REFRESH);
         assert_eq!(out.status.code(), Some(1), "{text}");
-        let seen: Projects = decode(&out.stdout).unwrap();
+        let seen = printed(&out);
         assert_eq!(state(&seen), SourceState::Failed);
     };
     failed();
@@ -695,7 +696,7 @@ fn a_large_result_is_shown_while_a_slow_project_is_read() {
     let start = Instant::now();
     for _ in 0..3 {
         let out = world.fleet(&["projects", "--json"]);
-        let stored: Projects = decode(&out.stdout).unwrap();
+        let stored = printed(&out);
         assert_eq!(stored.projects, seen.projects);
     }
     assert!(
@@ -755,7 +756,7 @@ fn looking_at_the_same_time_leaves_one_whole_result() {
         assert!(one.wait().unwrap().success());
     }
     let out = world.fleet(&["projects", "--json"]);
-    let seen: Projects = decode(&out.stdout).unwrap();
+    let seen = printed(&out);
     assert_eq!(names(&seen), [("a", true), ("b", true), ("c", true)]);
     assert_eq!(state(&seen), SourceState::Complete);
 }
@@ -776,7 +777,7 @@ fn the_configuration_says_where_to_look() {
     configure(&["one", "two"]);
     let with = |args: &[&str]| {
         let out = world.fleet(&[&REFRESH[..], args, &["--json"]].concat());
-        decode::<Projects>(&out.stdout).unwrap()
+        printed(&out)
     };
     let both = [("notes", true), ("shop", true)];
     assert_eq!(names(&with(&[])), both);
@@ -802,7 +803,7 @@ fn a_paired_computer_looks_in_its_own_folders_and_stores_it_there() {
     let read = |args: &[&str]| {
         let out = two.fleet(&two.desk, args);
         assert_eq!(out.status.code(), Some(0), "{out:?}");
-        decode::<Projects>(&out.stdout).unwrap()
+        printed(&out)
     };
     assert_eq!(read(&args).projects, None);
     let seen = read(&[&args[..], &["--refresh"]].concat());
@@ -810,10 +811,7 @@ fn a_paired_computer_looks_in_its_own_folders_and_stores_it_there() {
     assert_eq!(read(&args).projects, seen.projects);
     assert_eq!(two.desk.state(), before);
     let there = two.laptop.fleet(&["projects", "--json"]);
-    assert_eq!(
-        decode::<Projects>(&there.stdout).unwrap().projects,
-        seen.projects
-    );
+    assert_eq!(printed(&there).projects, seen.projects);
 }
 
 /// The part of the database of the T3 Code app that Fleet reads, with a folder that
@@ -994,7 +992,7 @@ fn a_database_of_another_form_is_a_failure_and_the_projects_are_still_there() {
     let has_failed = |code: ErrorCode| {
         let (_, out) = world.both(&REFRESH);
         assert_eq!(out.status.code(), Some(1));
-        let seen: Projects = decode(&out.stdout).unwrap();
+        let seen = printed(&out);
         assert_eq!(
             (names(&seen), state(&seen)),
             (vec![("shop", true)], SourceState::Complete)
@@ -1067,7 +1065,7 @@ fn if_the_command_is_killed_the_other_computer_stops_looking() {
 #[test]
 fn clients_can_rely_on_this_document() {
     let promised = include_bytes!("client/projects.json");
-    let read: Projects = decode(promised).unwrap();
+    let read: Shown = decode(promised).unwrap();
     let [now, promised] = [&encode(&read).unwrap()[..], promised]
         .map(|bytes| serde_json::from_slice::<serde_json::Value>(bytes).unwrap());
     assert_eq!(now, promised);

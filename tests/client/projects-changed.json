@@ -1,0 +1,22 @@
+{
+  "schema": "fleet.projects-changed",
+  "version": {"major": 1, "minor": 0},
+  "data": {
+    "target": "laptop",
+    "changes": [
+      {
+        "project": "4f0c1f9a7be2",
+        "name": "shop",
+        "before": {"state": "active", "is_pinned": false, "checkout": null},
+        "after": {"state": "parked", "is_pinned": false, "checkout": null}
+      },
+      {
+        "project": "b81d02c6e3aa",
+        "name": null,
+        "before": {"state": "parked", "is_pinned": true, "checkout": "77aa01c3d2f4"},
+        "after": {"state": "parked", "is_pinned": true, "checkout": "77aa01c3d2f4"}
+      }
+    ],
+    "can_undo": true
+  }
+}

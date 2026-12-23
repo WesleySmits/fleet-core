@@ -57,7 +57,7 @@ target/release/fleet status --refresh
 
 [`fleet computer`](docs/computer.md) says which computer this is, with its system, model, processor and memory. [`fleet snapshots`](docs/snapshots.md) shows the snapshots that Time Machine and others keep on the volumes of a Mac. These and [all other commands that look](docs/readers.md) change nothing, also work for a paired computer with `--target`, and say what they could not read.
 
-[`fleet projects --refresh`](docs/projects.md) finds your Git projects with all their checkouts, and shows which have work that is not committed or pushed, or a T3 Code task that waits for you. `fleet projects` shows the last result at once.
+[`fleet projects --refresh`](docs/projects.md) finds your Git projects with all their checkouts, and shows which have work that is not committed or pushed, or a T3 Code task that waits for you. `fleet projects` shows the last result at once. [`fleet projects park`, `hide`, `pin` and `prefer`](docs/projects.md#choose-what-you-see) say what you want to see of a project, and `fleet projects undo` takes the last one back.
 
 [`fleet disk --refresh`](docs/disk.md) finds out what takes the space on your disks and what of it can be made or downloaded again, and `fleet disk` shows the last result. It deletes nothing.
 

@@ -1,6 +1,6 @@
 {
   "schema": "fleet.projects",
-  "version": {"major": 1, "minor": 0},
+  "version": {"major": 1, "minor": 1},
   "data": {
     "now_ms": 1767225600000,
     "projects": {
@@ -115,6 +115,11 @@
         "elsewhere": {"tasks": 2, "running": 1, "waiting": 0}
       },
       "problems": []
-    }
+    },
+    "preferences": {
+      "4f0c1f9a7be2": {"state": "parked", "is_pinned": true, "checkout": "77aa01c3d2f4"},
+      "b81d02c6e3aa": {"state": "hidden", "is_pinned": false, "checkout": null}
+    },
+    "preferences_error": null
   }
 }

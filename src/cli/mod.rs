@@ -13,6 +13,7 @@ mod operate;
 mod overview;
 mod pair;
 mod plan;
+mod prefer;
 mod processes;
 mod projects;
 mod reconcile;
@@ -64,8 +65,15 @@ Commands:
                                   Show and store what installing a skill would change
   processes [--by cpu|memory] [--all] [--target ID [--config PATH]]
                                   Show what runs, and never its arguments
-  projects [--refresh] [--target ID [--config PATH]]
-                                  Show the Git projects with their checkouts; --refresh looks first
+  projects [--refresh] [--all] [--target ID [--config PATH]]
+                                  Show the Git projects with their checkouts; --refresh looks
+                                  first, --all also shows the hidden ones
+  projects park|hide|activate|pin|unpin PROJECT... [--target ID [--config PATH]]
+                                  Say what you want to see of a project, by its name or ID
+  projects prefer PROJECT CHECKOUT [--target ID [--config PATH]]
+                                  Choose the checkout, by its ID or path, that stands for it
+  projects undo [--target ID [--config PATH]]
+                                  Put back the last of these changes
   reconcile RUN                   Finish a run that stopped halfway, or put everything back.
                                   Of an operation it finds out how it ended
   rollback RUN                    Put back what a run or a whole sync changed

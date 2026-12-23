@@ -3,6 +3,7 @@
 //! explains it for people.
 
 mod find;
+pub mod prefer;
 mod tasks;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -43,7 +44,8 @@ const PATIENCE: u32 = 2;
 /// The most folders to look in. As many as the configuration can have.
 pub const MAX_ROOTS: usize = 20;
 
-/// The answer to `fleet projects`.
+/// What a computer knows and tells another one. [`prefer::Shown`] is what
+/// `fleet projects` prints.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Projects {

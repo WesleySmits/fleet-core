@@ -49,6 +49,16 @@ pub enum Spot<'a> {
     There(&'a Desired, &'a TargetId, &'a DesiredTarget),
 }
 
+impl<'a> Spot<'a> {
+    /// The other computer, and `None` for this one, whatever name it has.
+    pub fn other(&self) -> Option<&'a TargetId> {
+        match self {
+            Self::Here(_) => None,
+            Self::There(_, target, _) => Some(target),
+        }
+    }
+}
+
 impl Place {
     /// Does the work for the right computer. It gets the state folder of this one, and
     /// the first line of a text. If the configuration cannot be used, the reply says
@@ -85,43 +95,44 @@ pub fn ask(
     json: bool,
     reply: impl FnOnce(Seen, &str) -> Result<Reply, Error>,
 ) -> Result<Reply, Error> {
-    ask_about(place, |_| question.clone(), json, reply)
+    place.find(|root, spot, title| {
+        let seen = look(root, &spot, |_| question.clone(), json)?;
+        reply(seen, title)
+    })
 }
 
-/// The same for a question that depends on what the configuration says about the
-/// target. Without `--target` it gets `None`.
-pub fn ask_about(
-    place: Place,
+/// Asks the computer that was found. The question can depend on what the configuration
+/// says about the target. Without `--target` it gets `None`.
+pub fn look(
+    root: &Path,
+    spot: &Spot<'_>,
     question: impl FnOnce(Option<&DesiredTarget>) -> Question,
     json: bool,
-    reply: impl FnOnce(Seen, &str) -> Result<Reply, Error>,
-) -> Result<Reply, Error> {
-    place.find(|root, spot, title| {
-        let mut line = Line::new(json);
-        let seen = match spot {
-            Spot::There(desired, target, about) => {
-                let mut heard = line.heard();
-                let question = question(Some(about));
-                remote::look(root, desired, target, &question, LIMIT, &mut heard)
-            }
-            Spot::Here(about) => {
-                let home = var_os("HOME");
-                let here = Here {
-                    root,
-                    home: home.as_deref().map(Path::new),
-                    clock,
-                };
-                let mut show = line.heard();
-                let mut show = |progress| {
-                    show(progress);
-                    Ok(())
-                };
-                answer(&question(about), &here, &mut show)
-            }
-        };
-        line.clear();
-        reply(seen?, title)
-    })
+) -> Result<Seen, Error> {
+    let mut line = Line::new(json);
+    let seen = match spot {
+        Spot::There(desired, target, about) => {
+            let mut heard = line.heard();
+            let question = question(Some(about));
+            remote::look(root, desired, target, &question, LIMIT, &mut heard)
+        }
+        Spot::Here(about) => {
+            let home = var_os("HOME");
+            let here = Here {
+                root,
+                home: home.as_deref().map(Path::new),
+                clock,
+            };
+            let mut show = line.heard();
+            let mut show = |progress| {
+                show(progress);
+                Ok(())
+            };
+            answer(&question(*about), &here, &mut show)
+        }
+    };
+    line.clear();
+    seen
 }
 
 /// How far it is, on one line that is written over each time. Only for a person at

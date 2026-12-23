@@ -7,9 +7,13 @@ use std::process::{Child, Command, ExitStatus, Output};
 use std::thread;
 use std::time::Duration;
 
-use fleet::contract::Room;
-use fleet::model::{CheckoutId, Problems, Source, Tasks};
+use fleet::contract::{Room, decode};
+use fleet::model::{
+    ByProject, CheckoutId, Edit, MAX_PREFERENCES, Preferences, Problems, ProjectId, ProjectState,
+    Source, Tasks,
+};
 use fleet::projects::Projects;
+use fleet::projects::prefer::Shown;
 
 /// Asks Git without checking how it ends.
 pub fn ask(folder: &Path, args: &[&str]) -> Output {
@@ -102,4 +106,34 @@ pub fn large(seen: &Projects) -> Projects {
             Problems::default(),
         )),
     }
+}
+
+/// What `fleet projects --json` printed, if nobody wants anything special.
+pub fn printed(out: &Output) -> Projects {
+    let shown: Shown = decode(&out.stdout).unwrap();
+    assert_eq!(shown.preferences, Some(ByProject::new()), "{shown:?}");
+    assert_eq!(shown.preferences_error, None);
+    Projects {
+        now_ms: shown.now_ms,
+        projects: shown.projects,
+        tasks: shown.tasks,
+    }
+}
+
+/// As many preferences as there can be. One of them is for the first project of this
+/// list, which has the last checkout that fits.
+pub fn many_preferences(seen: &Projects) -> Preferences {
+    let listing = seen.projects.as_ref().unwrap().data().unwrap();
+    let first = &listing.projects[0];
+    let last = first.checkouts.last().unwrap().id.clone();
+    let parked = Edit::State(ProjectState::Parked);
+    let mut all = Preferences::default();
+    for part in 0..MAX_PREFERENCES - 2 {
+        let id = ProjectId::of(&part.to_string());
+        all.change(None, &[id].into(), &parked).unwrap();
+    }
+    let chosen = Edit::Checkout(Some(last));
+    all.change(None, &[first.id.clone()].into(), &chosen)
+        .unwrap();
+    all
 }

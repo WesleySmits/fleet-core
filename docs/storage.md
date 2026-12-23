@@ -26,6 +26,7 @@ Fleet makes the folder and any missing folder above it. Folders get mode 0700 an
 | `status/this-computer.json`, `status/targets/<target>.json` | The last [measurements](status.md) |
 | `history/this-computer.json`, `history/targets/<target>.json` | What was measured in [the last day](status.md#the-last-day), at most 2.6 KB for each computer. Stored after the measurement itself, so after an interruption it can lack that one |
 | `projects/this-computer.json` | The [Git projects](projects.md) as they were when somebody looked last |
+| `projects/preferences.json` | [What somebody here wants to see](projects.md#choose-what-you-see) of the projects of this computer and paired ones, with what the last change replaced. Nobody can make it again, so Fleet never replaces a damaged one. Changed under `.lock-project-preferences` |
 | `disk/home.json`, `disk/<digest>.json` | The last [scan of the disk](disk.md): of the home folder, and of at most five other choices of folders |
 | `offer.json`, `pairing.json` | An open offer and the controller of this computer. Both hold a secret, see [Pairing](pairing.md) |
 | `paired/<target>.json` | A computer that this one is paired with, and the secret that they share |

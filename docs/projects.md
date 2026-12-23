@@ -21,7 +21,7 @@ This shows every Git repository on a computer with all its checkouts: the main o
 
 `--refresh` looks, which can take from a second to more than a minute, and stores the result. Without it you see the last result at once, with its age, also while somebody else is looking. The result is stored [on the computer that was asked](storage.md), so `--target` shows what that computer knows. With `--target`, a `--refresh` has no limit for all of it together, see [the rules for every command that looks](readers.md#another-computer).
 
-Fleet changes nothing in a project.
+Fleet changes nothing in a project. [What you want to see of it](#choose-what-you-see) is stored elsewhere.
 
 ## Where it looks
 
@@ -57,6 +57,34 @@ The number is in how many checkouts of the project. What weighs most comes first
 A project with a task that waits for you comes before all others, see [Tasks](#tasks-of-t3-code).
 
 **What is not known is not 0.** Without a branch to follow there is no number of unpushed commits. Fleet asks no server, so "unpushed" is what your computer knew after the last `git fetch` or `git push`.
+
+## Choose what you see
+
+```sh
+fleet projects park notes
+fleet projects hide old-shop b81d02c6e3aa
+fleet projects pin shop
+fleet projects prefer shop /home/example/worktrees/shop/sale
+fleet projects undo
+```
+
+| Command | What the list does then |
+|---|---|
+| `park` | The project goes to its own part, below the others. It no longer counts as needing attention, unless a task in it waits for you |
+| `hide` | The project is left out. The last line says how many are, how many of those could not be read and how many have a task that waits for you. `fleet projects --all` shows them |
+| `activate` | It is as before `park` or `hide` |
+| `pin`, `unpin` | The project comes first in its part, with a `*` |
+| `prefer` | The branch in the table is the one of this checkout. Choose the main one to go back. If the checkout is not there any more, the list says so and shows the main one |
+| `undo` | Puts back the last of these changes. Only the last one: a second `undo` says that there is nothing to undo |
+
+Give a project by its name, its ID or the start of its ID, and a checkout by its ID or its full path. If two projects have the same name, Fleet asks for the ID. If one of the names is wrong, nothing changes. Fleet looks for the name in the stored list, so do a `--refresh` first if a project is new.
+
+- **These are yours, on the computer where you type.** Also with `--target laptop`: nothing changes on the laptop, and somebody who types there does not see it. Two computers do not share them. Each computer that you look at has its own `undo`.
+- **They belong to the folder of the repository.** A project that is away keeps them for when it comes back. One that is moved to another folder begins again. Those for a paired computer belong to its name in the configuration.
+- **There is room for 1,000**, for all computers together and with what `undo` can put back. After that Fleet refuses a new one and drops nothing.
+- **If the file with them is damaged**, or is from a newer Fleet, the list is shown without them and the exit code is 1. Fleet never replaces such a file: nobody could make it again. The message says where it is.
+
+`attention` in the JSON stays what Fleet found, whatever you choose here.
 
 ## Tasks of T3 Code
 
@@ -105,7 +133,14 @@ The disk of a project or of one checkout can hang, such as a network disk withou
 
 ## JSON
 
-`--json` prints a `fleet.projects` document with `now_ms` and two sources, `projects` and `tasks`. Both are `null` if nobody looked yet, and `tasks` also if there is no Git. [An example](../tests/client/projects.json).
+`--json` prints a `fleet.projects` document with `now_ms`, two sources, `projects` and `tasks`, and your preferences. Both sources are `null` if nobody looked yet, and `tasks` also if there is no Git. [An example](../tests/client/projects.json).
+
+| Field | Meaning |
+|---|---|
+| `preferences` | For each project that you said something about, by its ID: `state` (`active`, `parked` or `hidden`), `is_pinned`, and `checkout`, the ID of the preferred one or `null` for the main one. It can have projects that are not in the list now |
+| `preferences_error` | Why `preferences` is `null`, and otherwise `null` |
+
+Nothing is left out for a preference: hidden projects are in `projects` too, so a program that follows them has to do that itself.
 
 | Field of `projects.data` | Meaning |
 |---|---|
@@ -142,4 +177,14 @@ The disk of a project or of one checkout can hang, such as a network disk withou
 | `checkouts` | For each `checkout` in this document that has any, by its `id`: `tasks`, `running`, `waiting` and `last_active_ms` |
 | `elsewhere` | `tasks`, `running` and `waiting` of what belongs to no checkout in this document. With more than 5,000 folders with tasks the source is `partial`: those where one is at work were read first, and a checkout without numbers can have older tasks |
 
-The exit code is 1 if one of the two is `failed`, and 0 if only a part is missing.
+The exit code is 1 if one of the two is `failed` or there is a `preferences_error`, and 0 if only a part is missing.
+
+A command that changes preferences prints a `fleet.projects-changed` document. [An example](../tests/client/projects-changed.json).
+
+| Field | Meaning |
+|---|---|
+| `target` | The paired computer that it is about, or `null` for this one |
+| `changes` | For each project that was named: `project`, `name`, and its preferences `before` and `after`. They are the same if it was so already. `name` is `null` if it is not known, which is always so after the undo for a paired computer |
+| `can_undo` | Whether `fleet projects undo` now puts back these changes |
+
+An `undo` without anything to undo gives `nothing-to-roll-back`, a wrong or double name `invalid-value`, and one more than fits `message-too-large`.
