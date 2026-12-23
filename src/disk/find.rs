@@ -182,7 +182,7 @@ impl Lasting {
 
     /// An empty `.git` is none: uv has one, so that Git leaves its cache alone. The
     /// three parts together are a repository of Git without a checkout.
-    fn is_repository(&mut self, entry: &Entry<'_>) -> bool {
+    pub fn is_repository(&mut self, entry: &Entry<'_>) -> bool {
         let is_empty = entry.kind == Kind::File && entry.apparent_bytes == 0;
         let names: [&[u8]; 4] = [b".git", b".hg", b".jj", b".svn"];
         let is_named = |name: &&[u8]| entry.name.eq_ignore_ascii_case(name);

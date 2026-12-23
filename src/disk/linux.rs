@@ -61,6 +61,7 @@ pub fn list(
                 apparent_bytes: stat.stx_size,
                 private_bytes: None,
                 changed_at_ms: millis(stat.stx_mtime.tv_sec, stat.stx_mtime.tv_nsec.into()),
+                touched_at_ms: millis(stat.stx_ctime.tv_sec, stat.stx_ctime.tv_nsec.into()),
                 is_cloud: false,
                 is_mount: (stat.stx_dev_major, stat.stx_dev_minor) != device
                     || stat.stx_attributes.contains(StatxAttributes::MOUNT_ROOT),

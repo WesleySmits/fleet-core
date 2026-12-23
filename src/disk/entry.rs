@@ -27,6 +27,9 @@ pub struct Entry<'a> {
     /// What no clone has too. `None` if the system does not tell.
     pub private_bytes: Option<u64>,
     pub changed_at_ms: Millis,
+    /// When anything about it changed, also its name or who may read it. No program can
+    /// set this back.
+    pub touched_at_ms: Millis,
     /// It is in the cloud and not on this disk.
     pub is_cloud: bool,
     /// Another file system begins here, or would if somebody looked.
@@ -44,8 +47,18 @@ impl<'a> Entry<'a> {
             apparent_bytes: stat.st_size as u64,
             private_bytes: None,
             changed_at_ms: millis(stat.st_mtime, stat.st_mtime_nsec as _),
+            touched_at_ms: millis(stat.st_ctime, stat.st_ctime_nsec as _),
             is_cloud: false,
             is_mount: false,
+        }
+    }
+
+    /// The last moment that something happened to it here. A file with more names is
+    /// touched each time that it gets another one, wherever that is.
+    pub fn active_at_ms(&self) -> Millis {
+        match self.links > 1 && self.kind != Kind::Folder {
+            true => self.changed_at_ms,
+            false => self.changed_at_ms.max(self.touched_at_ms),
         }
     }
 
@@ -137,6 +150,7 @@ mod tests {
         apparent_bytes: 5000,
         private_bytes: Some(4096),
         changed_at_ms: 0,
+        touched_at_ms: 0,
         is_cloud: false,
         is_mount: false,
     };

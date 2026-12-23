@@ -18,6 +18,7 @@ use linux as system;
 use macos as system;
 
 use std::cmp::Reverse;
+use std::os::unix::fs::MetadataExt as _;
 use std::path::{Component, Path};
 use std::time::Instant;
 
@@ -279,6 +280,44 @@ pub fn read(
     })
 }
 
+/// What there is in one folder, for a decision about it. Nothing of this is stored.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Contents {
+    pub total: Total,
+    /// False if something in it could not be read, or is not on this disk.
+    pub is_whole: bool,
+    /// The last moment that a file or folder in it was changed, moved or renamed.
+    pub newest_ms: Millis,
+    /// Folders below it that are a repository or a checkout themselves.
+    pub repositories: Listed,
+    pub mount_points: Listed,
+}
+
+/// The last moment that something happened to one file or folder.
+pub(crate) fn active_at_ms(stat: &std::fs::Metadata) -> Millis {
+    let changed = entry::millis(stat.mtime(), stat.mtime_nsec());
+    changed.max(entry::millis(stat.ctime(), stat.ctime_nsec()))
+}
+
+/// Reads all names in one folder.
+pub fn contents(
+    path: &str,
+    home: Option<&Path>,
+    tell: &mut dyn FnMut(Progress) -> Result<(), Error>,
+) -> Result<(Contents, Problems), Error> {
+    let start = places::start(&checked(&[path.to_owned()])?, home)?;
+    let (scan, watched, problems) = walk::scan(&start, tell)?;
+    let is_cloud = scan.cloud != Cloud::default();
+    let contents = Contents {
+        total: scan.all,
+        is_whole: !scan.all.is_at_least && !is_cloud && problems.is_empty(),
+        newest_ms: watched.newest_ms,
+        repositories: watched.repositories,
+        mount_points: scan.mount_points,
+    };
+    Ok((contents, problems))
+}
+
 /// The same folders in another order or with a slash at the end are the same
 /// question.
 fn checked(paths: &[String]) -> Result<Vec<String>, Error> {
@@ -366,7 +405,7 @@ fn refresh(
         _ => e,
     })?;
     let (at, began) = ((here.clock)(), Instant::now());
-    let (mut scan, mut problems) = walk::scan(&start, tell)?;
+    let (mut scan, _, mut problems) = walk::scan(&start, tell)?;
     scan.took_ms = began.elapsed().as_millis() as Millis;
     scan.cut(&mut problems)?;
     let stored = Stored {

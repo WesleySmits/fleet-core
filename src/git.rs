@@ -96,6 +96,15 @@ pub struct Worktrees {
     pub hidden: Option<Error>,
 }
 
+/// What `git ls-files` says that `git status` does not. All paths are below the
+/// checkout.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct QuietFiles {
+    /// Somebody told Git not to look at these. They do not have to be there.
+    pub hidden: Vec<PathBuf>,
+    pub submodules: Vec<PathBuf>,
+}
+
 /// The settings of a repository that Fleet needs.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Settings {
@@ -217,6 +226,16 @@ impl Git {
     /// that says nothing about whether its commits are anywhere else. A remote can also
     /// be set to change the own branches, and then a branch follows itself.
     pub fn status(&self, folder: &Path) -> Result<Status, Error> {
+        self.look(folder, "--ignored=no").map(|(status, _)| status)
+    }
+
+    /// The same with the files and folders that Git ignores, below this one. A folder
+    /// is there once if a rule is about the folder itself.
+    pub fn status_with_ignored(&self, folder: &Path) -> Result<(Status, Vec<PathBuf>), Error> {
+        self.look(folder, "--ignored=matching")
+    }
+
+    fn look(&self, folder: &Path, ignored: &str) -> Result<(Status, Vec<PathBuf>), Error> {
         let Settings { filters, .. } = self.settings(folder)?;
         if filters.len() > MAX_FILTERS {
             let message = format!("the repository has more than {MAX_FILTERS} filters");
@@ -231,6 +250,7 @@ impl Git {
             "--no-renames",
             "--untracked-files=normal",
             "--ignore-submodules=dirty",
+            ignored,
         ];
         // The repository can say that its files are in another folder.
         let mut tool = self.tool(folder, &args).env("GIT_WORK_TREE", folder);
@@ -261,7 +281,7 @@ impl Git {
             let message = format!("Git did not see everything: {}", quoted(told.errors.trim()));
             return Err(Error::new(ErrorCode::Unreadable, message));
         }
-        let mut found = status(&success(told)?)?;
+        let (mut found, ignored) = status(&success(told)?)?;
         if let (Some(branch), Some(_)) = (&found.branch, &found.upstream) {
             // The name that Git gave is a short one, and can be of either kind.
             let branch = format!("refs/heads/{branch}");
@@ -270,7 +290,13 @@ impl Git {
                 found.upstream = None;
             }
         }
-        Ok(found)
+        Ok((found, ignored))
+    }
+
+    /// Which files `git status` would say nothing about, and where a submodule is.
+    pub fn quiet_files(&self, folder: &Path) -> Result<QuietFiles, Error> {
+        let told = self.ask(folder, &["ls-files", "-v", "--stage", "-z"])?;
+        quiet_files(&success(told)?).ok_or_else(|| not_understood("the files of a checkout"))
     }
 
     /// When these commits were made. One that is not there is left out.
@@ -536,9 +562,30 @@ fn settings(output: &[u8]) -> Settings {
     found
 }
 
-fn status(output: &[u8]) -> Result<Status, Error> {
+/// Reads lines like `H 100644 <contents> 0\t<path>`.
+fn quiet_files(output: &[u8]) -> Option<QuietFiles> {
+    let mut found = QuietFiles::default();
+    for line in output.split(|b| *b == 0).filter(|line| !line.is_empty()) {
+        let tab = line.iter().position(|b| *b == b'\t')?;
+        let path = || PathBuf::from(OsStr::from_bytes(&line[tab + 1..]));
+        let [sign, b' ', about @ ..] = &line[..tab] else {
+            return None;
+        };
+        // A small letter is `--assume-unchanged`, and this one `--skip-worktree`.
+        if sign.is_ascii_lowercase() || *sign == b'S' {
+            found.hidden.push(path());
+        }
+        if about.starts_with(b"160000 ") {
+            found.submodules.push(path());
+        }
+    }
+    Some(found)
+}
+
+fn status(output: &[u8]) -> Result<(Status, Vec<PathBuf>), Error> {
     let wrong = || not_understood("the state of a checkout");
     let mut found = Status::default();
+    let mut ignored = Vec::new();
     let mut has_branch = false;
     let mut lines = output.split(|b| *b == 0);
     while let Some(line) = lines.next() {
@@ -579,12 +626,13 @@ fn status(output: &[u8]) -> Result<Status, Error> {
             }
             [b'u', b' ', ..] => found.conflicted += 1,
             [b'?', b' ', ..] => found.untracked += 1,
-            [] | [b'!', b' ', ..] => {}
+            [b'!', b' ', path @ ..] => ignored.push(OsStr::from_bytes(path).into()),
+            [] => {}
             _ => return Err(wrong()),
         }
     }
     match has_branch {
-        true => Ok(found),
+        true => Ok((found, ignored)),
         false => Err(wrong()),
     }
 }
@@ -634,7 +682,8 @@ mod tests {
             # branch.ab +2 -13\n# stash 4\n1 .M N... 1 1 1 a a a b\n1 M. N... 1 1 1 a a a b\n\
             1 MM N... 1 1 1 a a a ? odd\n2 R. N... 1 1 1 a a R100 new\nu old\n\
             u UU N... 1 1 1 1 a a a c\n? d/\n? 1 x\n! e\n";
-        let found = status(&lines(text)).unwrap();
+        let (found, ignored) = status(&lines(text)).unwrap();
+        assert_eq!(ignored, [Path::new("e")]);
         assert_eq!(
             (
                 found.changed,
@@ -651,7 +700,7 @@ mod tests {
 
     #[test]
     fn what_git_does_not_say_stays_unknown() {
-        let read = |text: &str| status(&lines(text)).unwrap();
+        let read = |text: &str| status(&lines(text)).unwrap().0;
         let none = read("# branch.oid 12ab\n# branch.head main\n");
         assert_eq!(none.upstream, None);
         let gone = read("# branch.oid 12ab\n# branch.head main\n# branch.upstream origin/x\n");
@@ -665,6 +714,18 @@ mod tests {
         for wrong in ["", "x\n", "# branch.head a\n# branch.ab +1 -1\n"] {
             assert!(status(&lines(wrong)).is_err(), "{wrong}");
         }
+    }
+
+    #[test]
+    fn files_that_git_does_not_look_at_are_known() {
+        let text = b"H 100644 1a 0\ta\0S 100644 1a 0\tb\tc\0h 100644 1a 0\td\xff\0\
+            s 100644 1a 0\te\0M 100644 1a 2\tf\0H 160000 1a 0\tg\0";
+        let found = quiet_files(text).unwrap();
+        let hidden = [&b"b\tc"[..], b"d\xff", b"e"].map(OsStr::from_bytes);
+        assert_eq!(found.hidden, hidden);
+        assert_eq!(found.submodules, [Path::new("g")]);
+        assert_eq!(quiet_files(b""), Some(QuietFiles::default()));
+        assert_eq!(quiet_files(b"a\0"), None);
     }
 
     #[test]

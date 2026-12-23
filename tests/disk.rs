@@ -1,6 +1,9 @@
 //! `fleet disk`: where the space goes, also on another computer. Every number is
 //! compared with one that this file counts in another way.
 
+#[cfg(target_os = "macos")]
+#[path = "support/image.rs"]
+mod image;
 #[allow(dead_code)]
 #[path = "support/route.rs"]
 mod route;
@@ -329,35 +332,6 @@ fn nobody_knows_what_is_shared_on_linux() {
     assert!(text.contains("does not tell whether files share"), "{text}");
 }
 
-/// A small disk of its own. It is always taken away again.
-#[cfg(target_os = "macos")]
-struct Image(String);
-
-#[cfg(target_os = "macos")]
-impl Image {
-    fn new(world: &World, at: &Path) -> Self {
-        let file = world.path("disk.dmg").to_str().unwrap().to_owned();
-        let at = at.to_str().unwrap().to_owned();
-        let hdiutil = |args: &[&str]| run("/usr/bin/hdiutil", args);
-        let kind = ["-size", "20m", "-fs", "APFS", "-volname", "example"];
-        hdiutil(&[&["create", "-quiet"], &kind[..], &[&file]].concat());
-        let image = Self(at);
-        let how = ["-quiet", "-nobrowse", "-mountpoint", &image.0];
-        hdiutil(&[&["attach"], &how[..], &[&file]].concat());
-        image
-    }
-}
-
-#[cfg(target_os = "macos")]
-impl Drop for Image {
-    fn drop(&mut self) {
-        let mut detach = Command::new("/usr/bin/hdiutil");
-        let _ = detach
-            .args(["detach", "-quiet", "-force", &self.0])
-            .status();
-    }
-}
-
 #[cfg(target_os = "macos")]
 #[test]
 fn another_disk_is_told_and_left_out() {
@@ -367,7 +341,7 @@ fn another_disk_is_told_and_left_out() {
     let at = top.join("in/disk");
     fs::create_dir_all(&at).unwrap();
     let expected = counted(&top);
-    let image = Image::new(&world, &at);
+    let image = image::Image::new(&world, &at);
     write(&at.join("large"), 3_000_000);
 
     let disk = scanned(&world, &top);
@@ -383,6 +357,16 @@ fn another_disk_is_told_and_left_out() {
     assert!(volumes.iter().all(|one| Path::new(&one.path) != at));
     let inside = scanned(&world, &at);
     assert!(scan(&inside).all.disk_bytes >= 3_000_000);
+
+    // The same for who asks about one folder.
+    let home = world.path("private");
+    let ask =
+        |path: &Path| fleet::disk::contents(path.to_str().unwrap(), Some(&home), &mut |_| Ok(()));
+    let (whole, problems) = ask(&top).unwrap();
+    assert!(whole.is_whole && problems.is_empty());
+    assert_eq!(whole.total.disk_bytes, expected.disk_bytes);
+    assert_eq!(whole.mount_points.paths, [at.to_str().unwrap()]);
+    assert!(whole.newest_ms.abs_diff(clock()) < 60_000);
     drop(image);
 
     // With another disk in it, it cannot go as a whole.
@@ -392,7 +376,7 @@ fn another_disk_is_told_and_left_out() {
     let work = || scanned(&world, &world.path("work"));
     assert_eq!(scan_of(&work()).suggestions.largest.len(), 1);
     fs::remove_file(world.path("disk.dmg")).unwrap();
-    let image = Image::new(&world, &inside);
+    let image = image::Image::new(&world, &inside);
     let disk = work();
     assert!(scan_of(&disk).suggestions.largest.is_empty());
     assert_eq!(scan_of(&disk).caches.largest.len(), 1);
@@ -982,7 +966,7 @@ fn deleting_a_suggestion_frees_at_least_what_it_says() {
     let world = World::new();
     let at = world.path("disk");
     fs::create_dir(&at).unwrap();
-    let image = Image::new(&world, &at);
+    let image = image::Image::new(&world, &at);
     let modules = at.join("app/node_modules");
     packages(&at.join("app"));
     write(&modules.join("own"), 3_500_000);

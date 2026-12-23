@@ -267,6 +267,7 @@ mod tests {
             apparent_bytes: 90,
             private_bytes: private,
             changed_at_ms: inode,
+            touched_at_ms: 0,
             is_cloud: false,
             is_mount: false,
         }

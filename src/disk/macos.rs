@@ -56,6 +56,7 @@ const COMMON: attrgroup_t = libc::ATTR_CMN_RETURNED_ATTRS
     | ERROR
     | libc::ATTR_CMN_OBJTYPE
     | libc::ATTR_CMN_MODTIME
+    | libc::ATTR_CMN_CHGTIME
     | libc::ATTR_CMN_FLAGS
     | libc::ATTR_CMN_FILEID;
 /// The blocks are of all parts of a file, also of a resource fork. The length is only
@@ -183,7 +184,8 @@ fn parse(record: &[u8]) -> Option<Found<'_>> {
         return Some(Found::Error(Errno::from_raw_os_error(error as i32)));
     }
     let kind = fields.short()?;
-    let (seconds, nanos) = (fields.long()? as i64, fields.long()? as i64);
+    let mut time = || Some(millis(fields.long()? as i64, fields.long()? as i64));
+    let (changed_at_ms, touched_at_ms) = (time()?, time()?);
     let flags = fields.short()?;
     let inode = fields.long()?;
     let is_folder = kind == FOLDER;
@@ -215,7 +217,8 @@ fn parse(record: &[u8]) -> Option<Found<'_>> {
         disk_bytes: sizes[0],
         apparent_bytes: sizes[1],
         private_bytes: (extended & libc::ATTR_CMNEXT_PRIVATESIZE != 0).then_some(private),
-        changed_at_ms: millis(seconds, nanos),
+        changed_at_ms,
+        touched_at_ms,
         is_cloud: flags & DATALESS != 0,
         is_mount: mount != 0,
     }))

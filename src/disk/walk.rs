@@ -27,7 +27,7 @@ use super::{
 };
 use crate::error::{Error, ErrorCode};
 use crate::look::Progress;
-use crate::model::Problems;
+use crate::model::{Millis, Problems};
 
 /// `docs/disk.md` has the measurement.
 const THREADS: usize = 4;
@@ -36,12 +36,20 @@ const TICK: Duration = Duration::from_millis(100);
 /// Folders in folders. More than this is a mistake or a trap.
 const DEEPEST_FOLDER: usize = 1000;
 
+/// What a scan sees next to the sizes.
+pub struct Watched {
+    /// The last moment that something happened to any of it.
+    pub newest_ms: Millis,
+    /// Repositories and checkouts of Git below a root.
+    pub repositories: Listed,
+}
+
 /// Scans everything below these folders. If `tell` gives an error it stops and
 /// returns that.
 pub fn scan(
     start: &Start,
     tell: &mut dyn FnMut(Progress) -> Result<(), Error>,
-) -> Result<(Scan, Problems), Error> {
+) -> Result<(Scan, Watched, Problems), Error> {
     scan_as(start, system::may_read_all(), tell)
 }
 
@@ -49,7 +57,7 @@ fn scan_as(
     start: &Start,
     may_read_all: bool,
     tell: &mut dyn FnMut(Progress) -> Result<(), Error>,
-) -> Result<(Scan, Problems), Error> {
+) -> Result<(Scan, Watched, Problems), Error> {
     // Also finds out at once when nobody waits any more.
     tell(Progress::default())?;
     allow_open_folders();
@@ -195,8 +203,11 @@ struct Found {
     unread: BTreeSet<String>,
     suggestions: Suggestions,
     caches: Suggestions,
-    /// What did not fit in these two, which keep the first of the alphabet.
-    others: [u64; 2],
+    /// Folders below a root that are one.
+    repositories: BTreeSet<String>,
+    /// What did not fit in these three, which keep the first of the alphabet.
+    others: [u64; 3],
+    newest_ms: Millis,
     problems: Problems,
 }
 
@@ -234,6 +245,7 @@ struct Contents {
     /// The same for the item that it is in. There a file with more names counts even
     /// if one of those was seen somewhere else.
     item: item::Sum,
+    newest_ms: Millis,
     /// The folders in it, as in [`Batch`].
     names: Vec<u8>,
     folders: usize,
@@ -400,6 +412,7 @@ impl<'a> Walk<'a> {
         let mut contents = Contents {
             total: Total::NONE,
             item: item::Sum::default(),
+            newest_ms: 0,
             names: Vec::new(),
             folders: 0,
             lasting: Lasting::default(),
@@ -430,7 +443,9 @@ impl<'a> Walk<'a> {
                     self.is_unknown(&folder);
                     return self.leave(folder.parent);
                 }
-                contents.folder(&Entry::from_stat(&folder.name, &stat));
+                let own = Entry::from_stat(&folder.name, &stat);
+                contents.folder(&own);
+                contents.newest_ms = own.active_at_ms();
                 let home = self.start.home.as_ref();
                 if home.is_some_and(|home| home.identity == (device, stat.st_ino)) {
                     folder.below = Some(PathBuf::new());
@@ -557,6 +572,8 @@ impl<'a> Walk<'a> {
     }
 
     fn count(&self, folder: &Folder, root: &Root, entry: &Entry<'_>, contents: &mut Contents) {
+        contents.newest_ms = contents.newest_ms.max(entry.active_at_ms());
+        let is_repository = contents.lasting.is_repository(entry);
         // What is in the cloud goes there too if somebody deletes it here.
         if let Some(item) = &folder.item
             && (entry.is_mount
@@ -564,6 +581,17 @@ impl<'a> Walk<'a> {
                 || contents.lasting.is_shown_by(item.category(), entry))
         {
             item.is_unfit();
+        }
+        // In a `.git` is what makes the folder around it one, and that was counted.
+        let is_inside = last(&folder.name).eq_ignore_ascii_case(b".git");
+        if is_repository && !is_inside && folder.level > 0 {
+            let mut found = lock(&self.found);
+            let Found {
+                repositories,
+                others,
+                ..
+            } = &mut *found;
+            remember(repositories, &mut others[2], folder.path_text());
         }
         if entry.is_mount {
             return lock(&self.found).mount_point(folder.path_of(entry.name));
@@ -630,6 +658,10 @@ impl<'a> Walk<'a> {
             item.add(contents.item);
         }
         let folder = Arc::new(folder);
+        {
+            let mut found = lock(&self.found);
+            found.newest_ms = found.newest_ms.max(contents.newest_ms);
+        }
         {
             let mut sum = lock(&folder.sum);
             sum.total = contents.total;
@@ -716,7 +748,7 @@ impl<'a> Walk<'a> {
         }
     }
 
-    fn result(self) -> (Scan, Problems) {
+    fn result(self) -> (Scan, Watched, Problems) {
         let found = self.found.into_inner();
         let mut found = found.unwrap_or_else(PoisonError::into_inner);
         let mut all = Total::NONE;
@@ -745,7 +777,11 @@ impl<'a> Walk<'a> {
             caches: found.caches,
             snapshots: self.has_all_roots.into_inner().then(snapshots).flatten(),
         };
-        (scan, found.problems)
+        let watched = Watched {
+            newest_ms: found.newest_ms,
+            repositories: listed(found.repositories, found.others[2]),
+        };
+        (scan, watched, found.problems)
     }
 }
 
@@ -790,7 +826,8 @@ mod tests {
         let scan = |paths: &[&Path], may_read_all| {
             let paths: Vec<_> = paths.iter().map(|p| p.to_str().unwrap().into()).collect();
             let start = start(&paths, Some(&home)).unwrap();
-            scan_as(&start, may_read_all, &mut |_| Ok(())).unwrap()
+            let (scan, _, problems) = scan_as(&start, may_read_all, &mut |_| Ok(())).unwrap();
+            (scan, problems)
         };
         let (all, problems) = scan(&[], true);
         assert_eq!((all.all.files, all.all.folders), (3, 7));
@@ -830,7 +867,7 @@ mod tests {
             root.unwrap().device += 1;
             scan_as(&start, false, &mut |_| Ok(())).unwrap()
         };
-        let (scan, problems) = elsewhere(start(&[], Some(&home)).unwrap());
+        let (scan, _, problems) = elsewhere(start(&[], Some(&home)).unwrap());
         assert_eq!(paths(&scan), ["disk"]);
         assert_eq!(scan.all.files, 2, "the file and the link");
         // Counting its snapshots would open it after all.
@@ -838,7 +875,7 @@ mod tests {
         assert!(scan.all.is_at_least && !problems.is_empty());
         // Here it is tried, and then it turns out to be another disk than it was.
         let named = [disk.to_str().unwrap().into()];
-        let (scan, _) = elsewhere(start(&named, Some(&home)).unwrap());
+        let (scan, _, _) = elsewhere(start(&named, Some(&home)).unwrap());
         assert!(scan.unread.paths.is_empty());
         assert_eq!(scan.mount_points.paths, named);
     }
@@ -883,7 +920,7 @@ mod tests {
             inside = openat(&inside, "a", OFlags::DIRECTORY, Mode::empty()).unwrap();
         }
         let start = start(&[top.to_str().unwrap().into()], None).unwrap();
-        let (scan, problems) = scan_as(&start, true, &mut |_| Ok(())).unwrap();
+        let (scan, _, problems) = scan_as(&start, true, &mut |_| Ok(())).unwrap();
         assert_eq!(scan.unread.paths.len(), 1);
         assert_eq!(scan.all.folders as usize, DEEPEST_FOLDER + 2);
         assert!(scan.all.is_at_least && !problems.is_empty());
