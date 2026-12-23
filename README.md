@@ -68,7 +68,7 @@ cargo fmt --check && cargo clippy --all-targets && cargo test --features crash-t
 ci/scan.sh && ci/deps.sh
 ```
 
-GitHub checks a pull request to `main` on Linux only. `ci/macos.sh` is the same for a Mac.
+GitHub checks a pull request to `main` on Linux only. `ci/macos.sh` runs all tests on a Mac.
 
 `ci/scan.sh` reads the whole Git history and refuses home folders, email addresses, keys and private network addresses. Use `example` names in code, tests and commits.
 

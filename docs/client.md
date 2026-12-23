@@ -55,7 +55,7 @@ No document at all means that Fleet was stopped or could not start.
 | `error` is not `null` | It could not be asked, or what is stored about it cannot be used. The values from before are still there if Fleet can read them |
 | `lost` is not `null` | The values from before were damaged and are gone. Only said once, by the refresh that replaced them |
 
-**Use `is_current`, not a rule of your own.** It is `true` only if there is a value, the last attempt went well, and the value is known to be at most 30 seconds old at `now_ms`. If you keep a document on the screen for longer, ask again. `fleet.status` does not have this field: right after a `--refresh`, a value without a `failure` is the current one.
+**Use `is_current`, not a rule of your own.** It is `true` only if there is a value, the last attempt went well, and the value is known to be at most 30 seconds old at `now_ms`. If you keep a document on the screen for longer, ask again. Show an `error` beside it: a value from a moment ago can still be current while the computer can no longer be asked. `fleet.status` does not have this field: right after a `--refresh`, a value without a `failure` is the current one.
 
 ### Why an attempt failed
 
