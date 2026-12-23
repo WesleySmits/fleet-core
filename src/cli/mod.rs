@@ -58,6 +58,8 @@ Commands:
   reconcile RUN                   Finish a run that stopped halfway, or put everything back.
                                   Of an operation it finds out how it ended
   rollback RUN                    Put back what a run or a whole sync changed
+  services [--all] [--target ID [--config PATH]]
+                                  Show which services and Docker containers run
   services stop NAME... [--target ID [--config PATH]] [--dry-run]
                                   Stop these Docker containers, and no others
   status [--target ID [--config PATH]] [--refresh]

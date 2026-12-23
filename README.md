@@ -51,7 +51,7 @@ target/release/fleet rollback 65e814b7
 target/release/fleet status --refresh
 ```
 
-[`fleet services stop NAME`](docs/services.md) stops exactly the Docker containers that you name, here or on a paired computer, and reads back that they stopped. [All changes like this](docs/operations.md) are planned, checked again and written down.
+[`fleet services`](docs/services.md) shows the background services and Docker containers, and which of them failed. [`fleet services stop NAME`](docs/services.md#stop-a-docker-container) stops exactly the Docker containers that you name, here or on a paired computer, and reads back that they stopped. [All changes like this](docs/operations.md) are planned, checked again and written down.
 
 [`fleet computer`](docs/computer.md) says which computer this is, with its system, model, processor and memory. This and [all other commands that look](docs/readers.md) change nothing, also work for a paired computer with `--target`, and say what they could not read.
 

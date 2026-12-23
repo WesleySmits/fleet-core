@@ -162,6 +162,8 @@ mod tests {
             id: id.repeat(16),
             name: name.into(),
             image: "example/web:1".into(),
+            status: "running".into(),
+            ports: Vec::new(),
             is_running: true,
             is_removed: false,
             restart: "no".into(),

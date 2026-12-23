@@ -189,6 +189,14 @@ pub fn size(bytes: u64) -> String {
     format!("{}.{} {unit}", tenths / 10, tenths % 10)
 }
 
+/// Exactly this wide, and with a sign if something is gone.
+pub fn fit(text: &str, width: usize) -> String {
+    match text.chars().count() > width {
+        true => text.chars().take(width - 1).chain(['…']).collect(),
+        false => format!("{text:<width$}"),
+    }
+}
+
 /// What there is to say about a source next to its data: nothing if it is
 /// complete, and otherwise why it is not. `name` starts the sentence.
 pub fn state<T>(name: &str, source: &Source<T>) -> String {
@@ -216,6 +224,12 @@ pub fn since(now_ms: u64, at_ms: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_text_that_is_too_long_shows_that() {
+        assert_eq!(fit("één", 4), "één ");
+        assert_eq!(fit("één twee", 4), "één…");
+    }
 
     #[test]
     fn a_size_has_a_unit_that_fits() {

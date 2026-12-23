@@ -19,7 +19,9 @@ pub fn run(mut args: lexopt::Parser, json: bool) -> Result<Reply, Error> {
         }
     }
     ask(place, &Question::Computer, json, |seen, title| {
-        let Seen::Computer(computer) = seen;
+        let Seen::Computer(computer) = seen else {
+            return Err(fleet::look::mixed_up());
+        };
         let mut reply = Reply::new(&computer, title.to_owned() + &text(&computer))?;
         reply.exit = u8::from(computer.system.has_failed() || computer.hardware.has_failed());
         Ok(reply)

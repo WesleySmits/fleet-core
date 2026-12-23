@@ -1,3 +1,64 @@
+# Services and Docker
+
+```sh
+fleet services
+fleet services --all
+fleet services --target laptop
+```
+
+```text
+Docker                                   State           Details
+web                                      running         example/web:1  127.0.0.1:8080
+db                                       running         example/db:1
+Not shown: 3 more do not run. --all shows them.
+
+Services of this user                    State           Details
+com.example.sync                         running         process 561
+com.example.nightly                      failed          ended with 3
+Not shown: 188 of the system run, 12 apps that are open, and 240 others do not run. --all shows them.
+```
+
+This shows what works in the background, on this computer or on [a paired one](pairing.md). It reads everything at this moment, changes nothing and stores nothing. It keeps to [the rules for every command that looks](readers.md).
+
+Without `--all` you see what runs or went wrong and does not belong to the operating system. The rest is counted. `--json` always has everything.
+
+## Where it comes from
+
+| Source | What it is |
+|---|---|
+| `docker` | All containers of the Docker that `docker` uses for you |
+| `user` | What `launchd` or `systemd` runs for the user who is asked |
+| `system` | What `launchd` or `systemd` runs for the computer itself |
+
+- **On macOS `user` has the services of the session with a screen, and those that run for the user without one.** What needs a screen is only there while that user is logged in on it. On Linux it is `absent` if the user has no session of `systemd`.
+- **Docker that is installed and does not answer is `failed`**, with `not-reachable`. It was maybe not started. If there is no `docker`, or it is set to use another computer, the source is `absent`.
+- `launchd` and `systemd` tell only what was loaded. A service that somebody turned off is not in the list.
+- **Fleet does not ask for arguments, environment or paths**, because those can hold secrets.
+
+## Services in JSON
+
+`--json` prints a `fleet.services` document with `now_ms` and the three sources. `system` and `user` have `services`, and `services_left_out` with how many did not fit:
+
+| Field | Meaning |
+|---|---|
+| `name` | As `launchd` or `systemd` calls it, without `.service` |
+| `state` | `running`, `failed` (it does not run, and it ended with an error the last time, also if it is started again after a while) or `idle` (it does not run, and nothing says that this is wrong) |
+| `origin` | `system` if it is a part of the operating system, `app` for a program with windows on macOS, or `other`. It goes by the name, so it is only a help to find your own |
+| `pid` | The main process, or `null` |
+| `last_exit` | How it ended the last time, or `null` if it never did, or nobody knows. Below zero is a signal |
+
+`docker` has `containers` and `containers_left_out`:
+
+| Field | Meaning |
+|---|---|
+| `id`, `name`, `image` | The whole ID, and what the container and its image are called |
+| `is_running` | Also `true` for one that is paused |
+| `status` | The word of Docker, such as `running`, `paused`, `restarting` or `exited` |
+| `restart` | When Docker starts it again by itself: `no`, `always`, `unless-stopped` or `on-failure` |
+| `ports` | What can be reached from outside it: `port` on the computer, `inside` for the one in the container, such as `80/tcp`, and `is_local`, which is `true` if only that computer itself can reach it |
+
+The exit code is 1 if a source is `failed`.
+
 # Stop a Docker container
 
 ```console

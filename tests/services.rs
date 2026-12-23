@@ -1,4 +1,5 @@
-//! `fleet services stop`: containers, on this computer and on another one. A script
+//! `fleet services`: what works in the background, and stopping containers, on this
+//! computer and on another one. A script
 //! stands for `docker`. It gives the same answers for a folder with one file for each
 //! container. One test uses the real one, if that is there.
 
@@ -20,11 +21,13 @@ mod world;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
+use std::time::{Duration, Instant};
 
-use fleet::contract::decode;
+use fleet::contract::{decode, encode};
 use fleet::error::{Error, ErrorCode};
 use fleet::measure::clock;
 use fleet::model::*;
+use fleet::services::{Containers, Services};
 use fleet::worker::{Reply, Request};
 use route::{Two, perform};
 use talk::*;
@@ -94,7 +97,14 @@ impl Docker {
 
     fn add(&self, first: &str, name: &str, how: &str) {
         let id = id(first);
-        let line = format!("[\"{id}\",\"/{name}\",\"example/{name}:1\",{how}]\n");
+        let status = if how.starts_with("true") {
+            "running"
+        } else {
+            "exited"
+        };
+        let ports = r#"{"80/tcp":[{"HostIp":"127.0.0.1","HostPort":"8080"}],"90/tcp":null}"#;
+        let line =
+            format!("[\"{id}\",\"/{name}\",\"example/{name}:1\",\"{status}\",{ports},{how}]\n");
         self.set(&format!("all/{id}"), &line);
     }
 
@@ -102,7 +112,7 @@ impl Docker {
     fn running(&self) -> Vec<String> {
         let files = fs::read_dir(self.0.join("all")).unwrap();
         let lines = files.map(|file| fs::read_to_string(file.unwrap().path()).unwrap());
-        let lines = lines.filter(|line| line.contains(":1\",true"));
+        let lines = lines.filter(|line| line.contains("},true"));
         let mut names: Vec<_> = lines
             .map(|line| line.split('"').nth(3).unwrap()[1..].to_owned())
             .collect();
@@ -719,4 +729,140 @@ fn a_docker_that_hangs_is_not_reachable() {
     let out = world.fleet(&stop(&["web", "--json"]));
     assert_eq!(error(&out), ErrorCode::NotReachable);
     assert_eq!(docker.stops(), 0);
+}
+
+fn services(out: &Output) -> Services {
+    decode(&out.stdout).unwrap_or_else(|e| panic!("{e}: {out:?}"))
+}
+
+fn names(containers: &Containers) -> Vec<&str> {
+    let all = containers.containers.iter();
+    all.map(|container| &*container.name).collect()
+}
+
+#[test]
+fn it_shows_what_runs_and_changes_nothing() {
+    let world = World::new();
+    let docker = Docker::new(&world);
+    let (text, json) = world.both(&["services"]);
+    assert_eq!(json.status.code(), Some(0), "{json:?}");
+    let seen = services(&json);
+    let found = seen.docker.data().unwrap();
+    assert_eq!(names(found), ["db", "temporary", "web", "old"]);
+    let (db, old) = (&found.containers[0], &found.containers[3]);
+    assert_eq!((db.is_running, old.is_running), (true, false));
+    assert_eq!(
+        (&*db.id, &*db.image, &*db.restart),
+        (&*id("cd"), "example/db:1", "always")
+    );
+    let [port] = &db.ports[..] else {
+        panic!("{db:?}")
+    };
+    assert_eq!(
+        (port.port, port.is_local, &*port.inside),
+        (8080, true, "80/tcp")
+    );
+
+    assert!(text.contains("127.0.0.1:8080"), "{text}");
+    assert!(!text.contains("example/old:1"), "{text}");
+    assert!(text.contains("1 more do not run"), "{text}");
+    let all = stdout(&world.fleet(&["services", "--all"]));
+    assert!(all.contains("example/old:1"), "{all}");
+    assert_eq!(docker.stops(), 0);
+    let calls = fs::read_to_string(docker.0.join("calls")).unwrap();
+    for word in [
+        ".Config.Env",
+        ".Config.Cmd",
+        ".Args",
+        ".Config.Entrypoint",
+        "{{json .}}",
+    ] {
+        assert!(!calls.contains(word), "{word}: {calls}");
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn it_knows_the_services_of_the_computer() {
+    let seen = services(&World::new().fleet(&["services", "--json"]));
+    let system = seen.system.data().unwrap();
+    assert!(system.services.len() > 50);
+    let logging = system.services.iter().find(|s| s.name == "com.apple.logd");
+    let logging = logging.unwrap();
+    let pid = logging.pid.unwrap().to_string();
+    let name = route::run("/bin/ps", &["-o", "ucomm=", "-p", &pid]);
+    assert_eq!(String::from_utf8(name).unwrap().trim(), "logd");
+}
+
+#[test]
+fn a_docker_that_is_not_there_is_not_one_without_containers() {
+    let world = World::new();
+    let docker = Docker::new(&world);
+    let look = |code, state, why: Option<ErrorCode>| {
+        let (text, json) = world.both(&["services"]);
+        assert_eq!(json.status.code(), Some(code), "{json:?}");
+        let docker = services(&json).docker;
+        assert_eq!(docker.state(), state);
+        let first = docker.problems().first().map(|p| p.error.code);
+        assert_eq!(first, why, "{text}");
+        assert_eq!(docker.data().is_some(), why.is_none());
+        text
+    };
+    for id in ["ab", "cd", "ef", "01"].map(id) {
+        fs::remove_file(docker.0.join("all").join(id)).unwrap();
+    }
+    let text = look(0, SourceState::Complete, None);
+    assert!(text.contains("(nothing)"), "{text}");
+
+    docker.set("engine", "");
+    let text = look(1, SourceState::Failed, Some(ErrorCode::NotReachable));
+    assert!(text.contains("Docker: could not be read"), "{text}");
+
+    docker.set("endpoint", "ssh://laptop.example");
+    look(0, SourceState::Absent, Some(ErrorCode::WrongTarget));
+}
+
+/// Another computer waits half a minute for all of it.
+#[test]
+fn a_slow_docker_does_not_hide_the_others() {
+    let two = Two::new();
+    two.pair();
+    let docker = Docker::new(&two.laptop);
+    docker.set("later-info", "sleep 3\n");
+    docker.set("later-ps", "sleep 5\n");
+    docker.set("later-inspect", "sleep 5\n");
+    let began = Instant::now();
+    let out = two.fleet(&two.desk, &["services", "--target", "laptop", "--json"]);
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    let seen = services(&out);
+    assert_eq!(seen.docker.problems()[0].error.code, ErrorCode::TimedOut);
+    assert_ne!(seen.system.state(), SourceState::Failed);
+    assert!(began.elapsed() < Duration::from_secs(20));
+}
+
+/// Looking needs no permission to change something.
+#[test]
+fn another_computer_shows_its_own_services() {
+    let two = Two::new();
+    two.pair();
+    Docker::new(&two.laptop);
+    let out = two.fleet(&two.desk, &["services", "--target", "laptop", "--json"]);
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    let there = services(&out);
+    assert_eq!(
+        names(there.docker.data().unwrap()),
+        ["db", "temporary", "web", "old"]
+    );
+    let text = stdout(&two.fleet(&two.desk, &["services", "--target", "laptop"]));
+    assert!(text.starts_with("Target: laptop\nDocker"), "{text}");
+}
+
+/// Each field that a client can count on is there, and no other one.
+#[test]
+fn clients_can_rely_on_this_document() {
+    let promised = include_bytes!("client/services.json");
+    let services: Services = decode(promised).unwrap();
+    let [now, promised] = [&encode(&services).unwrap()[..], promised]
+        .map(|bytes| serde_json::from_slice::<serde_json::Value>(bytes).unwrap());
+    assert_eq!(now, promised);
 }

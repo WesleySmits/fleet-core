@@ -58,7 +58,7 @@ Without asking on the target again, the controller may:
 
 **Other changes need a permission of their own.** With `--allow-changes` the controller may also:
 
-- [stop the Docker containers](services.md) that somebody names there. One that was made to be removed when it stops is gone then
+- [stop the Docker containers](services.md#stop-a-docker-container) that somebody names there. One that was made to be removed when it stops is gone then
 
 The offer names each kind before you type `yes`, and the pairing keeps that list. A pairing without it, also one from before this existed, refuses such a change with `not-permitted`. If a later version of Fleet can do something new, an old pairing does not allow it. To add or take away the permission, make a new offer and accept it.
 

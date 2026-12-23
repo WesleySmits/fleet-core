@@ -1,6 +1,6 @@
 # Commands that look
 
-`fleet computer` looks at what is on a computer. It changes nothing there. These rules are for it and for every command like it, and a new one has to keep them.
+`fleet computer` and `fleet services` look at what is on a computer. They change nothing there. These rules are for them and for every command like it, and a new one has to keep them.
 
 ## What could not be read
 
@@ -48,4 +48,9 @@ Most things are read from the operating system directly. Where that is not possi
 - If it is not on this computer, the source is `absent`. If Fleet may not look whether it is there, that is a failure.
 - If you stop Fleet with Ctrl-C in the middle, such a program can go on by itself until it is done.
 
-At this moment only `docker` is one, for [stopping a container](services.md#if-docker-does-not-answer).
+These are the programs:
+
+| Program | For |
+|---|---|
+| `/bin/launchctl`, or `systemctl` on Linux | [Services](services.md) |
+| `docker` | [Containers](services.md#if-docker-does-not-answer) |

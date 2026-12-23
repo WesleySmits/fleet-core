@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use crate::computer::{self, Computer};
 use crate::error::{Error, ErrorCode};
 use crate::model::Millis;
+use crate::services::{self, Services};
 
 /// Everything that can be asked. It is a closed list, and none of it holds a
 /// command, a program or an option of one.
@@ -18,6 +19,8 @@ use crate::model::Millis;
 pub enum Question {
     /// Which computer this is.
     Computer,
+    /// What works in the background: services and containers.
+    Services,
 }
 
 /// The answer to the question with the same name.
@@ -25,13 +28,15 @@ pub enum Question {
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
 pub enum Seen {
     Computer(Computer),
+    Services(Services),
 }
 
 impl Seen {
     pub fn answers(&self, question: &Question) -> bool {
-        match (question, self) {
-            (Question::Computer, Self::Computer(_)) => true,
-        }
+        matches!(
+            (question, self),
+            (Question::Computer, Self::Computer(_)) | (Question::Services, Self::Services(_))
+        )
     }
 }
 
@@ -41,7 +46,7 @@ impl Question {
     /// it is, without an end.
     pub fn is_slow(&self) -> bool {
         match self {
-            Self::Computer => false,
+            Self::Computer | Self::Services => false,
         }
     }
 }
@@ -77,9 +82,9 @@ pub fn answer(
     here: &Here<'_>,
     tell: &mut dyn FnMut(Progress) -> Result<(), Error>,
 ) -> Result<Seen, Error> {
-    let _ = tell;
     match question {
         Question::Computer => Ok(Seen::Computer(computer::read(here.clock))),
+        Question::Services => services::read(here, tell).map(Seen::Services),
     }
 }
 

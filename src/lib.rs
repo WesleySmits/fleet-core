@@ -23,6 +23,7 @@ pub mod pair;
 pub mod plan;
 pub mod remote;
 pub mod rollback;
+pub mod services;
 mod ssh;
 pub mod status;
 pub mod store;
