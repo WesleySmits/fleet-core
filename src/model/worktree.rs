@@ -67,13 +67,14 @@ pub struct Tasks {
     pub last_active_ms: Option<Millis>,
 }
 
-/// Never with what a program was started with, because that can hold a secret.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+/// Only how many: which ones they are is private, and says nothing about the worktree.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Processes {
     pub count: u32,
-    /// The names of the first ones.
-    pub names: Vec<String>,
+    /// Whether the system also told about the programs of other users. A Mac only does
+    /// that for root, so this does not keep a worktree. It has to be shown.
+    pub has_other_users: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -249,7 +250,13 @@ pub fn judge(facts: &Facts, now_ms: Millis) -> Verdict {
         is_active |= last_active_ms.is_some_and(is_recent);
     }
     found.when(is_active, Reason::RecentlyActive);
-    if let Some(Processes { count, names: _ }) = processes {
+    // Without the other users nothing on a Mac could ever go. What they change shows as
+    // a change. What they only read does not.
+    if let Some(Processes {
+        count,
+        has_other_users: _,
+    }) = processes
+    {
         found.when(*count > 0, Reason::InUse);
     }
     let is_quiet_known = tasks.is_some() && processes.is_some() && last_change_ms.is_some();

@@ -114,6 +114,14 @@ fn table(list: &List, now_ms: u64, read_at_ms: u64) -> String {
             let _ = write!(text, ", of which {} is not shared with a copy", size(alone));
         }
         text.push_str(".\n");
+        let is_blind = |one: &Worktree| {
+            let processes = one.facts.processes;
+            one.verdict.is_removable() && processes.is_none_or(|p| !p.has_other_users)
+        };
+        if list.worktrees.iter().any(is_blind) {
+            text += "Fleet cannot see here whether a program of another user works in one of \
+                     these.\n";
+        }
     }
     text
 }

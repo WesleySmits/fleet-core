@@ -450,13 +450,10 @@ fn a_program_that_uses_a_worktree_keeps_it() {
         works = Some(start(sleep.args(["600"]).current_dir(side)));
     };
     let found = shop.only(&side, work, Reason::InUse);
-    let used = found.facts.processes.unwrap();
-    assert_eq!(
-        (used.count, &used.names[..]),
-        (1, &["sleep".to_owned()][..])
-    );
-    // Not what it was started with.
-    assert!(!format!("{:?}", shop.examine(&side)).contains("600"));
+    assert_eq!(found.facts.processes.unwrap().count, 1);
+    // Not which one, and not what it was started with.
+    let all = format!("{:?}", shop.examine(&side));
+    assert!(!all.contains("sleep") && !all.contains("600"), "{all}");
     drop(works.take());
 
     let open = |side: &Path| {
@@ -707,6 +704,11 @@ fn the_list_has_every_worktree_and_shows_what_was_stored() {
     ];
     assert!(order.is_sorted_by_key(|name| at(name)), "{text}");
     assert!(text.contains("never used"), "{text}");
+    // Only the programs of root and in a container of one user are all to be seen.
+    let sees_all = found.worktrees[0].facts.processes.unwrap().has_other_users;
+    assert_eq!(text.contains("a program of another user works"), !sees_all);
+    #[cfg(target_os = "macos")]
+    assert_eq!(sees_all, rustix::process::geteuid().is_root());
     assert!(
         text.contains("untracked") && text.contains("folder missing"),
         "{text}"

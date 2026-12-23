@@ -52,7 +52,7 @@ These are the programs:
 
 | Program | For |
 |---|---|
-| `/bin/ps`, only on macOS | [Processes](processes.md) |
+| `/bin/ps`, only on macOS | [Processes](processes.md) and [which programs use a worktree](worktrees.md#programs) |
 | `/bin/launchctl`, or `systemctl` on Linux | [Services](services.md) |
 | `docker` | [Containers](services.md#if-docker-does-not-answer) |
 | `/usr/bin/git` | [Projects](projects.md#how-it-asks-git) and [whether work is merged](worktrees.md#is-the-work-merged) |

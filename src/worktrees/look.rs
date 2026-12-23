@@ -61,7 +61,8 @@ pub struct Around {
     pub tasks: Source<u32>,
     pub processes: Source<u32>,
     by_tasks: Option<BTreeMap<PathBuf, Tasks>>,
-    by_processes: Option<BTreeMap<PathBuf, Processes>>,
+    by_processes: Option<BTreeMap<PathBuf, u32>>,
+    has_other_users: bool,
 }
 
 impl Look<'_> {
@@ -289,6 +290,7 @@ impl Look<'_> {
             processes: Source::failed(read_at_ms, nobody()),
             by_tasks: None,
             by_processes: None,
+            has_other_users: false,
         };
         for asked in asked {
             match asked {
@@ -312,7 +314,8 @@ impl Look<'_> {
                     around.tasks = Source::without(read_at_ms, e);
                 }
                 Asked::Processes(Ok(seen)) => {
-                    around.by_processes = Some(seen.inside);
+                    around.has_other_users = seen.has_other_users;
+                    around.by_processes = seen.is_whole.then_some(seen.inside);
                     around.processes = Source::new(read_at_ms, seen.count, seen.problems);
                 }
                 Asked::Processes(Err(e)) => {
@@ -331,7 +334,10 @@ impl Around {
         let tasks = self.by_tasks.as_ref();
         found.facts.tasks = tasks.map(|all| all.get(path).copied().unwrap_or_default());
         let processes = self.by_processes.as_ref();
-        found.facts.processes = processes.map(|all| all.get(path).cloned().unwrap_or_default());
+        found.facts.processes = processes.map(|all| Processes {
+            count: all.get(path).copied().unwrap_or_default(),
+            has_other_users: self.has_other_users,
+        });
     }
 }
 

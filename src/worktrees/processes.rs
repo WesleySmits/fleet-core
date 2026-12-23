@@ -1,5 +1,5 @@
-//! Which programs work in a folder: it is their current folder, or they have
-//! something in it open. Their names are kept, and never what they were started with.
+//! How many programs work in a folder: it is their current folder, or they have
+//! something in it open. Which programs these are is not kept.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -7,17 +7,18 @@ use std::sync::atomic::AtomicBool;
 
 use crate::error::{Error, ErrorCode};
 use crate::model::Problems;
-use crate::model::worktree::Processes;
-
-/// The most names of programs for one folder.
-const MOST_NAMES: usize = 5;
 
 /// What was seen of the programs on this computer.
 #[derive(Default)]
 pub struct Seen {
     /// How many programs could be read.
     pub count: u32,
-    pub inside: BTreeMap<PathBuf, Processes>,
+    /// How many work in each folder.
+    pub inside: BTreeMap<PathBuf, u32>,
+    /// Whether all programs of this user could be read. If not, one of the others can
+    /// be in any folder.
+    pub is_whole: bool,
+    pub has_other_users: bool,
     pub problems: Problems,
 }
 
@@ -28,7 +29,7 @@ struct Folders<'a> {
 }
 
 impl Folders<'_> {
-    fn add<'p>(&mut self, name: &str, paths: impl Iterator<Item = &'p Path>) {
+    fn add<'p>(&mut self, paths: impl Iterator<Item = &'p Path>) {
         self.seen.count += 1;
         let around = |path: &Path| {
             // One of these can be in another one.
@@ -37,12 +38,26 @@ impl Folders<'_> {
         };
         let inside: BTreeSet<_> = paths.flat_map(around).collect();
         for folder in inside {
-            let found = self.seen.inside.entry(folder).or_default();
-            found.count += 1;
-            let is_new = !found.names.iter().any(|known| known == name);
-            if is_new && found.names.len() < MOST_NAMES {
-                found.names.push(name.into());
-            }
+            *self.seen.inside.entry(folder).or_default() += 1;
+        }
+    }
+
+    /// Says what the system did not tell.
+    fn finish(&mut self, own_unread: usize, others: Option<String>) {
+        self.seen.is_whole = own_unread == 0;
+        if own_unread > 0 {
+            let message = format!(
+                "{own_unread} programs of this user do not show what they use, so nobody knows \
+                 whether they work in a worktree"
+            );
+            let error = Error::new(ErrorCode::Unreadable, message);
+            self.seen.problems.add(error);
+        }
+        self.seen.has_other_users = others.is_none();
+        if let Some(message) = others {
+            self.seen
+                .problems
+                .add(Error::new(ErrorCode::NotPermitted, message));
         }
     }
 }
@@ -62,10 +77,6 @@ pub fn read(folders: &BTreeSet<PathBuf>, stop: &AtomicBool) -> Result<Seen, Erro
     }
 }
 
-fn others(message: String) -> Error {
-    Error::new(ErrorCode::NotPermitted, message)
-}
-
 #[cfg(target_os = "macos")]
 mod system {
     use std::ffi::OsString;
@@ -77,49 +88,76 @@ mod system {
     use crate::tool::Tool;
 
     const LSOF: &str = "/usr/sbin/lsof";
+    const PS: &str = "/bin/ps";
     const LIMIT: Duration = Duration::from_secs(20);
     const MOST: usize = 16 * 1024 * 1024;
 
     pub fn read(all: &mut Folders<'_>, stop: &AtomicBool) -> Result<(), Error> {
+        let ask = |tool: Tool| {
+            let told = tool.limit(LIMIT).most(MOST).run_while(&mut || match stop
+                .load(Ordering::Relaxed)
+            {
+                true => Err(Error::new(ErrorCode::Internal, "nobody waits for it")),
+                false => Ok(()),
+            });
+            told?.success()
+        };
+        let user = rustix::process::geteuid();
+        let running = || {
+            let list = ask(Tool::new(PS).args(["-A", "-o", "pid=,uid=,stat="]))?;
+            Ok::<_, Error>(own(&list, user.as_raw()))
+        };
+        let before = running()?;
         // No names of computers or ports, no warnings, and for each open file only its
         // name.
-        let tool = Tool::new(LSOF).args(["-n", "-P", "-w", "-F", "pcn"]);
-        let told = tool.limit(LIMIT).most(MOST).run_while(&mut || match stop
-            .load(Ordering::Relaxed)
-        {
-            true => Err(Error::new(ErrorCode::Internal, "nobody waits for it")),
-            false => Ok(()),
-        })?;
-        parse(&told.success()?, all);
-        if !rustix::process::geteuid().is_root() {
-            let message = "macOS does not tell what the programs of other users have open";
-            all.seen.problems.add(others(message.into()));
-        }
+        let told = ask(Tool::new(LSOF).args(["-n", "-P", "-w", "-F", "pn"]))?;
+        let seen = parse(&told, all);
+        // `lsof` leaves out what it cannot read. What was there all the time has to be
+        // in its answer.
+        let after = running()?;
+        let unread = before.intersection(&after).filter(|id| !seen.contains(id));
+        let others = "macOS does not tell what the programs of other users have open";
+        let others = (!user.is_root()).then(|| others.to_owned());
+        all.finish(unread.count(), others);
         Ok(())
     }
 
+    /// The numbers of the programs that have the rights of this user. One that ended and
+    /// that nobody asked about yet (`Z`) uses nothing any more.
+    pub fn own(list: &[u8], user: u32) -> BTreeSet<u32> {
+        let list = String::from_utf8_lossy(list);
+        let own = list.lines().filter_map(|line| {
+            let mut parts = line.split_whitespace();
+            let (id, owner) = (parts.next()?.parse().ok()?, parts.next()?);
+            let has_ended = parts.next()?.starts_with('Z');
+            (owner.parse() == Ok(user) && !has_ended).then_some(id)
+        });
+        own.collect()
+    }
+
     /// Each line begins with a letter that says what it is. A program begins with `p`.
-    pub fn parse(output: &[u8], all: &mut Folders<'_>) {
-        let mut name = None::<String>;
+    /// Gives the numbers of all programs.
+    pub fn parse(output: &[u8], all: &mut Folders<'_>) -> BTreeSet<u32> {
+        let mut seen = BTreeSet::new();
         let mut paths: Vec<PathBuf> = Vec::new();
-        let mut end = |name: Option<String>, paths: &mut Vec<PathBuf>| {
-            if let Some(name) = name {
-                all.add(&name, paths.iter().map(PathBuf::as_path));
-            }
-            paths.clear();
-        };
         for line in output.split(|b| *b == b'\n') {
             match line {
-                [b'p', ..] => end(name.replace(String::new()), &mut paths),
-                [b'c', text @ ..] => {
-                    let text = plain(text);
-                    name = Some(text.to_string_lossy().into_owned());
+                [b'p', id @ ..] => {
+                    if !seen.is_empty() {
+                        all.add(paths.iter().map(PathBuf::as_path));
+                        paths.clear();
+                    }
+                    let id = std::str::from_utf8(id).ok().and_then(|id| id.parse().ok());
+                    seen.insert(id.unwrap_or(0));
                 }
                 [b'n', path @ ..] if path.starts_with(b"/") => paths.push(plain(path).into()),
                 _ => {}
             }
         }
-        end(name, &mut paths);
+        if !seen.is_empty() {
+            all.add(paths.iter().map(PathBuf::as_path));
+        }
+        seen
     }
 
     /// In the plain language that a tool gets, everything that is not ASCII is written
@@ -173,7 +211,8 @@ mod system {
 
     pub fn read(all: &mut Folders<'_>, stop: &AtomicBool) -> Result<(), Error> {
         let wrong = |e| Error::new(ErrorCode::Unreadable, format!("cannot read /proc: {e}"));
-        let mut hidden = 0;
+        let user = rustix::process::geteuid().as_raw();
+        let (mut own_unread, mut others, mut has_first) = (0, 0, false);
         for entry in fs::read_dir("/proc").map_err(wrong)? {
             if stop.load(Ordering::Relaxed) {
                 return Err(Error::new(ErrorCode::Internal, "nobody waits for it"));
@@ -183,31 +222,62 @@ mod system {
             if !entry.file_name().to_str().is_some_and(is_number) {
                 continue;
             }
-            match program(&entry.path()) {
-                Ok((name, paths)) => all.add(&name, paths.iter().map(PathBuf::as_path)),
-                Err(e) if e.kind() == ErrorKind::PermissionDenied => hidden += 1,
-                // It ended in the meantime.
-                Err(_) => {}
+            has_first |= entry.file_name() == "1";
+            let folder = entry.path();
+            match program(&folder) {
+                Ok(paths) => all.add(paths.iter().map(PathBuf::as_path)),
+                Err(e) if has_ended(&e) => {}
+                Err(_) => match fs::read_to_string(folder.join("status")) {
+                    Ok(status) if is_of(&status, user) == Some(false) => others += 1,
+                    Err(e) if has_ended(&e) => {}
+                    // Its own, or nobody knows of whom.
+                    _ => own_unread += 1,
+                },
             }
         }
-        if hidden > 0 {
-            let message = format!("{hidden} programs of other users do not show what they use");
-            all.seen.problems.add(others(message));
-        }
+        let others = match (others, has_first) {
+            (0, true) => None,
+            // The system can also leave them out of the list.
+            (0, false) => Some("this system does not show the programs of other users".into()),
+            _ => Some(format!(
+                "{others} programs of other users do not show what they use"
+            )),
+        };
+        all.finish(own_unread, others);
         Ok(())
     }
 
-    fn program(folder: &Path) -> std::io::Result<(String, Vec<PathBuf>)> {
+    /// The system says either one of these if the program is not there any more.
+    fn has_ended(e: &std::io::Error) -> bool {
+        let gone = rustix::io::Errno::SRCH.raw_os_error();
+        e.kind() == ErrorKind::NotFound || e.raw_os_error() == Some(gone)
+    }
+
+    /// Whether a program has the rights of this user, from its `status`. The owner of its
+    /// folder does not say it: that is root for each program that guards its memory.
+    pub fn is_of(status: &str, user: u32) -> Option<bool> {
+        let line = status.lines().find_map(|line| line.strip_prefix("Uid:"))?;
+        // First the one who started it, then the one whose rights it has.
+        let owner: u32 = line.split_whitespace().nth(1)?.parse().ok()?;
+        Some(owner == user)
+    }
+
+    fn program(folder: &Path) -> std::io::Result<Vec<PathBuf>> {
         let mut paths = vec![fs::read_link(folder.join("cwd"))?];
-        // A program can be gone from the disk, and one of the system has none.
-        paths.extend(fs::read_link(folder.join("exe")).ok());
+        let mut add = |link: PathBuf| match fs::read_link(link) {
+            Ok(path) => {
+                paths.push(path);
+                Ok(())
+            }
+            // One of the system has no program, and a file can be closed in the meantime.
+            Err(e) if has_ended(&e) => Ok(()),
+            Err(e) => Err(e),
+        };
+        add(folder.join("exe"))?;
         for open in fs::read_dir(folder.join("fd"))? {
-            // Closed in the meantime.
-            paths.extend(open.and_then(|open| fs::read_link(open.path())).ok());
+            add(open?.path())?;
         }
-        let name = fs::read(folder.join("comm"))?;
-        let name = String::from_utf8_lossy(name.trim_ascii_end()).into_owned();
-        Ok((name, paths))
+        Ok(paths)
     }
 }
 
@@ -222,16 +292,48 @@ mod tests {
             folders: &folders,
             seen: Seen::default(),
         };
-        let mut add = |name, paths: &[&str]| all.add(name, paths.iter().map(Path::new));
-        add("sh", &["/a/one", "/a/one/x", "/"]);
-        add("sh", &["/a/one/in/deep/er"]);
-        add("vim", &["/a/ones", "/a", "/b/a/two"]);
+        let mut add = |paths: &[&str]| all.add(paths.iter().map(Path::new));
+        add(&["/a/one", "/a/one/x", "/"]);
+        add(&["/a/one/in/deep/er"]);
+        add(&["/a/ones", "/a", "/b/a/two"]);
         assert_eq!(all.seen.count, 3);
-        let inside = |path: &str| all.seen.inside.get(Path::new(path)).cloned();
-        let one = inside("/a/one").unwrap();
-        assert_eq!((one.count, one.names), (2, vec!["sh".to_owned()]));
-        assert_eq!(inside("/a/one/in").unwrap().count, 1);
+        let inside = |path: &str| all.seen.inside.get(Path::new(path)).copied();
+        assert_eq!(inside("/a/one"), Some(2));
+        assert_eq!(inside("/a/one/in"), Some(1));
         assert_eq!(inside("/a/two"), None);
+    }
+
+    #[test]
+    fn an_own_program_that_shows_nothing_makes_it_unknown_and_another_user_does_not() {
+        let folders = BTreeSet::new();
+        let finish = |own, others: Option<&str>| {
+            let mut all = Folders {
+                folders: &folders,
+                seen: Seen::default(),
+            };
+            all.finish(own, others.map(str::to_owned));
+            (all.seen.is_whole, all.seen.has_other_users)
+        };
+        assert_eq!(finish(0, None), (true, true));
+        assert_eq!(finish(0, Some("x")), (true, false));
+        assert_eq!(finish(1, None), (false, true));
+        assert_eq!(finish(1, Some("x")), (false, false));
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn the_owner_of_a_program_is_the_one_whose_rights_it_has() {
+        let status = "Name:\tx\nUid:\t1000\t0\t0\t0\nGid:\t1000\t1000\t1000\t1000\n";
+        assert_eq!(system::is_of(status, 1000), Some(false));
+        assert_eq!(system::is_of(status, 0), Some(true));
+        assert_eq!(system::is_of("Name:\tx\n", 0), None);
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn programs_that_ended_or_have_the_rights_of_another_user_are_not_missed() {
+        let list = b"    1     0 Ss\n  20   501 S+\n  21   501 Z\n  22  5010 S\n  23   501 R\n";
+        assert_eq!(system::own(list, 501), BTreeSet::from([20, 23]));
     }
 
     #[test]
@@ -242,11 +344,11 @@ mod tests {
             folders: &folders,
             seen: Seen::default(),
         };
-        let text = b"p1\ncsh\nfcwd\nn/a/\\xc3\\xa9 x\nftxt\nn/bin/sh\nf3\nn->0x12\n\
-            p23\ncodd\\x20one\nfcwd\nn/a/b\\nc\\\\/d\np4\ncidle\nfcwd\nn/\n";
-        system::parse(text, &mut all);
+        let text = b"p1\nfcwd\nn/a/\\xc3\\xa9 x\nftxt\nn/bin/sh\nf3\nn->0x12\n\
+            p23\nfcwd\nn/a/b\\nc\\\\/d\np4\nfcwd\nn/\n";
+        assert_eq!(system::parse(text, &mut all), BTreeSet::from([1, 4, 23]));
         assert_eq!(all.seen.count, 3);
-        let names: Vec<_> = all.seen.inside.values().map(|one| &one.names[..]).collect();
-        assert_eq!(names, [["odd one"], ["sh"]]);
+        let inside: Vec<_> = all.seen.inside.into_iter().collect();
+        assert_eq!(inside, [("/a/b\nc\\".into(), 1), ("/a/é x".into(), 1)]);
     }
 }

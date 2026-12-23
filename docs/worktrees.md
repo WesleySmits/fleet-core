@@ -20,6 +20,7 @@ ID                  Size  Project           Branch                Stays
               /home/example/worktrees/shop/cart
 
 2 can go. Together they take 712.4 MiB.
+Fleet cannot see here whether a program of another user works in one of these.
 ```
 
 **Fleet only looks. It removes nothing.** Without `--refresh` you see the last result at once. With `--target ID` you see the worktrees of a paired computer, which looks itself.
@@ -49,7 +50,7 @@ If none of the reasons below is there. **What Fleet could not find out always ke
 | `submodules` | It has submodules, or had them. They can hold work of their own |
 | `nested-repository` | There is another repository or checkout in it, of Git, Mercurial, Jujutsu or Subversion |
 | `other-disk` | Another disk begins in it |
-| `activity-unknown` | It is not known whether something happens in it, for example because the tasks could not be read |
+| `activity-unknown` | It is not known whether something happens in it, for example because the tasks could not be read, or because one of your own programs does not show what it uses |
 | `incomplete` | Something else could not be read. `problems` says what |
 
 A worktree that is on a disk that is away is `incomplete`, and not `folder-missing`. So is a folder that is no longer what Git means, for example because another repository is there now. A copy that was made without Git is not in the list.
@@ -71,9 +72,13 @@ The time of a file is when its contents or its settings changed. So a file that 
 
 ### Programs
 
-On a Mac Fleet asks `lsof`, and on Linux it reads `/proc`. It keeps the names of at most five programs for each worktree, and never what they were started with.
+On a Mac Fleet asks `ps` and `lsof`, and on Linux it reads `/proc`. It keeps only how many programs work in each worktree: not their names, and not what they were started with.
 
-The system does not tell what the programs of **other users** have open. Fleet says so each time under the list. It does not keep each worktree because of this: then none could ever go. A program of another user that changes something shows itself with a new time. One that only reads does not.
+**Your own programs.** If one of them does not show what it uses, it can be in any worktree. Then all of them stay, as `activity-unknown`. On Linux this is so for each program that guards its memory, such as `ssh-agent`. A program counts as yours if it has your rights, whoever started it.
+
+**The programs of other users.** A Mac tells only root what these have open, and Linux too. This does not keep a worktree, because then none could ever go. So Fleet says it each time: in a line under the list, in the problems of `processes`, and as `has_other_users: false` in the facts of each worktree. If a program of another user changes something, that file has a new time. If it only reads, or waits, nothing shows it.
+
+On Linux Fleet does not see a file that a program only has loaded in its memory, such as a library, and not open or as its own program.
 
 Tasks and programs are looked at once, at the beginning. All that starts after that and changes a file has a new time.
 
