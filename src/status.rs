@@ -27,6 +27,16 @@ fn history_file(target: Option<&TargetId>) -> String {
     }
 }
 
+/// Whoever changes one of these files holds this lock. Each computer has its own,
+/// because writing waits for the disk, and a hundred that wait for each other as
+/// well would take seconds.
+fn lock(store: &Store, target: Option<&TargetId>) -> Result<Lock, Error> {
+    match target {
+        None => store.lock("status"),
+        Some(id) => store.lock(&format!("status-{id}")),
+    }
+}
+
 impl Message for Observation {
     const SCHEMA: &'static str = "fleet.observation";
 }
@@ -173,7 +183,7 @@ pub(crate) fn refresh_if(
     clock: impl FnOnce() -> Millis,
 ) -> Result<Refreshed, Error> {
     let attempt = measure();
-    let _lock = store.lock("status")?;
+    let _lock = lock(store, target)?;
     still_right()?;
     let now = clock();
     let file = file(target);
@@ -226,7 +236,7 @@ fn usable<T>(loaded: Result<Option<T>, Error>) -> Result<(Option<T>, Option<Erro
 /// Forgets what is stored about another computer. No measurement is stored until
 /// the lock is dropped.
 pub(crate) fn forget(store: &Store, target: &TargetId) -> Result<Lock, Error> {
-    let lock = store.lock("status")?;
+    let lock = lock(store, Some(target))?;
     store.remove(&file(Some(target)))?;
     store.remove(&history_file(Some(target)))?;
     Ok(lock)

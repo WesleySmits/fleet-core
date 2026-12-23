@@ -316,8 +316,10 @@ fn ask(
     }
 }
 
-/// What storing takes if all give up at the same moment. It happens one by one, and
-/// each waits for the disk: about 12 ms on a Mac. A few fit in what is left anyway.
+/// What storing takes if all give up at the same moment. Each waits for the disk
+/// several times, for its values and its history. On a Mac that is about 12 ms for
+/// each computer, although they wait at the same time. A few fit in what is left
+/// anyway.
 fn time_to_store(computers: usize) -> Duration {
     Duration::from_millis(100) * (computers / 7) as u32
 }

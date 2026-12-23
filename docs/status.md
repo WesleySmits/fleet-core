@@ -45,7 +45,7 @@ Last 24 hours, the highest of each: ▁ 0%, █ 100%, · nobody measured, x no v
 - Behind each value is [the last day](#the-last-day), one character for each hour with the highest value in it. The last one is the past 60 minutes. The scale is always from 0 to 100%, so computers can be compared. Here nobody measured `laptop` for ten hours, and in the last five it gave no answer.
 - `error` is there for a computer that could not be asked, for example because it is not paired. The values from before are still shown if there are any. It is also there if only the history cannot be used.
 - This computer is always the first, also if the configuration has no target for it. A target with `transport = "local"` that is another computer gets the error `wrong-target` and no numbers. As long as nothing on this computer says which target it is, the first one by name counts.
-- With many computers each gets a little less than 4.5 seconds, because their outcomes are stored one by one: 3.1 seconds with a hundred. The message tells the real number.
+- With many computers each gets a little less than 4.5 seconds, because storing all outcomes takes time: 3.1 seconds with a hundred. The message tells the real number.
 
 Without `--refresh` it shows what is stored for all of them, by name, and makes no connection.
 

@@ -422,6 +422,29 @@ fn two_processes_that_refresh_at_the_same_time_both_count() {
     assert_eq!(cpu(&stored(&store)), (0..96).collect::<Vec<_>>());
 }
 
+/// Otherwise a refresh of a hundred computers takes seconds longer. Two refreshes of
+/// the same one still have to wait for each other.
+#[test]
+fn storing_one_computer_does_not_wait_for_another() {
+    let (_scratch, root, store) = empty_store();
+    let other = Store::open(&root).unwrap();
+    let one = Some(id(1));
+    let clock = || {
+        // Now the first one holds its lock.
+        let busy = |name: &str| other.try_lock(name).err().map(|e| e.code);
+        assert_eq!(busy(&format!("status-{}", id(1))), Some(ErrorCode::Busy));
+        for target in [None, Some(id(2))] {
+            status::refresh(&other, target.as_ref(), || works(NOW, 2), || NOW).unwrap();
+        }
+        NOW
+    };
+    status::refresh(&store, one.as_ref(), || works(NOW, 1), clock).unwrap();
+    for (target, value) in [(one, 1), (None, 2), (Some(id(2)), 2)] {
+        let history = status::history(&store, target.as_ref()).unwrap();
+        assert_eq!(cpu(&history), [value]);
+    }
+}
+
 /// The most that the file of one computer can hold.
 const MOST: usize = 2600;
 
