@@ -7,6 +7,7 @@ mod grant;
 mod history;
 mod id;
 mod journal;
+mod listing;
 mod operation;
 mod package;
 mod pairing;
@@ -34,6 +35,7 @@ pub use journal::{
     ChangeState, Direction, Event, History, LeftAlone, MAX_RECORDS, Prepared, Record, StateChange,
     Step,
 };
+pub use listing::{Found, Listing, Root};
 pub use operation::{
     Approval, Change, ContainerTask, Course, MAX_STEPS, OPERATION_MS, Operation, OperationBody,
     OperationReport, Outcome, Proposal, Recovery, Refused, SentOperation, StepRecord, StepState,
@@ -51,7 +53,7 @@ pub use plan::{
 };
 pub(crate) use project::not_understood;
 pub use project::{
-    Attention, Checkout, CheckoutId, CheckoutState, Operation, Project, ProjectId, Upstream,
+    Attention, Checkout, CheckoutId, CheckoutState, GitOperation, Project, ProjectId, Upstream,
     attention, remote_name,
 };
 pub use recovery::{Cleanup, Held, Proof, settle};

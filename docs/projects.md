@@ -1,0 +1,114 @@
+# Your Git projects
+
+```sh
+fleet projects --refresh
+fleet projects
+fleet projects --target laptop --refresh
+```
+
+```text
+3 projects in /home/example/Projects, seen 2 minutes ago
+
+ID            Project                   Branch            Checkouts  Needs attention
+4f0c1f9a7be2  shop                      main                     12  3 uncommitted, 1 unpushed
+b81d02c6e3aa  notes                     (detached)                1  1 detached
+
+ID            Project                   Branch            Checkouts  Nothing to do
+0a9d5e77c1f4  website                   main                      2
+```
+
+This shows every Git repository on a computer with all its checkouts: the main one and the ones that `git worktree add` made. For each checkout it says what is not committed or pushed, and where Git is halfway.
+
+`--refresh` looks, which can take from a second to more than a minute, and stores the result. Without it you see the last result at once, with its age, also while somebody else is looking. The result is stored [on the computer that was asked](storage.md), so `--target` shows what that computer knows. With `--target`, a `--refresh` has no limit for all of it together, see [the rules for every command that looks](readers.md#another-computer).
+
+Fleet changes nothing in a project.
+
+## Where it looks
+
+In the folder `Projects` in your home folder, or in [the folders that the configuration names](configuration.md#fleettoml):
+
+```toml
+[targets.desk]
+projects = ["/home/example/Projects", "/srv/work"]
+```
+
+- **At most five folders deep.** The path of the folder itself can be a symbolic link. Links below it are not followed, and other disks below it are not part of it.
+- **Not below** folders that programs fill, such as `node_modules`, `target`, `vendor` and `Library`, or hidden ones. A repository that lies directly in one of those is found.
+- **Not inside a repository**, except for one that lies directly in it. Submodules are not projects of their own. If the folder that you name is a repository itself, Fleet does look for others in it.
+- **Linked checkouts are found anywhere**, because Git knows where they are. So a checkout in another folder or on another disk is there too, as long as its repository is in one of the folders.
+
+## What needs attention
+
+| In the table | `attention` | Meaning |
+|---|---|---|
+| conflicted | `conflicted` | Files with a conflict that nobody solved |
+| halfway | `operation-in-progress` | A merge, rebase, cherry-pick, revert, `git am` or bisect was not finished |
+| uncommitted | `uncommitted` | Changed, staged or new files |
+| unpushed | `unpushed` | Commits that the branch that it follows does not have |
+| upstream gone | `upstream-gone` | The branch that it follows does not exist any more, so nobody knows what was pushed |
+| no upstream | `no-upstream` | It follows no branch, while the project has a remote |
+| detached | `detached` | It is on a commit and not on a branch |
+| missing | `folder-missing` | Git knows this checkout, but its folder is not there |
+| unread | `unreadable` | Fleet could not find out. It is not known to be fine |
+
+The number is in how many checkouts of the project. What weighs most comes first. A project in the lower part has nothing of all this.
+
+**What is not known is not 0.** Without a branch to follow there is no number of unpushed commits. Fleet asks no server, so "unpushed" is what your computer knew after the last `git fetch` or `git push`.
+
+## If it cannot see everything
+
+- **A project does not disappear because Fleet could not look.** If a folder or disk cannot be read, everything that was known in it stays, with `not seen now`. It only goes if the place where it was could be read, and it is not there. If you take a folder out of the configuration, its projects go too.
+- **An empty folder where a disk used to be** counts as a disk that is not there.
+- **A slow checkout does not hold up the others.** Four are read at the same moment, and each gets 10 seconds. After two of the same project gave no answer, the rest of that project is not tried this time.
+- **A list that is too long is cut, and says so.** About 1,500 checkouts fit. The main checkouts stay longest, then the ones that need attention, and then the newest.
+- **A stored result that is damaged** gives an error. The next `--refresh` replaces it and says that what was known before is gone.
+
+## How it asks Git
+
+Fleet uses `/usr/bin/git`, version 2.36 or newer. On a Mac that is part of the developer tools. If they are not there, the source is `absent`, and no window opens.
+
+A repository can hold settings that start programs. Fleet asks in a way that does not run them:
+
+- Hooks, the file system monitor and checks of signatures are off, and so are all filters.
+- Nothing is fetched, also not in a repository that leaves out contents until they are needed.
+- Git does not refresh its index file on the way.
+- Submodules are not opened. One only counts as changed if it is on another commit.
+- A repository of another user is a problem of that project, because Git refuses it. `safe.directory` in your own settings still counts.
+
+This has a price. Without its filter, a file that is stored in another form (such as with Git LFS) counts as changed if something touched it after the last `git status` of your own. A new folder counts as one new file. And if a repository uses a split index, Git itself sets the time of one of its files.
+
+The disk of a project can hang, such as a network disk without a server. Git is then stopped after its time, but the search for repositories has no limit, so you have to stop that one yourself.
+
+## JSON
+
+`--json` prints a `fleet.projects` document with `now_ms` and one source, `projects`. It is `null` if nobody looked yet. [An example](../tests/client/projects.json).
+
+| Field of `projects.data` | Meaning |
+|---|---|
+| `roots` | The folders: `path` as asked, `real_path` where it leads to, and `is_other_disk`. The last two are `null` if it could never be read |
+| `projects` | By name |
+| `projects_left_out` | How many did not fit |
+
+| Field of a project | Meaning |
+|---|---|
+| `id` | Stays the same for as long as the repository is in the same folder |
+| `name` | The name of its folder. Two projects can have the same |
+| `git_dir` | What all its checkouts share. Two folders with the same one are the same project |
+| `remote` | Host and path of `origin`, or else of the first remote, without user, password or port. `null` if there is none, or if its address is a folder or something that Fleet does not know |
+| `checkouts`, `checkouts_left_out` | The main one first, and how many did not fit. A bare repository can have none |
+| `is_seen`, `last_seen_ms` | `false` if the last look did not find it or could not read it. Then the rest is from before |
+| `problems` | About the project as a whole |
+
+| Field of a checkout | Meaning |
+|---|---|
+| `id`, `path` | The ID belongs to the path |
+| `is_main`, `is_missing`, `is_locked`, `is_detached` | Locked means that `git worktree lock` protects it |
+| `branch`, `head`, `last_commit_ms` | `null` if there is none or it is not known |
+| `state` | `null` if it could not be read or the folder is missing |
+| `state.upstream` | `null` if the branch follows none. `ahead` and `behind` are `null` if they are not known |
+| `state.changed`, `staged`, `untracked`, `conflicted` | Numbers of files. One that is staged and then changed again counts in both |
+| `state.operation` | `merge`, `rebase`, `apply-mailbox`, `cherry-pick`, `revert`, `bisect` or `null` |
+| `attention` | [The reasons](#what-needs-attention), and empty if there is nothing |
+| `problems` | Why something is not known |
+
+The exit code is 1 if nothing at all is known, and 0 if only a part is missing.

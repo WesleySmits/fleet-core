@@ -218,6 +218,29 @@ fn a_target_over_ssh_says_how_to_reach_it() {
     route(&ssh(&"a".repeat(255), "/fleet", ""));
 }
 
+#[test]
+fn a_target_can_say_where_its_projects_are() {
+    let local = "transport = \"local\"";
+    let folders = |text: &str| {
+        let config = replaced(CONFIG, local, &format!("{local}\n{text}"));
+        let desired = check(folder(&config, &lock()).path()).1.expect(text);
+        desired.targets[&"desk".parse().unwrap()].projects.clone()
+    };
+    assert_eq!(folders(""), Vec::<String>::new());
+    let text = "projects = [\"/srv/my work\", \"/home/example/Projects\"]";
+    assert_eq!(folders(text), ["/home/example/Projects", "/srv/my work"]);
+    for (code, list) in [
+        (ErrorCode::UnsafePath, "\"Projects\""),
+        (ErrorCode::UnsafePath, "\"~/Projects\""),
+        (ErrorCode::UnsafePath, "\"/a/../b\""),
+        (ErrorCode::InvalidValue, "\"/a\", \"/a\""),
+        (ErrorCode::InvalidValue, &"\"/a\",".repeat(21)),
+    ] {
+        let text = format!("{local}\nprojects = [{list}]");
+        expect(File::Config, code, &[(local, &text, "projects = ")]);
+    }
+}
+
 /// What stands here gets to `ssh` and to the shell of another computer.
 #[test]
 fn a_route_can_hold_no_option_and_nothing_that_a_shell_takes_for_more() {

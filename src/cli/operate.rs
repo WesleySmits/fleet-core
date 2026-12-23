@@ -36,8 +36,8 @@ pub fn carry_out(place: Place, wish: &Wish, is_dry_run: bool, json: bool) -> Res
             approve(operation, title, now).map(Some)
         };
         let answered = match spot {
-            Spot::Here => here(root, wish, approve, &mut line),
-            Spot::There(desired, target) => {
+            Spot::Here(_) => here(root, wish, approve, &mut line),
+            Spot::There(desired, target, _) => {
                 let heard = line.heard();
                 remote::operate(root, desired, target, wish, LIMIT, approve, heard)
             }

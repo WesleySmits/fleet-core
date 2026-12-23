@@ -50,6 +50,8 @@ pub struct DesiredTarget {
     pub skills: Selection,
     /// The profiles of [`Desired`] that go to one product on top of that.
     pub extra: BTreeMap<ProductId, BTreeSet<String>>,
+    /// Absolute folders to look for projects in. Empty for the usual one.
+    pub projects: Vec<String>,
 }
 
 /// What the owner wants: a configuration and lock that were checked together.
@@ -161,6 +163,7 @@ impl Wanted {
             products,
             skills: [(skill.clone(), BTreeSet::new())].into(),
             extra: BTreeMap::new(),
+            projects: Vec::new(),
         };
         let desired = Desired {
             config: self.config,

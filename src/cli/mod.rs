@@ -13,6 +13,7 @@ mod overview;
 mod pair;
 mod plan;
 mod processes;
+mod projects;
 mod reconcile;
 mod rollback;
 mod services;
@@ -58,6 +59,8 @@ Commands:
                                   Show and store what installing a skill would change
   processes [--by cpu|memory] [--all] [--target ID [--config PATH]]
                                   Show what runs, and never its arguments
+  projects [--refresh] [--target ID [--config PATH]]
+                                  Show the Git projects with their checkouts; --refresh looks first
   reconcile RUN                   Finish a run that stopped halfway, or put everything back.
                                   Of an operation it finds out how it ended
   rollback RUN                    Put back what a run or a whole sync changed
@@ -178,9 +181,10 @@ fn run(mut args: Vec<OsString>, json: bool) -> Result<Reply, Error> {
         Some("inspect") => inspect::run(args),
         Some("pair") => pair::run(args),
         Some("plan") => plan::run(args),
+        Some("processes") => processes::run(args, json),
+        Some("projects") => projects::run(args, json),
         Some("reconcile") => reconcile::run(args),
         Some("rollback") => rollback::run(args),
-        Some("processes") => processes::run(args, json),
         Some("services") => services::run(args, json),
         Some("status") => status::run(args, json),
         Some("sync") => sync::run(args),

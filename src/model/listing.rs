@@ -1,0 +1,311 @@
+//! All projects of a computer: joining what was found now with what was known, and
+//! making it fit in one document.
+
+use std::cmp::Reverse;
+use std::collections::BTreeMap;
+use std::path::Path;
+
+use serde::{Deserialize, Serialize};
+
+use super::{Attention, Checkout, Project};
+use crate::contract::Room;
+use crate::error::Error;
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Listing {
+    /// Where Fleet looked.
+    pub roots: Vec<Root>,
+    /// By name.
+    pub projects: Vec<Project>,
+    /// How many there are next to these.
+    pub projects_left_out: u32,
+}
+
+/// A folder with projects in it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Root {
+    /// As it was asked for.
+    pub path: String,
+    /// Where it leads to, or led to when it could be read last. `None` if it never
+    /// could.
+    pub real_path: Option<String>,
+    /// Whether that is on another disk than the home folder. An empty folder that
+    /// is not, but was before, is the place of a disk that is not there.
+    pub is_other_disk: Option<bool>,
+}
+
+/// What one look gave, before it is joined with what was known.
+#[derive(Clone, Debug, Default)]
+pub struct Found {
+    /// A root that could not be read has no `real_path`.
+    pub roots: Vec<Root>,
+    pub projects: Vec<Project>,
+    /// Folders of which the contents are not known, with everything below them.
+    pub unread: Vec<String>,
+}
+
+impl Found {
+    /// Joins this with what was known. A project that was not found only
+    /// disappears if every place where it could be was read. If Git could not list
+    /// the checkouts of one that was found (`is_seen` is false), the ones from
+    /// before stay.
+    pub fn join(mut self, known: Listing) -> Listing {
+        let places: BTreeMap<_, _> = known.roots.iter().map(|root| (&root.path, root)).collect();
+        // Whether there is a place that nobody knows, so that anything can be in it.
+        let mut is_blind = false;
+        for root in &mut self.roots {
+            if root.real_path.is_some() {
+                continue;
+            }
+            if let Some(before) = places.get(&root.path) {
+                root.clone_from(before);
+            }
+            match &root.real_path {
+                Some(real) => self.unread.push(real.clone()),
+                None => is_blind = true,
+            }
+        }
+        let is_complete = !is_blind && self.unread.is_empty();
+        let mut all: BTreeMap<_, _> = self.projects.drain(..).map(|p| (p.id.clone(), p)).collect();
+        for mut before in known.projects {
+            match all.get_mut(&before.id) {
+                Some(now) if now.is_seen => {}
+                Some(now) => {
+                    before.is_seen = false;
+                    before.problems = std::mem::take(&mut now.problems);
+                    *now = before;
+                }
+                None if is_complete || (!is_blind && self.is_gone(&before)) => {}
+                None => {
+                    before.is_seen = false;
+                    before.problems.clear();
+                    all.insert(before.id.clone(), before);
+                }
+            }
+        }
+        let mut projects: Vec<_> = all.into_values().collect();
+        projects.sort_by(|a, b| (&a.name, &a.id).cmp(&(&b.name, &b.id)));
+        for project in &mut projects {
+            sort(&mut project.checkouts);
+        }
+        Listing {
+            roots: self.roots,
+            projects,
+            // Nobody can tell which ones are gone of those that were left out.
+            projects_left_out: match is_complete {
+                true => 0,
+                false => known.projects_left_out,
+            },
+        }
+    }
+
+    /// Whether everything around a project that was not found was read. Also true
+    /// if it is in none of the roots any more: then nobody asks for it.
+    fn is_gone(&self, project: &Project) -> bool {
+        let paths = project.checkouts.iter().map(|c| c.path.as_str());
+        let paths = paths.chain([project.git_dir.as_str()]);
+        let real_paths = self.roots.iter().filter_map(|r| r.real_path.as_deref());
+        let real_paths: Vec<_> = real_paths.collect();
+        let is_in = |path: &str, folder: &str| Path::new(path).starts_with(folder);
+        let mut asked = paths.filter(|path| real_paths.iter().any(|root| is_in(path, root)));
+        // The one in a root can be among those that were left out.
+        project.checkouts_left_out == 0
+            && asked.all(|path| !self.unread.iter().any(|folder| is_in(path, folder)))
+    }
+}
+
+/// The main one first, and the others by their path.
+fn sort(checkouts: &mut [Checkout]) {
+    checkouts.sort_by(|a, b| (!a.is_main, &a.path).cmp(&(!b.is_main, &b.path)));
+}
+
+impl Listing {
+    /// Leaves out what does not fit, and counts it. The main checkouts stay longest,
+    /// then the ones that need attention, and then the ones with the newest commit.
+    pub fn fit(&mut self, room: &mut Room) -> Result<(), Error> {
+        let mut checkouts = Vec::new();
+        for (index, project) in self.projects.iter_mut().enumerate() {
+            checkouts.extend(
+                project
+                    .checkouts
+                    .drain(..)
+                    .map(|checkout| (index, checkout)),
+            );
+        }
+        let more = room.fit(&mut self.projects)?;
+        self.projects_left_out = self.projects_left_out.saturating_add(more);
+        checkouts.retain(|(index, _)| *index < self.projects.len());
+        checkouts.sort_by_key(|(_, checkout)| {
+            let first = checkout.attention.first().copied();
+            let weight = first.map_or((true, Attention::Unreadable), |first| (false, first));
+            (!checkout.is_main, weight, Reverse(checkout.last_commit_ms))
+        });
+        let mut all = vec![0; self.projects.len()];
+        checkouts.iter().for_each(|(index, _)| all[*index] += 1);
+        room.fit(&mut checkouts)?;
+        for (index, checkout) in checkouts {
+            all[index] -= 1;
+            self.projects[index].checkouts.push(checkout);
+        }
+        for (project, gone) in self.projects.iter_mut().zip(all) {
+            project.checkouts_left_out = project.checkouts_left_out.saturating_add(gone);
+            sort(&mut project.checkouts);
+        }
+        Ok(())
+    }
+
+    /// How many projects and checkouts are not in here.
+    pub fn left_out(&self) -> (u32, u32) {
+        let checkouts = self.projects.iter().map(|p| p.checkouts_left_out);
+        (self.projects_left_out, checkouts.sum())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::ProjectId;
+    use super::super::project::tests::checkout;
+    use super::*;
+    use crate::error::ErrorCode;
+
+    const ROOT: &str = "/disk/projects";
+
+    fn root(real: Option<&str>) -> Root {
+        Root {
+            path: "/home/example/Projects".into(),
+            real_path: real.map(str::to_owned),
+            is_other_disk: real.map(|_| true),
+        }
+    }
+
+    fn project(folder: &str) -> Project {
+        let git_dir = format!("{folder}/.git");
+        let mut main = checkout(folder);
+        main.is_main = true;
+        Project {
+            id: ProjectId::of(&git_dir),
+            name: folder.rsplit('/').next().unwrap().into(),
+            git_dir,
+            remote: None,
+            checkouts: vec![main],
+            checkouts_left_out: 0,
+            is_seen: true,
+            last_seen_ms: 5,
+            problems: Vec::new(),
+        }
+    }
+
+    fn known(folders: &[&str]) -> Listing {
+        Listing {
+            roots: vec![root(Some(ROOT))],
+            projects: folders.iter().map(|folder| project(folder)).collect(),
+            projects_left_out: 0,
+        }
+    }
+
+    fn found(folders: &[&str], unread: &[&str]) -> Found {
+        Found {
+            roots: vec![root(Some(ROOT))],
+            projects: folders.iter().map(|folder| project(folder)).collect(),
+            unread: unread.iter().map(|path| path.to_string()).collect(),
+        }
+    }
+
+    fn names(listing: &Listing) -> Vec<(&str, bool)> {
+        let projects = listing.projects.iter();
+        projects.map(|p| (p.name.as_str(), p.is_seen)).collect()
+    }
+
+    #[test]
+    fn a_project_only_disappears_if_its_place_was_read() {
+        let before = known(&["/disk/projects/a/one", "/disk/projects/b/two"]);
+        let after = found(&["/disk/projects/three"], &[]).join(before.clone());
+        assert_eq!(names(&after), [("three", true)]);
+
+        let half = found(&[], &["/disk/projects/a"]).join(before.clone());
+        assert_eq!(names(&half), [("one", false)]);
+        assert_eq!(half.projects[0].last_seen_ms, 5);
+        // The name of a folder that only begins the same is another one.
+        let other = found(&[], &["/disk/projects/a/on"]).join(before.clone());
+        assert_eq!(names(&other), []);
+
+        // It stays for as long as it is not known, and comes back.
+        let still = found(&[], &[ROOT]).join(half);
+        assert_eq!(names(&still), [("one", false)]);
+        let back = found(&["/disk/projects/a/one"], &[]).join(still);
+        assert_eq!(names(&back), [("one", true)]);
+    }
+
+    #[test]
+    fn a_root_that_is_away_keeps_everything_in_it() {
+        let before = known(&["/disk/projects/one"]);
+        let mut away = found(&[], &[]);
+        away.roots = vec![root(None)];
+        let after = away.clone().join(before.clone());
+        assert_eq!(names(&after), [("one", false)]);
+        assert_eq!(after.roots, before.roots);
+
+        // It was never there, so nobody knows what should be in it.
+        away.roots[0].path = "/home/example/new".into();
+        assert_eq!(names(&away.join(before)), [("one", false)]);
+    }
+
+    #[test]
+    fn a_folder_that_nobody_asks_for_any_more_is_forgotten() {
+        let before = known(&["/disk/projects/one"]);
+        let mut other = found(&[], &["/other/x"]);
+        other.roots[0].real_path = Some("/other".into());
+        assert_eq!(names(&other.join(before)), []);
+    }
+
+    #[test]
+    fn checkouts_from_before_stay_if_git_cannot_list_them() {
+        let mut before = known(&["/disk/projects/one"]);
+        before.projects[0].checkouts.push(checkout("/tmp/linked"));
+        let mut slow = found(&["/disk/projects/one"], &[]);
+        slow.projects[0].is_seen = false;
+        slow.projects[0].problems = vec![Error::new(ErrorCode::TimedOut, "slow")];
+        let after = slow.join(before);
+        assert_eq!(names(&after), [("one", false)]);
+        assert_eq!(after.projects[0].checkouts.len(), 2);
+        assert_eq!(after.projects[0].problems.len(), 1);
+    }
+
+    #[test]
+    fn what_does_not_fit_is_counted_and_the_useful_ones_stay() {
+        let mut listing = known(&["/disk/projects/one", "/disk/projects/two"]);
+        for number in 0..50 {
+            let mut more = checkout(&format!("/tmp/{number:02}"));
+            more.last_commit_ms = Some(number);
+            if number == 7 {
+                more.attention = vec![Attention::Uncommitted];
+            }
+            listing.projects[1].checkouts.push(more);
+        }
+        let whole = listing.clone();
+        listing.fit(&mut Room::default()).unwrap();
+        assert_eq!(listing, whole);
+
+        // With little room left.
+        let filled = |bytes: usize| {
+            let mut room = Room::default();
+            let mut other = vec!["x".repeat(768 * 1024 - bytes)];
+            assert_eq!(room.fit(&mut other), Ok(0));
+            room
+        };
+        listing.fit(&mut filled(5000)).unwrap();
+        let two = &listing.projects[1];
+        assert_eq!(two.checkouts.len() as u32 + two.checkouts_left_out, 51);
+        assert_eq!(listing.left_out(), (0, two.checkouts_left_out));
+        assert!(two.checkouts_left_out > 30);
+        assert_eq!(listing.projects[0].checkouts.len(), 1);
+        let paths: Vec<_> = two.checkouts.iter().map(|c| c.path.as_str()).collect();
+        assert_eq!(paths[..2], ["/disk/projects/two", "/tmp/07"]);
+        assert_eq!(paths.last(), Some(&"/tmp/49"));
+
+        listing.fit(&mut filled(100)).unwrap();
+        assert_eq!(listing.left_out(), (2, 0));
+    }
+}

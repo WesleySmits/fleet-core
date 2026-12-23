@@ -30,6 +30,7 @@ struct TargetDraft {
     profiles: BTreeMap<String, u32>,
     /// The profiles of one product only, for each product that has them.
     extra: BTreeMap<ProductId, BTreeMap<String, u32>>,
+    projects: Vec<String>,
 }
 
 /// `fleet.lock` as far as it could be read. Whatever is missing was reported.
@@ -91,6 +92,7 @@ fn target(
     };
 
     let profiles = profiles(reader, &mut table, known);
+    let projects = reader.names(&mut table, "projects", text(absolute_path));
 
     let mut products = BTreeMap::new();
     let mut extra = BTreeMap::new();
@@ -123,6 +125,7 @@ fn target(
         products,
         profiles,
         extra,
+        projects: projects.into_keys().collect(),
     }
 }
 
@@ -340,6 +343,7 @@ pub fn combine(config: Config, lock: Lock, problems: &mut Vec<Problem>) -> Optio
             products: target.products.clone(),
             skills,
             extra: extra.collect(),
+            projects: target.projects.clone(),
         };
         targets.insert(target.id.as_ref()?.value.clone(), value);
     }

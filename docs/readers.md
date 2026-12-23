@@ -55,3 +55,5 @@ These are the programs:
 | `/bin/ps`, only on macOS | [Processes](processes.md) |
 | `/bin/launchctl`, or `systemctl` on Linux | [Services](services.md) |
 | `docker` | [Containers](services.md#if-docker-does-not-answer) |
+| `/usr/bin/git` | [Projects](projects.md#how-it-asks-git) |
+| `/usr/bin/xcode-select`, on a Mac | Whether Git is there, without opening a window that offers to install it |

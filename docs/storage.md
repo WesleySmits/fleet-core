@@ -25,6 +25,7 @@ Fleet makes the folder and any missing folder above it. Folders get mode 0700 an
 | `operations/open.json` | The last operation that began. It may be unfinished |
 | `status/this-computer.json`, `status/targets/<target>.json` | The last [measurements](status.md) |
 | `history/this-computer.json`, `history/targets/<target>.json` | What was measured in [the last day](status.md#the-last-day), at most 2.6 KB for each computer. Stored after the measurement itself, so after an interruption it can lack that one |
+| `projects/this-computer.json` | The [Git projects](projects.md) as they were when somebody looked last |
 | `offer.json`, `pairing.json` | An open offer and the controller of this computer. Both hold a secret, see [Pairing](pairing.md) |
 | `paired/<target>.json` | A computer that this one is paired with, and the secret that they share |
 | `objects/<2 digits>/<62 digits>` | The contents of one file, under its SHA-256 |

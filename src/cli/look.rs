@@ -10,7 +10,7 @@ use std::path::Path;
 use fleet::error::{Error, quoted};
 use fleet::look::{Here, Progress, Question, Seen, answer, paced};
 use fleet::measure::clock;
-use fleet::model::{Desired, Problem, Source, SourceState, TargetId};
+use fleet::model::{Desired, DesiredTarget, Problem, Source, SourceState, TargetId};
 use fleet::plan;
 use fleet::remote::{self, LIMIT};
 use fleet::store::state_root;
@@ -27,6 +27,10 @@ pub struct Place {
 }
 
 impl Place {
+    pub fn is_here(&self) -> bool {
+        self.target.is_none()
+    }
+
     pub fn target(&mut self, args: &mut Parser) -> Result<(), Error> {
         let value = args.value().map_err(usage)?;
         once(&mut self.target, "--target", value.parse().map_err(usage)?)
@@ -38,10 +42,11 @@ impl Place {
     }
 }
 
-/// The computer that a command is about.
+/// The computer that a command is about, with what the configuration says about it.
 pub enum Spot<'a> {
-    Here,
-    There(&'a Desired, &'a TargetId),
+    /// `None` without `--target`.
+    Here(Option<&'a DesiredTarget>),
+    There(&'a Desired, &'a TargetId, &'a DesiredTarget),
 }
 
 impl Place {
@@ -57,18 +62,19 @@ impl Place {
             if self.config.is_some() {
                 return Err(usage("--config is only for --target"));
             }
-            return work(&root, Spot::Here, "");
+            return work(&root, Spot::Here(None), "");
         };
         let checked = config::load(self.config)?;
         let Some(desired) = &checked.desired else {
             return config::reply(&checked);
         };
         let title = format!("Target: {target}\n");
-        if plan::target(desired, &target)?.route.is_some() {
-            return work(&root, Spot::There(desired, &target), &title);
+        let about = plan::target(desired, &target)?;
+        if about.route.is_some() {
+            return work(&root, Spot::There(desired, &target, about), &title);
         }
         plan::is_here(&root, desired, &target)?;
-        work(&root, Spot::Here, &title)
+        work(&root, Spot::Here(Some(about)), &title)
     }
 }
 
@@ -79,14 +85,26 @@ pub fn ask(
     json: bool,
     reply: impl FnOnce(Seen, &str) -> Result<Reply, Error>,
 ) -> Result<Reply, Error> {
+    ask_about(place, |_| question.clone(), json, reply)
+}
+
+/// The same for a question that depends on what the configuration says about the
+/// target. Without `--target` it gets `None`.
+pub fn ask_about(
+    place: Place,
+    question: impl FnOnce(Option<&DesiredTarget>) -> Question,
+    json: bool,
+    reply: impl FnOnce(Seen, &str) -> Result<Reply, Error>,
+) -> Result<Reply, Error> {
     place.find(|root, spot, title| {
         let mut line = Line::new(json);
         let seen = match spot {
-            Spot::There(desired, target) => {
+            Spot::There(desired, target, about) => {
                 let mut heard = line.heard();
-                remote::look(root, desired, target, question, LIMIT, &mut heard)
+                let question = question(Some(about));
+                remote::look(root, desired, target, &question, LIMIT, &mut heard)
             }
-            Spot::Here => {
+            Spot::Here(about) => {
                 let home = var_os("HOME");
                 let here = Here {
                     root,
@@ -98,7 +116,7 @@ pub fn ask(
                     show(progress);
                     Ok(())
                 };
-                answer(question, &here, &mut show)
+                answer(&question(about), &here, &mut show)
             }
         };
         line.clear();

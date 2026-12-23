@@ -1,8 +1,15 @@
 //! Throwaway Git repositories. They read no settings of the user.
 
 use std::fs;
+use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::Path;
-use std::process::{Command, Output};
+use std::process::{Child, Command, ExitStatus, Output};
+use std::thread;
+use std::time::Duration;
+
+use fleet::contract::Room;
+use fleet::model::{CheckoutId, Problems, Source};
+use fleet::projects::Projects;
 
 /// Asks Git without checking how it ends.
 pub fn ask(folder: &Path, args: &[&str]) -> Output {
@@ -42,4 +49,54 @@ pub fn repository(folder: &Path) {
 pub fn commit(folder: &Path) {
     git(folder, &["add", "--all"]);
     git(folder, &["commit", "--quiet", "--message", "x"]);
+}
+
+/// From now on `git status` waits here until `let_go` is called.
+pub fn make_slow(repository: &Path) {
+    let ignored = repository.join(".git/info/exclude");
+    fs::create_dir_all(ignored.parent().unwrap()).unwrap();
+    let _ = fs::remove_file(&ignored);
+    let made = Command::new("mkfifo").arg(&ignored).status();
+    assert!(made.unwrap().success());
+}
+
+/// Lets the Git of this Fleet go on, and waits until both have ended. If Fleet were
+/// killed instead, its Git would wait for ever.
+pub fn let_go(repository: &Path, fleet: &mut Child) -> ExitStatus {
+    loop {
+        if let Some(status) = fleet.try_wait().unwrap() {
+            return status;
+        }
+        // Without a reader this is an error, and it does not wait for one.
+        let _ = fs::OpenOptions::new()
+            .write(true)
+            .custom_flags(rustix::fs::OFlags::NONBLOCK.bits() as i32)
+            .open(repository.join(".git/info/exclude"));
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// As large as a result can become: this one, with thousands of checkouts more in
+/// its first project. Not all of them fit.
+pub fn large(seen: &Projects) -> Projects {
+    let source = seen.projects.as_ref().unwrap();
+    let mut listing = source.data().unwrap().clone();
+    let checkouts = &mut listing.projects[0].checkouts;
+    for number in 0..5000 {
+        let mut more = checkouts[0].clone();
+        more.path = format!("/home/example/worktrees/shop/task-{number:05}");
+        more.id = CheckoutId::of(&more.path);
+        more.is_main = false;
+        checkouts.push(more);
+    }
+    listing.fit(&mut Room::default()).unwrap();
+    assert!(listing.projects[0].checkouts_left_out > 1000);
+    Projects {
+        now_ms: seen.now_ms,
+        projects: Some(Source::new(
+            source.read_at_ms(),
+            listing,
+            Problems::default(),
+        )),
+    }
 }

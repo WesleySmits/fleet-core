@@ -94,6 +94,13 @@ ssh_config = "/Users/example/ssh/work"      # may be left out: use this file, no
 profiles = ["work"]
 ```
 
+To let [`fleet projects`](projects.md) look in other folders than `Projects` in the home folder, a target of either kind can name them. It plays no part in installing skills:
+
+```toml
+[targets.desk]
+projects = ["/Users/example/Projects", "/Volumes/Example/work"]     # absolute; on that computer
+```
+
 User, port, address and key belong in your SSH configuration, not here. The paths of the skills folders are those on that computer.
 
 ## fleet.lock
@@ -118,7 +125,7 @@ size = 123
 executable = false
 ```
 
-Lists and tables may be left out when they are empty, and so may `ssh_config` and the `profiles` of a product. All other fields are required, and unknown fields are refused.
+Lists and tables may be left out when they are empty, and so may `ssh_config`, the `projects` of a target and the `profiles` of a product. All other fields are required, and unknown fields are refused.
 
 ## Rules
 
@@ -137,7 +144,7 @@ Lists and tables may be left out when they are empty, and so may `ssh_config` an
 |---|---|
 | `fleet.toml` and `fleet.lock`, each | 512 KiB, and 20,000 of the characters `.`, `[` and `{` together |
 | Targets | 100 |
-| Entries in one `requires`, and products of one target | 20 |
+| Entries in one `requires` or `projects`, and products of one target | 20 |
 | Entries in any other list, and profiles and packages | 1,000 |
 | All files of one package together | 64 MiB |
 

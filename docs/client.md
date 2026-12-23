@@ -16,6 +16,8 @@ For programs that show or use what Fleet knows, such as a desktop app. Start `fl
 | `fleet processes --json`, or with `--target ID` | [`fleet.processes`](processes.md) | At once, on Linux after half a second. With `--target` at most a minute |
 | `fleet services --json`, or with `--target ID` | [`fleet.services`](services.md#services-in-json) | A few seconds. If Docker does not answer, at most half a minute |
 | `fleet services stop NAME... --json`, or with `--target ID` | [`fleet.operation-report`](services.md#json), or `fleet.proposal` if nothing was done | As long as the containers need |
+| `fleet projects --json`, or with `--target ID` | [`fleet.projects`](projects.md): what is stored about the Git projects | At once. With `--target` at most a minute |
+| `fleet projects --refresh --json`, or with `--target ID` | [`fleet.projects`](projects.md), after looking | Seconds to minutes, without a limit |
 
 The 5 seconds are for one call. With many computers, a second call at the same time can already make both take longer, because all answers wait for the same disk. [An example](limits.md#what-it-does-not-say). More than about ten computers behind one host need [a setting there](status.md#all-computers-at-once).
 

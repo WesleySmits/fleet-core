@@ -256,7 +256,9 @@ fn add(
 
 /// For a new measurement a damaged file is as good as none. The error says that
 /// its contents are gone.
-fn usable<T>(loaded: Result<Option<T>, Error>) -> Result<(Option<T>, Option<Error>), Error> {
+pub(crate) fn usable<T>(
+    loaded: Result<Option<T>, Error>,
+) -> Result<(Option<T>, Option<Error>), Error> {
     match loaded {
         Err(e) if is_damage(e.code) => Ok((None, Some(e))),
         loaded => Ok((loaded?, None)),
@@ -273,7 +275,7 @@ pub(crate) fn forget(store: &Store, target: &TargetId) -> Result<Lock, Error> {
 }
 
 /// `None` if there is no such file.
-fn load<T: Message>(store: &Store, file: &str) -> Result<Option<T>, Error> {
+pub(crate) fn load<T: Message>(store: &Store, file: &str) -> Result<Option<T>, Error> {
     let Some(bytes) = store.read(file)? else {
         return Ok(None);
     };
@@ -284,7 +286,7 @@ fn load<T: Message>(store: &Store, file: &str) -> Result<Option<T>, Error> {
 
 /// Whether the contents are worthless to every version of Fleet. A file from a
 /// newer version is not, and neither is one that could not be read just now.
-fn is_damage(code: ErrorCode) -> bool {
+pub(crate) fn is_damage(code: ErrorCode) -> bool {
     matches!(
         code,
         ErrorCode::InvalidMessage

@@ -11,6 +11,7 @@ Fleet has to stay fast and small, also with many skills. These limits are fixed 
 | B5 | `fleet status --all --refresh` shows all your computers soon, also if one of them says nothing | 95% within 2.5 s if all answer. With a silent one: the others always within 2.5 s, and all of it always within 5 s |
 | B7 | `fleet status` and `fleet plan` need little memory, and no process of Fleet stays behind | always at most 64 MiB |
 | B8 | `fleet status --all` shows 101 computers with a full day of history at once, also while one of them does not answer to somebody else | 95% within 150 ms |
+| B8 | `fleet projects` shows a stored result of the largest size at once, also while somebody else looks and waits for a project that gives no answer | 95% within 150 ms |
 | recovery | After a crash, `fleet reconcile` settles the run quickly | 95% within 1 s |
 
 ## Measure it yourself
@@ -34,7 +35,7 @@ A time is from the start of the program to its end, with only the variables that
 - **B3** has three rows. `B3.run` gives `fleet apply RUN` again for a run that was finished before. That only reads its journal and plan. `B3.select` is the more common case: `fleet apply --target … --select …` while everything is right already. That reads the configuration and checks every file of the skill that is installed. `B3.large` does the same for a package of 6.5 MB.
 - **B4** is a whole `fleet apply --target … --select …`: connect, plan, ask, send and install. The `yes` comes at once, so the time to read the plan is not in it. Every run brings a new version that replaces the one before. The skills folder there also holds an instruction file and a link of somebody else, and both have to stay as they are. The bytes include everything that `ssh` adds. Pairing is not in it.
 - **B5** has this computer and another one behind `ssh`, both of which measure for a full second. `B5.fresh` is the whole command. For the other two rows there is a third computer that accepts the connection and never says anything. `B5.healthy` is the time until another process, which only reads what is stored, has the new values of the two that work. `B5.silent` is the time until the command has given up the third one and ended. The limits of these two are for every run, because 10 are too few for "95 of 100".
-- **B8** shows what is stored about this computer and 100 others, which is the most that a configuration can have. A fifth of them had failures. In the meantime a `--refresh` in another process waits for a computer that accepts the connection and says nothing. Every value and every step of every history is compared with what was stored. Only for the computer that does not answer, the failures are not compared, neither those of the values nor the steps in which one happened, because that `--refresh` adds its own.
+- **B8** has two rows. `B8.status` shows what is stored about this computer and 100 others, which is the most that a configuration can have. A fifth of them had failures. In the meantime a `--refresh` in another process waits for a computer that accepts the connection and says nothing. Every value and every step of every history is compared with what was stored. Only for the computer that does not answer, the failures are not compared, neither those of the values nor the steps in which one happened, because that `--refresh` adds its own. `B8.projects` shows one project with as many checkouts as fit in one document. In the meantime a `--refresh` waits for a Git that gives no answer. The whole answer is compared with what was stored.
 - **recovery** kills `fleet apply` from outside, later and later after the `yes`. Only runs that `fleet inspect` calls unfinished count, at least 30. Afterwards both links have to be there and lead to the right release, or neither. Everything else in the skills folder and all other records of owners have to be as they were. The last column says in which state the runs were when they were killed.
 
 ## What it does not say
@@ -49,7 +50,7 @@ A time is from the start of the program to its end, with only the variables that
 
 ## Measured
 
-Apple M1 with 8 cores, macOS, 22 December 2026, with nothing else to do than a normal desktop (load 2.9). The second pair comes from the Linux runner of the check, with 2 cores. B5 and B8 are from a day later (load 4.0 and 9.5), and were not measured on Linux yet.
+Apple M1 with 8 cores, macOS, 22 December 2026, with nothing else to do than a normal desktop (load 2.9). The second pair comes from the Linux runner of the check, with 2 cores. B5 and B8 are from a day later (load 4.0 and 9.5), and were not measured on Linux yet. `B8.projects` is from the same Mac while it was very busy with other work (load 19.4); `B8.status` took 52.5 and 87.0 ms then.
 
 | Row | Mac: median | 95% within | Linux: median | 95% within |
 |---|---|---|---|---|
@@ -66,5 +67,6 @@ Apple M1 with 8 cores, macOS, 22 December 2026, with nothing else to do than a n
 | B5.silent | 4527 ms | 4568 ms | | |
 | B7.status | 2.5 MiB | 2.5 MiB | 3.9 MiB | 4.0 MiB |
 | B7.plan | 6.0 MiB | 6.0 MiB | 5.4 MiB | 5.4 MiB |
-| B8 | 23.9 ms | 26.1 ms | | |
+| B8.status | 23.9 ms | 26.1 ms | | |
+| B8.projects | 42.1 ms | 69.9 ms | | |
 | recovery | 42.4 ms | 83.8 ms | 4.1 ms | 7.4 ms |

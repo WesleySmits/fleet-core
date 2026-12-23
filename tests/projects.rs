@@ -1,0 +1,600 @@
+//! `fleet projects`: what is found, what stays known, and that a slow project holds
+//! up nobody.
+
+#[allow(dead_code)]
+#[path = "support/repository.rs"]
+mod repository;
+#[allow(dead_code)]
+#[path = "support/route.rs"]
+mod route;
+#[allow(dead_code)]
+mod support;
+#[allow(dead_code)]
+#[path = "support/talk.rs"]
+mod talk;
+#[allow(dead_code)]
+#[path = "support/terminal.rs"]
+mod terminal;
+#[allow(dead_code)]
+#[path = "support/world.rs"]
+mod world;
+
+use std::fs;
+use std::os::unix::fs::{PermissionsExt, symlink};
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::time::{Duration, Instant};
+
+use fleet::contract::{decode, encode};
+use fleet::error::{Error, ErrorCode};
+use fleet::look::Here;
+use fleet::measure::clock;
+use fleet::model::{Attention, Checkout, Listing, Project, SourceState};
+use fleet::projects::{Projects, refresh};
+use repository::{commit, git, large, let_go, make_slow, repository};
+use route::{Two, perform};
+use world::*;
+
+const REFRESH: [&str; 2] = ["projects", "--refresh"];
+const RESULT: &str = "projects/this-computer.json";
+
+/// What a script of the route starts. A normal run of the tests has no job.
+#[test]
+fn other_process() {
+    perform();
+}
+
+/// Without a configuration, so that the folder in the home folder is used.
+fn world() -> World {
+    let world = World::new();
+    fs::remove_file(world.path("fleet.toml")).unwrap();
+    fs::create_dir(home(&world)).unwrap();
+    world
+}
+
+fn home(world: &World) -> PathBuf {
+    world.path("private/Projects")
+}
+
+fn look(world: &World) -> Projects {
+    let out = world.fleet(&[&REFRESH[..], &["--json"]].concat());
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    decode(&out.stdout).unwrap()
+}
+
+fn listing(projects: &Projects) -> &Listing {
+    projects.projects.as_ref().unwrap().data().unwrap()
+}
+
+fn state(projects: &Projects) -> SourceState {
+    projects.projects.as_ref().unwrap().state()
+}
+
+fn names(projects: &Projects) -> Vec<(&str, bool)> {
+    let projects = listing(projects).projects.iter();
+    projects.map(|p| (p.name.as_str(), p.is_seen)).collect()
+}
+
+fn project<'a>(projects: &'a Projects, name: &str) -> &'a Project {
+    let mut all = listing(projects).projects.iter();
+    all.find(|p| p.name == name).unwrap()
+}
+
+fn checkout<'a>(project: &'a Project, path: &Path) -> &'a Checkout {
+    let mut all = project.checkouts.iter();
+    all.find(|c| Path::new(&c.path) == path).unwrap()
+}
+
+#[test]
+fn it_shows_every_checkout_with_its_state_and_changes_nothing() {
+    let world = world();
+    let (shop, side) = (home(&world).join("work/shop"), world.path("side"));
+    let origin = world.path("origin");
+    repository(&origin);
+    git(
+        &world.path(""),
+        &["clone", "--quiet", "origin", "private/Projects/work/shop"],
+    );
+    let add = |args: &[&str]| git(&shop, &[&["worktree", "add", "--quiet"], args].concat());
+    add(&["-b", "side", side.to_str().unwrap()]);
+    let gone = world.path("gone");
+    add(&["--detach", gone.to_str().unwrap()]);
+    git(&shop, &["worktree", "lock", gone.to_str().unwrap()]);
+    fs::remove_dir_all(&gone).unwrap();
+    fs::write(side.join("new"), "").unwrap();
+    fs::write(shop.join("a"), "ours\n").unwrap();
+    commit(&shop);
+    repository(&home(&world).join("empty/../notes"));
+
+    let (text, out) = world.both(&["projects"]);
+    assert!(text.contains("Nobody looked for projects yet"), "{text}");
+    let none: Projects = decode(&out.stdout).unwrap();
+    assert!(none.projects.is_none() && !world.root().exists());
+
+    let before = [snapshot(&home(&world)), snapshot(&side), snapshot(&origin)];
+    let seen = look(&world);
+    assert_eq!(
+        [snapshot(&home(&world)), snapshot(&side), snapshot(&origin)],
+        before
+    );
+    assert_eq!(state(&seen), SourceState::Complete, "{seen:?}");
+    assert_eq!(names(&seen), [("notes", true), ("shop", true)]);
+
+    let project = project(&seen, "shop");
+    assert_eq!(project.checkouts.len(), 3);
+    assert_eq!(project.remote, None);
+    let main = checkout(project, &shop);
+    let main_state = main.state.as_ref().unwrap();
+    let upstream = main_state.upstream.as_ref().unwrap();
+    assert!(main.is_main && project.checkouts[0] == *main);
+    assert_eq!(
+        (upstream.name.as_str(), upstream.ahead, upstream.behind),
+        ("origin/main", Some(1), Some(0))
+    );
+    assert_eq!(main.attention, [Attention::Unpushed]);
+    assert_eq!(main.last_commit_ms, Some(1_700_000_000_000));
+    assert_eq!(
+        main.head.as_deref(),
+        Some(&*git(&shop, &["rev-parse", "HEAD"]))
+    );
+    let linked = checkout(project, &side);
+    assert_eq!(linked.branch.as_deref(), Some("side"));
+    assert_eq!(linked.state.as_ref().unwrap().untracked, 1);
+    assert_eq!(
+        linked.attention,
+        [Attention::Uncommitted, Attention::NoUpstream]
+    );
+    let missing = checkout(project, &gone);
+    assert!(missing.is_missing && missing.is_locked && missing.is_detached);
+    assert_eq!(missing.attention, [Attention::FolderMissing]);
+
+    // The same is stored, privately, and shown without looking again.
+    fs::rename(&shop, world.path("moved")).unwrap();
+    let (text, out) = world.both(&["projects"]);
+    let stored: Projects = decode(&out.stdout).unwrap();
+    assert_eq!(stored.projects, seen.projects);
+    assert!(stored.now_ms >= seen.now_ms);
+    let file = world.root().join(RESULT);
+    assert_eq!(
+        fs::metadata(file).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    assert!(
+        text.contains("2 projects in ") && text.contains(" s ago"),
+        "{text}"
+    );
+    let at = |name: &str| text.find(name).unwrap_or_else(|| panic!("{name}: {text}"));
+    assert!(
+        at("shop") < at("Nothing to do") && at("Nothing to do") < at("notes"),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_missing_upstream_stays_unknown() {
+    let world = world();
+    let (shop, origin) = (home(&world).join("shop"), world.path("origin"));
+    repository(&origin);
+    git(&origin, &["branch", "old"]);
+    git(
+        &world.path(""),
+        &["clone", "--quiet", "origin", "private/Projects/shop"],
+    );
+    git(&shop, &["checkout", "--quiet", "old"]);
+    git(
+        &shop,
+        &["branch", "--quiet", "--remotes", "--delete", "origin/old"],
+    );
+    let read = || {
+        let seen = look(&world);
+        let checkout = project(&seen, "shop").checkouts[0].clone();
+        (checkout.state.unwrap().upstream, checkout.attention)
+    };
+    let (gone, attention) = read();
+    let gone = gone.unwrap();
+    assert_eq!(
+        (gone.name.as_str(), gone.ahead, gone.behind),
+        ("origin/old", None, None)
+    );
+    assert_eq!(attention, [Attention::UpstreamGone]);
+    git(&shop, &["checkout", "--quiet", "-b", "new"]);
+    assert_eq!(read(), (None, vec![Attention::NoUpstream]));
+}
+
+#[test]
+fn a_look_that_is_not_complete_removes_no_project() {
+    let world = world();
+    let (one, two) = (home(&world).join("a/one"), home(&world).join("b/two"));
+    repository(&one);
+    repository(&two);
+    assert_eq!(names(&look(&world)), [("one", true), ("two", true)]);
+
+    // Both are gone, but only one of the places can be read.
+    fs::remove_dir_all(&one).unwrap();
+    fs::remove_dir_all(&two).unwrap();
+    chmod(&home(&world).join("a"), 0);
+    let half = look(&world);
+    assert_eq!(
+        (names(&half), state(&half)),
+        (vec![("one", false)], SourceState::Partial)
+    );
+    let (text, _) = world.both(&["projects"]);
+    assert!(
+        text.contains("not seen now") && text.contains("cannot be read"),
+        "{text}"
+    );
+    chmod(&home(&world).join("a"), 0o755);
+    let whole = look(&world);
+    assert_eq!(
+        (names(&whole), state(&whole)),
+        (vec![], SourceState::Complete)
+    );
+}
+
+#[test]
+fn a_disk_that_is_away_is_not_an_empty_list() {
+    let world = world();
+    let (disk, away) = (world.path("disk"), world.path("away"));
+    fs::remove_dir(home(&world)).unwrap();
+    symlink(&disk, home(&world)).unwrap();
+    let failed = || {
+        let (text, out) = world.both(&REFRESH);
+        assert_eq!(out.status.code(), Some(1), "{text}");
+        let seen: Projects = decode(&out.stdout).unwrap();
+        assert_eq!(state(&seen), SourceState::Failed);
+    };
+    failed();
+    repository(&disk.join("shop"));
+    let seen = look(&world);
+    assert_eq!(
+        (names(&seen), state(&seen)),
+        (vec![("shop", true)], SourceState::Complete)
+    );
+    assert_eq!(
+        project(&seen, "shop").git_dir,
+        disk.join("shop/.git").to_str().unwrap()
+    );
+
+    fs::rename(&disk, &away).unwrap();
+    let without = look(&world);
+    assert_eq!(
+        (names(&without), state(&without)),
+        (vec![("shop", false)], SourceState::Partial)
+    );
+    let last_seen = |seen: &Projects| project(seen, "shop").last_seen_ms;
+    assert_eq!(last_seen(&without), last_seen(&seen));
+    fs::rename(&away, &disk).unwrap();
+    assert_eq!(names(&look(&world)), [("shop", true)]);
+}
+
+#[test]
+fn links_and_filled_folders_are_not_followed_and_nested_ones_are_found() {
+    let world = world();
+    let home = home(&world);
+    for path in [
+        "outer",
+        "outer/inner",
+        "outer/deep/hidden-in-a-repository",
+        "a/node_modules/package",
+        "a/node_modules",
+        ".settings",
+        ".cache/x/y",
+        "1/2/3/4/just",
+        "1/2/3/4/5/too-deep",
+    ] {
+        repository(&home.join(path));
+    }
+    repository(&world.path("elsewhere"));
+    symlink(world.path("elsewhere"), home.join("link")).unwrap();
+    git(&home, &["clone", "--quiet", "--bare", "outer", "store.git"]);
+    let seen = look(&world);
+    let found: Vec<_> = names(&seen).into_iter().map(|(name, _)| name).collect();
+    assert_eq!(
+        found,
+        [
+            ".settings",
+            "inner",
+            "just",
+            "node_modules",
+            "outer",
+            "store"
+        ]
+    );
+    assert_eq!(state(&seen), SourceState::Complete);
+    assert_eq!(project(&seen, "store").checkouts, []);
+}
+
+#[test]
+fn a_repository_that_cannot_be_used_is_a_problem_of_its_own() {
+    let world = world();
+    repository(&home(&world).join("good"));
+    repository(&home(&world).join("broken"));
+    let broken = home(&world).join("broken");
+    let before = look(&world);
+    fs::write(broken.join(".git/config"), "[core\n").unwrap();
+    fs::create_dir(home(&world).join("lost")).unwrap();
+    fs::write(home(&world).join("lost/.git"), "gitdir: /nowhere/x\n").unwrap();
+    let seen = look(&world);
+    assert_eq!(names(&seen), [("broken", false), ("good", true)]);
+    assert_eq!(state(&seen), SourceState::Partial);
+    assert_eq!(
+        project(&seen, "broken").checkouts,
+        project(&before, "broken").checkouts
+    );
+    assert_eq!(project(&seen, "broken").problems.len(), 1);
+    assert_eq!(project(&seen, "good").problems, []);
+    let problems = seen.projects.as_ref().unwrap().problems();
+    assert!(
+        problems
+            .iter()
+            .any(|p| p.error.to_string().contains("lost"))
+    );
+}
+
+fn here(world: &World) -> (PathBuf, PathBuf) {
+    (world.root(), world.path("private"))
+}
+
+#[test]
+fn one_slow_project_gives_problems_only_for_itself() {
+    let world = world();
+    let slow = home(&world).join("a-slow");
+    repository(&slow);
+    for number in 0..12 {
+        let path = world.path(&format!("linked-{number}"));
+        git(
+            &slow,
+            &[
+                "worktree",
+                "add",
+                "--quiet",
+                "--detach",
+                path.to_str().unwrap(),
+            ],
+        );
+    }
+    make_slow(&slow);
+    for name in ["b", "c", "d", "e", "f"] {
+        repository(&home(&world).join(name));
+    }
+    let (root, folder) = here(&world);
+    let here = Here {
+        root: &root,
+        home: Some(&folder),
+        clock,
+    };
+    let limit = Duration::from_secs(2);
+    let start = Instant::now();
+    let mut told = 0;
+    let seen = refresh(&here, &[], limit, &mut |_| {
+        told += 1;
+        Ok(())
+    });
+    let seen = seen.unwrap();
+    // Thirteen that each wait to the end, four at a time, would take eight seconds.
+    assert!(
+        start.elapsed() < Duration::from_secs(7),
+        "{:?}",
+        start.elapsed()
+    );
+    assert!(told > 10);
+    assert_eq!(state(&seen), SourceState::Partial);
+    let slow = project(&seen, "a-slow");
+    assert_eq!(slow.checkouts.len(), 13);
+    for checkout in &slow.checkouts {
+        assert_eq!(checkout.problems[0].code, ErrorCode::TimedOut);
+        assert_eq!(checkout.attention, [Attention::Unreadable]);
+        assert_eq!(checkout.state, None);
+    }
+    for name in ["b", "c", "d", "e", "f"] {
+        let checkout = &project(&seen, name).checkouts[0];
+        assert_eq!(
+            (checkout.problems.len(), checkout.state.is_some()),
+            (0, true)
+        );
+    }
+
+    // Nobody waits any more, so it stops and leaves what was stored.
+    let before = snapshot(&root.join("projects"));
+    let start = Instant::now();
+    let gone = Error::new(ErrorCode::NotReachable, "gone");
+    let result = refresh(
+        &here,
+        &[],
+        Duration::from_secs(60),
+        &mut |progress| match start.elapsed() > Duration::from_secs(1) && progress.at.is_none() {
+            true => Err(gone.clone()),
+            false => Ok(()),
+        },
+    );
+    assert_eq!(result.unwrap_err(), gone);
+    assert!(start.elapsed() < Duration::from_secs(20));
+    assert_eq!(snapshot(&root.join("projects")), before);
+}
+
+/// B8. The limit is for the program that users get; `cargo bench --bench limits`
+/// measures that one. This one is several times slower.
+#[test]
+fn a_large_result_is_shown_while_a_slow_project_is_read() {
+    let world = world();
+    repository(&home(&world).join("shop"));
+    let seen = large(&look(&world));
+    let bytes = encode(&seen).unwrap();
+    assert!(bytes.len() > 600 * 1024, "{}", bytes.len());
+    world.store().replace(RESULT, &bytes).unwrap();
+    make_slow(&home(&world).join("shop"));
+    let mut busy = world
+        .command(&REFRESH)
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    let start = Instant::now();
+    for _ in 0..3 {
+        let out = world.fleet(&["projects", "--json"]);
+        let stored: Projects = decode(&out.stdout).unwrap();
+        assert_eq!(stored.projects, seen.projects);
+    }
+    assert!(
+        start.elapsed() < Duration::from_secs(6),
+        "{:?}",
+        start.elapsed()
+    );
+    assert!(
+        busy.try_wait().unwrap().is_none(),
+        "it was not busy any more"
+    );
+    assert!(let_go(&home(&world).join("shop"), &mut busy).success());
+    world.store().replace(RESULT, &bytes).unwrap();
+    let (text, _) = world.both(&["projects"]);
+    assert!(text.contains(" 5001\n"), "{text}");
+}
+
+#[test]
+fn a_damaged_result_is_an_error_until_the_next_look() {
+    let world = world();
+    repository(&home(&world).join("shop"));
+    look(&world);
+    world.store().replace(RESULT, b"{\"schema\":").unwrap();
+    let (text, _) = world.both(&["projects"]);
+    assert!(text.contains("fleet projects --refresh"), "{text}");
+    assert_eq!(world.error(&["projects"]).0, ErrorCode::InvalidMessage);
+    let seen = look(&world);
+    assert_eq!(
+        (names(&seen), state(&seen)),
+        (vec![("shop", true)], SourceState::Partial)
+    );
+    assert_eq!(state(&look(&world)), SourceState::Complete);
+
+    // One of a newer Fleet stays.
+    let newer = br#"{"data":{},"schema":"fleet.projects","version":{"major":2,"minor":0}}"#;
+    world.store().replace(RESULT, newer).unwrap();
+    assert_eq!(world.error(&REFRESH).0, ErrorCode::UnsupportedVersion);
+    assert_eq!(world.store().read(RESULT).unwrap().unwrap(), newer);
+}
+
+#[test]
+fn looking_at_the_same_time_leaves_one_whole_result() {
+    let world = world();
+    for name in ["a", "b", "c"] {
+        repository(&home(&world).join(name));
+    }
+    let all: Vec<_> = (0..6)
+        .map(|_| {
+            world
+                .command(&REFRESH)
+                .stdout(Stdio::null())
+                .spawn()
+                .unwrap()
+        })
+        .collect();
+    for mut one in all {
+        assert!(one.wait().unwrap().success());
+    }
+    let out = world.fleet(&["projects", "--json"]);
+    let seen: Projects = decode(&out.stdout).unwrap();
+    assert_eq!(names(&seen), [("a", true), ("b", true), ("c", true)]);
+    assert_eq!(state(&seen), SourceState::Complete);
+}
+
+#[test]
+fn the_configuration_says_where_to_look() {
+    let world = World::new();
+    repository(&world.path("one/shop"));
+    repository(&world.path("two/notes"));
+    let configure = |folders: &[&str]| {
+        let folders = folders.iter().map(|folder| world.path(folder));
+        let folders: Vec<_> = folders
+            .map(|f| format!("{:?}", f.to_str().unwrap()))
+            .collect();
+        let line = format!("transport = \"local\"\nprojects = [{}]", folders.join(", "));
+        world.configure(&[("transport = \"local\"", &line)]);
+    };
+    configure(&["one", "two"]);
+    let with = |args: &[&str]| {
+        let out = world.fleet(&[&REFRESH[..], args, &["--json"]].concat());
+        decode::<Projects>(&out.stdout).unwrap()
+    };
+    let both = [("notes", true), ("shop", true)];
+    assert_eq!(names(&with(&[])), both);
+    assert_eq!(names(&with(&["--target", "desk"])), both);
+    // It is not asked for any more.
+    configure(&["one"]);
+    assert_eq!(names(&with(&[])), [("shop", true)]);
+
+    configure(&["one/../two"]);
+    let (text, out) = world.both(&REFRESH);
+    assert_eq!(out.status.code(), Some(3));
+    assert!(text.contains("projects: "), "{text}");
+}
+
+#[test]
+fn a_paired_computer_looks_in_its_own_folders_and_stores_it_there() {
+    let two = Two::new();
+    two.pair();
+    let projects = two.laptop.path("private/Projects");
+    repository(&projects.join("shop"));
+    let args = ["projects", "--target", "laptop", "--json"];
+    let before = two.desk.state();
+    let read = |args: &[&str]| {
+        let out = two.fleet(&two.desk, args);
+        assert_eq!(out.status.code(), Some(0), "{out:?}");
+        decode::<Projects>(&out.stdout).unwrap()
+    };
+    assert_eq!(read(&args).projects, None);
+    let seen = read(&[&args[..], &["--refresh"]].concat());
+    assert_eq!(names(&seen), [("shop", true)]);
+    assert_eq!(read(&args).projects, seen.projects);
+    assert_eq!(two.desk.state(), before);
+    let there = two.laptop.fleet(&["projects", "--json"]);
+    assert_eq!(
+        decode::<Projects>(&there.stdout).unwrap().projects,
+        seen.projects
+    );
+}
+
+#[test]
+fn if_the_command_is_killed_the_other_computer_stops_looking() {
+    let two = Two::new();
+    two.pair();
+    let shop = two.laptop.path("private/Projects/shop");
+    repository(&shop);
+    make_slow(&shop);
+    let asks = || {
+        let all = route::run("/bin/ps", &["-axww", "-o", "args="]);
+        let all = String::from_utf8_lossy(&all).into_owned();
+        all.contains(&format!("{} status", shop.display()))
+    };
+    let args = ["projects", "--target", "laptop", "--refresh"];
+    let mut command = two.desk.command(&args);
+    let command = command.stdout(Stdio::null()).stderr(Stdio::null());
+    let mut command = command.spawn().unwrap();
+    let start = Instant::now();
+    while !asks() {
+        assert!(
+            start.elapsed() < Duration::from_secs(20),
+            "it never asked Git"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    command.kill().unwrap();
+    command.wait().unwrap();
+    // Sooner than Git would have been given up.
+    let start = Instant::now();
+    while asks() {
+        assert!(start.elapsed() < Duration::from_secs(7), "Git goes on");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    two.is_quiet();
+    assert!(!two.laptop.root().join(RESULT).exists());
+}
+
+/// The fields and values that a client can count on, and no others.
+#[test]
+fn clients_can_rely_on_this_document() {
+    let promised = include_bytes!("client/projects.json");
+    let read: Projects = decode(promised).unwrap();
+    let [now, promised] = [&encode(&read).unwrap()[..], promised]
+        .map(|bytes| serde_json::from_slice::<serde_json::Value>(bytes).unwrap());
+    assert_eq!(now, promised);
+}

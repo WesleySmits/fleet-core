@@ -1,0 +1,76 @@
+{
+  "schema": "fleet.projects",
+  "version": {"major": 1, "minor": 0},
+  "data": {
+    "now_ms": 1767225600000,
+    "projects": {
+      "state": "partial",
+      "read_at_ms": 1767225480000,
+      "data": {
+        "roots": [
+          {
+            "path": "/home/example/Projects",
+            "real_path": "/disk/projects",
+            "is_other_disk": true
+          },
+          {"path": "/srv/work", "real_path": null, "is_other_disk": null}
+        ],
+        "projects": [
+          {
+            "id": "4f0c1f9a7be2",
+            "name": "shop",
+            "git_dir": "/disk/projects/shop/.git",
+            "remote": "git.example/alice/shop",
+            "checkouts": [
+              {
+                "id": "9c2b7a10d4e5",
+                "path": "/disk/projects/shop",
+                "is_main": true,
+                "is_missing": false,
+                "is_locked": false,
+                "is_detached": false,
+                "branch": "main",
+                "head": "0123456789abcdef0123456789abcdef01234567",
+                "last_commit_ms": 1767000000000,
+                "state": {
+                  "upstream": {"name": "origin/main", "ahead": 1, "behind": 0},
+                  "changed": 2,
+                  "staged": 1,
+                  "untracked": 0,
+                  "conflicted": 1,
+                  "operation": "cherry-pick"
+                },
+                "attention": ["conflicted", "operation-in-progress", "uncommitted", "unpushed"],
+                "problems": []
+              },
+              {
+                "id": "77aa01c3d2f4",
+                "path": "/home/example/worktrees/shop/gone",
+                "is_main": false,
+                "is_missing": false,
+                "is_locked": true,
+                "is_detached": true,
+                "branch": null,
+                "head": null,
+                "last_commit_ms": null,
+                "state": null,
+                "attention": ["unreadable"],
+                "problems": [{"code": "timed-out", "message": "for people"}]
+              }
+            ],
+            "checkouts_left_out": 3,
+            "is_seen": true,
+            "last_seen_ms": 1767225480000,
+            "problems": []
+          }
+        ],
+        "projects_left_out": 0
+      },
+      "problems": [
+        {"error": {"code": "message-too-large", "message": "for people"}, "count": 1},
+        {"error": {"code": "timed-out", "message": "for people"}, "count": 1},
+        {"error": {"code": "missing-file", "message": "for people"}, "count": 1}
+      ]
+    }
+  }
+}

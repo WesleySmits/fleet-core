@@ -7,6 +7,9 @@
 #[path = "../tests/support/many.rs"]
 mod many;
 #[allow(dead_code)]
+#[path = "../tests/support/repository.rs"]
+mod repository;
+#[allow(dead_code)]
 #[path = "../tests/support/route.rs"]
 mod route;
 #[allow(dead_code)]
@@ -41,6 +44,7 @@ use fleet::model::{
 };
 use fleet::overview::{Computer, Overview};
 use fleet::plan::{Answer, Outcome};
+use fleet::projects::Projects;
 use fleet::status::Status;
 use many::{Many, measured_at, named};
 use route::Two;
@@ -74,7 +78,7 @@ const MS: u64 = 1000;
 const KIB: u64 = 1024;
 
 #[rustfmt::skip]
-const LIMITS: [Row; 15] = [
+const LIMITS: [Row; 16] = [
     ("B1", "stored status", Micros, &[(P95, 75 * MS)]),
     ("B2", "plan one skill of 134", Micros, &[(Median, 102 * MS), (P95, 200 * MS)]),
     ("B3.run", "apply a finished run again", Micros, &[(P95, 250 * MS)]),
@@ -88,7 +92,8 @@ const LIMITS: [Row; 15] = [
     ("B5.silent", "until that one is given up", Micros, &[(Most, 5000 * MS)]),
     ("B7.status", "peak memory of status", Bytes, &[(Most, 64 * KIB * KIB)]),
     ("B7.plan", "peak memory of plan", Bytes, &[(Most, 64 * KIB * KIB)]),
-    ("B8", "stored status of 101, a day", Micros, &[(P95, 150 * MS)]),
+    ("B8.status", "stored status of 101, a day", Micros, &[(P95, 150 * MS)]),
+    ("B8.projects", "stored projects, a full list", Micros, &[(P95, 150 * MS)]),
     ("recovery", "reconcile after a kill", Micros, &[(P95, 1000 * MS)]),
 ];
 
@@ -104,7 +109,7 @@ const GROUPS: [Group; 8] = [
     ("B4", second_computer),
     ("B5", all_computers),
     ("B7", memory),
-    ("B8", stored_day),
+    ("B8", stored),
     ("recovery", recovery),
 ];
 
@@ -743,7 +748,11 @@ fn without_failures(history: &DayHistory) -> serde_json::Value {
 
 /// All computers that a configuration can have, while a refresh of one of them
 /// waits for an answer that never comes.
-fn stored_day() -> Vec<Measured> {
+fn stored() -> Vec<Measured> {
+    vec![stored_day(), stored_projects()]
+}
+
+fn stored_day() -> Measured {
     let two = Two::new();
     two.pair();
     let silent = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -819,7 +828,41 @@ fn stored_day() -> Vec<Measured> {
     });
     let (mut refresh, _connection) = waiting.unwrap();
     assert_eq!(refresh.wait().unwrap().code(), Some(1));
-    vec![("B8", times, String::new())]
+    ("B8.status", times, String::new())
+}
+
+/// As many checkouts as fit in one document, while another process looks and waits
+/// for one that gives no answer.
+fn stored_projects() -> Measured {
+    const FILE: &str = "projects/this-computer.json";
+    let world = World::new();
+    let shop = world.path("private/Projects/shop");
+    fs::remove_file(world.path("fleet.toml")).unwrap();
+    repository::repository(&shop);
+    let look = || command(&world, &["projects", "--refresh", "--json"]);
+    let seen = repository::large(&timed(&world, look()).answer());
+    let bytes = encode(&seen).unwrap();
+    repository::make_slow(&shop);
+    let mut waiting: Option<Child> = None;
+    let times = warm(MANY, || {
+        loop {
+            let refresh = waiting.get_or_insert_with(|| {
+                world.store().replace(FILE, &bytes).unwrap();
+                look().stdout(Stdio::null()).spawn().unwrap()
+            });
+            let answer = fleet(&world, &["projects", "--json"]);
+            // It is ready after some time, and then stores what it saw itself.
+            if refresh.try_wait().unwrap().is_none() {
+                let stored: Projects = answer.answer();
+                assert_eq!(stored.projects, seen.projects);
+                return answer.micros;
+            }
+            waiting = None;
+        }
+    });
+    repository::let_go(&shop, &mut waiting.unwrap());
+    let note = format!(", {}", show(Bytes, bytes.len() as u64));
+    ("B8.projects", times, note)
 }
 
 /// Into how many steps the time of one whole run is divided.

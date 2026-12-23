@@ -11,6 +11,7 @@ use crate::computer::{self, Computer};
 use crate::error::{Error, ErrorCode};
 use crate::model::Millis;
 use crate::processes::{self, Processes};
+use crate::projects::{self, Projects};
 use crate::services::{self, Services};
 
 /// Everything that can be asked. It is a closed list, and none of it holds a
@@ -24,6 +25,9 @@ pub enum Question {
     Processes,
     /// What works in the background: services and containers.
     Services,
+    /// The Git projects. With `refresh` it looks in these folders, or in the usual
+    /// one if there are none. Otherwise it only gives what is stored.
+    Projects { refresh: bool, roots: Vec<String> },
 }
 
 /// The answer to the question with the same name.
@@ -33,6 +37,7 @@ pub enum Seen {
     Computer(Computer),
     Processes(Processes),
     Services(Services),
+    Projects(Projects),
 }
 
 impl Seen {
@@ -42,6 +47,7 @@ impl Seen {
             (Question::Computer, Self::Computer(_))
                 | (Question::Processes, Self::Processes(_))
                 | (Question::Services, Self::Services(_))
+                | (Question::Projects { .. }, Self::Projects(_))
         )
     }
 }
@@ -53,6 +59,8 @@ impl Question {
     pub fn is_slow(&self) -> bool {
         match self {
             Self::Computer | Self::Processes | Self::Services => false,
+            // What is stored is there at once.
+            Self::Projects { refresh, .. } => *refresh,
         }
     }
 }
@@ -92,6 +100,9 @@ pub fn answer(
         Question::Computer => Ok(Seen::Computer(computer::read(here.clock))),
         Question::Processes => processes::read(here, tell).map(Seen::Processes),
         Question::Services => services::read(here, tell).map(Seen::Services),
+        Question::Projects { refresh, roots } => {
+            projects::answer(here, *refresh, roots, tell).map(Seen::Projects)
+        }
     }
 }
 

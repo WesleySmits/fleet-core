@@ -1,6 +1,7 @@
 //! Reading a repository starts none of its programs, changes nothing and knows
 //! the same as Git does.
 
+#[allow(dead_code)]
 #[path = "support/repository.rs"]
 mod repository;
 #[allow(dead_code)]
@@ -16,8 +17,8 @@ use std::time::{Duration, Instant};
 
 use fleet::error::ErrorCode;
 use fleet::git::{Git, dirs, operation};
-use fleet::model::Operation;
-use repository::{ask, commit, git, repository};
+use fleet::model::GitOperation;
+use repository::{ask, commit, git, make_slow, repository};
 use tempfile::TempDir;
 use world::{chmod, snapshot};
 
@@ -206,18 +207,26 @@ fn an_operation_that_stopped_halfway_is_seen() {
     change("two", "2\n");
     assert_eq!(operation(&own), None);
     for (start, abort, expected) in [
-        (["merge", "one"], ["merge", "--abort"], Operation::Merge),
-        (["rebase", "one"], ["rebase", "--abort"], Operation::Rebase),
+        (["merge", "one"], ["merge", "--abort"], GitOperation::Merge),
+        (
+            ["rebase", "one"],
+            ["rebase", "--abort"],
+            GitOperation::Rebase,
+        ),
         (
             ["cherry-pick", "one"],
             ["cherry-pick", "--abort"],
-            Operation::CherryPick,
+            GitOperation::CherryPick,
         ),
-        (["bisect", "start"], ["bisect", "reset"], Operation::Bisect),
+        (
+            ["bisect", "start"],
+            ["bisect", "reset"],
+            GitOperation::Bisect,
+        ),
     ] {
         ask(&path, &start);
         assert_eq!(operation(&own), Some(expected));
-        if expected == Operation::Merge {
+        if expected == GitOperation::Merge {
             assert_eq!(reader().status(&path).unwrap().conflicted, 1);
         }
         git(&path, &abort);
@@ -230,11 +239,7 @@ fn an_operation_that_stopped_halfway_is_seen() {
 fn one_that_gives_no_answer_costs_only_its_time() {
     let (_scratch, path) = scratch();
     repository(&path);
-    let ignored = path.join(".git/info/exclude");
-    let _ = fs::remove_file(&ignored);
-    fs::create_dir_all(ignored.parent().unwrap()).unwrap();
-    let made = std::process::Command::new("mkfifo").arg(&ignored).status();
-    assert!(made.unwrap().success());
+    make_slow(&path);
     let start = Instant::now();
     let slow = reader().within(Duration::from_millis(500)).status(&path);
     assert_eq!(slow.unwrap_err().code, ErrorCode::TimedOut);

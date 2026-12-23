@@ -133,7 +133,8 @@ fn every_limit_is_the_promised_one() {
         ("B5.silent", 10, 10, 5000 * ms),
         ("B7.status", 100, 100, 64 * kib * kib),
         ("B7.plan", 100, 100, 64 * kib * kib),
-        ("B8", 100, 95, 150 * ms),
+        ("B8.status", 100, 95, 150 * ms),
+        ("B8.projects", 100, 95, 150 * ms),
         ("recovery", 30, 29, 1000 * ms),
     ] {
         let broken = |small: usize, value| {

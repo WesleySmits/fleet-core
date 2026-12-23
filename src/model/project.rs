@@ -103,7 +103,7 @@ pub struct CheckoutState {
     /// A new folder counts once.
     pub untracked: u32,
     pub conflicted: u32,
-    pub operation: Option<Operation>,
+    pub operation: Option<GitOperation>,
 }
 
 /// The branch elsewhere that a branch follows, as far as this computer knows it.
@@ -119,7 +119,7 @@ pub struct Upstream {
 /// What Git is in the middle of.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
-pub enum Operation {
+pub enum GitOperation {
     Merge,
     Rebase,
     /// `git am`
@@ -266,7 +266,7 @@ pub(crate) mod tests {
         use Attention::*;
         assert_eq!(with(|_, _| {}), []);
         assert_eq!(with(|_, s| s.conflicted = 1), [Conflicted]);
-        let merging = |s: &mut CheckoutState| s.operation = Some(Operation::Merge);
+        let merging = |s: &mut CheckoutState| s.operation = Some(GitOperation::Merge);
         assert_eq!(with(|_, s| merging(s)), [OperationInProgress]);
         assert_eq!(with(|_, s| s.changed = 1), [Uncommitted]);
         assert_eq!(with(|_, s| s.staged = 1), [Uncommitted]);

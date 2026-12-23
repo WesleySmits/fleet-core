@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use crate::config::unreadable;
 use crate::error::{Error, ErrorCode};
-use crate::model::{Millis, Operation, Upstream, not_understood};
+use crate::model::{GitOperation, Millis, Upstream, not_understood};
 use crate::tool::{self, Told, Tool};
 
 const GIT: &str = "/usr/bin/git";
@@ -125,12 +125,18 @@ impl Git {
     }
 
     fn run(&self, tool: &Tool) -> Result<Told, Error> {
-        tool.run_while(&mut || match self.stop.load(Ordering::Relaxed) {
+        let told = tool.run_while(&mut || match self.stop.load(Ordering::Relaxed) {
             true => Err(Error::new(
                 ErrorCode::Internal,
                 "nobody waits for Git any more",
             )),
             false => Ok(()),
+        });
+        // It has what is left of the time for several questions, and that number
+        // says nothing to anybody.
+        told.map_err(|e| match e.code {
+            ErrorCode::TimedOut => Error::new(e.code, "Git gave no answer in time"),
+            _ => e,
         })
     }
 
@@ -311,17 +317,17 @@ fn not_there(path: &Path) -> Error {
 }
 
 /// What Git is in the middle of in the checkout whose own folder this is.
-pub fn operation(own: &Path) -> Option<Operation> {
+pub fn operation(own: &Path) -> Option<GitOperation> {
     let is_there = |name: &str| own.join(name).exists();
     // A rebase can stop at a cherry-pick, so it comes first.
     let signs = [
-        ("rebase-merge", Operation::Rebase),
-        ("rebase-apply/applying", Operation::ApplyMailbox),
-        ("rebase-apply", Operation::Rebase),
-        ("MERGE_HEAD", Operation::Merge),
-        ("CHERRY_PICK_HEAD", Operation::CherryPick),
-        ("REVERT_HEAD", Operation::Revert),
-        ("BISECT_LOG", Operation::Bisect),
+        ("rebase-merge", GitOperation::Rebase),
+        ("rebase-apply/applying", GitOperation::ApplyMailbox),
+        ("rebase-apply", GitOperation::Rebase),
+        ("MERGE_HEAD", GitOperation::Merge),
+        ("CHERRY_PICK_HEAD", GitOperation::CherryPick),
+        ("REVERT_HEAD", GitOperation::Revert),
+        ("BISECT_LOG", GitOperation::Bisect),
     ];
     let sign = signs.into_iter().find(|(name, _)| is_there(name));
     sign.map(|(_, operation)| operation)

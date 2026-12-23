@@ -646,6 +646,7 @@ mod tests {
             products: enrolment().products,
             skills: BTreeMap::new(),
             extra: BTreeMap::new(),
+            projects: Vec::new(),
         };
         let check = |change: &dyn Fn(&mut Enrolment)| {
             let mut enrolment = enrolment();
