@@ -19,7 +19,7 @@ Fleet makes the folder and any missing folder above it. Folders get mode 0700 an
 | `open.json` | Names the only run that may be unfinished |
 | `identity.json`, `plans/<run>.json`, `owners/<digest>.json` | [Plans](plan.md), who they are for, and who manages each link |
 | `sent/<run>.json` | A plan that [another computer](remote.md) keeps too, and how to reach it. Stored before that computer may carry it out |
-| `syncs/<id>.json` | The runs that one [`fleet sync`](sync.md) made, or one undo of it. Stored at its end, if it changed something |
+| `syncs/<id>.json` | The runs that one [`fleet sync`](sync.md) made, or one undo of it, and which are on another computer. Each is added before it starts. Removed at the end if none did |
 | `status/this-computer.json`, `status/targets/<target>.json` | The last [measurements](status.md) |
 | `history/this-computer.json`, `history/targets/<target>.json` | What was measured in [the last day](status.md#the-last-day), at most 2.6 KB for each computer. Stored after the measurement itself, so after an interruption it can lack that one |
 | `offer.json`, `pairing.json` | An open offer and the controller of this computer. Both hold a secret, see [Pairing](pairing.md) |

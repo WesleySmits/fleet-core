@@ -5,7 +5,7 @@ fleet reconcile RUN [--json]
 fleet rollback RUN [--json]
 ```
 
-`reconcile` settles a run that [`fleet apply`](apply.md) could not finish. `rollback` puts back what a finished run changed, or [everything that one `fleet sync` changed](sync.md#undo-it). `RUN` is the ID of the run, or at least the first four characters of it. If the run was for [another computer](remote.md), the work is done there.
+`reconcile` settles a run that [`fleet apply`](apply.md) could not finish. `rollback` puts back what a finished run changed, or [everything that one `fleet sync` changed](sync.md#undo-it). `RUN` is the ID of the run, or the start of it: at least four characters for `reconcile`, and eight for `rollback`, because that asks nothing. If the run was for [another computer](remote.md), the work is done there.
 
 ## After an interruption
 
@@ -79,6 +79,7 @@ Without a backup:
 | `runs/<run>/<number>.json` | Follow the steps below |
 | `plans/<run>.json` | Also if it is gone. For a run that is not finished, follow the steps below. For a finished run, `inspect` and `rollback` are not possible any more |
 | `sent/<run>.json` | The run is on the other computer, with its plan and journal. Use `fleet inspect`, `reconcile` and `rollback` there, and move this file away |
+| `syncs/<id>.json` | The runs themselves are fine. Move it away, and undo each run by itself with its own ID. The names in `runs/` and `sent/` are those IDs |
 | `owners/<digest>.json` | Move it away. Fleet then no longer knows that it made that link, and leaves it alone. To let Fleet manage it again, look at the link, remove it and install the skill again. A run that commits writes the records of its links anew, also over a damaged one |
 | `identity.json` | There is no way without a backup to keep what is installed under Fleet's control. See [Plans](plan.md#what-is-stored) |
 

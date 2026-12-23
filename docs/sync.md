@@ -43,6 +43,7 @@ Everything else is the same as with `apply`. Each skill is a run of its own, wit
 - **The configuration has a problem,** such as a mistake in a name. No skill is placed anywhere, and the report is that of `fleet config pin`. The lock file can have been updated for other skills.
 - **`fleet.lock` cannot be updated,** for example because you saved it at that moment (`busy`). No skill is placed either. Run `fleet sync` again.
 - **Something that Fleet did not make is in the way.** It stays. That skill is `refused` with the path and the reason, and all others go on.
+- **Something comes in the way during a run.** That skill is `conflict`. What is not of Fleet stays, but a part of what the run did can stay too. `fleet inspect RUN` says what.
 - **A computer is off.** That is an `error` at that computer. All computers are done at the same time, so the others do not wait for it.
 - **The connection breaks after a run was allowed to start.** That skill is `unknown`, with the ID of its run, and nothing more is tried on that computer. `fleet inspect RUN` tells how it ended, [once there is a connection](remote.md#when-the-connection-is-lost).
 - **An earlier run on a computer is not finished.** Nothing is tried there. The error names the command that solves it, [`fleet reconcile RUN`](recovery.md#after-an-interruption).
@@ -53,7 +54,7 @@ Everything else is the same as with `apply`. Each skill is a run of its own, wit
 | Exit code | Meaning |
 |---|---|
 | 0 | Everything is as the configuration says |
-| 5 | Something was refused, a computer could not be used, or `fleet.lock` was changed in the meantime |
+| 5 | Something was refused or ended as a conflict, a computer could not be used, or `fleet.lock` was changed in the meantime |
 | 6 | Nobody here knows how something ended, or an earlier run is not finished |
 | 1, 2, 3 | As [everywhere](contracts.md#errors). No skill was placed |
 
@@ -67,11 +68,13 @@ With the ID of a `sync`, `rollback` [undoes](recovery.md#undo-a-run) every run t
 
 It does not touch `fleet.lock` or the folders of your skills. So **the next `sync` places the new text again**, unless you put the folder of the skill back too, or take a new skill out of `fleet.toml`.
 
-If Fleet is killed during a `sync`, there is no ID for all of it. Every run that was made can still be undone by its own ID: the names in `runs/` and `sent/` in [the state folder](storage.md).
+**If a `sync` is stopped halfway,** for example with Ctrl-C, this works too. The ID is on standard error before the first run starts, and each run is written down before it starts. If a run was not finished, `rollback` names the `fleet reconcile RUN` that has to come first. A run that never started counts as `unchanged`.
+
+If a later `sync` changed the same skill, that one has to be undone first. The answer gives its ID.
 
 ## For programs
 
-`--json` gives a `fleet.sync` document. `id` is what `rollback` needs, or `null` if nothing was changed on the computers. `pinned` has the `name` and `change` (`added` or `changed`) of each package that was updated in `fleet.lock`; after an undo it is empty. If the configuration has a problem, the answer is a [document of `fleet config pin`](configuration.md#add-or-change-a-skill) instead. Each of the `computers` has:
+`--json` gives a `fleet.sync` document. `id` is what `rollback` needs, or `null` if there is nothing that it can undo. `pinned` has the `name` and `change` (`added` or `changed`) of each package that was updated in `fleet.lock`; after an undo it is empty. `undo_first` has the IDs of later syncs that have to be undone before this one. If the configuration has a problem, the answer is a [document of `fleet config pin`](configuration.md#add-or-change-a-skill) instead. Each of the `computers` has:
 
 | Field | Meaning |
 |---|---|
@@ -80,10 +83,10 @@ If Fleet is killed during a `sync`, there is no ID for all of it. Every run that
 | `skills` | For each: `product`, `skill`, `outcome`, `run` and `reason` |
 | `not_tried` | How many skills are missing in `skills` |
 
-`outcome` is `unchanged`, `changed`, `refused` or `unknown`. `run` is `null` if nothing was started, and `reason` is there for the last two. After `unknown`, `error` can be `null` while `not_tried` is not 0.
+`outcome` is `unchanged`, `changed`, `refused`, `conflict` or `unknown`. `run` is `null` if nothing was started, and `reason` is there for the last three. After `unknown`, `error` can be `null` while `not_tried` is not 0.
 
 ## What you cannot rely on
 
-- **Which computer this is, the first time.** If the configuration has several targets with transport `local` that could be this one, `sync` refuses them all. Name the right one once with `--target`. From then on this computer knows its name, and the others stay an error on it.
-- **A run that somebody starts at the other computer at the same moment.** `sync` can then report it as not finished, or refuse a skill as `outdated-plan`. The next `sync` finds out.
+- **Which computer this is, the first time.** If exactly one target with transport `local` could be this computer, it takes that name. So a new computer to which you copy the configuration of another one becomes that other one. Give it a target of its own first, and name it once with `--target`. If the configuration has several targets with transport `local` that could be this one, `sync` refuses them all. Name the right one once with `--target`. From then on this computer knows its name, and the others stay an error on it.
+- **A run that somebody starts at the other computer at the same moment.** `sync` waits two seconds, once, and can then report it as not finished, or refuse a skill as `outdated-plan`. The next `sync` finds out.
 - **All computers at once.** They change one after the other, and one that is off stays behind until the next `sync`.
