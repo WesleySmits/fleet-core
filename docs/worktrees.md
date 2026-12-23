@@ -173,6 +173,45 @@ This only counts if Git ignores it. A `dist` that is not ignored is `untracked`.
 
 You see how many files there are and the names of the first five, and never what is in them.
 
+## What is in no commit
+
+A worktree that has to stay often holds only a few files that matter. This shows which:
+
+```sh
+fleet worktrees changes 1d2e3f405162
+```
+
+```text
+/home/example/worktrees/shop/cart
+Compared with 1a2b3c4d5e6f on cart
+
+What              Size  Path
+ignored        4.0 KiB  .env
+deleted              -  docs/old.md  (staged)
+new           12.0 KiB  notes/
+changed        4.0 KiB  src/cart.ts
+
+4 in no commit, 20.0 KiB
+```
+
+The ID is in the list of `fleet worktrees`. Fleet looks at that moment, and stores nothing. You see paths and sizes, and never what is in a file.
+
+| What | Meaning |
+|---|---|
+| `changed` | The last commit has another version, or another mode |
+| `deleted` | The last commit has it, and the worktree has not |
+| `new` | The last commit does not have it. A folder in which everything is new is there once, as `is_folder` in JSON |
+| `ignored` | One of the [files that Git ignores](#files-that-git-ignores) and that nothing can make again |
+| `conflicted` | A merge stopped here |
+
+`staged` says whether it is ready for the next commit. It is `other` if the version that is ready is not the one in the folder. Then there are two versions that no commit has.
+
+**Git does not say everything.** It is silent about a file of which it was told to look away, about one that a filter changes, and about what is in a submodule. `hidden` has how many of these there are and the first five, and the table says so too. Then nobody knows whether they changed.
+
+**It is about files, and it is what Git knows.** Commits that are on no branch, a merge that is not finished, and what Git keeps for one worktree alone, such as `ORIG_HEAD` and refs below `refs/worktree`, are not in it. Git also compares a file only if its size or times are not as they were when it last looked. So it says nothing about a file that a filter changed at that time, if nothing names that filter any more.
+
+JSON is [`fleet.worktree-changes`](../tests/client/worktree-changes.json). `changes` is a [source](readers.md): `partial` if there can be more than the list says, for example because a name is not UTF-8.
+
 ## Size
 
 This is what [`fleet disk`](disk.md) says about the folder, with [the same limits](disk.md). What becomes free can be less: a clone or a hard link takes no space of its own, and two worktrees can both count the same one. `shared_bytes` is the part that can belong to a clone. What Git keeps for all worktrees together is not in it.

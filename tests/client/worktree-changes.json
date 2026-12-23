@@ -1,0 +1,66 @@
+{
+  "schema": "fleet.worktree-changes",
+  "version": { "major": 1, "minor": 0 },
+  "data": {
+    "now_ms": 1767225660000,
+    "worktree": "1d2e3f405162",
+    "path": "/home/example/worktrees/shop/cart",
+    "changes": {
+      "state": "partial",
+      "read_at_ms": 1767225658000,
+      "data": {
+        "branch": "cart",
+        "head": "1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d",
+        "changes": [
+          {
+            "path": ".env",
+            "kind": "ignored",
+            "is_folder": false,
+            "staged": "no",
+            "disk_bytes": 4096
+          },
+          {
+            "path": "docs/old.md",
+            "kind": "deleted",
+            "is_folder": false,
+            "staged": "yes",
+            "disk_bytes": null
+          },
+          {
+            "path": "notes",
+            "kind": "new",
+            "is_folder": true,
+            "staged": "no",
+            "disk_bytes": 40960
+          },
+          {
+            "path": "package.json",
+            "kind": "conflicted",
+            "is_folder": false,
+            "staged": "no",
+            "disk_bytes": 4096
+          },
+          {
+            "path": "src/cart.js",
+            "kind": "changed",
+            "is_folder": false,
+            "staged": "other",
+            "disk_bytes": 8192
+          }
+        ],
+        "left_out": 0,
+        "disk_bytes": 57344,
+        "hidden": { "count": 1, "first": ["config/local.json"] }
+      },
+      "problems": [
+        {
+          "error": {
+            "code": "invalid-value",
+            "message": "1 changes have a name that is not UTF-8"
+          },
+          "count": 1
+        }
+      ]
+    }
+  }
+}

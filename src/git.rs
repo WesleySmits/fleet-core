@@ -1,6 +1,7 @@
 //! Asks Git about a repository without changing it, without a network and without
 //! letting the repository start a program. `docs/projects.md` says what that takes.
 
+mod changes;
 mod compare;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -19,6 +20,7 @@ use crate::error::{Error, ErrorCode};
 use crate::model::{GitOperation, Millis, Upstream, not_understood};
 use crate::tool::{self, Told, Tool};
 
+pub use changes::{Change, Changes, Version};
 pub use compare::{Different, Pointer};
 
 const GIT: &str = "/usr/bin/git";
@@ -349,6 +351,28 @@ impl Git {
         settings: &[&str],
         ignored: &str,
     ) -> Result<(Status, Vec<PathBuf>), Error> {
+        let mut reading = StatusLines::default();
+        self.status_of(folder, settings, ignored, &mut |line| reading.add(line))?;
+        let (mut found, ignored) = reading.end()?;
+        if let (Some(branch), Some(_)) = (&found.branch, &found.upstream) {
+            // The name that Git gave is a short one, and can be of either kind.
+            let branch = format!("refs/heads/{branch}");
+            let asked = ["for-each-ref", "--format=%(upstream)", &branch];
+            if success(self.ask(folder, &asked)?)?.starts_with(b"refs/heads/") {
+                found.upstream = None;
+            }
+        }
+        Ok((found, ignored))
+    }
+
+    /// Gives each line of `git status` to `read`, in the form of Git.
+    fn status_of(
+        &self,
+        folder: &Path,
+        settings: &[&str],
+        ignored: &str,
+        read: &mut dyn FnMut(&[u8]) -> Result<(), Error>,
+    ) -> Result<(), Error> {
         let args = [
             "status",
             "--porcelain=v2",
@@ -361,19 +385,7 @@ impl Git {
             ignored,
         ];
         let tool = self.without_filters(folder, &[settings, &args].concat())?;
-        let mut reading = StatusLines::default();
-        let told = self.run_lines(&tool, &mut |line| reading.add(line))?;
-        compare::saw_everything(told)?;
-        let (mut found, ignored) = reading.end()?;
-        if let (Some(branch), Some(_)) = (&found.branch, &found.upstream) {
-            // The name that Git gave is a short one, and can be of either kind.
-            let branch = format!("refs/heads/{branch}");
-            let asked = ["for-each-ref", "--format=%(upstream)", &branch];
-            if success(self.ask(folder, &asked)?)?.starts_with(b"refs/heads/") {
-                found.upstream = None;
-            }
-        }
-        Ok((found, ignored))
+        compare::saw_everything(self.run_lines(&tool, read)?)
     }
 
     /// A question about the files in this folder that starts no filter.

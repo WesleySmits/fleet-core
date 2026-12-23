@@ -13,11 +13,12 @@ use serde::{Deserialize, Serialize};
 use crate::computer::{self, Computer};
 use crate::disk::{self, Disk};
 use crate::error::{Error, ErrorCode};
-use crate::model::Millis;
+use crate::model::{CheckoutId, Millis};
 use crate::processes::{self, Processes};
 use crate::projects::{self, Projects};
 use crate::services::{self, Services};
 use crate::snapshots::{self, Disks, Snapshots};
+use crate::worktrees::changes::{self, WorktreeChanges};
 use crate::worktrees::{self, Worktrees};
 
 /// Everything that can be asked. It is a closed list, and none of it holds a
@@ -41,6 +42,8 @@ pub enum Question {
     /// Which worktrees can go. If the projects are not known yet, `refresh` looks for
     /// them in these folders first.
     Worktrees { refresh: bool, roots: Vec<String> },
+    /// What is in this worktree that no commit has.
+    WorktreeChanges { worktree: CheckoutId },
 }
 
 /// The answer to the question with the same name.
@@ -56,6 +59,7 @@ pub enum Seen {
     Disk(Disk),
     Snapshots(Snapshots),
     Worktrees(Worktrees),
+    WorktreeChanges(WorktreeChanges),
 }
 
 impl Seen {
@@ -69,6 +73,7 @@ impl Seen {
                 | (Question::Disk(_), Self::Disk(_))
                 | (Question::Snapshots, Self::Snapshots(_))
                 | (Question::Worktrees { .. }, Self::Worktrees(_))
+                | (Question::WorktreeChanges { .. }, Self::WorktreeChanges(_))
         )
     }
 }
@@ -83,6 +88,8 @@ impl Question {
             // What is stored is there at once.
             Self::Projects { refresh, .. } | Self::Worktrees { refresh, .. } => *refresh,
             Self::Disk(ask) => ask.refresh,
+            // It reads all names in the worktree.
+            Self::WorktreeChanges { .. } => true,
         }
     }
 }
@@ -132,6 +139,9 @@ pub fn answer(
         }
         Question::Worktrees { refresh, roots } => {
             worktrees::answer(here, *refresh, roots, tell).map(Seen::Worktrees)
+        }
+        Question::WorktreeChanges { worktree } => {
+            changes::answer(here, worktree, tell).map(Seen::WorktreeChanges)
         }
     }
 }

@@ -1,6 +1,7 @@
 //! The worktrees of all known projects, and which of them can go. This part gathers
 //! the facts; [`judge`] decides. `docs/worktrees.md` explains it for people.
 
+pub mod changes;
 mod contents;
 mod look;
 mod made;

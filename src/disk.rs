@@ -167,6 +167,8 @@ const MOST_FOLDERS: usize = 10;
 const LEVELS: usize = 3;
 const MOST_FILES: usize = 20;
 const MOST_LISTED: usize = 20;
+/// Somebody who asks what is in a worktree has to know all of them.
+const MOST_SECRETS: usize = 1000;
 const MOST_SUGGESTIONS: usize = 500;
 const MOST_CACHES: usize = 50;
 /// A folder with less than this part of everything is in the rest.

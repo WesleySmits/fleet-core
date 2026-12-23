@@ -115,6 +115,12 @@ impl Paths {
             self.first.push(path());
         }
     }
+
+    pub fn join(&mut self, others: Self) {
+        self.count += others.count;
+        self.first.extend(others.first);
+        self.first.truncate(Self::SHOWN);
+    }
 }
 
 /// Why a worktree has to stay. What weighs most comes first.

@@ -3,14 +3,40 @@ use std::fmt::Write as _;
 use fleet::error::{Error, printable};
 use fleet::look::{Question, Seen, mixed_up};
 use fleet::model::worktree::{Reason, Size, Verdict, Worktree};
-use fleet::model::{Merge, MergeState, SourceState, Wish};
+use fleet::model::{
+    CheckoutId, Merge, MergeState, SourceState, Staged, Unsaved, UnsavedKind, Wish,
+};
+use fleet::worktrees::changes::{ChangeList, WorktreeChanges};
 use fleet::worktrees::{List, Worktrees};
 use lexopt::{Arg, ValueExt as _};
 
-use super::look::{Place, fit, look, since, size, state};
+use super::look::{Place, ask, fit, look, since, size, state};
 use super::operate::carry_out;
 use super::projects::configured;
-use super::{Reply, config, usage};
+use super::{Reply, config, once, usage};
+
+/// `fleet worktrees changes`. The exit code is 1 if nobody can tell.
+fn changes(mut args: lexopt::Parser, json: bool) -> Result<Reply, Error> {
+    let (mut place, mut worktree) = (Place::default(), None::<CheckoutId>);
+    while let Some(arg) = args.next().map_err(usage)? {
+        match arg {
+            Arg::Long("target") => place.target(&mut args)?,
+            Arg::Long("config") => place.config(&mut args)?,
+            Arg::Value(id) => once(&mut worktree, "ID", id.parse().map_err(usage)?)?,
+            other => return Err(usage(other.unexpected())),
+        }
+    }
+    let worktree = worktree.ok_or_else(|| usage("expected 'fleet worktrees changes ID'"))?;
+    let question = Question::WorktreeChanges { worktree };
+    ask(place, &question, json, |seen, title| {
+        let Seen::WorktreeChanges(seen) = seen else {
+            return Err(mixed_up());
+        };
+        let mut reply = Reply::new(&seen, title.to_owned() + &unsaved(&seen))?;
+        reply.exit = u8::from(seen.changes.has_failed());
+        Ok(reply)
+    })
+}
 
 /// `fleet worktrees remove`.
 fn remove(mut args: lexopt::Parser, json: bool) -> Result<Reply, Error> {
@@ -42,6 +68,7 @@ pub fn run(mut args: lexopt::Parser, json: bool) -> Result<Reply, Error> {
     let mut is_first = true;
     while let Some(arg) = args.next().map_err(usage)? {
         match arg {
+            Arg::Value(action) if action == "changes" && is_first => return changes(args, json),
             Arg::Value(action) if action == "remove" && is_first => return remove(args, json),
             Arg::Long("refresh") if !refresh => refresh = true,
             Arg::Long("target") => place.target(&mut args)?,
@@ -97,6 +124,67 @@ fn text(seen: &Worktrees) -> String {
         text += &state("\nPrograms", processes);
     }
     text
+}
+
+fn unsaved(seen: &WorktreeChanges) -> String {
+    let mut text = format!("{}\n", printable(&seen.path));
+    if let Some(list) = seen.changes.data() {
+        let ChangeList {
+            branch,
+            head,
+            changes,
+            left_out,
+            disk_bytes,
+            hidden,
+        } = list;
+        let count = changes.len() + *left_out as usize;
+        let commit = head.as_deref().unwrap_or("no commit yet");
+        let commit = printable(commit.get(..12).unwrap_or(commit));
+        let _ = match branch {
+            Some(branch) => writeln!(text, "Compared with {commit} on {}", printable(branch)),
+            None => writeln!(text, "Compared with {commit}, without a branch"),
+        };
+        match count {
+            0 if hidden.count > 0 => {}
+            0 => {
+                text += "\nGit knows of no file in it that is in no commit, other than what can be made again.\n"
+            }
+            _ => {
+                let _ = writeln!(text, "\n{:<10}  {:>10}  Path", "What", "Size");
+                changes.iter().for_each(|one| text += &unsaved_row(one));
+                let _ = writeln!(text, "\n{count} in no commit, {}", size(*disk_bytes));
+            }
+        }
+        if let Some(first) = hidden.first.first() {
+            let _ = writeln!(
+                text,
+                "\nGit does not say what changed in {} of the files and submodules. The first is \
+                 {}",
+                hidden.count,
+                printable(first)
+            );
+        }
+    }
+    text + &state("\nChanges", &seen.changes)
+}
+
+fn unsaved_row(one: &Unsaved) -> String {
+    let what = match one.kind {
+        UnsavedKind::Changed => "changed",
+        UnsavedKind::Deleted => "deleted",
+        UnsavedKind::New => "new",
+        UnsavedKind::Ignored => "ignored",
+        UnsavedKind::Conflicted => "conflicted",
+    };
+    let staged = match one.staged {
+        Staged::No => "",
+        Staged::Yes => "  (staged)",
+        Staged::Other => "  (another version is staged)",
+    };
+    let bytes = one.disk_bytes.map_or("-".into(), size);
+    let slash = if one.is_folder { "/" } else { "" };
+    let path = printable(&one.path);
+    format!("{what:<10}  {bytes:>10}  {path}{slash}{staged}\n")
 }
 
 fn table(list: &List, now_ms: u64, read_at_ms: u64) -> String {

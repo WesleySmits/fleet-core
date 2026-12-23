@@ -65,7 +65,7 @@ pub struct Told {
 
 /// The folders that can be made again, by device and number. A name can be written in
 /// more than one way.
-type Made = BTreeSet<(u64, u64)>;
+pub type Made = BTreeSet<(u64, u64)>;
 
 /// One worktree after Git was asked.
 pub struct Asked {
@@ -185,20 +185,12 @@ impl Look<'_> {
             conflicted: status.conflicted,
         });
         facts.operation = Some(git::operation(&dirs.own).map_or(Halfway::No, Halfway::In));
-        facts.local_files = Some(local_files(&path, &ignored, made)?);
-        let (mut hidden, mut submodules) = (Paths::default(), Paths::default());
-        git.quiet_files(&path, &mut |kind, inside| {
-            let list = match kind {
-                // A part of the files that is not checked out has nothing to hide.
-                Quiet::Hidden | Quiet::Filtered if at(&path.join(inside))?.is_none() => {
-                    return Ok(());
-                }
-                Quiet::Hidden | Quiet::Filtered => &mut hidden,
-                Quiet::Submodule => &mut submodules,
-            };
-            list.add(|| inside.to_string_lossy().into_owned());
-            Ok(())
-        })?;
+        let mut local = Paths::default();
+        for path in local_files(&path, &ignored, made)? {
+            local.add(|| path.to_string_lossy().into_owned());
+        }
+        facts.local_files = Some(local);
+        let (hidden, mut submodules) = quiet(&git, &path)?;
         facts.hidden_files = Some(hidden);
         // What was checked out here before can still be in the folder of the worktree.
         if place != Place::Main && at(&dirs.own.join("modules"))?.is_some() {
@@ -417,10 +409,32 @@ pub fn at(path: &Path) -> Result<Option<Metadata>, Error> {
     }
 }
 
+/// The files of which Git does not say whether they changed, and the submodules.
+pub fn quiet(git: &Git, folder: &Path) -> Result<(Paths, Paths), Error> {
+    let (mut hidden, mut submodules) = (Paths::default(), Paths::default());
+    git.quiet_files(folder, &mut |kind, inside| {
+        let list = match kind {
+            // A part of the files that is not checked out has nothing to hide.
+            Quiet::Hidden | Quiet::Filtered if at(&folder.join(inside))?.is_none() => {
+                return Ok(());
+            }
+            Quiet::Hidden | Quiet::Filtered => &mut hidden,
+            Quiet::Submodule => &mut submodules,
+        };
+        list.add(|| inside.to_string_lossy().into_owned());
+        Ok(())
+    })?;
+    Ok((hidden, submodules))
+}
+
 /// Which ignored files would be lost. A link is not, because what it leads to stays.
 /// Adds the folders that can be made again to `made`.
-fn local_files(folder: &Path, ignored: &[PathBuf], made: &mut Made) -> Result<Paths, Error> {
-    let mut found = Paths::default();
+pub fn local_files<'a>(
+    folder: &Path,
+    ignored: &'a [PathBuf],
+    made: &mut Made,
+) -> Result<Vec<&'a Path>, Error> {
+    let mut found = Vec::new();
     for path in ignored {
         // Git ends the name of a folder with a slash.
         let whole: PathBuf = folder.join(path).components().collect();
@@ -429,7 +443,7 @@ fn local_files(folder: &Path, ignored: &[PathBuf], made: &mut Made) -> Result<Pa
         };
         match can_be_made_again(&whole, stat.is_dir()) {
             true => drop(made.insert((stat.dev(), stat.ino()))),
-            false => found.add(|| path.to_string_lossy().into_owned()),
+            false => found.push(&**path),
         }
     }
     Ok(found)
@@ -437,7 +451,7 @@ fn local_files(folder: &Path, ignored: &[PathBuf], made: &mut Made) -> Result<Pa
 
 /// Whether this file is in a folder that can be made again. If it is not, Git told about
 /// it already. If nobody can tell, it counts.
-fn is_in_made(root: &Path, inside: &Path, made: &Made) -> bool {
+pub fn is_in_made(root: &Path, inside: &Path, made: &Made) -> bool {
     let above = inside.ancestors().skip(1);
     let mut above = above.filter(|path| !path.as_os_str().is_empty());
     above.any(|folder| {

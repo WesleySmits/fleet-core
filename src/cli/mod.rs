@@ -105,6 +105,9 @@ Commands:
   worktrees [--refresh] [--target ID [--config PATH]]
                                   Show which worktrees can go and why others stay, with their
                                   size; --refresh looks first
+  worktrees changes ID [--target ID [--config PATH]]
+                                  Show what is in this worktree that no commit has, and never
+                                  what is in the files
   worktrees remove ID... [--target ID [--config PATH]] [--dry-run]
                                   Remove these worktrees, which cannot be undone; the branches
                                   stay. It looks at them again, shows them and asks first

@@ -24,6 +24,7 @@ For programs that show or use what Fleet knows, such as a desktop app. Start `fl
 | `fleet disk --refresh --json`, or with `--target ID` | [`fleet.disk`](disk.md), after scanning | Minutes, without a limit |
 | `fleet snapshots delete UUID... --json` or `fleet snapshots free SIZE --json`, also with `--target ID` | [`fleet.proposal`](snapshots.md#the-answer-as-json). Without a terminal nothing is removed, so an app can only use `--dry-run` | Mostly within a second, at most 25. With `--target` at most a minute |
 | `fleet worktrees --json`, or with `--target ID` | [`fleet.worktrees`](worktrees.md): what is stored about old worktrees. Do not remove one because of it, but with `fleet worktrees remove` | At once. With `--target` at most a minute |
+| `fleet worktrees changes ID --json`, or with `--target ID` | [`fleet.worktree-changes`](worktrees.md#what-is-in-no-commit): what one worktree has that no commit has | Seconds, or minutes for a large one |
 | `fleet worktrees --refresh --json`, or with `--target ID` | [`fleet.worktrees`](worktrees.md), after looking | Minutes, without a limit |
 | `fleet worktrees remove ID... --dry-run --json`, or with `--target ID` | [`fleet.proposal`](worktrees.md#remove-one). An app cannot go further than this: only a person at a terminal can say `yes` | Seconds to minutes, without a limit |
 | `fleet disk clean PATH... --dry-run --json`, or with `--target ID` | [`fleet.proposal`](disk.md#delete-some-of-it). An app cannot go further than this: only a person at a terminal can say `yes` | Seconds to minutes, without a limit |

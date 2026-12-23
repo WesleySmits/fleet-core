@@ -23,7 +23,7 @@ use super::item::{self, Item, LinkRoom, Suggestions};
 use super::places::{DEEPEST, Identity, Root, Start, would_ask};
 use super::{
     BigFile, Branch, Cloud, LEVELS, Listed, MOST_CACHES, MOST_FILES, MOST_FOLDERS, MOST_LISTED,
-    MOST_SUGGESTIONS, Scan, Total, keep_largest, system,
+    MOST_SECRETS, MOST_SUGGESTIONS, Scan, Total, keep_largest, system,
 };
 use crate::error::{Error, ErrorCode};
 use crate::look::Progress;
@@ -215,19 +215,24 @@ struct Found {
 
 impl Found {
     fn mount_point(&mut self, path: String) {
-        remember(&mut self.mount_points, &mut self.others[0], path);
+        remember(
+            &mut self.mount_points,
+            &mut self.others[0],
+            path,
+            MOST_LISTED,
+        );
     }
 
     fn unread(&mut self, path: String, why: Error) {
-        remember(&mut self.unread, &mut self.others[1], path);
+        remember(&mut self.unread, &mut self.others[1], path, MOST_LISTED);
         self.problems.add(why);
     }
 }
 
 /// Keeps the first paths of the alphabet, so that the same disk gives the same.
-fn remember(paths: &mut BTreeSet<String>, others: &mut u64, path: String) {
+fn remember(paths: &mut BTreeSet<String>, others: &mut u64, path: String, most: usize) {
     paths.insert(path);
-    if paths.len() > MOST_LISTED {
+    if paths.len() > most {
         paths.pop_last();
         *others += 1;
     }
@@ -586,7 +591,8 @@ impl<'a> Walk<'a> {
         let Found {
             secrets, others, ..
         } = &mut *found;
-        remember(secrets, &mut others[3], path.to_string_lossy().into_owned());
+        let path = path.to_string_lossy().into_owned();
+        remember(secrets, &mut others[3], path, MOST_SECRETS);
     }
 
     fn count(&self, folder: &Folder, root: &Root, entry: &Entry<'_>, contents: &mut Contents) {
@@ -609,7 +615,8 @@ impl<'a> Walk<'a> {
                 others,
                 ..
             } = &mut *found;
-            remember(repositories, &mut others[2], folder.path_text());
+            let path = folder.path_text();
+            remember(repositories, &mut others[2], path, MOST_LISTED);
         }
         if entry.is_secret() {
             self.secret(folder.path().join(OsStr::from_bytes(entry.name)));

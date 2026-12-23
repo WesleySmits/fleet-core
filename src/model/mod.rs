@@ -25,6 +25,7 @@ mod snapshot;
 mod source;
 mod status;
 mod task;
+mod unsaved;
 pub mod worktree;
 
 pub use desired::{Desired, DesiredTarget, Platform, Route, Selection, Wanted};
@@ -86,6 +87,7 @@ pub use status::{
     Attempt, BasisPoints, FRESH_MS, Failure, Measured, Observation, Reading, Ticks, Usage,
 };
 pub use task::{CheckoutTasks, Elsewhere, Tasks};
+pub use unsaved::{Staged, Unsaved, UnsavedKind};
 
 /// Milliseconds since the Unix epoch, UTC. Field names end in `_ms`.
 pub type Millis = u64;
