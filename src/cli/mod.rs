@@ -18,6 +18,7 @@ mod projects;
 mod reconcile;
 mod rollback;
 mod services;
+mod snapshots;
 mod status;
 mod sync;
 mod terminal;
@@ -72,6 +73,8 @@ Commands:
                                   Show which services and Docker containers run
   services stop NAME... [--target ID [--config PATH]] [--dry-run]
                                   Stop these Docker containers, and no others
+  snapshots [--target ID [--config PATH]]
+                                  Show the snapshots of each volume of a Mac
   status [--target ID [--config PATH]] [--refresh]
                                   Show processor, memory and disk use; --refresh measures first
   status --all [--config PATH] [--refresh]
@@ -191,6 +194,7 @@ fn run(mut args: Vec<OsString>, json: bool) -> Result<Reply, Error> {
         Some("reconcile") => reconcile::run(args),
         Some("rollback") => rollback::run(args),
         Some("services") => services::run(args, json),
+        Some("snapshots") => snapshots::run(args, json),
         Some("status") => status::run(args, json),
         Some("sync") => sync::run(args),
         Some("version") => version::run(args),

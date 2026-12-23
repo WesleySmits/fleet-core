@@ -1,6 +1,6 @@
 # Commands that look
 
-`fleet computer`, `fleet processes`, `fleet services`, `fleet projects` and `fleet disk` look at what is on a computer. They change nothing there. These rules are for them and for every command like it, and a new one has to keep them.
+`fleet computer`, `fleet processes`, `fleet services`, `fleet projects`, `fleet disk` and `fleet snapshots` look at what is on a computer. They change nothing there. These rules are for them and for every command like it, and a new one has to keep them.
 
 ## What could not be read
 
@@ -58,3 +58,4 @@ These are the programs:
 | `/usr/bin/git` | [Projects](projects.md#how-it-asks-git) |
 | `/usr/bin/sqlite3` | [Tasks of the T3 Code app](projects.md#tasks-of-t3-code) |
 | `/usr/bin/xcode-select`, on a Mac | Whether Git is there, without opening a window that offers to install it |
+| `/usr/sbin/diskutil` | [The snapshots of a Mac](snapshots.md#where-it-comes-from) |

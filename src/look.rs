@@ -14,6 +14,7 @@ use crate::model::Millis;
 use crate::processes::{self, Processes};
 use crate::projects::{self, Projects};
 use crate::services::{self, Services};
+use crate::snapshots::{self, Disks, Snapshots};
 
 /// Everything that can be asked. It is a closed list, and none of it holds a
 /// command, a program or an option of one.
@@ -31,17 +32,22 @@ pub enum Question {
     Projects { refresh: bool, roots: Vec<String> },
     /// Where the space on its disks goes.
     Disk(disk::Ask),
+    /// The snapshots of its volumes.
+    Snapshots,
 }
 
 /// The answer to the question with the same name.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
+// There is one at a time.
+#[allow(clippy::large_enum_variant)]
 pub enum Seen {
     Computer(Computer),
     Processes(Processes),
     Services(Services),
     Projects(Projects),
     Disk(Disk),
+    Snapshots(Snapshots),
 }
 
 impl Seen {
@@ -53,6 +59,7 @@ impl Seen {
                 | (Question::Services, Self::Services(_))
                 | (Question::Projects { .. }, Self::Projects(_))
                 | (Question::Disk(_), Self::Disk(_))
+                | (Question::Snapshots, Self::Snapshots(_))
         )
     }
 }
@@ -63,7 +70,7 @@ impl Question {
     /// it is, without an end.
     pub fn is_slow(&self) -> bool {
         match self {
-            Self::Computer | Self::Processes | Self::Services => false,
+            Self::Computer | Self::Processes | Self::Services | Self::Snapshots => false,
             // What is stored is there at once.
             Self::Projects { refresh, .. } => *refresh,
             Self::Disk(ask) => ask.refresh,
@@ -110,6 +117,10 @@ pub fn answer(
             projects::answer(here, *refresh, roots, tell).map(Seen::Projects)
         }
         Question::Disk(ask) => disk::read(ask, here, tell).map(Seen::Disk),
+        Question::Snapshots => {
+            let seen = snapshots::read(&Disks::default(), here.clock);
+            Ok(Seen::Snapshots(seen))
+        }
     }
 }
 

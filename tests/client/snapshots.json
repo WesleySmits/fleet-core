@@ -1,0 +1,51 @@
+{
+  "schema": "fleet.snapshots",
+  "version": {"major": 1, "minor": 0},
+  "data": {
+    "now_ms": 1767225600000,
+    "volumes": {
+      "state": "complete",
+      "read_at_ms": 1767225599800,
+      "data": [
+        {
+          "uuid": "00000000-0000-4000-8000-000000000005",
+          "name": "Data",
+          "mount_point": "/System/Volumes/Data",
+          "device": "disk3s5",
+          "snapshots": {
+            "state": "complete",
+            "read_at_ms": 1767225599900,
+            "data": [
+              {
+                "uuid": "00000000-0000-4000-8000-0000000000A1",
+                "name": "com.apple.TimeMachine.2025-12-31-143012.local",
+                "kind": "time-machine",
+                "moment": "2025-12-31 14:30:12",
+                "is_purgeable": true
+              }
+            ],
+            "problems": []
+          }
+        },
+        {
+          "uuid": "00000000-0000-4000-8000-000000000007",
+          "name": "Example",
+          "mount_point": "/Volumes/Example",
+          "device": "disk5s1",
+          "snapshots": {
+            "state": "failed",
+            "read_at_ms": 1767225599900,
+            "data": null,
+            "problems": [
+              {
+                "error": {"code": "timed-out", "message": "for people"},
+                "count": 1
+              }
+            ]
+          }
+        }
+      ],
+      "problems": []
+    }
+  }
+}

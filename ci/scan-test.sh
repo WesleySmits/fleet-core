@@ -60,7 +60,9 @@ plant home-path "error\\n/Us""ers/someone"
 plant home-path "cc -I/Us""ers/someone/inc"
 plant home-path "/mnt/c/Us""ers/someone"
 plant home-path "/var/ho""me/someone"
+plant home-path "/System/Volumes/Data/Us""ers/someone"
 plant volume-path "/Vol""umes/Backup"
+plant volume-path "/System/Volumes/Data and /Vol""umes/Backup"
 plant email "someone${at}company.test"
 plant email "someone%40""company.test"
 plant email "someone${at}example.com.evil.test"
@@ -123,6 +125,7 @@ background-task-scheduler-configuration-file and fleet-disk-encryption-status-re
 The range 192.168.0.0/16 is private. Homebrew uses /home/linuxbrew/.linuxbrew.
 user${at}1000.service desk.example.ts.net ~/.local/state https://example.com/home/index
 version 10.0.1 and settings.local.json
+The volume /System/Volumes/Data has com.apple.TimeMachine.2026-01-05-143012.local
 TEXT
 git add . && git commit -qm "Add ordinary text
 

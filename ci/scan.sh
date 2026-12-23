@@ -34,13 +34,13 @@ fi
 # Each rule: name, forbidden pattern, and text that is removed before matching.
 s='(/|\\/|%2[Ff]|\\+)'
 rules=(
-  "home-path	(^|[^A-Za-z0-9._-]|\\\\[nrt]|-[IL]|/mnt/[a-z]|/var)$s(Users|home)$s[A-Za-z0-9._-]+|(^|[^A-Za-z0-9])-Users-[A-Za-z0-9]	$s(Users|home)$s(example|linuxbrew)"
-  'volume-path	/Volumes/[A-Za-z0-9._-]+	/Volumes/Example'
+  "home-path	(^|[^A-Za-z0-9._-]|\\\\[nrt]|-[IL]|/mnt/[a-z]|/var|/System/Volumes/Data)$s(Users|home)$s[A-Za-z0-9._-]+|(^|[^A-Za-z0-9])-Users-[A-Za-z0-9]	$s(Users|home)$s(example|linuxbrew)"
+  'volume-path	/Volumes/[A-Za-z0-9._-]+	/Volumes/Example|/System/Volumes/(Data|VM)'
   'email	[A-Za-z0-9._%+-]+(@|%40)[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}	[A-Za-z0-9._%+-]+@([A-Za-z0-9-]+\.)*example\.(com|org|net)|([0-9]+\+)?[A-Za-z0-9-]+@users\.noreply\.github\.com|noreply@(github|anthropic)\.com|git@github\.com|@[0-9]x\.[a-z]+|@[0-9]+\.service'
   'private-key	PRIVATE KEY( BLOCK)?-----|AGE-SECRET-KEY[-]1|PuTTY-User-Key[-]File	'
   'token	(^|[^A-Za-z0-9-]|\\[nrt])(gh[opsur]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_-]{20,}|sk[-_][A-Za-z0-9_-]{20,}|tskey-[a-z]+-[A-Za-z0-9-]{10,}|npm_[A-Za-z0-9]{30,}|cio[A-Za-z0-9]{32}|AIza[A-Za-z0-9_-]{30,}|A[KS]IA[0-9A-Z]{16}|xox[abprs]-[A-Za-z0-9-]{10,}|eyJ[A-Za-z0-9_-]{10,}\.eyJ)	'
   'private-address	(^|[^0-9.])(10\.[0-9]{1,3}|192\.168|172\.(1[6-9]|2[0-9]|3[01])|100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7]))\.[0-9]{1,3}\.[0-9]{1,3}|(^|[^0-9A-Za-z:])[Ff][Dd][0-9A-Fa-f]{2}:[0-9A-Fa-f]{0,4}:	[0-9.]+\.0/[0-9]+'
-  'private-host	[A-Za-z0-9-]+\.(ts\.net|home\.arpa|local|lan)([^A-Za-z0-9._-]|\.?$)	([A-Za-z0-9-]+\.)*example\.(ts\.net|local|lan)'
+  'private-host	[A-Za-z0-9-]+\.(ts\.net|home\.arpa|local|lan)([^A-Za-z0-9._-]|\.?$)	([A-Za-z0-9-]+\.)*example\.(ts\.net|local|lan)|com\.apple\.TimeMachine(\.[0-9a-z-]*)?\.local'
 )
 
 # Reads "commit<TAB>text" lines from a file and reports the commits that match.
