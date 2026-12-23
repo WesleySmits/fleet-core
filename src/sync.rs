@@ -11,7 +11,7 @@ use std::thread;
 
 use serde::{Deserialize, Serialize};
 
-use crate::apply::{carry_out, stored};
+use crate::apply::{carry_out, reconcile, stored};
 use crate::config::PinnedPackage;
 use crate::contract::{Message, decode, encode};
 use crate::error::{Error, ErrorCode};
@@ -208,6 +208,10 @@ pub fn undo(
             return remote::rollback_all(store, id, runs, start, told);
         }
         let propose = |(_, run): &(Ask, RunId)| {
+            if store.read_run(run)?.is_none() {
+                // It may not start later either.
+                reconcile(store, root, run, clock)?;
+            }
             let state = store.read_run(run)?.map(|history| history.run().state);
             let (plan, _) = stored(store, run, Millis::MAX)?;
             match rollback::left_nothing(&plan, state) {
@@ -335,7 +339,7 @@ fn at_once<T: Send + Sync>(
 /// of it, and then it has this lock.
 pub fn patiently<T>(store: &Store, work: impl Fn() -> Result<T, Error>) -> Result<T, Error> {
     work().or_else(|e| match e.code {
-        ErrorCode::UnsettledRun => {
+        ErrorCode::UnsettledRun | ErrorCode::Busy => {
             drop(store.lock(STORE_LOCK)?);
             work()
         }

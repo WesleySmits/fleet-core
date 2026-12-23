@@ -24,10 +24,13 @@ use std::thread;
 use std::time::Duration;
 
 use Outcome::{Changed, Refused, Unchanged};
+use fleet::apply::{Applied, apply, granted};
 use fleet::config::Change;
 use fleet::contract::decode;
 use fleet::error::{Error, ErrorCode};
+use fleet::measure::clock;
 use fleet::model::*;
+use fleet::plan::{self, Answer};
 use fleet::sync::{Outcome, Synced};
 use fleet::worker::Reply;
 use route::*;
@@ -530,9 +533,8 @@ fn a_sync_that_is_stopped_while_a_computer_is_silent_can_be_undone() {
     }
     child.kill().unwrap();
     let out = child.wait_with_output().unwrap();
-    let out = two
-        .desk
-        .fleet(&["rollback", announced(&stderr(&out)), "--json"]);
+    let id = announced(&stderr(&out)).to_owned();
+    let out = two.desk.fleet(&["rollback", &id, "--json"]);
     let (exit, back) = read(&out);
     assert_eq!((exit, outcomes(&back)), (Some(0), vec![Changed, Changed]));
     assert_eq!(versions(&two.desk), [None, None]);
@@ -542,7 +544,6 @@ fn a_sync_that_is_stopped_while_a_computer_is_silent_can_be_undone() {
 fn a_run_of_which_the_plan_is_lost_does_not_hold_up_the_others() {
     let two = two();
     let (_, synced) = sync(&two.desk);
-    let id = synced.id.clone().unwrap();
     let lost = synced.computers[1].skills[1].run.clone().unwrap();
     let sent = two.desk.root().join(format!("sent/{lost}.json"));
     for (is_there, code) in [
@@ -560,38 +561,57 @@ fn a_run_of_which_the_plan_is_lost_does_not_hold_up_the_others() {
         assert_eq!(reason.code, code);
         assert_eq!(versions(&two.laptop), [None, Some("1.0.0".into())]);
     }
+}
 
-    // One that was about to start is no reason to refuse anything.
-    two.desk.fleet(&[
-        "plan",
-        "--target",
-        "laptop",
-        "--select",
-        &format!("skill:{SKILL}"),
-    ]);
-    let old: Vec<_> = synced.computers[1]
-        .skills
-        .iter()
-        .map(|s| s.run.clone())
-        .collect();
-    let mut sent = two.desk.store().list("sent").unwrap();
-    sent.retain(|name| {
-        two.laptop
-            .store()
-            .read_run(&name[..32].parse().unwrap())
-            .unwrap()
-            .is_none()
+/// As if the sync was killed while each grant was still on its way.
+#[test]
+fn what_an_undo_counts_as_never_started_cannot_start_later() {
+    let two = two();
+    let (_, synced) = sync(&two.desk);
+    undo(&two.desk, &synced.id);
+    let record = format!("syncs/{}.json", synced.id.as_ref().unwrap());
+    let record = two.desk.root().join(record);
+    let late = [(&two.desk, "desk"), (&two.laptop, "laptop")].map(|(world, target)| {
+        let select = format!("skill:{SKILL}");
+        let args = ["plan", "--target", target, "--select", &select, "--json"];
+        let answer: Answer = decode(&two.desk.fleet(&args).stdout).unwrap();
+        let plan::Outcome::Planned(plan) = answer.outcome else {
+            panic!("{answer:?}")
+        };
+        let mut computers = synced.computers.iter();
+        let computer = computers.find(|c| c.target.as_str() == target).unwrap();
+        let run = computer.skills[0].run.as_ref().unwrap();
+        let text = fs::read_to_string(&record).unwrap();
+        fs::write(&record, text.replace(run.as_str(), plan.run.as_str())).unwrap();
+        (world, plan)
     });
-    assert_eq!((sent.len(), old.len()), (1, 2));
-    let record = two.desk.root().join(format!("syncs/{id}.json"));
-    let text = fs::read_to_string(&record).unwrap();
-    fs::write(&record, text.replace(lost.as_str(), &sent[0][..32])).unwrap();
     let (exit, back) = undo(&two.desk, &synced.id);
-    assert_eq!(
-        (exit, outcomes(&back)),
-        (Some(0), vec![Unchanged; 4]),
-        "{back:?}"
-    );
+    assert_eq!((exit, outcomes(&back)), (Some(0), vec![Unchanged; 4]));
+    for (world, plan) in late {
+        let grant = granted(&plan, clock()).unwrap();
+        let (store, actor) = (world.store(), &grant.granted_to);
+        let applied = apply(&store, &world.root(), &plan.run, &grant, actor, clock);
+        assert_eq!(applied, Ok(Applied::Before));
+        assert_eq!(versions(world), [None, None]);
+    }
+}
+
+#[test]
+fn a_run_of_which_the_journal_is_lost_is_not_told_as_undone() {
+    let two = two();
+    let (_, synced) = sync(&two.desk);
+    for (world, computer) in [&two.desk, &two.laptop].iter().zip(&synced.computers) {
+        let run = computer.skills[0].run.as_ref().unwrap();
+        fs::rename(world.root().join(format!("runs/{run}")), world.path("away")).unwrap();
+    }
+    let (exit, back) = undo(&two.desk, &synced.id);
+    let expected = vec![Changed, Refused, Changed, Refused];
+    assert_eq!((exit, outcomes(&back)), (Some(5), expected), "{back:?}");
+    for (world, computer) in [&two.desk, &two.laptop].iter().zip(&back.computers) {
+        let reason = computer.skills[1].reason.as_ref().unwrap();
+        assert_eq!(reason.code, ErrorCode::DamagedJournal);
+        assert_eq!(versions(world), [Some("1.0.0".into()), None]);
+    }
 }
 
 #[test]

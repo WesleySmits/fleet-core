@@ -68,7 +68,7 @@ With the ID of a `sync`, `rollback` [undoes](recovery.md#undo-a-run) every run t
 
 It does not touch `fleet.lock` or the folders of your skills. So **the next `sync` places the new text again**, unless you put the folder of the skill back too, or take a new skill out of `fleet.toml`.
 
-**If a `sync` is stopped halfway,** for example with Ctrl-C, this works too. The ID is on standard error before the first run starts, and each run is written down before it starts. If a run was not finished, `rollback` names the `fleet reconcile RUN` that has to come first. A run that never started counts as `unchanged`.
+**If a `sync` is stopped halfway,** for example with Ctrl-C, this works too. The ID is on standard error before the first run starts, and each run is written down before it starts. If a run was not finished, `rollback` names the `fleet reconcile RUN` that has to come first. A run that never started is taken back, so that it cannot start later either, and counts as `unchanged`.
 
 If a later `sync` changed the same skill, that one has to be undone first. The answer gives its ID.
 

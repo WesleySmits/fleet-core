@@ -62,12 +62,9 @@ pub fn propose(
     Ok(answer)
 }
 
-/// The answer about a run that never started, or that put everything back itself.
+/// The answer about a run that was taken back, or that put everything back itself.
 pub(crate) fn left_nothing(plan: &Plan, state: Option<RunState>) -> Option<Answer> {
-    let is_nothing = matches!(
-        state,
-        None | Some(RunState::RolledBack | RunState::Abandoned)
-    );
+    let is_nothing = matches!(state, Some(RunState::RolledBack | RunState::Abandoned));
     is_nothing.then(|| Answer {
         target: plan.body.target.id.clone(),
         product: plan.body.product.clone(),

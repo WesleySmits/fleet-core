@@ -14,7 +14,8 @@ use crate::model::{
     Actor, ChangeState, Cleanup, Direction, Event, Held, LinkChange, Millis, Proof, Run, RunId,
     RunState, StateChange, Step, settle,
 };
-use crate::store::{Journal, Lock, STORE_LOCK, Store};
+use crate::plan::read_owner;
+use crate::store::{ADVICE, Journal, Lock, STORE_LOCK, Store};
 
 /// Gives a run its final state, without approval and also after its plan has
 /// expired. A plan that was never carried out is taken back, so that it never
@@ -94,6 +95,13 @@ pub fn reconcile(
             work.recover(&folder).map_err(stopped)?;
         }
         None => {
+            for change in &plan.body.changes {
+                let record = read_owner(store, &plan.body.folder.at(&change.name))?;
+                if record.is_some_and(|record| record.run == *run) {
+                    let message = format!("the journal of run {run} is gone{ADVICE}");
+                    return Err(Error::new(ErrorCode::DamagedJournal, message));
+                }
+            }
             let now = clock();
             let started = Run {
                 id: run.clone(),

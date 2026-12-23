@@ -76,7 +76,7 @@ Without a backup:
 | File | What to do |
 |---|---|
 | `open.json` | The error names the runs that are not finished. Move the file out of the state folder and run `fleet reconcile` for that run. If no run is named, moving it away is enough |
-| `runs/<run>/<number>.json` | Follow the steps below |
+| `runs/<run>/<number>.json` | Also if the whole folder of the run is gone. Follow the steps below |
 | `plans/<run>.json` | Also if it is gone. For a run that is not finished, follow the steps below. For a finished run, `inspect` and `rollback` are not possible any more |
 | `sent/<run>.json` | The run is on the other computer, with its plan and journal. Use `fleet inspect`, `reconcile` and `rollback` there, and move this file away |
 | `syncs/<id>.json` | The runs themselves are fine. Move it away, and undo each run by itself with its own ID. The names in `runs/` and `sent/` are those IDs |

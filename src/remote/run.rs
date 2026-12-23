@@ -201,7 +201,11 @@ pub fn rollback_all<T>(
         return Ok(());
     };
     let propose = |talk: &mut Talk, (_, sent): &(&T, Sent)| {
-        let state = talk.inspect(&sent.plan)?.state;
+        let mut state = talk.inspect(&sent.plan)?.state;
+        if state.is_none() {
+            // The grant can still be on its way.
+            state = talk.reconcile(&sent.plan)?.1.state;
+        }
         match left_nothing(&sent.plan, state) {
             Some(answer) => Ok(answer),
             None => talk.propose_rollback(&sent.plan),
@@ -257,7 +261,7 @@ fn each<T>(
                 return Ok(());
             }
             // Something else can be in the middle of that run.
-            ErrorCode::UnsettledRun if !has_waited => {
+            ErrorCode::UnsettledRun | ErrorCode::Busy if !has_waited => {
                 has_waited = true;
                 sleep(MOMENT);
                 continue;
@@ -280,9 +284,7 @@ pub fn inspect(store: &Store, sent: &Sent, limit: Duration) -> Result<RunReport,
 pub fn reconcile(store: &Store, sent: &Sent, limit: Duration) -> Result<Done, Error> {
     let plan = &sent.plan;
     about(store, sent, limit, |talk| {
-        talk.connection.more_time();
-        let ended = talk.client.reconcile(&plan.run)?;
-        let (applied, report) = certain(plan, ended)?;
+        let (applied, report) = talk.reconcile(plan)?;
         Ok(done(applied, plan, report))
     })
 }
@@ -477,6 +479,12 @@ impl Talk<'_> {
         let report = self.client.inspect(&plan.run)?;
         report.check(plan)?;
         Ok(report)
+    }
+
+    fn reconcile(&mut self, plan: &Plan) -> Result<(Applied, RunReport), Error> {
+        self.connection.more_time();
+        let ended = self.client.reconcile(&plan.run)?;
+        certain(plan, ended)
     }
 
     /// `approved` is called before anything more is said. When it returns, this
