@@ -9,7 +9,7 @@ use crate::error::{Error, ErrorCode};
 const MOST: usize = 32;
 
 /// An empty private folder. It is removed when this is dropped. If the process is
-/// killed instead, the next one that gets the same folder empties it.
+/// killed instead, the next one that needs such a folder removes it.
 pub struct Scratch<'a> {
     store: &'a Store,
     name: String,
@@ -25,7 +25,27 @@ impl Scratch<'_> {
 }
 
 impl Store {
+    /// Removes what processes that were killed left behind. It can hold a part of a
+    /// project. A folder that somebody still uses has a lock, and stays.
+    pub fn clear_scratch(&self) -> Result<(), Error> {
+        let what = "the temporary folders";
+        for name in dir::names(&self.root).map_err(|e| failed(what, e))? {
+            let Some(name) = name.to_str().ok().filter(|name| is_scratch(name)) else {
+                continue;
+            };
+            match self.try_lock(name) {
+                Err(e) if e.code == ErrorCode::Busy => {}
+                Err(e) => return Err(e),
+                Ok(_lock) => {
+                    dir::remove_all(&self.root, name).map_err(|e| failed(what, e))?;
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub fn scratch(&self) -> Result<Scratch<'_>, Error> {
+        self.clear_scratch()?;
         for number in 0..MOST {
             let name = format!("scratch-{number}");
             let lock = match self.try_lock(&name) {
@@ -54,6 +74,11 @@ impl Store {
         let message = format!("Fleet uses {MOST} temporary folders already");
         Err(Error::new(ErrorCode::Busy, message))
     }
+}
+
+fn is_scratch(name: &str) -> bool {
+    let number = name.strip_prefix("scratch-");
+    number.is_some_and(|number| number.parse::<usize>().is_ok())
 }
 
 impl Drop for Scratch<'_> {

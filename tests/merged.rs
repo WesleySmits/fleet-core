@@ -509,4 +509,16 @@ fn a_scratch_folder_is_empty_and_belongs_to_one() {
     let again = store.scratch().unwrap();
     assert_eq!(again.path(), path);
     assert_eq!(fs::read_dir(&path).unwrap().count(), 0);
+
+    // Also one that nobody would get now, but not one that is in use, or that has only
+    // almost such a name.
+    let (left, other) = (
+        world.root().join("scratch-9"),
+        world.root().join("scratch-x"),
+    );
+    fs::create_dir_all(left.join("deep")).unwrap();
+    fs::create_dir(&other).unwrap();
+    drop(store.scratch().unwrap());
+    assert!(!left.exists() && other.exists());
+    assert!(again.path().exists() && two.path().exists());
 }
