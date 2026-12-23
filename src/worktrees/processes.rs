@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
+use super::look::short;
 use crate::error::{Error, ErrorCode};
 use crate::model::Problems;
 
@@ -33,7 +34,9 @@ impl Folders<'_> {
         self.seen.count += 1;
         let around = |path: &Path| {
             // One of these can be in another one.
-            let all = path.ancestors().filter_map(|path| self.folders.get(path));
+            let all = short(path)
+                .ancestors()
+                .filter_map(|path| self.folders.get(path));
             all.cloned().collect::<Vec<_>>()
         };
         let inside: BTreeSet<_> = paths.flat_map(around).collect();
@@ -62,7 +65,7 @@ impl Folders<'_> {
     }
 }
 
-/// Looks once for all these canonical folders. An error means that nothing is known.
+/// Looks once for all these canonical folders, each as [`short`] says it. An error means that nothing is known.
 pub fn read(folders: &BTreeSet<PathBuf>, stop: &AtomicBool) -> Result<Seen, Error> {
     let seen = Seen::default();
     let mut all = Folders { folders, seen };

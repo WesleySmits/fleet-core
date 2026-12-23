@@ -108,6 +108,9 @@ pub struct Worktrees {
 pub enum Quiet {
     /// Somebody told Git not to look at it. It does not have to be there.
     Hidden,
+    /// A program changes it before Git keeps it, so what is here can be more than what
+    /// Git has. Git only remembers the size and the times of what is here.
+    Filtered,
     Submodule,
 }
 
@@ -265,9 +268,18 @@ impl Git {
     /// The same with the files and folders that Git ignores, below this one. A folder
     /// is there once if a rule is about the folder itself. Here it also counts if only
     /// the mode of a file changed, or a link became a file, whatever the settings say.
-    /// On a disk that cannot keep these every file can seem to be changed.
+    /// On a disk that cannot keep these every file can seem to be changed. A name with
+    /// other capitals is always another name: a repository can come from a disk where
+    /// it was not.
     pub fn status_with_ignored(&self, folder: &Path) -> Result<(Status, Vec<PathBuf>), Error> {
-        let strict = ["-c", "core.fileMode=true", "-c", "core.symlinks=true"];
+        let strict = [
+            "-c",
+            "core.fileMode=true",
+            "-c",
+            "core.symlinks=true",
+            "-c",
+            "core.ignoreCase=false",
+        ];
         self.look(folder, &strict, "--ignored=matching")
     }
 
@@ -344,8 +356,22 @@ impl Git {
         folder: &Path,
         tell: &mut dyn FnMut(Quiet, &Path) -> Result<(), Error>,
     ) -> Result<(), Error> {
-        let tool = self.tool(folder, &["ls-files", "-v", "--stage", "-z"]);
-        is_whole(self.run_lines(&tool, &mut |line| quiet_file(line, tell))?)
+        // The same folder as for the status, whatever the repository says.
+        let ask = |args: &[&str]| self.tool(folder, args).env("GIT_WORK_TREE", folder);
+        let tool = ask(&["ls-files", "-v", "--stage", "-z"]);
+        is_whole(self.run_lines(&tool, &mut |line| quiet_file(line, tell))?)?;
+        // Every file with any filter. Git LFS keeps all of a file in the repository.
+        let tool = ask(&[
+            "ls-files",
+            "-z",
+            "--",
+            ":(exclude,top,attr:!filter)",
+            ":(exclude,top,attr:-filter)",
+            ":(exclude,top,attr:filter=lfs)",
+        ]);
+        is_whole(self.run_lines(&tool, &mut |line| {
+            tell(Quiet::Filtered, Path::new(OsStr::from_bytes(line)))
+        })?)
     }
 
     /// When these commits were made. One that is not there is left out.

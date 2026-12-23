@@ -434,6 +434,29 @@ fn another_history_that_somebody_put_in_its_place_does_not_count() {
     assert_eq!(three.state(), MergeState::NotMerged);
 }
 
+/// Each side merged an earlier commit of the other one. From one of the two places
+/// where they part, what was undone here looks as if it was always so.
+#[test]
+fn two_sides_that_were_merged_into_each_other_are_not_known() {
+    let three = three("main");
+    three.change(&three.side, 0, "ours");
+    let ours = git(&three.side, &["rev-parse", "HEAD"]);
+    three.there(&[]);
+    three.change(&three.origin, 9, "theirs");
+    let theirs = git(&three.origin, &["rev-parse", "HEAD"]);
+    let merge = ["merge", "--quiet", "--message", "x"];
+    git(&three.origin, &[&merge[..], &[&ours]].concat());
+    git(&three.shop, &["fetch", "--quiet"]);
+    git(&three.side, &[&merge[..], &[&theirs]].concat());
+    let start = git(&three.shop, &["merge-base", "--all", "origin/main", "side"]);
+    assert_eq!(start.lines().count(), 2);
+    three.change(&three.side, 9, "10");
+    let found = three.merge();
+    assert_eq!(found.state, MergeState::Unknown);
+    let problem = found.problem.unwrap().to_string();
+    assert!(problem.contains("merged into each other"), "{problem}");
+}
+
 #[test]
 fn a_repository_cannot_start_a_program_or_say_that_a_merge_changes_nothing() {
     let three = three("main");

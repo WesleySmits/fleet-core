@@ -457,6 +457,77 @@ impl Drop for Program {
     }
 }
 
+/// Git keeps what the filter leaves, and remembers only how large and how old the file
+/// was. So it says that nothing changed.
+#[test]
+fn a_file_that_a_filter_changes_keeps_a_worktree() {
+    let shop = shop();
+    let attributes = shop.origin.join(".gitattributes");
+    fs::write(shop.origin.join("conf"), "password=\n").unwrap();
+    fs::write(&attributes, "conf filter=lfs\n").unwrap();
+    commit(&shop.origin);
+    git(&shop.main, &["pull", "--quiet"]);
+    let whole = shop.add("whole");
+    assert_eq!(shop.reasons(&whole), []);
+
+    fs::write(&attributes, "conf filter=x\n").unwrap();
+    commit(&shop.origin);
+    git(&shop.main, &["pull", "--quiet"]);
+    let clean = "sed s/password=.*/password=/";
+    git(&shop.main, &["config", "filter.x.clean", clean]);
+    let side = shop.add("side");
+    fs::write(side.join("conf"), "password=secret\n").unwrap();
+    std::thread::sleep(Duration::from_millis(1100));
+    git(&side, &["add", "--all"]);
+    assert_eq!(git(&side, &["status", "--porcelain"]), "");
+    let found = shop.examine(&side);
+    assert_eq!(reasons(&found), [Reason::HiddenChanges]);
+    assert_eq!(found.facts.hidden_files.unwrap().first, ["conf"]);
+}
+
+#[test]
+fn a_setting_of_one_worktree_does_not_hide_what_git_was_told_to_skip() {
+    let shop = shop();
+    git(&shop.main, &["config", "extensions.worktreeConfig", "true"]);
+    let side = shop.add("side");
+    let above = side.parent().unwrap().to_str().unwrap().to_owned();
+    let hidden = |side: &Path| {
+        hide(side, "--skip-worktree");
+        git(side, &["config", "--worktree", "core.worktree", &above]);
+    };
+    shop.only(&side, hidden, Reason::HiddenChanges);
+}
+
+/// Such a setting comes along with a repository from a disk that sees no capitals.
+#[test]
+#[cfg(target_os = "linux")]
+fn a_new_file_that_differs_only_in_capitals_is_seen() {
+    let shop = shop();
+    let side = shop.add("side");
+    git(&shop.main, &["config", "core.ignoreCase", "true"]);
+    let new = |side: &Path| fs::write(side.join("A"), "new").unwrap();
+    shop.only(&side, new, Reason::Untracked);
+}
+
+/// Git keeps the path as somebody wrote it, and `lsof` writes the short one.
+#[test]
+#[cfg(target_os = "macos")]
+fn a_program_is_seen_by_each_path_of_a_worktree() {
+    let shop = shop();
+    let side = shop.world.path("side").to_str().unwrap().to_owned();
+    let side = PathBuf::from(format!("/System/Volumes/Data{side}"));
+    let add = ["worktree", "add", "--quiet", "-b", "side"];
+    git(&shop.main, &[&add[..], &[side.to_str().unwrap()]].concat());
+    let mut works = None;
+    let work = |side: &Path| {
+        let mut sleep = Command::new("/bin/sleep");
+        let sleep = sleep.args(["600"]).current_dir(side);
+        works = Some(Program(sleep.stdout(Stdio::null()).spawn().unwrap()));
+    };
+    let found = shop.only(&side, work, Reason::InUse);
+    assert_eq!(Path::new(&found.path), side);
+}
+
 #[test]
 fn a_program_that_uses_a_worktree_keeps_it() {
     let shop = shop();

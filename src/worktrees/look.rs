@@ -2,8 +2,10 @@
 //! worktree says why.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsStr;
 use std::fs::{self, Metadata};
 use std::io::ErrorKind;
+use std::os::unix::ffi::OsStrExt as _;
 use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -184,8 +186,10 @@ impl Look<'_> {
         git.quiet_files(&path, &mut |kind, inside| {
             let list = match kind {
                 // A part of the files that is not checked out has nothing to hide.
-                Quiet::Hidden if at(&path.join(inside))?.is_none() => return Ok(()),
-                Quiet::Hidden => &mut hidden,
+                Quiet::Hidden | Quiet::Filtered if at(&path.join(inside))?.is_none() => {
+                    return Ok(());
+                }
+                Quiet::Hidden | Quiet::Filtered => &mut hidden,
                 Quiet::Submodule => &mut submodules,
             };
             list.add(|| inside.to_string_lossy().into_owned());
@@ -306,6 +310,8 @@ impl Look<'_> {
             Tasks(Result<Vec<tasks::Folder>, Error>),
             Processes(Result<processes::Seen, Error>),
         }
+        let folders: BTreeSet<_> = folders.iter().map(|path| short(path).into()).collect();
+        let folders = &folders;
         let ask = |is_tasks: &bool| match is_tasks {
             true => Asked::Tasks(tasks::read(self.home, self.stop)),
             false => Asked::Processes(processes::read(folders, self.stop)),
@@ -362,7 +368,7 @@ impl Look<'_> {
 
 impl Around {
     pub fn add_to(&self, found: &mut Worktree) {
-        let path = Path::new(&found.path);
+        let path = short(Path::new(&found.path));
         let tasks = self.by_tasks.as_ref();
         found.facts.tasks = tasks.map(|all| all.get(path).copied().unwrap_or_default());
         let processes = self.by_processes.as_ref();
@@ -470,12 +476,32 @@ fn newest_of(own: &Path) -> Result<Millis, Error> {
     Ok(newest)
 }
 
+/// A Mac shows the disk with the files of people at two places, and each program can
+/// tell the other one. This is only to compare two paths.
+pub fn short(path: &Path) -> &Path {
+    match path.strip_prefix("/System/Volumes/Data") {
+        // `/` has to come back in front of it.
+        Ok(_) => {
+            let bytes = &path.as_os_str().as_bytes()["/System/Volumes/Data".len()..];
+            Path::new(OsStr::from_bytes(if bytes.is_empty() {
+                b"/"
+            } else {
+                bytes
+            }))
+        }
+        Err(_) => path,
+    }
+}
+
 /// A task belongs to each of these folders that it is in.
 fn tasks_in(folders: &BTreeSet<PathBuf>, all: &[tasks::Folder]) -> BTreeMap<PathBuf, Tasks> {
     let mut found: BTreeMap<PathBuf, Tasks> = BTreeMap::new();
     for one in all {
         let path = tasks::real(Path::new(&one.path));
-        for folder in path.ancestors().filter_map(|path| folders.get(path)) {
+        for folder in short(&path)
+            .ancestors()
+            .filter_map(|path| folders.get(path))
+        {
             let sum = found.entry(folder.clone()).or_default();
             sum.tasks = sum.tasks.saturating_add(one.tasks);
             sum.running = sum.running.saturating_add(one.running);

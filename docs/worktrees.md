@@ -44,7 +44,7 @@ If none of the reasons below is there. **What Fleet could not find out always ke
 | `conflicted`, `uncommitted`, `staged`, `untracked` | Changes that are in no commit. If only the mode of a file changed, that counts too, also if the repository says that it does not |
 | `operation-in-progress` | Git stopped in the middle of something, such as a rebase or a bisect |
 | `local-files` | Files that Git ignores and that [nothing can make again](#files-that-git-ignores), such as `.env`, or one with a password or key in a folder that a program can make again |
-| `hidden-changes` | Git was told not to look at some files (`skip-worktree` or `assume-unchanged`), so it does not say whether they changed. Those of a part that is not checked out do not count |
+| `hidden-changes` | Git does not say whether some files changed: it was told not to look at them (`skip-worktree` or `assume-unchanged`), or a [filter](#files-with-a-filter) changes them before it keeps them. Those of a part that is not checked out do not count |
 | `only-here` | [Commits that only the worktree knows](#commits-that-only-the-worktree-knows) |
 | `not-merged`, `merge-unknown` | See [Is the work merged?](#is-the-work-merged) |
 | `submodules` | It has submodules, or had them. They can hold work of their own |
@@ -82,7 +82,13 @@ On a Mac Fleet asks `ps` and `lsof`, and on Linux it reads `/proc`. It keeps onl
 
 On Linux Fleet does not see a file that a program only has loaded in its memory, such as a library, and not open or as its own program.
 
-Tasks and programs are looked at once, at the beginning. All that starts after that and changes a file has a new time.
+Tasks and programs are looked at once, at the beginning. Something that starts after that and changes a file gives it a new time. Fleet can have passed that file already, so this is no promise: what removes a worktree has to compare everything again.
+
+## Files with a filter
+
+A repository or a person can name a program that changes a file before Git keeps it (`filter` in `.gitattributes`), for example to leave out a password or the results in a notebook. What is in the folder is then more than what Git has, and Git does not say so. So each file with a filter keeps the worktree. The one of Git LFS does not, because that keeps the whole file in the repository.
+
+Git can also change line endings, and what is between `$Id:` and `$`. That does not keep a worktree.
 
 ## Files that Git ignores
 
@@ -147,7 +153,7 @@ The default branch is what `refs/remotes/origin/HEAD` points to, which `git clon
 
 ### How sure this is
 
-**`not-merged` can be wrong, and that is the safe side.** Fleet compares each file that the work changed. If somebody changed the same lines again after a squash, or gave the file another name, the work cannot be found any more. It is `unknown` if the work changed more than 2,000 files or the names of those take more than 128 KiB, if both sides changed more than 100 files, or if such a file is larger than 4 MiB.
+**`not-merged` can be wrong, and that is the safe side.** Fleet compares each file that the work changed. If somebody changed the same lines again after a squash, or gave the file another name, the work cannot be found any more. It is `unknown` if the work changed more than 2,000 files or the names of those take more than 128 KiB, if both sides changed more than 100 files, if such a file is larger than 4 MiB, or if both sides were merged into each other so that the history has more than one place where they part.
 
 **The other values mean that the work was in the default branch.** There are two things to know:
 

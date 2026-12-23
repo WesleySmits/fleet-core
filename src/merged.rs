@@ -159,14 +159,21 @@ impl Work<'_> {
     /// Git can merge everything at once, but that writes in the repository. This looks
     /// at each path alone, so work in a file that got another name there is not found.
     fn has_same_result(&self, base: &Base) -> Result<MergeState, Error> {
-        let args = ["merge-base", &base.commit, self.head.commit];
+        let args = ["merge-base", "--all", &base.commit, self.head.commit];
         let told = self.git.ask(self.folder, &args)?;
         if told.code == Some(1) && told.output.is_empty() {
             // They have nothing in common.
             return Ok(MergeState::NotMerged);
         }
         let start = success(told)?;
-        let start = commit(start.trim_ascii_end()).ok_or_else(|| not_understood("the history"))?;
+        let start = start.trim_ascii_end();
+        if start.contains(&b'\n') {
+            // Seen from one of them, work of the other can look as if nobody did it.
+            let message = "both sides were merged into each other, so their history has more \
+                           than one beginning";
+            return Err(Error::new(ErrorCode::InvalidValue, message));
+        }
+        let start = commit(start).ok_or_else(|| not_understood("the history"))?;
         let own = self.differences(&start, self.head.commit, &[])?;
         let names: Vec<_> = own.keys().map(|path| OsStr::from_bytes(path)).collect();
         if names.iter().map(|name| name.len()).sum::<usize>() > MAX_NAMES {
