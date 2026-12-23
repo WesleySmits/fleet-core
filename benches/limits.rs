@@ -4,6 +4,9 @@
 // checked. `tests/limits.rs` includes this file, so these are no doc comments.
 
 #[allow(dead_code)]
+#[path = "../tests/support/many.rs"]
+mod many;
+#[allow(dead_code)]
 #[path = "../tests/support/route.rs"]
 mod route;
 #[allow(dead_code)]
@@ -21,18 +24,23 @@ mod world;
 
 use std::collections::BTreeMap;
 use std::fs::{self, File};
+use std::net::TcpListener;
 use std::os::unix::fs::{MetadataExt, symlink};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::thread;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use fleet::contract::{Message, decode};
+use fleet::error::ErrorCode;
 use fleet::inspect::{Now, RunReport};
-use fleet::model::{Digest, Plan, RunId, RunState};
+use fleet::measure::clock;
+use fleet::model::{Digest, Millis, Plan, RunId, RunState};
+use fleet::overview::{Computer, Overview};
 use fleet::plan::{Answer, Outcome};
 use fleet::status::Status;
+use many::{Many, measured_at, named};
 use route::Two;
 use rustix::process::{Pid, test_kill_process_group};
 use terminal::Terminal;
@@ -64,7 +72,7 @@ const MS: u64 = 1000;
 const KIB: u64 = 1024;
 
 #[rustfmt::skip]
-const LIMITS: [Row; 11] = [
+const LIMITS: [Row; 14] = [
     ("B1", "stored status", Micros, &[(P95, 75 * MS)]),
     ("B2", "plan one skill of 134", Micros, &[(Median, 102 * MS), (P95, 200 * MS)]),
     ("B3.run", "apply a finished run again", Micros, &[(P95, 250 * MS)]),
@@ -73,6 +81,9 @@ const LIMITS: [Row; 11] = [
     ("B4.time", "5 KiB to a second computer", Micros, &[(P95, 2000 * MS)]),
     ("B4.bytes", "sent and received for that", Bytes, &[(Most, 128 * KIB)]),
     ("B4.connections", "connections for that", Count, &[(Most, 1)]),
+    ("B5.fresh", "measure two computers", Micros, &[(P95, 2500 * MS)]),
+    ("B5.healthy", "seen despite a silent one", Micros, &[(Most, 2500 * MS)]),
+    ("B5.silent", "until that one is given up", Micros, &[(Most, 5000 * MS)]),
     ("B7.status", "peak memory of status", Bytes, &[(Most, 64 * KIB * KIB)]),
     ("B7.plan", "peak memory of plan", Bytes, &[(Most, 64 * KIB * KIB)]),
     ("recovery", "reconcile after a kill", Micros, &[(P95, 1000 * MS)]),
@@ -83,11 +94,12 @@ type Measured = (&'static str, Vec<u64>, String);
 
 type Group = (&'static str, fn() -> Vec<Measured>);
 
-const GROUPS: [Group; 6] = [
+const GROUPS: [Group; 7] = [
     ("B1", status),
     ("B2", plan),
     ("B3", repeat),
     ("B4", second_computer),
+    ("B5", all_computers),
     ("B7", memory),
     ("recovery", recovery),
 ];
@@ -96,6 +108,8 @@ const GROUPS: [Group; 6] = [
 /// the least.
 const MANY: usize = 100;
 const FEW: usize = 30;
+/// For what takes five seconds each time. The limits are for every run then.
+const SLOW: usize = 10;
 
 fn main() {
     // The connection of `ssh` is this program again.
@@ -589,6 +603,72 @@ fn second_computer() -> Vec<Measured> {
         ("B4.bytes", bytes.split_off(1), String::new()),
         ("B4.connections", connections.split_off(1), String::new()),
     ]
+}
+
+const REFRESH: [&str; 4] = ["status", "--all", "--refresh", "--json"];
+
+/// This computer and another one, and then also one that accepts a connection and
+/// never says anything.
+fn all_computers() -> Vec<Measured> {
+    let mut many = Many::new();
+    fs::remove_file(many.two.ssh("fleet")).unwrap();
+    symlink(program(), many.two.ssh("fleet")).unwrap();
+    let fresh = warm(FEW, || {
+        let before = clock();
+        let ended = fleet(&many.two.desk, &REFRESH);
+        let all: Overview = ended.answer();
+        assert!(all.computers.iter().all(Computer::is_measured), "{all:?}");
+        assert!(works(&all, before), "{all:?}");
+        many.two.is_quiet();
+        ended.micros
+    });
+
+    let silent = TcpListener::bind("127.0.0.1:0").unwrap();
+    many.add_at("silent", silent.local_addr().unwrap());
+    let mut healthy = Vec::new();
+    let whole = warm(SLOW, || {
+        let desk = &many.two.desk;
+        let before = clock();
+        let (ended, seen) = thread::scope(|threads| {
+            let reader = threads.spawn(|| seen(desk, before));
+            (fleet(desk, &REFRESH), reader.join().unwrap())
+        });
+        healthy.push(seen);
+        assert_eq!(ended.exit, Some(1));
+        let all: Overview = decode(&ended.text).unwrap();
+        assert!(works(&all, before), "{all:?}");
+        let failure = &named(&all, "silent").cpu.reading.failure;
+        let code = failure.as_ref().map(|failure| failure.error.code);
+        assert_eq!(code, Some(ErrorCode::NotReachable), "{all:?}");
+        many.two.is_quiet();
+        ended.micros
+    });
+    vec![
+        ("B5.fresh", fresh, String::new()),
+        ("B5.healthy", healthy.split_off(1), String::new()),
+        ("B5.silent", whole, String::new()),
+    ]
+}
+
+/// Whether both that work were measured after this moment.
+fn works(all: &Overview, before: Millis) -> bool {
+    let is_new = |name| measured_at(named(all, name)).is_some_and(|at| at >= before);
+    named(all, "desk").is_here && is_new("desk") && is_new("laptop")
+}
+
+/// How long it takes until another process that only reads can see that.
+fn seen(desk: &World, before: Millis) -> u64 {
+    let started = Instant::now();
+    loop {
+        let out = command(desk, &["status", "--all", "--json"]).output();
+        let all: Overview = decode(&out.unwrap().stdout).unwrap();
+        let micros = started.elapsed().as_micros() as u64;
+        if works(&all, before) {
+            return micros;
+        }
+        assert!(micros < 20_000 * MS, "never seen");
+        thread::sleep(Duration::from_millis(20));
+    }
 }
 
 /// The same with `time` in between, which says how much memory the program had
