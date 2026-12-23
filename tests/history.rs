@@ -445,29 +445,48 @@ fn a_hundred_full_histories_with_long_errors_fit_in_one_document() {
         now + 1,
     );
     let (values, day) = (encode(&known).unwrap(), encode(&history).unwrap());
+    // The message about this one repeats the name of the field.
+    let damaged = String::from_utf8(day.clone()).unwrap();
+    let damaged = damaged.replacen('{', &format!(r#"{{"{}":1,"#, "💾".repeat(2000)), 1);
     store.replace("status/this-computer.json", &values).unwrap();
     store.replace(FILE, &day).unwrap();
     for number in 0..100 {
         let file = format!("targets/{}.json", id(number));
         store.replace(&format!("status/{file}"), &values).unwrap();
-        store.replace(&format!("history/{file}"), &day).unwrap();
+        let day = if number == 0 {
+            damaged.as_bytes()
+        } else {
+            &day
+        };
+        store.replace(&format!("history/{file}"), day).unwrap();
     }
     let out = overview(&root, 100, &["--json"]);
     assert_eq!(out.status.code(), Some(0));
     // This also counts the bytes and the values.
     let mut all: Overview = decode(&out.stdout).unwrap();
     assert_eq!(all.computers.len(), 101);
-    for one in &all.computers {
-        assert_eq!(one.history, Some(history.moved_to(all.now_ms)));
-        assert!(cpu(one.history.as_ref().unwrap()).len() >= 95);
+    let is_cut = |error: &Error| {
+        let message = error.to_string();
+        message.ends_with("💾…") && message.chars().count() == 300
+    };
+    let long_day = all.computers[1].history_error.clone().unwrap();
+    assert!(is_cut(&long_day), "{long_day}");
+    for (number, one) in all.computers.iter().enumerate() {
+        let day = (number != 1).then(|| history.moved_to(all.now_ms));
+        assert_eq!(
+            (&one.history, one.history_error.is_some()),
+            (&day, number == 1)
+        );
+        assert!(day.is_none_or(|day| cpu(&day).len() >= 95));
         let failure = one.disk.reading.failure.as_ref().unwrap();
         let message = failure.error.to_string();
-        assert!(message.starts_with("disk💾") && message.ends_with('…'));
+        assert!(message.starts_with("disk💾") && is_cut(&failure.error));
     }
     // A refresh can add two more to each: lost values, and a new history.
     for one in &mut all.computers {
+        one.history = Some(history.moved_to(all.now_ms));
         let short = one.disk.reading.failure.as_ref().unwrap().error.clone();
-        (one.lost, one.history_error) = (Some(short.clone()), Some(short));
+        (one.lost, one.history_error) = (Some(short), Some(long_day.clone()));
     }
     encode(&all).unwrap();
 }

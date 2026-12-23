@@ -95,10 +95,13 @@ fn a_change_too_many_is_found() {
     is_refused("B3", &owners, "assertion");
 }
 
-/// A value of a history is missing, or a computer has the name of another one.
+/// A value of a history is missing, a computer has the name of another one, or the
+/// disk of the first or of the last computer has another value.
 #[test]
 fn a_history_that_is_not_whole_is_found() {
     for change in [
+        r#"s/\("disk":{[^[]*"used_bytes":\)[0-9]*/\17/"#,
+        r#"s/\(.*"disk":{.*"used_bytes":\)[0-9]*/\17/"#,
         r#"s/"cpu":\[[0-9]*,/"cpu":[null,/"#,
         r#"s/computer-57/computer-58/"#,
     ] {

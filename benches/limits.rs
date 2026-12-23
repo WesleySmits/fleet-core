@@ -735,6 +735,12 @@ fn invented(number: u64, now: Millis) -> (Observation, DayHistory) {
     (known, history)
 }
 
+fn without_failures(history: &DayHistory) -> serde_json::Value {
+    let mut history = serde_json::to_value(history).unwrap();
+    history.as_object_mut().unwrap().remove("failed").unwrap();
+    history
+}
+
 /// All computers that a configuration can have, while a refresh of one of them
 /// waits for an answer that never comes.
 fn stored_day() -> Vec<Measured> {
@@ -776,15 +782,21 @@ fn stored_day() -> Vec<Measured> {
         assert_eq!(all.computers.len(), expected.len());
         for (one, (name, known, history)) in all.computers.iter().zip(&expected) {
             assert_eq!(one.target.as_ref().map(|id| id.as_str()), name.as_deref());
-            assert_eq!(one.memory.reading.last_good, known.memory.last_good);
-            let day = one.history.as_ref().unwrap();
-            assert_eq!(day.lines(), history.moved_to(all.now_ms).lines());
-            // To this one the refresh that waits adds a failure in the end.
+            assert_eq!((&one.error, &one.history_error), (&None, &None));
+            let (day, history) = (one.history.as_ref().unwrap(), history.moved_to(all.now_ms));
             if name.as_deref() != Some("laptop") {
-                assert_eq!((&one.error, &one.cpu.reading), (&None, &known.cpu));
-                assert_eq!(one.history_error, None);
-                assert_eq!(*day, history.moved_to(all.now_ms));
+                assert_eq!(one.cpu.reading, known.cpu);
+                assert_eq!(one.memory.reading, known.memory);
+                assert_eq!(one.disk.reading, known.disk);
+                assert_eq!(*day, history);
+                continue;
             }
+            // To this one the refresh that waits adds a failure in the end, so the
+            // failures are not compared.
+            assert_eq!(one.cpu.reading.last_good, known.cpu.last_good);
+            assert_eq!(one.memory.reading.last_good, known.memory.last_good);
+            assert_eq!(one.disk.reading.last_good, known.disk.last_good);
+            assert_eq!(without_failures(day), without_failures(&history));
         }
     };
     let mut waiting: Option<(Child, TcpStream)> = None;
