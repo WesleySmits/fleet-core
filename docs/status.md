@@ -12,7 +12,7 @@ fleet status [--target ID [--config PATH]] [--refresh] [--json]
 
 With `--target` it does the same for a computer in [the configuration](configuration.md) that is [paired](pairing.md) with this one:
 
-- `fleet status --target laptop --refresh` connects over SSH and lets that computer measure itself. Only this computer stores the answer.
+- `fleet status --target laptop --refresh` connects over SSH and lets that computer measure itself. Only this computer stores the answer. It takes at most 5 seconds, also if the other computer is off or says nothing.
 - `fleet status --target laptop` shows the stored answer and its age. It makes no connection, so it also works while the other computer is off, and after the pairing has ended.
 
 The time of a value is the moment on this computer just before it connected. So a value can be a little younger than it seems, but never older, whatever the clock over there says.
