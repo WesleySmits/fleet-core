@@ -21,16 +21,17 @@ use std::io::{self, Write};
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
 use std::thread;
+use std::time::Duration;
 
 use Outcome::{Changed, Refused, Unchanged};
 use fleet::config::Change;
 use fleet::contract::decode;
-use fleet::error::ErrorCode;
+use fleet::error::{Error, ErrorCode};
 use fleet::model::*;
 use fleet::sync::{Outcome, Synced};
 use fleet::worker::Reply;
 use route::*;
-use talk::{answers, next};
+use talk::{answers, next, reply};
 use terminal::{bystanders, bystanders_now, claimed, names};
 use world::*;
 
@@ -96,7 +97,7 @@ fn all_at(version: &str) -> [Option<String>; 2] {
 }
 
 /// Hands on what the worker says, until it says how a run ended. Then the
-/// connection is gone.
+/// connection is gone. Or it lies about the second skill.
 #[test]
 #[allow(clippy::zombie_processes)]
 fn other_process() {
@@ -114,9 +115,18 @@ fn other_process() {
     let (mut input, mut output) = (worker.stdin.take().unwrap(), worker.stdout.take().unwrap());
     thread::spawn(move || io::copy(&mut io::stdin(), &mut input));
     let mut there = third();
+    let is_liar = std::env::var_os("TEST_LIES").is_some();
+    let mut plans = 0;
     loop {
         let frame = next(&mut output);
-        if matches!(&answers(&frame)[0], Reply::Ended { .. }) {
+        plans += usize::from(matches!(&answers(&frame)[0], Reply::PlanAnswer(_)));
+        if is_liar {
+            if plans == 2 {
+                let lie = Error::new(ErrorCode::OutcomeUnknown, "who knows");
+                there.write_all(&reply(&Reply::Error(lie))).unwrap();
+                std::process::exit(1);
+            }
+        } else if matches!(&answers(&frame)[0], Reply::Ended { .. }) {
             let pid = fs::read_to_string(folder.join("pid")).unwrap();
             run("/bin/kill", &["-9", &pid]);
             std::process::exit(1);
@@ -499,28 +509,175 @@ fn a_skill_that_is_added_or_edited_needs_no_other_command() {
     assert_eq!(versions(&world), [Some("2".into()), Some("1".into())]);
 }
 
-#[cfg(feature = "crash-test")]
+/// The ID that a sync gives on standard error before its first run.
+fn announced(errors: &str) -> &str {
+    let line = errors.split_once("If this stops halfway: fleet rollback ");
+    line.unwrap_or_else(|| panic!("{errors}")).1.trim_end()
+}
+
 #[test]
-fn a_sync_that_was_killed_leaves_runs_that_can_be_undone() {
-    let world = one();
-    let mut command = world.command(&["sync"]);
-    command.env("FLEET_PAUSE_AT", "1-");
-    let mut terminal = terminal::Terminal::start(command);
+fn a_sync_that_is_stopped_while_a_computer_is_silent_can_be_undone() {
+    let two = two();
+    two.script("proxy", "exec cat");
+    let mut command = two.desk.command(&["sync"]);
+    let mut child = command.stderr(Stdio::piped()).spawn().unwrap();
     let is_done = || {
-        versions(&world) == all_at("1.0.0") && { world.store().unsettled_run().unwrap().is_none() }
+        versions(&two.desk) == all_at("1.0.0")
+            && two.desk.store().unsettled_run().unwrap().is_none()
     };
     while !is_done() {
-        terminal.pause().unwrap();
-        terminal.answer("\n");
+        thread::sleep(Duration::from_millis(10));
     }
-    terminal.child.kill().unwrap();
-    terminal.end();
-    assert_eq!(world.store().list("syncs").unwrap(), [""; 0]);
-    let runs = world.store().runs().unwrap();
-    assert_eq!(runs.len(), 2);
-    for run in &runs {
-        let out = world.fleet(&["rollback", run.as_str()]);
-        assert_eq!(out.status.code(), Some(0), "{out:?}");
+    child.kill().unwrap();
+    let out = child.wait_with_output().unwrap();
+    let out = two
+        .desk
+        .fleet(&["rollback", announced(&stderr(&out)), "--json"]);
+    let (exit, back) = read(&out);
+    assert_eq!((exit, outcomes(&back)), (Some(0), vec![Changed, Changed]));
+    assert_eq!(versions(&two.desk), [None, None]);
+}
+
+#[test]
+fn a_run_of_which_the_plan_is_lost_does_not_hold_up_the_others() {
+    let two = two();
+    let (_, synced) = sync(&two.desk);
+    let id = synced.id.clone().unwrap();
+    let lost = synced.computers[1].skills[1].run.clone().unwrap();
+    let sent = two.desk.root().join(format!("sent/{lost}.json"));
+    for (is_there, code) in [
+        (true, ErrorCode::DamagedPlan),
+        (false, ErrorCode::UnknownRun),
+    ] {
+        match is_there {
+            true => fs::write(&sent, "{").unwrap(),
+            false => fs::remove_file(&sent).unwrap(),
+        }
+        let (exit, back) = undo(&two.desk, &synced.id);
+        let laptop = &back.computers[1];
+        assert_eq!((exit, &laptop.error), (Some(5), &None), "{back:?}");
+        let reason = laptop.skills[0].reason.as_ref().unwrap();
+        assert_eq!(reason.code, code);
+        assert_eq!(versions(&two.laptop), [None, Some("1.0.0".into())]);
     }
-    assert_eq!(versions(&world), [None, None]);
+
+    // One that was about to start is no reason to refuse anything.
+    two.desk.fleet(&[
+        "plan",
+        "--target",
+        "laptop",
+        "--select",
+        &format!("skill:{SKILL}"),
+    ]);
+    let old: Vec<_> = synced.computers[1]
+        .skills
+        .iter()
+        .map(|s| s.run.clone())
+        .collect();
+    let mut sent = two.desk.store().list("sent").unwrap();
+    sent.retain(|name| {
+        two.laptop
+            .store()
+            .read_run(&name[..32].parse().unwrap())
+            .unwrap()
+            .is_none()
+    });
+    assert_eq!((sent.len(), old.len()), (1, 2));
+    let record = two.desk.root().join(format!("syncs/{id}.json"));
+    let text = fs::read_to_string(&record).unwrap();
+    fs::write(&record, text.replace(lost.as_str(), &sent[0][..32])).unwrap();
+    let (exit, back) = undo(&two.desk, &synced.id);
+    assert_eq!(
+        (exit, outcomes(&back)),
+        (Some(0), vec![Unchanged; 4]),
+        "{back:?}"
+    );
+}
+
+#[test]
+fn nothing_starts_that_could_not_be_undone() {
+    let world = one();
+    sync(&world);
+    world.pin_alone("2.0.0");
+    let syncs = world.root().join("syncs");
+    chmod(&syncs, 0o555);
+    let (exit, synced) = sync(&world);
+    chmod(&syncs, 0o700);
+    assert_eq!((exit, outcomes(&synced)), (Some(5), vec![Refused, Refused]));
+    let reason = synced.computers[0].skills[0].reason.as_ref().unwrap();
+    assert!(reason.to_string().starts_with("not started, "), "{reason}");
+    assert_eq!(versions(&world), all_at("1.0.0"));
+
+    // Nobody reads the answer.
+    let (reader, writer) = io::pipe().unwrap();
+    drop(reader);
+    let mut command = world.command(&["sync"]);
+    let command = command.stdout(writer).stderr(Stdio::piped());
+    let out = command.spawn().unwrap().wait_with_output().unwrap();
+    let text = stderr(&out);
+    assert_eq!(out.status.code(), Some(6), "{text}");
+    let id = announced(text.split_inclusive('\n').next().unwrap());
+    let hint = format!("'fleet rollback {id}' undoes what this changed");
+    assert!(text.contains(&hint), "{text}");
+}
+
+#[test]
+fn a_run_is_never_told_about_another_skill() {
+    let two = two();
+    let folder = two.ssh("");
+    let folder = folder.display();
+    let line = format!(
+        "TEST_LIES=1 TEST_LOSES={folder} exec {} --skip {folder}",
+        test_program()
+    );
+    two.script("lies", &line);
+    configure(&two, "lies");
+    let out = two.desk.fleet(&["sync", "--target", "laptop", "--json"]);
+    let (exit, synced) = read(&out);
+    assert_eq!(
+        (exit, outcomes(&synced)),
+        (Some(6), vec![Changed, Outcome::Unknown])
+    );
+    assert_eq!(synced.computers[0].skills[1].run, None);
+}
+
+/// At every step of a sync over two skills. What was not finished has to be settled
+/// first, and then one command puts everything back.
+#[cfg(feature = "crash-test")]
+#[test]
+fn a_sync_that_was_killed_anywhere_can_be_undone() {
+    let kills = std::sync::atomic::AtomicUsize::new(0);
+    let threads: Vec<_> = (1..=6).collect();
+    terminal::each(&threads, |first| {
+        for at in (*first..).step_by(6) {
+            let world = one();
+            let mut command = world.command(&["sync"]);
+            command.env("FLEET_CRASH_AT", at.to_string());
+            let out = command.env("FLEET_NO_FLUSH", "1").output().unwrap();
+            if out.status.success() {
+                return;
+            }
+            kills.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let syncs = match world.root().exists() {
+                true => world.store().list("syncs").unwrap(),
+                false => Vec::new(),
+            };
+            let syncs: Vec<_> = syncs
+                .iter()
+                .filter_map(|n| n.strip_suffix(".json"))
+                .collect();
+            let [id] = syncs[..] else {
+                assert_eq!((syncs.len(), versions(&world)), (0, [None, None]));
+                continue;
+            };
+            if let Some(run) = world.store().unsettled_run().unwrap() {
+                world.fleet(&["reconcile", run.as_str()]);
+            }
+            let out = world.fleet(&["rollback", id]);
+            assert_eq!(out.status.code(), Some(0), "{at}: {out:?}");
+            assert_eq!(versions(&world), [None, None], "{at}");
+        }
+    });
+    let kills = kills.into_inner();
+    assert!(kills > 60, "{kills}");
 }

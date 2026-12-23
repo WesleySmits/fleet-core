@@ -4,6 +4,7 @@
 
 use std::collections::BTreeSet;
 use std::path::Path;
+use std::thread::sleep;
 use std::time::{Duration, Instant};
 
 use super::{LIMIT, advise, known, paired, route, unknown};
@@ -16,9 +17,13 @@ use crate::model::{
     RunId, Sent, TargetId, Wanted,
 };
 use crate::plan::{Answer, Ask, Outcome, asked};
+use crate::rollback::left_nothing;
 use crate::ssh::{Connection, PATIENCE, talk};
 use crate::store::{ADVICE, Store};
 use crate::worker::Client;
+
+/// How long to wait before trying again when another command seems to be busy there.
+pub const MOMENT: Duration = Duration::from_secs(2);
 
 /// What a run on another computer did.
 #[derive(Clone, Debug)]
@@ -95,7 +100,7 @@ pub fn install(
 ) -> Result<Finished, Error> {
     install_with(root, desired, ask, limit, |talk, ask| {
         let answer = talk.propose(desired, sources, ask)?;
-        talk.finish(answer, approve)
+        talk.finish(answer, approve, |_| Ok(()))
     })
 }
 
@@ -147,12 +152,13 @@ pub fn rollback(
 ) -> Result<Finished, Error> {
     about(store, sent, limit, |talk| {
         let answer = talk.propose_rollback(&sent.plan)?;
-        talk.finish(answer, approve)
+        talk.finish(answer, approve, |_| Ok(()))
     })
 }
 
 /// Installs all of these on one computer without a question, because the
-/// configuration asks for them. `told` hears how each ended. An error is about the
+/// configuration asks for them. `start` is called before a run can start, and
+/// prevents that with an error. `told` hears how each ended. An error is about the
 /// computer: nothing was done for those that `told` did not hear about.
 pub fn install_all(
     store: &Store,
@@ -160,32 +166,50 @@ pub fn install_all(
     sources: &str,
     id: &TargetId,
     asks: &[Ask],
+    start: impl Fn(&Ask, &RunId) -> Result<(), Error>,
     told: impl FnMut(&Ask, Ended),
 ) -> Result<(), Error> {
     let route = route(desired, id)?;
     let (paired, _) = known(store, desired, id)?;
     let propose = |talk: &mut Talk, ask: &Ask| talk.propose(desired, sources, ask);
-    each(store, route, &paired, asks, propose, told)
+    each(store, route, &paired, asks, propose, start, told)
 }
 
-/// Undoes all of these runs on one computer, in this order. The rest is the same.
+/// Undoes all of these runs on one computer, in this order. Those of which nothing
+/// is known here any more are refused first. The rest is the same.
 pub fn rollback_all<T>(
     store: &Store,
     id: &TargetId,
     runs: &[(T, RunId)],
-    told: impl FnMut(&(T, RunId), Ended),
+    start: impl Fn(&T, &RunId) -> Result<(), Error>,
+    mut told: impl FnMut(&T, Ended),
 ) -> Result<(), Error> {
-    let find = |run: &RunId| sent(store, run)?.ok_or_else(|| gone(run));
-    let Some((_, first)) = runs.first() else {
+    let (paired, _) = paired(store, id)?;
+    let find = |run: &RunId| {
+        let sent = sent(store, run)?.ok_or_else(|| gone(run))?;
+        may_ask(store, &sent, &paired)?;
+        Ok(sent)
+    };
+    let mut known = Vec::new();
+    for (one, run) in runs {
+        match find(run) {
+            Ok(sent) => known.push((one, sent)),
+            Err(e) => told(one, (None, Err(e))),
+        }
+    }
+    let Some((_, Sent { route, .. })) = known.first() else {
         return Ok(());
     };
-    let (route, (paired, _)) = (find(first)?.route, paired(store, id)?);
-    let propose = |talk: &mut Talk, (_, run): &(T, RunId)| {
-        let sent = find(run)?;
-        may_ask(store, &sent, &paired)?;
-        talk.propose_rollback(&sent.plan)
+    let propose = |talk: &mut Talk, (_, sent): &(&T, Sent)| {
+        let state = talk.inspect(&sent.plan)?.state;
+        match left_nothing(&sent.plan, state) {
+            Some(answer) => Ok(answer),
+            None => talk.propose_rollback(&sent.plan),
+        }
     };
-    each(store, &route, &paired, runs, propose, told)
+    let start = |(one, _): &(&T, Sent), run: &RunId| start(one, run);
+    let told = |(one, _): &(&T, Sent), ended| told(one, ended);
+    each(store, route, &paired, &known, propose, start, told)
 }
 
 fn gone(run: &RunId) -> Error {
@@ -201,16 +225,20 @@ fn each<T>(
     paired: &Paired,
     mut left: &[T],
     propose: impl Fn(&mut Talk, &T) -> Result<Answer, Error>,
+    start: impl Fn(&T, &RunId) -> Result<(), Error>,
     mut told: impl FnMut(&T, Ended),
 ) -> Result<(), Error> {
+    let mut has_waited = false;
     while !left.is_empty() {
         let (mut run, mut is_lost) = (None, true);
         let result = converse(store, route, paired, LIMIT, |talk| {
             while let [one, rest @ ..] = left {
+                run = None;
                 let done = propose(talk, one).and_then(|answer| {
-                    talk.finish(answer, |plan, clock| {
+                    let approve = |plan: &Plan, clock: &dyn Fn() -> Millis| granted(plan, clock());
+                    talk.finish(answer, approve, |plan| {
                         run = Some(plan.run.clone());
-                        granted(plan, clock())
+                        start(one, &plan.run)
                     })
                 });
                 is_lost = talk.client.is_over();
@@ -227,6 +255,12 @@ fn each<T>(
             ErrorCode::OutcomeUnknown => {
                 told(&left[0], (run, Err(e)));
                 return Ok(());
+            }
+            // Something else can be in the middle of that run.
+            ErrorCode::UnsettledRun if !has_waited => {
+                has_waited = true;
+                sleep(MOMENT);
+                continue;
             }
             ErrorCode::UnsettledRun => return Err(e),
             _ if is_lost => return Err(advise(&paired.enrolment.target.id, e)),
@@ -421,11 +455,20 @@ impl Talk<'_> {
         self.store.create(&path(&plan.run), &encode(&sent)?)
     }
 
-    fn finish(&mut self, answer: Answer, approve: impl Approve) -> Result<Finished, Error> {
+    /// `start` is the last thing before the grant is sent.
+    fn finish(
+        &mut self,
+        answer: Answer,
+        approve: impl Approve,
+        start: impl FnOnce(&Plan) -> Result<(), Error>,
+    ) -> Result<Finished, Error> {
         let Outcome::Planned(plan) = &answer.outcome else {
             return Ok(Finished::Not(answer));
         };
-        let (applied, report) = self.carry_out(plan, approve, |talk| talk.keep(plan))?;
+        let (applied, report) = self.carry_out(plan, approve, |talk| {
+            talk.keep(plan)?;
+            start(plan)
+        })?;
         Ok(Finished::Run(Box::new(done(applied, plan, report))))
     }
 

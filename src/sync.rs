@@ -3,20 +3,21 @@
 //! what a user can rely on. Each skill is a run of its own, with all the checks of
 //! one that somebody typed `yes` for.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::panic::resume_unwind;
 use std::path::Path;
+use std::sync::{Mutex, PoisonError};
 use std::thread;
 
 use serde::{Deserialize, Serialize};
 
-use crate::apply::carry_out;
+use crate::apply::{carry_out, stored};
 use crate::config::PinnedPackage;
 use crate::contract::{Message, decode, encode};
 use crate::error::{Error, ErrorCode};
 use crate::inspect::untold;
 use crate::measure::clock;
-use crate::model::{Desired, PackageName, ProductId, RunId, RunState, TargetId};
+use crate::model::{Desired, Millis, PackageName, ProductId, RunId, RunState, TargetId};
 use crate::overview::allow_many_files;
 use crate::plan::{self, Answer, Ask, is_here, propose, random};
 use crate::remote::{self, Ended, Finished};
@@ -27,7 +28,8 @@ use crate::store::{ADVICE, STORE_LOCK, Store, unfinished};
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Synced {
-    /// What `fleet rollback` needs to undo all of this. `None` if nothing changed.
+    /// What `fleet rollback` needs to undo all of this. `None` if there is nothing
+    /// that it could undo.
     pub id: Option<RunId>,
     /// What was updated in the lock file first. Always empty for an undo.
     pub pinned: Vec<PinnedPackage>,
@@ -67,7 +69,7 @@ pub enum Outcome {
     /// It was right already.
     Unchanged,
     Changed,
-    /// It is not as it should be. Fleet changed nothing, or put it back.
+    /// It is not as it should be. Fleet changed nothing, or put everything back.
     Refused,
     /// The run is not finished, or nobody here knows how it ended.
     Unknown,
@@ -94,12 +96,15 @@ impl Synced {
     }
 }
 
-/// What one sync changed, which is what it takes to undo it.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+/// The runs that one sync started or was about to start. That is what it takes to
+/// undo it.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Made {
     /// The oldest run of each computer first.
     runs: Vec<(Ask, RunId)>,
+    /// Those that are other computers.
+    remote: BTreeSet<TargetId>,
 }
 
 impl Message for Made {
@@ -127,6 +132,7 @@ pub fn sync(
     desired: &Desired,
     sources: &str,
     only: Option<&TargetId>,
+    tell: Tell,
 ) -> Result<Synced, Error> {
     if let Some(id) = only {
         plan::target(desired, id)?;
@@ -155,10 +161,11 @@ pub fn sync(
             target.products.keys().flat_map(skills).collect::<Vec<_>>(),
         )
     });
-    at_once(&store, jobs.collect(), |id, asks, skills| {
+    at_once(&store, jobs.collect(), tell, |id, asks, log, skills| {
         let told = |ask: &Ask, ended| skills.push(Skill::new(ask, ended));
         if plan::target(desired, id)?.route.is_some() {
-            return remote::install_all(&store, desired, sources, id, asks, told);
+            let start = |ask: &Ask, run: &RunId| log.add(ask, run, true);
+            return remote::install_all(&store, desired, sources, id, asks, start, told);
         }
         is_here(root, desired, id)?;
         if here.len() > 1 {
@@ -170,42 +177,91 @@ pub fn sync(
             return Err(Error::new(ErrorCode::WrongTarget, message));
         }
         let propose = |ask: &Ask| propose(root, desired, Some(sources), ask.clone(), clock);
-        each(&store, root, asks, propose, told)
+        let start = |ask: &Ask, run: &RunId| log.add(ask, run, false);
+        each(&store, root, asks, propose, start, told)
     })
 }
 
 /// Undoes every run of a sync, the newest first.
-pub fn undo(root: &Path, store: &Store, made: Made) -> Result<Synced, Error> {
+pub fn undo(root: &Path, store: &Store, made: Made, tell: Tell) -> Result<Synced, Error> {
     let mut jobs = BTreeMap::<TargetId, Vec<(Ask, RunId)>>::new();
     for (ask, run) in made.runs.into_iter().rev() {
         jobs.entry(ask.target.clone()).or_default().push((ask, run));
     }
-    at_once(store, jobs.into_iter().collect(), |id, runs, skills| {
-        let told = |(ask, _): &(Ask, RunId), ended| skills.push(Skill::new(ask, ended));
-        let is_there =
-            |(_, run): &(Ask, RunId)| Ok::<_, Error>(remote::sent(store, run)?.is_some());
-        if runs.first().map(is_there).transpose()? == Some(true) {
-            return remote::rollback_all(store, id, runs, told);
+    let jobs = jobs.into_iter().collect();
+    at_once(store, jobs, tell, |id, runs, log, skills| {
+        if made.remote.contains(id) {
+            let start = |ask: &Ask, run: &RunId| log.add(ask, run, true);
+            let told = |ask: &Ask, ended| skills.push(Skill::new(ask, ended));
+            return remote::rollback_all(store, id, runs, start, told);
         }
-        let propose = |(_, run): &(Ask, RunId)| rollback::propose(store, root, run, clock);
-        each(store, root, runs, propose, told)
+        let propose = |(_, run): &(Ask, RunId)| {
+            let state = store.read_run(run)?.map(|history| history.run().state);
+            let (plan, _) = stored(store, run, Millis::MAX)?;
+            match rollback::left_nothing(&plan, state) {
+                Some(answer) => Ok(answer),
+                None => rollback::propose(store, root, run, clock),
+            }
+        };
+        let start = |(ask, _): &(Ask, RunId), run: &RunId| log.add(ask, run, false);
+        let told = |(ask, _): &(Ask, RunId), ended| skills.push(Skill::new(ask, ended));
+        each(store, root, runs, propose, start, told)
     })
 }
 
-/// Works on all computers at the same time, and keeps what was changed. Two of
-/// these commands wait for each other at each computer, so that the second one finds
-/// the work of the first instead of being in its way.
+/// Hears the ID of a sync when its first run is about to start.
+pub type Tell<'a> = &'a (dyn Fn(&RunId) + Sync);
+
+/// Writes down each run before it starts, so that all of them can be undone
+/// whatever happens then.
+struct Log<'a> {
+    store: &'a Store,
+    id: RunId,
+    made: Mutex<Made>,
+    tell: Tell<'a>,
+}
+
+impl Log<'_> {
+    /// After an error the run may not start.
+    fn add(&self, ask: &Ask, run: &RunId, is_remote: bool) -> Result<(), Error> {
+        let mut made = self.made.lock().unwrap_or_else(PoisonError::into_inner);
+        made.runs.push((ask.clone(), run.clone()));
+        if is_remote {
+            made.remote.insert(ask.target.clone());
+        }
+        let written = encode(&*made).and_then(|bytes| self.store.replace(&path(&self.id), &bytes));
+        written.map_err(|e| {
+            made.runs.pop();
+            let message = format!("not started, because it could not be written down first: {e}");
+            Error::new(e.code, message)
+        })?;
+        if made.runs.len() == 1 {
+            (self.tell)(&self.id);
+        }
+        Ok(())
+    }
+}
+
+/// Works on all computers at the same time. Two of these commands wait for each
+/// other at each computer, so that the second one finds the work of the first
+/// instead of being in its way.
 fn at_once<T: Send + Sync>(
     store: &Store,
     jobs: Vec<(TargetId, Vec<T>)>,
-    work: impl Fn(&TargetId, &[T], &mut Vec<Skill>) -> Result<(), Error> + Sync,
+    tell: Tell,
+    work: impl Fn(&TargetId, &[T], &Log, &mut Vec<Skill>) -> Result<(), Error> + Sync,
 ) -> Result<Synced, Error> {
-    let id = RunId::from_random(random()?);
+    let log = Log {
+        store,
+        id: RunId::from_random(random()?),
+        made: Mutex::default(),
+        tell,
+    };
     allow_many_files();
     let one = |(target, items): (TargetId, Vec<T>)| {
         let mut skills = Vec::new();
         let lock = store.lock(&format!("sync-{target}"));
-        let result = lock.and_then(|_lock| work(&target, &items, &mut skills));
+        let result = lock.and_then(|_lock| work(&target, &items, &log, &mut skills));
         Computer {
             target,
             error: result.err(),
@@ -213,7 +269,7 @@ fn at_once<T: Send + Sync>(
             skills,
         }
     };
-    let computers = thread::scope(|threads| {
+    let computers: Vec<_> = thread::scope(|threads| {
         let start = |job| threads.spawn(|| one(job));
         let started: Vec<_> = jobs.into_iter().map(start).collect();
         let ended = started.into_iter().map(|thread| thread.join());
@@ -221,38 +277,31 @@ fn at_once<T: Send + Sync>(
             .map(|one| one.unwrap_or_else(|panic| resume_unwind(panic)))
             .collect()
     });
-    let mut sync = Synced {
-        id: None,
+    let skills = || computers.iter().flat_map(|computer| &computer.skills);
+    if skills().all(|skill| skill.run.is_none()) {
+        // One that stays names only runs that never started.
+        let _ = store.remove(&path(&log.id));
+    }
+    let can_undo = |skill: &Skill| {
+        skill.run.is_some() && matches!(skill.outcome, Outcome::Changed | Outcome::Unknown)
+    };
+    Ok(Synced {
+        id: skills().any(can_undo).then_some(log.id),
         pinned: Vec::new(),
         computers,
-    };
-    let mut runs = Vec::new();
-    for Computer { target, skills, .. } in &sync.computers {
-        runs.extend(skills.iter().filter_map(|skill| {
-            let ask = Ask {
-                target: target.clone(),
-                product: Some(skill.product.clone()),
-                skill: skill.skill.clone(),
-            };
-            let is_there = matches!(skill.outcome, Outcome::Changed | Outcome::Unknown);
-            Some((ask, skill.run.clone().filter(|_| is_there)?))
-        }));
-    }
-    if !runs.is_empty() {
-        let made = Made { runs };
-        let kept = encode(&made).and_then(|bytes| store.create(&path(&id), &bytes));
-        kept.map_err(|e| {
-            let runs: Vec<_> = made.runs.iter().map(|(_, run)| run.as_str()).collect();
-            let message = format!(
-                "everything was done, but this was not written down, so 'fleet rollback' can only \
-                 undo each run by itself: {e}; the runs are {}",
-                runs.join(", ")
-            );
-            Error::new(ErrorCode::OutcomeUnknown, message)
-        })?;
-        sync.id = Some(id);
-    }
-    Ok(sync)
+    })
+}
+
+/// Tries again once if a run is not finished. Another process can be in the middle
+/// of it, and then it has this lock.
+pub fn patiently<T>(store: &Store, work: impl Fn() -> Result<T, Error>) -> Result<T, Error> {
+    work().or_else(|e| match e.code {
+        ErrorCode::UnsettledRun => {
+            drop(store.lock(STORE_LOCK)?);
+            work()
+        }
+        _ => Err(e),
+    })
 }
 
 /// The same as `remote::each`, on this computer.
@@ -261,17 +310,11 @@ fn each<T>(
     root: &Path,
     items: &[T],
     propose: impl Fn(&T) -> Result<Answer, Error>,
+    start: impl Fn(&T, &RunId) -> Result<(), Error>,
     mut told: impl FnMut(&T, Ended),
 ) -> Result<(), Error> {
     for item in items {
-        let answer = propose(item).or_else(|e| match e.code {
-            // Another process can be in the middle of that run. Then it has this lock.
-            ErrorCode::UnsettledRun => {
-                drop(store.lock(STORE_LOCK)?);
-                propose(item)
-            }
-            _ => Err(e),
-        });
+        let answer = patiently(store, || propose(item));
         let run = match &answer {
             Ok(Answer {
                 outcome: plan::Outcome::Planned(plan),
@@ -279,7 +322,10 @@ fn each<T>(
             }) => Some(plan.run.clone()),
             _ => None,
         };
-        let ended = answer.and_then(|answer| carry_out(store, root, answer));
+        let ended = answer.and_then(|answer| {
+            run.iter().try_for_each(|run| start(item, run))?;
+            carry_out(store, root, answer)
+        });
         match &ended {
             Err(e) if e.code == ErrorCode::UnsettledRun => return Err(e.clone()),
             Err(e) if e.code == ErrorCode::OutcomeUnknown => {

@@ -21,7 +21,7 @@ use crate::store::Store;
 use crate::worker::Client;
 
 pub use run::{
-    Done, Ended, Finished, apply, inspect, install, install_all, plan, reconcile, rollback,
+    Done, Ended, Finished, MOMENT, apply, inspect, install, install_all, plan, reconcile, rollback,
     rollback_all, sent,
 };
 

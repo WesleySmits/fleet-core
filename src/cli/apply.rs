@@ -81,7 +81,7 @@ pub fn show(
         }
         let mut reply = Reply::new(&report, text)?;
         reply.exit = exit(&report);
-        reply.run = Some(run.clone());
+        reply.lost.run = Some(run.clone());
         Ok(reply)
     });
     shown.map_err(|e| match applied {

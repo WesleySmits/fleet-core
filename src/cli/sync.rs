@@ -1,14 +1,15 @@
 use std::env::var_os;
 use std::fmt::Write as _;
+use std::io::{self, Write as _};
 
 use fleet::config::pin;
-use fleet::error::Error;
-use fleet::inspect::untold;
+use fleet::error::{Error, ErrorCode};
+use fleet::model::RunId;
 use fleet::store::state_root;
 use fleet::sync::{Computer, Outcome, Skill, Synced, sync};
 use lexopt::{Arg, ValueExt as _};
 
-use super::{Reply, config, once, usage};
+use super::{Lost, Reply, config, once, usage};
 
 /// `fleet sync`. It brings the lock file in line with the folders of the skills, and
 /// places what the configuration asks for without a question.
@@ -33,13 +34,33 @@ pub fn run(mut args: lexopt::Parser) -> Result<Reply, Error> {
         return Ok(reply);
     };
     let sources = pinned.checked.folder.to_string_lossy();
-    let synced = sync(&root, desired, &sources, target.as_ref());
+    let synced = sync(&root, desired, &sources, target.as_ref(), &announce);
     let mut synced = synced.map_err(|e| match pinned.packages[..] {
         [] => e,
         _ => Error::new(e.code, format!("{e}; before that, fleet.lock was updated")),
     })?;
     synced.pinned = pinned.packages;
     reply(&synced, false)
+}
+
+/// Says how to undo it as soon as there can be something to undo.
+pub fn announce(id: &RunId) {
+    let text = format!("If this stops halfway: fleet rollback {}\n", short(id));
+    // Nobody may be listening.
+    let _ = io::stderr().write_all(text.as_bytes());
+}
+
+fn short(id: &RunId) -> &str {
+    &id.as_str()[..8]
+}
+
+/// For a sync that changed something while its outcome cannot be shown.
+pub fn untold(id: &RunId, e: &Error) -> Error {
+    let message = format!(
+        "{e}; 'fleet rollback {}' undoes what this changed",
+        short(id)
+    );
+    Error::new(ErrorCode::OutcomeUnknown, message)
 }
 
 /// `is_undo` if this was a `fleet rollback` of a sync.
@@ -56,26 +77,23 @@ pub fn reply(synced: &Synced, is_undo: bool) -> Result<Reply, Error> {
         [] => "",
         _ => " on the computers",
     };
+    let mut skills = synced.computers.iter().flat_map(|c| &c.skills);
     text += &match (&synced.id, synced.exit_code()) {
-        (Some(id), _) => format!(
-            "To undo all of this{place}: fleet rollback {}\n",
-            &id.as_str()[..8]
-        ),
+        (Some(id), _) => format!("To undo all of this{place}: fleet rollback {}\n", short(id)),
         (None, 0) if is_undo => "Everything is as it was before. Nothing was changed.\n".into(),
         (None, 0) => {
             format!("Everything is as the configuration says. Nothing was changed{place}.\n")
         }
         (None, _) => format!("Nothing was changed{place}.\n"),
     };
-    let mut skills = synced.computers.iter().flat_map(|c| &c.skills);
     let run = skills.find_map(|skill| skill.run.clone());
-    let mut reply = Reply::new(synced, text).map_err(|e| match &run {
-        // It must not look as if nothing was done.
-        Some(run) => untold(run, &e),
-        None => e,
-    })?;
+    let lost = Lost {
+        sync: synced.id.clone(),
+        run,
+    };
+    let mut reply = Reply::new(synced, text).map_err(|e| lost.explain(e))?;
     reply.exit = synced.exit_code();
-    reply.run = run;
+    reply.lost = lost;
     Ok(reply)
 }
 

@@ -1,14 +1,15 @@
 use std::path::Path;
+use std::thread::sleep;
 
 use fleet::apply::{carry_out, granted};
 use fleet::error::{Error, ErrorCode};
 use fleet::measure::clock;
 use fleet::model::{Route, RunId};
 use fleet::plan::{Answer, Outcome};
-use fleet::remote::{self, Finished, LIMIT};
+use fleet::remote::{self, Finished, LIMIT, MOMENT};
 use fleet::rollback::propose;
 use fleet::store::Store;
-use fleet::sync::{made, undo};
+use fleet::sync::{made, patiently, undo};
 
 use super::apply::there;
 use super::{Reply, find_with, plan, sync};
@@ -18,12 +19,22 @@ use super::{Reply, find_with, plan, sync};
 pub fn run(args: lexopt::Parser) -> Result<Reply, Error> {
     let (root, store, run) = find_with(args, "fleet rollback RUN", Store::find_run_or_sync)?;
     if let Some(made) = made(&store, &run)? {
-        return sync::reply(&undo(&root, &store, made)?, true);
+        return sync::reply(&undo(&root, &store, made, &sync::announce)?, true);
     }
     let sent = remote::sent(&store, &run)?;
     let route = sent.as_ref().map(|sent| &sent.route);
     let finished = match &sent {
-        Some(sent) => remote::rollback(&store, sent, LIMIT, |plan, clock| granted(plan, clock()))?,
+        Some(sent) => {
+            let go = || remote::rollback(&store, sent, LIMIT, |plan, clock| granted(plan, clock()));
+            go().or_else(|e| match e.code {
+                // Something else can be in the middle of that run.
+                ErrorCode::UnsettledRun => {
+                    sleep(MOMENT);
+                    go()
+                }
+                _ => Err(e),
+            })?
+        }
         None => here(&root, &store, &run)?,
     };
     match finished {
@@ -33,7 +44,7 @@ pub fn run(args: lexopt::Parser) -> Result<Reply, Error> {
 }
 
 fn here(root: &Path, store: &Store, run: &RunId) -> Result<Finished, Error> {
-    let answer = propose(store, root, run, clock)?;
+    let answer = patiently(store, || propose(store, root, run, clock))?;
     carry_out(store, root, answer).map_err(|e| match e.code {
         ErrorCode::OutcomeUnknown => e,
         code => {

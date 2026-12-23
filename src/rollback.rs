@@ -62,6 +62,20 @@ pub fn propose(
     Ok(answer)
 }
 
+/// The answer about a run that never started, or that put everything back itself.
+pub(crate) fn left_nothing(plan: &Plan, state: Option<RunState>) -> Option<Answer> {
+    let is_nothing = matches!(
+        state,
+        None | Some(RunState::RolledBack | RunState::Abandoned)
+    );
+    is_nothing.then(|| Answer {
+        target: plan.body.target.id.clone(),
+        product: plan.body.product.clone(),
+        skill: plan.body.skill.clone(),
+        outcome: Outcome::Unchanged(Vec::new()),
+    })
+}
+
 /// An error, with the paths that it is about, if this is a rollback that would
 /// not be planned like this now. Only under the lock does the answer last.
 pub(crate) fn check(

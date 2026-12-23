@@ -79,9 +79,26 @@ struct Reply {
     json: String,
     /// Not 0 when the command worked but its answer is not a success.
     exit: u8,
-    /// A run that was carried out, now or before. Not being able to print this
-    /// must not look as if it was not.
+    lost: Lost,
+}
+
+/// What was carried out, now or before. Not being able to print a reply must not
+/// look as if it was not.
+#[derive(Default)]
+struct Lost {
     run: Option<RunId>,
+    /// Comes before a run, because it covers all of them.
+    sync: Option<RunId>,
+}
+
+impl Lost {
+    fn explain(&self, e: Error) -> Error {
+        match (&self.sync, &self.run) {
+            (Some(id), _) => sync::untold(id, &e),
+            (None, Some(run)) => untold(run, &e),
+            (None, None) => e,
+        }
+    }
 }
 
 impl Reply {
@@ -92,7 +109,7 @@ impl Reply {
             text,
             json: json + "\n",
             exit: 0,
-            run: None,
+            lost: Lost::default(),
         })
     }
 }
@@ -120,7 +137,7 @@ pub fn main(mut args: Vec<OsString>) -> ExitCode {
     match print(if json { &reply.json } else { &reply.text }) {
         Ok(()) => ExitCode::from(reply.exit),
         // Standard output does not work, so this cannot go there either.
-        Err(e) => fail(&reply.run.map_or(e.clone(), |run| untold(&run, &e)), false),
+        Err(e) => fail(&reply.lost.explain(e), false),
     }
 }
 
