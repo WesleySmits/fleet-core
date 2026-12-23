@@ -210,6 +210,14 @@ fn a_profile_of_one_product_goes_only_there() {
     );
     assert!(shown.contains(&codex), "{shown}");
     assert_eq!(shown.matches("not wanted").count(), 1, "{shown}");
+    for (product, answer) in [
+        ("codex", "is not wanted on desk for codex: no profile"),
+        ("second", "is wanted on desk for second:\n"),
+    ] {
+        let ask = ["explain", "desk", "skill:example/other", "--product"];
+        let shown = stdout(&world.fleet(&[&ask[..], &[product]].concat()));
+        assert!(shown.contains(answer), "{shown}");
+    }
     let plan = [&PLAN[..4], &["skill:example/other", "--product"]].concat();
     let refused = world.fleet(&[&plan[..], &["codex"]].concat());
     assert_eq!(refused.status.code(), Some(3), "{refused:?}");

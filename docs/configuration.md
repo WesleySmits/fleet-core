@@ -74,7 +74,7 @@ skills = "/Users/example/.codex/skills"   # absolute; where skill links are plac
 skills = ["example/format-note"]
 ```
 
-The skills of a target go to each of its products. A product can also have `profiles` of its own. Those skills go only there, on top of the ones of the target:
+The skills of a target go to each of its products. A product can also have `profiles` of its own. Those skills go only there, on top of the ones of the target. A skill that you move to one product [stays with the others](sync.md), because `sync` removes nothing:
 
 ```toml
 [targets.desk.products.claude]
@@ -141,7 +141,7 @@ Lists and tables may be left out when they are empty, and so may `ssh_config` an
 | Entries in any other list, and profiles and packages | 1,000 |
 | All files of one package together | 64 MiB |
 
-A lock file with 133 skills of 10 files each is about 230 KiB. The limits keep a check fast and small even for a file that was made to be slow.
+A lock file with 133 skills of 10 files each is about 230 KiB. The limits keep a check small, and done within seconds, even for a file that was made to be slow.
 
 ## What the check does not do
 

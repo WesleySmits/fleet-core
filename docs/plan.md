@@ -7,7 +7,7 @@ fleet plan --target desk --select skill:example/format-note [--product codex] [-
 fleet explain desk skill:example/format-note [--product codex] [--config PATH] [--json]
 ```
 
-`plan` proposes the skill together with everything it requires. Leave out `--product` if the target has only one. `explain` says who asks for a skill, which version is pinned, what is there now and which run put it there. It also says when `plan` would refuse because of an unfinished run or a changed release. It writes nothing at all.
+`plan` proposes the skill together with everything it requires. Leave out `--product` if the target has only one. `explain` says who asks for a skill, which version is pinned, what is there now and which run put it there. A skill can be wanted for one product and not for another; it says that too. It also says when `plan` would refuse because of an unfinished run or a changed release. It writes nothing at all.
 
 | Exit code | `fleet plan` |
 |---|---|

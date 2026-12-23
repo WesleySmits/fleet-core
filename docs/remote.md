@@ -6,7 +6,7 @@ You type on one computer, the **controller**. The skill goes to another one, the
 
 1. **[Pair the two computers](pairing.md)**, once. Offer the skills folder with `--product`.
 
-2. **Say what goes there.** In `fleet.toml` on the controller, a profile of the target has to name the skill, and `fleet.lock` has to pin it. See [the configuration](configuration.md).
+2. **Say what goes there.** In `fleet.toml` on the controller, a profile of the target or of the product has to name the skill, and `fleet.lock` has to pin it. See [the configuration](configuration.md).
 
 3. **Install it.** On the controller, in a terminal:
 

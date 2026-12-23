@@ -16,10 +16,15 @@ pub fn run(args: lexopt::Parser) -> Result<Reply, Error> {
 
 fn text(e: &Explanation) -> String {
     let (skill, target) = (&e.skill, &e.target);
+    // The answer is about the products below only, and another one can differ.
+    let only = match e.products.as_slice() {
+        [found] => format!(" for {}", found.product),
+        _ => String::new(),
+    };
     let mut text = match e.is_wanted() {
-        true => format!("{skill} is wanted on {target}:\n"),
+        true => format!("{skill} is wanted on {target}{only}:\n"),
         false => format!(
-            "{skill} is not wanted on {target}: no profile asks for it and no other skill requires it\n"
+            "{skill} is not wanted on {target}{only}: no profile asks for it and no other skill requires it\n"
         ),
     };
     for profile in &e.profiles {
