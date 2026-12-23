@@ -155,8 +155,14 @@ fn describe(operation: &Operation) -> String {
     let _ = match operation.body.recovery {
         Recovery::Reversible => writeln!(text, "\nFleet can put this back."),
         Recovery::Compensable => writeln!(text, "\nThis can be made good again."),
-        Recovery::Irreversible => writeln!(text, "\nTHIS CANNOT BE UNDONE."),
+        // Again, because the list can be longer than the screen.
+        Recovery::Irreversible => writeln!(text, "\nTHIS CANNOT BE UNDONE:"),
     };
+    for task in &operation.body.steps {
+        if task.recovery() == Recovery::Irreversible {
+            let _ = writeln!(text, "  {}\n    ID:    {}", name(task), printable(id(task)));
+        }
+    }
     text
 }
 
@@ -167,6 +173,7 @@ fn describe_task(task: &Task) -> String {
         Task::StopContainer(task) => {
             let _ = writeln!(text, "    ID:    {}", printable(&task.id));
             let _ = writeln!(text, "    Image: {}", quoted(&task.image));
+            let _ = writeln!(text, "    Docker: {}", printable(&task.endpoint));
             let _ = writeln!(
                 text,
                 "    It gets {} seconds to stop, and is ended by force after that.",
@@ -176,7 +183,7 @@ fn describe_task(task: &Task) -> String {
                 text += "    Docker removes it when it stops, with all data inside it and in its \
                          volumes without a name.\n";
             }
-            if task.comes_back {
+            if task.comes_back() {
                 text += "    Docker starts it again when Docker itself starts.\n";
             }
         }
@@ -187,6 +194,13 @@ fn describe_task(task: &Task) -> String {
 fn name(task: &Task) -> String {
     match task {
         Task::StopContainer(task) => format!("Stop the container {}", quoted(&task.name)),
+    }
+}
+
+/// What tells it apart from another one with the same name.
+fn id(task: &Task) -> &str {
+    match task {
+        Task::StopContainer(task) => &task.id,
     }
 }
 

@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{Digest, MAX_CLOCK_SKEW_MS, Millis, Route, RunId, Target};
 use crate::contract::{self, Message};
-use crate::error::{Error, ErrorCode};
+use crate::error::{Error, ErrorCode, quoted};
 
 /// How long an operation can still begin after it was planned, and an approval
 /// lasts.
@@ -30,7 +30,50 @@ pub enum Wish {
     },
 }
 
+/// The kinds of changes that the owner of a computer can let another one ask for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Change {
+    StopContainers,
+}
+
+impl Change {
+    pub const ALL: [Self; 1] = [Self::StopContainers];
+}
+
 impl Wish {
+    pub fn change(&self) -> Change {
+        match self {
+            Self::StopContainers { .. } => Change::StopContainers,
+        }
+    }
+
+    /// An error unless each thing that was asked for is planned or refused, and nothing
+    /// else is. Another computer could forget one.
+    pub fn check(&self, proposal: &Proposal) -> Result<(), Error> {
+        let steps = proposal.operation.iter().flat_map(|o| &o.body.steps);
+        let steps: Vec<_> = steps.collect();
+        let refused = |what: &str| proposal.refused.iter().any(|r| r.what == what);
+        let message = match self {
+            _ if !steps.iter().all(|task| self.covers(task)) => {
+                "the computer there plans something else than it was asked"
+            }
+            Self::StopContainers { containers } => {
+                let is_answered = |what: &String| {
+                    let one = Self::StopContainers {
+                        containers: vec![what.clone()],
+                    };
+                    refused(what) || steps.iter().any(|task| one.covers(task))
+                };
+                match containers.iter().all(is_answered) {
+                    true => return Ok(()),
+                    false => "the computer there says nothing about a part of what it was asked",
+                }
+            }
+        };
+        Err(Error::new(ErrorCode::InvalidMessage, message))
+    }
+
     /// Whether this is something that was asked for, as far as another computer can
     /// tell.
     pub fn covers(&self, task: &Task) -> bool {
@@ -82,13 +125,44 @@ pub struct ContainerTask {
     pub image: String,
     /// Docker removes it as soon as it stops, with everything in it.
     pub is_removed: bool,
-    /// Docker starts it again when Docker itself starts.
-    pub comes_back: bool,
+    /// When Docker starts it again by itself, in the words of Docker.
+    pub restart: String,
     /// How long it gets to stop by itself.
     pub patience_s: u32,
 }
 
+impl ContainerTask {
+    /// Docker starts it again when Docker itself starts. With `unless-stopped` it
+    /// stays as somebody left it.
+    pub fn comes_back(&self) -> bool {
+        self.restart == "always"
+    }
+}
+
 impl Task {
+    /// Refuses what this computer would never have planned. People see it, and are
+    /// told to use a part of it in a command.
+    fn check(&self) -> Result<(), Error> {
+        match self {
+            Self::StopContainer(step) => {
+                let is_hex = |b: u8| b.is_ascii_digit() || (b'a'..=b'f').contains(&b);
+                match step.id.len() == 64 && step.id.bytes().all(is_hex) {
+                    true => Ok(()),
+                    false => Err(Error::new(
+                        ErrorCode::InvalidValue,
+                        format!("this is no ID of a container: {}", quoted(&step.id)),
+                    )),
+                }
+            }
+        }
+    }
+
+    pub fn change(&self) -> Change {
+        match self {
+            Self::StopContainer(_) => Change::StopContainers,
+        }
+    }
+
     pub fn recovery(&self) -> Recovery {
         match self {
             Self::StopContainer(step) if step.is_removed => Recovery::Irreversible,
@@ -158,6 +232,7 @@ impl Operation {
             let message = "this is too much at once; ask for a part of it";
             return Err(Error::new(ErrorCode::InvalidValue, message));
         }
+        body.steps.iter().try_for_each(Task::check)?;
         let digest = contract::digest(&body)?;
         Ok(Self { run, digest, body })
     }
@@ -271,7 +346,8 @@ pub enum StepState {
     Already,
     /// It is not what was planned any more, so nothing was done.
     Blocked,
-    /// It was tried, and is not or not completely done. It never will be.
+    /// It was tried, and is not or not completely done. Nothing goes on any more, as far
+    /// as anybody can tell.
     Failed,
     /// It was tried, and nobody can tell yet whether it was done. Looking again later
     /// can help.
@@ -529,7 +605,7 @@ mod tests {
             name: "example-web".into(),
             image: "example/web:1".into(),
             is_removed,
-            comes_back: false,
+            restart: "no".into(),
             patience_s: 10,
         })
     }

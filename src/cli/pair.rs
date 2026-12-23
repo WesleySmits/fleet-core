@@ -4,7 +4,7 @@ use std::fmt::Write as _;
 
 use fleet::error::{Error, quoted};
 use fleet::measure::clock;
-use fleet::model::{Code, Enrolment, OFFER_MS, ProductId};
+use fleet::model::{Change, Code, Enrolment, OFFER_MS, ProductId};
 use fleet::pair::{self, Offered};
 use fleet::remote::{self, LIMIT};
 use fleet::store::state_root;
@@ -31,6 +31,7 @@ pub fn run(mut args: Parser) -> Result<Reply, Error> {
 
 fn offer(mut args: Parser) -> Result<Reply, Error> {
     let (mut target, mut owner, mut folders) = (None, None, BTreeMap::new());
+    let mut changes: &[Change] = &[];
     while let Some(arg) = args.next().map_err(usage)? {
         match arg {
             Arg::Long("target") => {
@@ -48,15 +49,17 @@ fn offer(mut args: Parser) -> Result<Reply, Error> {
                     return Err(usage(format!("--product {name} was given twice")));
                 }
             }
+            Arg::Long("allow-changes") => changes = &Change::ALL,
             other => return Err(usage(other.unexpected())),
         }
     }
     let (Some(target), Some(owner)) = (target, owner) else {
-        let expected = "fleet pair offer --target ID --owner ID [--product NAME=FOLDER]";
+        let expected = "fleet pair offer --target ID --owner ID [--product NAME=FOLDER] \
+                        [--allow-changes]";
         return Err(usage(format!("expected '{expected}'")));
     };
     let root = state_root(|name| var_os(name))?;
-    let enrolment = pair::prepare(&root, &target, &owner, &folders)?;
+    let enrolment = pair::prepare(&root, &target, &owner, &folders, changes)?;
     let plans = match folders.is_empty() {
         true => String::new(),
         false => format!(
@@ -64,12 +67,16 @@ fn offer(mut args: Parser) -> Result<Reply, Error> {
             listed(&enrolment)
         ),
     };
+    let changes = changes
+        .iter()
+        .map(|change| format!("  - {}\n", allowed(*change)));
+    let changes: String = changes.collect();
     let mut text = format!(
         "This computer is {target}, a {} computer that belongs to {owner}.\n\n\
          Whoever types the code on another computer, and can log in here over SSH, may do this \
          from then on without asking here again:\n\
-         \x20 - read how much of the processor, memory and disk is in use, and what runs did\n\
-         {plans}\n'fleet pair revoke' on this computer ends it.\n",
+         \x20 - read what is on this computer and how busy it is, and what runs did\n\
+         {plans}{changes}\n'fleet pair revoke' on this computer ends it.\n",
         enrolment.platform
     );
     if let Some(controller) = pair::controller(&root)? {
@@ -94,6 +101,16 @@ fn offer(mut args: Parser) -> Result<Reply, Error> {
     };
     let text = "The offer is stored. 'fleet pair revoke' takes it back.\n";
     Reply::new(&offered, text.into())
+}
+
+/// What the controller may do then, for the person who has to allow it.
+fn allowed(change: Change) -> &'static str {
+    match change {
+        Change::StopContainers => {
+            "stop the Docker containers that are named over there. One that was made to be \
+             removed when it stops is gone then, and that CANNOT BE UNDONE"
+        }
+    }
 }
 
 /// Reads `NAME=FOLDER`.

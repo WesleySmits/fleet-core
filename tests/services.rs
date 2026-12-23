@@ -40,7 +40,7 @@ fn other_process() {
 const DOCKER: &str = r#"#!/bin/sh
 state=$HOME/docker
 echo "$*" >>"$state/calls"
-[ "$1" = context ] && { printf '"%s"\n' "$(cat "$state/endpoint")"; exit 0; }
+[ "$1" = context ] && { printf '"%s"\n' "${DOCKER_HOST:-$(cat "$state/endpoint")}"; exit 0; }
 [ "$1 $2" = "--host $(cat "$state/endpoint")" ] || exit 9
 [ "$DOCKER_CONFIG" = /var/empty ] || exit 9
 shift 2
@@ -52,7 +52,7 @@ info) printf '"%s"\n' "$(cat "$state/engine")"
 ps) cd "$state/all" && for id in *; do
         case "$*" in *"id=$id" | *--quiet) [ -e "$id" ] && echo "$id" ;; esac
     done ;;
-inspect) shift 5; cd "$state/all" && cat "$@" ;;
+inspect) shift 5; cd "$state/all"; cat "$@" || exit 1 ;;
 stop) id=$4; file=$state/all/$id
     [ -e "$state/sleep" ] && sleep "$(cat "$state/sleep")"
     if grep -q ',true,true,' "$file"; then rm "$file"; else
@@ -540,4 +540,173 @@ fn the_real_docker_stops_a_container_of_this_test() {
     let out = fleet(&stop(&[&quick_id, "--json"]));
     let refused: Proposal = decode(&out.stdout).unwrap();
     assert_eq!(refused.refused.len(), 1);
+}
+
+#[test]
+fn an_offer_says_what_can_be_stopped_and_only_if_that_is_wanted() {
+    let world = World::new();
+    let args = ["pair", "offer", "--target", "desk", "--owner", "alice"];
+    let done = answered(world.command(&args), "no\n");
+    assert!(!done.screen.contains("container"), "{}", done.screen);
+    let args = [&args[..], &["--allow-changes"]].concat();
+    let done = answered(world.command(&args), "no\n");
+    assert!(done.screen.contains("stop the Docker containers"));
+    assert!(done.screen.contains("CANNOT BE UNDONE"), "{}", done.screen);
+}
+
+/// What the worker says first to this controller.
+fn asked(world: &World, paired: &Paired, question: &Request) -> Reply {
+    use std::io::Write as _;
+    let mut child = worker(world).spawn().unwrap();
+    let (mut input, mut output) = (child.stdin.take().unwrap(), child.stdout.take().unwrap());
+    opened(&mut input, &mut output, paired);
+    input.write_all(&request(question)).unwrap();
+    let reply = answers(&next(&mut output)).remove(0);
+    drop(input);
+    child.wait().unwrap();
+    reply
+}
+
+#[test]
+fn a_pairing_from_before_this_existed_stops_nothing() {
+    let two = Two::new();
+    two.pair();
+    let docker = Docker::new(&two.laptop);
+    let file = two.laptop.root().join("pairing.json");
+    let text = fs::read_to_string(&file).unwrap();
+    let old = text.replace(r#""changes":["stop-containers"],"#, "");
+    assert_ne!(old, text);
+    fs::write(&file, old).unwrap();
+
+    let args = stop(&["web", "--target", "laptop", "--json"]);
+    let out = two.fleet(&two.desk, &args);
+    assert_eq!(error(&out), ErrorCode::NotPermitted, "{out:?}");
+    let run = report(&two.laptop.fleet(&stop(&["old", "--json"]))).operation;
+    // One that was made there does not help either.
+    let paired = two.paired().unwrap();
+    let approval = Approval::new(&run, clock());
+    let reply = asked(&two.laptop, &paired, &Request::Operate { approval });
+    assert!(matches!(reply, Reply::Error(e) if e.code == ErrorCode::NotPermitted));
+    assert_eq!(docker.running(), ALL);
+    let looks = two.fleet(&two.desk, &["computer", "--target", "laptop"]);
+    assert!(looks.status.success(), "{looks:?}");
+}
+
+#[test]
+fn a_pairing_taken_back_during_the_last_look_stops_the_step() {
+    let two = Two::new();
+    two.pair();
+    let docker = Docker::new(&two.laptop);
+    let line = format!(
+        "if [ -e \"$state/planned\" ]; then FLEET_HOME='{}' '{}' pair revoke >/dev/null 2>&1; \
+         else : >\"$state/planned\"; fi\n",
+        two.laptop.root().display(),
+        env!("CARGO_BIN_EXE_fleet")
+    );
+    docker.set("later-inspect", &line);
+    let out = two.fleet(&two.desk, &stop(&["web", "--target", "laptop", "--json"]));
+    assert!(two.pairing().is_none(), "{out:?}");
+    assert_eq!(docker.stops(), 0, "{out:?}");
+}
+
+#[test]
+fn the_docker_that_the_environment_chooses_counts() {
+    let world = World::new();
+    let docker = Docker::new(&world);
+    let mut command = world.command(&stop(&["web", "--json"]));
+    let out = command.env("DOCKER_HOST", "tcp://192.0.2.1:2375").output();
+    assert_eq!(error(&out.unwrap()), ErrorCode::WrongTarget);
+    // And it says which one it is.
+    let mut command = world.command(&stop(&["web", "--dry-run"]));
+    let out = command.env("DOCKER_HOST", "unix:///other/docker.sock");
+    // The stand-in only listens at the usual place.
+    assert!(!out.output().unwrap().status.success());
+    let out = world.fleet(&stop(&["web", "--dry-run"]));
+    assert!(stdout(&out).contains("Docker: unix:///run/docker.sock"));
+    assert_eq!(docker.stops(), 0);
+}
+
+#[test]
+fn an_id_that_is_none_goes_nowhere() {
+    let two = Two::new();
+    two.pair();
+    let docker = Docker::new(&two.laptop);
+    let bad = format!("\u{1b}[2J{}", "a".repeat(60));
+    let file = docker.0.join("all").join(id("ab"));
+    let line = fs::read_to_string(&file).unwrap();
+    let escaped = format!("\\u001b[2J{}", "a".repeat(60));
+    docker.set(&format!("all/{bad}"), &line.replace(&id("ab"), &escaped));
+    fs::remove_file(file).unwrap();
+    let out = two.fleet(&two.desk, &stop(&["web", "--target", "laptop"]));
+    let text = stdout(&out) + &stderr(&out);
+    assert!(
+        !out.status.success() && !text.contains('\u{1b}'),
+        "{text:?}"
+    );
+    assert_eq!(docker.stops(), 0);
+}
+
+#[test]
+fn what_cannot_be_undone_is_in_view_at_the_question() {
+    let world = World::new();
+    let docker = Docker::new(&world);
+    let names: Vec<_> = (20..32).map(|n| format!("extra-{n}")).collect();
+    for (n, name) in (20..32).zip(&names) {
+        docker.add(&n.to_string(), name, "true,false,\"no\",null");
+    }
+    let mut args = vec!["temporary"];
+    args.extend(names.iter().map(String::as_str));
+    let done = answered(world.command(&stop(&args)), "no\n");
+    let before = done.screen.split(QUESTION).next().unwrap();
+    let lines: Vec<_> = before.lines().collect();
+    let view = lines[lines.len().saturating_sub(12)..].join("\n");
+    assert!(
+        view.contains("temporary") && view.contains(&id("ef")),
+        "{view}"
+    );
+    assert_eq!(docker.stops(), 0);
+}
+
+#[test]
+fn another_restart_policy_blocks() {
+    let world = World::new();
+    let docker = Docker::new(&world);
+    let file = format!("\"$state/all/{}\"", id("ab"));
+    let line = format!(
+        "if [ -e \"$state/planned\" ]; then \
+         sed 's/\"no\"/\"unless-stopped\"/' {file} >\"$state/new\"; cp \"$state/new\" {file}; fi\n\
+         : >\"$state/planned\"\n"
+    );
+    docker.set("later-inspect", &line);
+    let out = world.fleet(&stop(&["web", "--json"]));
+    assert_eq!(docker.stops(), 0, "{out:?}");
+    assert_eq!(report(&out).error().unwrap().code, ErrorCode::OutdatedPlan);
+}
+
+#[test]
+fn one_that_goes_away_during_the_look_holds_up_nobody() {
+    let world = World::new();
+    let docker = Docker::new(&world);
+    let line = format!("rm -f \"$state/all/{}\"\n", id("01"));
+    docker.set("later-inspect", &line);
+    let out = world.fleet(&stop(&["web", "--json"]));
+    assert_eq!(report(&out).outcome, Outcome::Done);
+    // One that Docker says nothing about while it is still there is another matter.
+    docker.add("aa", "web", "true,false,\"no\",null");
+    docker.set("later-inspect", "echo broken >&2; exit 1\n");
+    assert_eq!(
+        error(&world.fleet(&stop(&["web", "--json"]))),
+        ErrorCode::Internal
+    );
+    assert_eq!(docker.stops(), 1);
+}
+
+#[test]
+fn a_docker_that_hangs_is_not_reachable() {
+    let world = World::new();
+    let docker = Docker::new(&world);
+    docker.set("later-info", "sleep 8\n");
+    let out = world.fleet(&stop(&["web", "--json"]));
+    assert_eq!(error(&out), ErrorCode::NotReachable);
+    assert_eq!(docker.stops(), 0);
 }

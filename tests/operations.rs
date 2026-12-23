@@ -118,7 +118,7 @@ fn container(name: &str) -> Task {
         name: name.into(),
         image: "example/web:1".into(),
         is_removed: name.starts_with("temporary"),
-        comes_back: false,
+        restart: "no".into(),
         patience_s: 10,
     })
 }
@@ -340,6 +340,11 @@ fn what_can_still_go_on_has_not_failed_yet() {
     assert_eq!(later(&second, most), StepState::Failed);
     let known = report(&store, &second.run).unwrap();
     assert_eq!(known.error().unwrap().code, ErrorCode::TimedOut);
+    assert_eq!(later(&second, 2 * most), StepState::Failed);
+    assert_eq!(report(&store, &second.run).unwrap(), known);
+    // Later than anybody expected.
+    fs::remove_file(files.folder.join("slow-2")).unwrap();
+    assert_eq!(later(&second, 3 * most), StepState::Done);
 }
 
 #[test]

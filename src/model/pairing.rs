@@ -11,7 +11,8 @@ use sha2::Sha256;
 
 use super::id::text_type;
 use super::{
-    DesiredTarget, Digest, Millis, OwnerId, PairingId, PlanBody, ProductId, Target, TargetId,
+    Change, DesiredTarget, Digest, Millis, OwnerId, PairingId, PlanBody, ProductId, Target,
+    TargetId,
 };
 use crate::contract::Message;
 use crate::error::{Error, ErrorCode, quoted};
@@ -217,6 +218,11 @@ pub struct Enrolment {
     pub platform: String,
     /// For each product the skills folder, without symbolic links.
     pub products: BTreeMap<ProductId, String>,
+    /// The kinds of [other changes](super::Operation) that the controller may plan and
+    /// carry out. It is left out if there are none, as in every pairing from before this
+    /// existed, so that an older program can still read those.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub changes: Vec<Change>,
 }
 
 impl Message for Enrolment {
@@ -338,6 +344,9 @@ pub struct Pairing {
     /// The user that this is for.
     pub uid: u32,
     pub products: BTreeMap<ProductId, String>,
+    /// As in the [enrolment](Enrolment::changes).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub changes: Vec<Change>,
 }
 
 impl Message for Pairing {
@@ -356,6 +365,17 @@ impl Pairing {
             plan.product,
             quoted(&plan.folder.path)
         );
+        Err(Error::new(ErrorCode::NotPermitted, message))
+    }
+
+    /// The owner saw each kind when this pairing was offered. One for skills is no
+    /// permission for anything else, and neither is one from before a kind existed.
+    pub fn allows(&self, change: Change) -> Result<(), Error> {
+        if self.changes.contains(&change) {
+            return Ok(());
+        }
+        let message = "this pairing does not allow such a change; run 'fleet pair offer' on that \
+                       computer again, with --allow-changes, and accept it here";
         Err(Error::new(ErrorCode::NotPermitted, message))
     }
 }
@@ -437,6 +457,7 @@ mod tests {
                 "/Users/example/.codex/skills".into(),
             )]
             .into(),
+            changes: Vec::new(),
         }
     }
 

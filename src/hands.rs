@@ -32,9 +32,7 @@ impl Hands for System<'_> {
                     return Err(outdated("this container is not there any more"));
                 };
                 let now = task_of(&docker, &container);
-                if (&now.name, &now.image) != (&planned.name, &planned.image)
-                    || (now.is_removed, now.comes_back) != (planned.is_removed, planned.comes_back)
-                {
+                if now != *planned {
                     return Err(outdated("this container was changed since it was planned"));
                 }
                 Ok(match container.is_running {
@@ -123,8 +121,7 @@ fn task_of(docker: &Docker, container: &Container) -> ContainerTask {
         name: container.name.clone(),
         image: container.image.clone(),
         is_removed: container.is_removed,
-        // With `unless-stopped` it stays as somebody left it.
-        comes_back: container.restart == "always",
+        restart: container.restart.clone(),
         patience_s: patience as u32,
     }
 }

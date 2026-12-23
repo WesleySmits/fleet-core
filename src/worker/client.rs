@@ -335,7 +335,9 @@ impl<R: Read, W: Write> Client<R, W> {
     }
 
     pub fn settle_operation(&mut self, run: &RunId) -> Result<OperationReport, Error> {
-        self.operation(run, &Request::SettleOperation { run: run.clone() })?
+        let answer = self.operation(run, &Request::SettleOperation { run: run.clone() });
+        // It can have been taken back there before the answer was lost.
+        answer.map_err(|e| operate::untold(run, &e))?
     }
 
     fn operation(

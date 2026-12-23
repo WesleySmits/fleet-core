@@ -9,8 +9,8 @@ use serde::{Deserialize, Serialize};
 use crate::contract::{self, Message, decode, encode};
 use crate::error::{Error, ErrorCode};
 use crate::model::{
-    Agreement, Code, Enrolment, Exchange, Identity, MAX_TRIES, Millis, Nonce, OFFER_MS, Offer,
-    OwnerId, Pairing, PairingId, ProductId, Purpose, Seal, Target, TargetId,
+    Agreement, Change, Code, Enrolment, Exchange, Identity, MAX_TRIES, Millis, Nonce, OFFER_MS,
+    Offer, OwnerId, Pairing, PairingId, ProductId, Purpose, Seal, Target, TargetId,
 };
 use crate::plan::{claim_identity, identity, open_folder, random, read_identity, real_root};
 use crate::store::Store;
@@ -57,6 +57,7 @@ pub fn prepare(
     target: &TargetId,
     owner: &OwnerId,
     folders: &BTreeMap<ProductId, String>,
+    changes: &[Change],
 ) -> Result<Enrolment, Error> {
     let known = Store::open_existing(root)?.map(|store| read_identity(&store));
     let identity = identity(target, owner, known.transpose()?.flatten())?;
@@ -79,6 +80,7 @@ pub fn prepare(
         target: identity.target(),
         platform: platform().into(),
         products,
+        changes: changes.to_vec(),
     })
 }
 
@@ -174,6 +176,7 @@ pub(crate) fn enrol(
         secret: second.secret(&offer.code),
         uid: uid(),
         products: offer.enrolment.products.clone(),
+        changes: offer.enrolment.changes.clone(),
     };
     let pairing = encode(&pairing)?;
     // In this order, so that a code can never work twice. If this process is

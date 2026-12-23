@@ -248,7 +248,14 @@ fn settle_one(
     let mut has_changed = course.ended_at_ms.is_none();
     for (index, task) in operation.body.steps.iter().enumerate() {
         let step = &course.steps[index];
-        if !matches!(step.state, StepState::Started | StepState::Unknown) {
+        // Docker can still finish later than anybody expected. Nobody looks at one that
+        // was refused: that it is so now says nothing about this operation.
+        let can_be_late = step.state == StepState::Failed
+            && step
+                .error
+                .as_ref()
+                .is_some_and(|e| matches!(e.code, ErrorCode::TimedOut | ErrorCode::Interrupted));
+        if !can_be_late && !matches!(step.state, StepState::Started | StepState::Unknown) {
             continue;
         }
         let tried = step.error.clone().map(Err);
@@ -257,8 +264,11 @@ fn settle_one(
         // Counts from its start, or else from the first time that nobody could tell.
         let passed = now.saturating_sub(step.at_ms.unwrap_or(now));
         let (state, error) = judge(tried, is_done, passed < task.goes_on_ms());
-        // Its moment stays too, or it would never end.
-        if (step.state, state) == (StepState::Unknown, StepState::Unknown) {
+        // Its moment stays too, or it would never end. What failed is only better known
+        // if it is done after all.
+        if (step.state, state) == (StepState::Unknown, StepState::Unknown)
+            || can_be_late && state != StepState::Done
+        {
             continue;
         }
         course.steps[index] = StepRecord::new(state, now, error);

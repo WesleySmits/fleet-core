@@ -179,7 +179,7 @@ fn an_offer_is_only_about_folders_that_a_plan_can_use() {
         let path = |folder: &str| laptop.path(folder).to_str().unwrap().to_owned();
         let folders = folders.iter().map(|(n, f)| (n.parse().unwrap(), path(f)));
         let (target, owner) = (id(), "alice".parse().unwrap());
-        pair::prepare(&laptop.root(), &target, &owner, &folders.collect())
+        pair::prepare(&laptop.root(), &target, &owner, &folders.collect(), &[])
     };
     let before = laptop.state();
     use ErrorCode::*;
@@ -209,7 +209,7 @@ fn an_offer_is_only_about_folders_that_a_plan_can_use() {
     one.offer();
     let as_other = |target: &str, owner: &str| {
         let (target, owner) = (target.parse().unwrap(), owner.parse().unwrap());
-        let result = pair::prepare(&laptop.root(), &target, &owner, &Default::default());
+        let result = pair::prepare(&laptop.root(), &target, &owner, &Default::default(), &[]);
         result.map_err(|e| e.code)
     };
     assert_eq!(as_other("tablet", "alice"), Err(WrongTarget));
@@ -663,7 +663,7 @@ fn two_first_offers_are_about_the_same_installation() {
     let root = one.laptop.root();
     let prepare = || {
         let (target, owner) = (id(), "alice".parse().unwrap());
-        pair::prepare(&root, &target, &owner, &Default::default()).unwrap()
+        pair::prepare(&root, &target, &owner, &Default::default(), &[]).unwrap()
     };
     let both = [prepare(), prepare()];
     assert_ne!(both[0].target, both[1].target);

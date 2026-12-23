@@ -103,7 +103,8 @@ impl Work<'_> {
     }
 
     pub fn propose_operation(&self, home: Option<&Path>, wish: &Wish) -> Result<Reply, Error> {
-        self.act(|store, _| {
+        self.act(|store, pairing| {
+            pairing.allows(wish.change())?;
             let proposal = operate::propose(store, &System { home }, wish, &clock)?;
             Ok(Reply::Proposed(Box::new(proposal)))
         })
@@ -117,7 +118,13 @@ impl Work<'_> {
         approval: &Approval,
         tell: &mut Tell<'_>,
     ) -> Result<Reply, Error> {
-        self.act(|_, _| Ok(()))?;
+        self.act(|store, pairing| {
+            let operation = operate::find(store, &approval.run)?;
+            let steps = operation.iter().flat_map(|o| &o.body.steps);
+            steps
+                .map(Task::change)
+                .try_for_each(|change| pairing.allows(change))
+        })?;
         let store = Store::open_existing(self.root)?.ok_or_else(not_paired)?;
         let hands = WhilePaired {
             work: self,
@@ -151,8 +158,12 @@ impl Hands for WhilePaired<'_> {
     }
 
     fn check(&self, at: At<'_>, task: &Task) -> Result<Ready, Error> {
-        pair::find(self.work.root, self.work.pairing)?.ok_or_else(not_paired)?;
-        self.hands.check(at, task)
+        let is_paired = || pair::find(self.work.root, self.work.pairing)?.ok_or_else(not_paired);
+        is_paired()?;
+        let ready = self.hands.check(at, task)?;
+        // That can take seconds if Docker is slow.
+        is_paired()?;
+        Ok(ready)
     }
 
     fn carry_out(&self, at: At<'_>, task: &Task, tell: &mut Tell<'_>) -> Result<(), Error> {

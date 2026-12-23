@@ -33,7 +33,7 @@ Each step stands alone. If one is blocked or fails, the others go on.
 | `done` | It was read back |
 | `already` | It was so already, and nothing was done |
 | `blocked` | It is not what was planned any more, or nobody could tell, so nothing was done |
-| `failed` | It was tried, and it is not done, or only in part. That will not change any more |
+| `failed` | It was tried, and it is not done, or only in part. After a timeout or an interruption, `fleet reconcile` still finds out if it was done later than anybody expected |
 | `unknown` | It was tried, and nobody can tell yet. It cannot be looked up now, or something else, such as Docker, can still be doing it |
 
 The whole is `not-started`, `unfinished`, `done`, `partly`, `not-done` or `unknown`.

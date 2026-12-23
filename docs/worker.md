@@ -42,7 +42,7 @@ The worker opens no port and uses no network. It starts no other program, except
 
 A request for a change and [`fleet pair revoke`](pairing.md#take-it-back) wait for each other. So a run that was going on is finished when `revoke` returns, and nothing starts after it. The worker never makes `revoke` wait for the other computer.
 
-**An operation** is what [the page about it](operations.md) says. A request can only name what it is about, such as a container, and this computer finds out what that is. The approval is for the digest of exactly that plan. For what cannot be undone it says that a person confirmed it, and the worker cannot check that. An operation can take minutes, so `revoke` does not wait for it: the step that is going on is finished, and no other one begins.
+**An operation** is what [the page about it](operations.md) says. A request can only name what it is about, such as a container, and this computer finds out what that is. The pairing has to [allow that kind of change](pairing.md#what-the-target-allows), which one for skills alone does not. The approval is for the digest of exactly that plan. For what cannot be undone it says that a person confirmed it, and the worker cannot check that. An operation can take minutes, so `revoke` does not wait for it: the step that is going on is finished, and no other one begins. The worker looks at the pairing right before it starts each step.
 
 **If the connection breaks during a run, the worker still finishes that run**, or that operation, and then ends.
 

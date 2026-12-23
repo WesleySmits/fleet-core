@@ -80,7 +80,7 @@ pub fn offered_as(world: &World, target: &str, owner: &str) -> Offer {
     let folder = world.path("skills").to_str().unwrap().to_owned();
     let folders = [("codex".parse().unwrap(), folder)].into();
     let (target, owner) = (target.parse().unwrap(), owner.parse().unwrap());
-    let enrolment = pair::prepare(&world.root(), &target, &owner, &folders).unwrap();
+    let enrolment = pair::prepare(&world.root(), &target, &owner, &folders, &Change::ALL).unwrap();
     pair::offer(&world.root(), enrolment, clock).unwrap()
 }
 
@@ -291,7 +291,7 @@ pub fn offer_args(target: &World) -> Vec<String> {
     let product = format!("codex={}", folder.display());
     let args = ["pair", "offer", "--target", "laptop", "--owner", "alice"];
     let mut args = args.map(String::from).to_vec();
-    args.extend(["--product".into(), product]);
+    args.extend(["--product".into(), product, "--allow-changes".into()]);
     args
 }
 

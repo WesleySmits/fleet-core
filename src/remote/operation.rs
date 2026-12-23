@@ -85,17 +85,11 @@ pub fn operate(
 /// What somebody approves has to be what was asked for, and one that ends has to be
 /// new here.
 fn check(talk: &Talk<'_>, wish: &Wish, proposal: &Proposal) -> Result<(), Error> {
-    let refuse = |message: &str| Err(Error::new(ErrorCode::InvalidMessage, message));
+    wish.check(proposal)?;
     let Some(operation) = &proposal.operation else {
-        return match proposal.refused.is_empty() {
-            true => refuse("the computer there says nothing about what it was asked"),
-            false => Ok(()),
-        };
+        return Ok(());
     };
     operation.check()?;
-    if !operation.body.steps.iter().all(|task| wish.covers(task)) {
-        return refuse("the computer there plans something else than it was asked");
-    }
     talk.is_new(&operation.run)
 }
 

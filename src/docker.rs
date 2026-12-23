@@ -1,6 +1,7 @@
 //! What Docker on this computer says, through its own program. Only a Docker that
 //! listens here counts: what another computer runs is not on this one.
 
+use std::env::var_os;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -87,7 +88,13 @@ impl Docker {
         let program = tool::first(&places)?.to_owned();
         let format = ["--format", "{{json .Endpoints.docker.Host}}"];
         let tool = Tool::new(&program).args(["context", "inspect"]);
-        let tool = tool.args(format).limit(Duration::from_secs(3));
+        let mut tool = tool.args(format).limit(Duration::from_secs(3));
+        // What chooses a Docker for the user, chooses it here. Nothing else gets these.
+        for name in ["DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_CONFIG"] {
+            if let Some(value) = var_os(name) {
+                tool = tool.env(name, value);
+            }
+        }
         let endpoint: String = value(&tool.run()?.success()?)?;
         if !endpoint.starts_with("unix://") {
             let message = format!(
@@ -101,7 +108,11 @@ impl Docker {
             endpoint,
             engine: String::new(),
         };
-        let told = docker.ask(["info", "--format", "{{json .ID}}"]).run()?;
+        let told = docker.ask(["info", "--format", "{{json .ID}}"]).run();
+        let told = told.map_err(|e| match e.code {
+            ErrorCode::TimedOut => Error::new(ErrorCode::NotReachable, e.to_string()),
+            _ => e,
+        })?;
         // Without an answer from Docker it still says something, but nothing in it.
         let engine = value(&told.output)
             .ok()
@@ -148,31 +159,33 @@ impl Docker {
     }
 
     fn those(&self, filter: &[&str]) -> Result<Vec<Container>, Error> {
-        let mut tries = 3;
-        loop {
-            let list = self.ask(["ps", "--all", "--no-trunc", "--quiet"]);
-            let ids = list.args(filter).run()?.success()?;
-            let ids = String::from_utf8_lossy(&ids).into_owned();
-            let ids: Vec<_> = ids.split_whitespace().collect();
-            if ids.is_empty() {
-                return Ok(Vec::new());
-            }
-            let look = self.ask(["inspect", "--type", "container", "--format", FIELDS]);
-            let told = look.args(&ids).run()?.success();
-            tries -= 1;
-            match told {
-                Ok(lines) => {
-                    let lines = lines.split(|byte| *byte == b'\n');
-                    let lines = lines.filter(|line| !line.is_empty());
-                    return lines
-                        .map(|line| value::<Fields>(line).map(Container::from))
-                        .collect();
-                }
-                // One can have gone since it was in the list.
-                Err(_) if tries > 0 => {}
-                Err(e) => return Err(e),
+        let ids = self.ids(filter)?;
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let look = self.ask(["inspect", "--type", "container", "--format", FIELDS]);
+        let told = look.args(&ids).run()?;
+        let lines = told.output.split(|byte| *byte == b'\n');
+        let lines = lines.filter(|line| !line.is_empty());
+        let found = lines.map(|line| value::<Fields>(line).map(Container::from));
+        let found: Vec<_> = found.collect::<Result<_, _>>()?;
+        if let Err(e) = told.success() {
+            // It says this too if one has gone since it was in the list, and still gives
+            // all others. Every one that it says nothing about has to be gone.
+            let still = self.ids(filter)?;
+            let is_lost = |id| ids.contains(id) && !found.iter().any(|one| one.id == *id);
+            if still.iter().any(is_lost) {
+                return Err(e);
             }
         }
+        Ok(found)
+    }
+
+    fn ids(&self, filter: &[&str]) -> Result<Vec<String>, Error> {
+        let list = self.ask(["ps", "--all", "--no-trunc", "--quiet"]);
+        let ids = list.args(filter).run()?.success()?;
+        let ids = String::from_utf8_lossy(&ids);
+        Ok(ids.split_whitespace().map(String::from).collect())
     }
 
     /// Asks this container to stop, and ends it by force after its time. `beat` is

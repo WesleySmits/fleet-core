@@ -34,7 +34,7 @@ pub use journal::{
     Step,
 };
 pub use operation::{
-    Approval, ContainerTask, Course, MAX_STEPS, OPERATION_MS, Operation, OperationBody,
+    Approval, Change, ContainerTask, Course, MAX_STEPS, OPERATION_MS, Operation, OperationBody,
     OperationReport, Outcome, Proposal, Recovery, Refused, SentOperation, StepRecord, StepState,
     Task, Unsettled, Wish, is_id_of, judge,
 };

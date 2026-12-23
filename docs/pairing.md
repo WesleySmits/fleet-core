@@ -29,7 +29,7 @@ skills = "/home/example/.codex/skills"
    fleet pair offer --target laptop --owner alice --product codex=/home/example/.codex/skills
    ```
 
-   Give the same name, owner and folders as the configuration has. Fleet shows what the controller may do from then on and asks for a `yes`. Then it shows a code of 20 letters and digits.
+   Give the same name, owner and folders as the configuration has. Add `--allow-changes` if the controller may also make [other changes than skills](#what-the-target-allows) here. Fleet shows what the controller may do from then on and asks for a `yes`. Then it shows a code of 20 letters and digits.
 
 2. On the **controller**, in a terminal, within ten minutes:
 
@@ -52,9 +52,15 @@ If a skills folder on the target is behind a symbolic link, Fleet offers the rea
 
 Without asking on the target again, the controller may:
 
-- measure processor, memory and disk use
+- measure processor, memory and disk use, and [look at what is on the computer](readers.md)
 - read what earlier runs did, see [`fleet inspect`](apply.md)
 - carry out plans that the owner allows on the controller, with a `yes` or with [the configuration](sync.md#the-configuration-is-the-permission), only in the folders of the offer. See [what a controller can change](worker.md#what-a-controller-can-change). Leave out `--product` if you do not want that; the configuration then has no products for this target either
+
+**Other changes need a permission of their own.** With `--allow-changes` the controller may also:
+
+- [stop the Docker containers](services.md) that somebody names there. One that was made to be removed when it stops is gone then
+
+The offer names each kind before you type `yes`, and the pairing keeps that list. A pairing without it, also one from before this existed, refuses such a change with `not-permitted`. If a later version of Fleet can do something new, an old pairing does not allow it. To add or take away the permission, make a new offer and accept it.
 
 A target has one controller. A new pairing replaces the old one. The controller then forgets what it measured under that name before. A pairing belongs to one user on the target.
 
@@ -75,7 +81,7 @@ What stays on the controller is useless for a connection: `paired/laptop.json`, 
 | Where | File | Contents |
 |---|---|---|
 | Target | `offer.json` | The open offer with its code. Gone after a right code, five wrong ones or `revoke`. An expired one stays until the next offer or `revoke`, and is refused, as long as the clock is not set back |
-| Target | `pairing.json` | The controller, a secret, the user and the folders |
+| Target | `pairing.json` | The controller, a secret, the user, the folders and the other changes that it allows |
 | Controller | `paired/<target>.json` | What the target said about itself, and the same secret |
 
 Only you can read these files (mode 0600). Fleet changes nothing in `~/.ssh`, opens no port and installs no service.
