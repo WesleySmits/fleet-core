@@ -73,8 +73,7 @@ pub fn pin(location: &Location) -> Result<Pinned, Error> {
     let path = folder.join(LOCK_FILE);
     let mut problems = Vec::new();
     let config = read_config(location, &mut problems);
-    let is_new =
-        std::fs::symlink_metadata(&path).is_err_and(|e| unreadable(&e).0 == ErrorCode::MissingFile);
+    let is_new = is_missing(&path);
     let old = if is_new {
         Some("schema = 1\n".to_owned())
     } else {
@@ -128,20 +127,28 @@ pub fn pin(location: &Location) -> Result<Pinned, Error> {
         .iter()
         .filter_map(|pin| pin.name.as_ref())
         .collect();
+    let owner = |pin: &parse::Pin| Some((pin.source.as_ref()?.value.clone(), pin.name.clone()?));
+    let mut owners: BTreeMap<_, _> = lock.pins.iter().filter_map(owner).collect();
+    let mut unpinned = Vec::new();
     let listed: BTreeMap<_, _> = config.profiles.values().flatten().collect();
     for (name, line) in listed {
         if known.contains(name) {
             continue;
         }
         let source: RelativePath = format!("skills/{}", name.link_name()).parse()?;
-        let skill: RelativePath = format!("{source}/{SKILL_FILE}").parse()?;
-        let added = match look(folder, &skill, false) {
-            // The check says that this skill has no pin.
-            Err((ErrorCode::MissingFile, _)) => continue,
-            found => found
-                .and_then(|()| scan(folder, &source))
-                .and_then(|files| edits.package(list, name, &source, &files)),
-        };
+        // In both cases the check says that this skill has no pin. A second pin
+        // for one folder is most likely a mistake in the name.
+        if let Some(owner) = owners.get(&source) {
+            let hint = format!("; its folder is pinned as {owner}");
+            unpinned.push((format!("{name} "), hint));
+            continue;
+        }
+        if is_missing(&folder.join(source.as_str())) {
+            continue;
+        }
+        let files = scan(folder, &source);
+        let added = files.and_then(|files| edits.package(list, name, &source, &files));
+        owners.insert(source, name.clone());
         match added {
             Ok(()) => packages.push(PinnedPackage {
                 name: name.clone(),
@@ -167,6 +174,11 @@ pub fn pin(location: &Location) -> Result<Pinned, Error> {
     let mut is_worse = false;
     for problem in &mut problems[before..] {
         is_worse |= problem.file == File::Lock;
+        for (name, hint) in &unpinned {
+            if problem.code == ErrorCode::MissingPin && problem.message.starts_with(name) {
+                problem.message += hint;
+            }
+        }
         if let (File::Lock, Some(line)) = (problem.file, &mut problem.line) {
             *line = lines.get(*line as usize - 1).copied().unwrap_or(*line);
         }
@@ -186,6 +198,11 @@ pub fn pin(location: &Location) -> Result<Pinned, Error> {
     })
 }
 
+fn is_missing(path: &Path) -> bool {
+    let found = std::fs::symlink_metadata(path);
+    found.is_err_and(|e| unreadable(&e).0 == ErrorCode::MissingFile)
+}
+
 /// `old` is what the file held when it was read, or nothing if it is new.
 fn write(location: &Location, path: &Path, old: Option<&str>, new: &str) -> Result<(), Error> {
     let failed = |e| Error::new(ErrorCode::Internal, format!("{}: {e}", path.display()));
@@ -198,12 +215,22 @@ fn write(location: &Location, path: &Path, old: Option<&str>, new: &str) -> Resu
         (path.to_owned(), config, RenameFlags::NOREPLACE)
     };
     let mode = Mode::from_raw_mode(fs::stat(&like).map_err(|e| failed(e.into()))?.st_mode);
-    // Reading the skills can take a while.
-    if old.is_some() && read_text(&real).ok().as_deref() != old {
+    // Another run may have written the same already.
+    let holds = |text| read_text(&real).is_ok_and(|now| now == text);
+    let busy = || {
         let message = format!("{} was changed in the meantime; try again", path.display());
-        return Err(Error::new(ErrorCode::Busy, message));
+        Error::new(ErrorCode::Busy, message)
+    };
+    // Only a change between this check and the rename right after it is lost. A
+    // new file needs no check: its rename refuses to replace anything.
+    let written = publish(&real, new, mode, flags, || {
+        let is_right = old.is_none_or(|old| holds(old) || holds(new));
+        is_right.then_some(()).ok_or_else(busy)
+    });
+    match written {
+        Err(e) if e.code == ErrorCode::AlreadyExists => holds(new).then_some(()).ok_or_else(busy),
+        written => written,
     }
-    publish(&real, new, mode, flags)
 }
 
 /// Every file of a skill, sorted by path. Messages name paths relative to the
@@ -417,6 +444,9 @@ impl<'t> Edits<'t> {
         if let Some((key, value)) = list.filter(|list| elements(Some(*list)).next().is_none()) {
             // `files = []` cannot stay. A comment behind it can.
             let (start, end) = (key.span().start, value.span().end);
+            if self.text[start..end].contains('#') {
+                return Err(no_blocks());
+            }
             let line_end = self.line_end(end);
             let is_all = self.text[end..line_end].trim().is_empty();
             let range = start..if is_all { line_end } else { end };
@@ -433,9 +463,7 @@ impl<'t> Edits<'t> {
         if self.text[element.span().start..].starts_with("[[") {
             return Ok(());
         }
-        let reason = "cannot be pinned: write [[package]] and [[package.files]] instead of a list \
-                      between brackets";
-        Err((ErrorCode::InvalidValue, reason.to_owned()))
+        Err(no_blocks())
     }
 
     /// Takes out a whole block and one empty line before it. A comment above it
@@ -463,6 +491,7 @@ impl<'t> Edits<'t> {
     fn apply(mut self) -> (String, Vec<u32>) {
         self.list.sort_by_key(|(range, _)| (range.start, range.end));
         let end = self.text.len();
+        let is_windows = self.text.contains("\r\n");
         self.list.push((end..end, String::new()));
         let (mut new, mut lines) = (String::new(), vec![1]);
         let (mut at, mut line) = (0, 1);
@@ -475,7 +504,7 @@ impl<'t> Edits<'t> {
             if piece.starts_with('\n') && !new.ends_with('\n') {
                 piece.insert(0, '\n');
             }
-            if self.text.contains("\r\n") {
+            if is_windows {
                 piece = piece.replace('\n', "\r\n");
             }
             lines.extend(piece.matches('\n').map(|_| line));
@@ -488,6 +517,12 @@ impl<'t> Edits<'t> {
         }
         (new, lines)
     }
+}
+
+fn no_blocks() -> Reason {
+    let reason = "cannot be pinned: write [[package]] and [[package.files]] instead of a list \
+                  between brackets";
+    (ErrorCode::InvalidValue, reason.to_owned())
 }
 
 fn file_block(file: &PackageFile) -> String {

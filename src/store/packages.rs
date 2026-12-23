@@ -80,7 +80,8 @@ impl Store {
                 // The process that stored it may have died before this.
                 .map(|_| dir::sync(&dir).is_ok()),
             Err(e) if is_absent(&e) => {
-                dir::publish(&dir, name, input, dir::PRIVATE_FILE, RenameFlags::empty())
+                let flags = RenameFlags::empty();
+                dir::publish(&dir, name, input, dir::PRIVATE_FILE, flags, || Ok(()))
             }
             Err(e) => return Err(e),
         };

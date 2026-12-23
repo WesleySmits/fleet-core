@@ -124,14 +124,15 @@ pub fn sync(file: impl AsFd) -> Result<()> {
 }
 
 /// Puts a complete file in place in one step, or changes nothing. An error from
-/// `input` means that nothing is put in place. Returns whether the result is
-/// known to be durable.
+/// `input` or `check` means that nothing is put in place. `check` comes directly
+/// before that step. Returns whether the result is known to be durable.
 pub fn publish(
     dir: &OwnedFd,
     name: &str,
     input: impl Read,
     mode: Mode,
     flags: RenameFlags,
+    check: impl FnOnce() -> io::Result<()>,
 ) -> io::Result<bool> {
     settle(dir)?;
     crash::point("before making a temporary file");
@@ -139,6 +140,7 @@ pub fn publish(
     let filled = fs::fchmod(&file, mode).map_err(io::Error::from);
     let published = filled.and_then(|()| fill(&file, input)).and_then(|()| {
         crash::point("before publishing");
+        check()?;
         Ok(fs::renameat_with(dir, &temporary, dir, name, flags)?)
     });
     if let Err(e) = published {

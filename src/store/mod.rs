@@ -289,7 +289,7 @@ impl Store {
                 Err(e) => return Err(failed(e)),
             }
         }
-        match dir::publish(&dir, name, bytes, dir::PRIVATE_FILE, flags) {
+        match dir::publish(&dir, name, bytes, dir::PRIVATE_FILE, flags, || Ok(())) {
             Ok(true) => Ok(()),
             Ok(false) => Err(not_durable(path)),
             Err(e) => Err(io_failed(path, e)),
@@ -381,12 +381,14 @@ fn not_durable(what: &str) -> Error {
     Error::new(ErrorCode::NotDurable, message)
 }
 
-/// Puts a file of the user in place in one step, outside the state folder.
+/// Puts a file of the user in place in one step, outside the state folder,
+/// unless `check` refuses it at the last moment.
 pub(crate) fn publish(
     path: &Path,
     text: &str,
     mode: Mode,
     flags: RenameFlags,
+    check: impl FnOnce() -> Result<(), Error>,
 ) -> Result<(), Error> {
     let what = path.display().to_string();
     let (Some(folder), Some(name)) = (path.parent(), path.file_name().and_then(OsStr::to_str))
@@ -394,7 +396,9 @@ pub(crate) fn publish(
         return Err(failed(&what, Errno::INVAL));
     };
     let folder = dir::open_path(folder).map_err(|e| failed(&what, e))?;
-    match dir::publish(&folder, name, text.as_bytes(), mode, flags) {
+    match dir::publish(&folder, name, text.as_bytes(), mode, flags, || {
+        check().map_err(io::Error::other)
+    }) {
         Ok(true) => Ok(()),
         Ok(false) => Err(not_durable(&what)),
         Err(e) => Err(io_failed(&what, e)),

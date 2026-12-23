@@ -1437,12 +1437,12 @@ fn pinning_writes_the_file_that_a_link_leads_to_and_keeps_its_mode() {
     let (link, real) = (dir.path().join("fleet.lock"), dir.path().join("real/pins"));
     fs::create_dir(dir.path().join("real")).unwrap();
     fs::rename(&link, &real).unwrap();
-    fs::set_permissions(&real, PermissionsExt::from_mode(0o640)).unwrap();
+    fs::set_permissions(&real, PermissionsExt::from_mode(0o440)).unwrap();
     symlink("real/pins", &link).unwrap();
     fs::write(dir.path().join("skills/other/SKILL.md"), "new").unwrap();
     assert_eq!(pinned(dir.path()), [changed("example/other")]);
     assert_eq!(fs::read_link(&link).unwrap(), Path::new("real/pins"));
-    assert_eq!(fs::metadata(&real).unwrap().mode() & 0o7777, 0o640);
+    assert_eq!(fs::metadata(&real).unwrap().mode() & 0o7777, 0o440);
     assert_eq!(fs::read_dir(dir.path().join("real")).unwrap().count(), 1);
     assert_eq!(pinned(dir.path()), []);
 
@@ -1450,6 +1450,140 @@ fn pinning_writes_the_file_that_a_link_leads_to_and_keeps_its_mode() {
     fs::remove_file(&real).unwrap();
     assert_eq!(pin(dir.path()).0, Some(3));
     assert!(!real.exists() && link.is_symlink());
+}
+
+#[test]
+fn one_folder_gets_one_pin() {
+    let refused = |config: &str, lock: &str, count, message: &str| {
+        let dir = folder(config, lock);
+        let (exit, out) = pin(dir.path());
+        let report = match decode::<PinReport>(&out) {
+            Ok(done) => done.check,
+            Err(_) => decode::<Report>(&out).unwrap(),
+        };
+        assert_eq!((exit, report.problem_count), (Some(3), 1), "{report:?}");
+        assert_eq!(report.problems[0].code, ErrorCode::MissingPin);
+        assert_eq!(report.problems[0].message, message);
+        assert_eq!(read_lock(dir.path()).matches("[[package]]").count(), count);
+    };
+    let typo = replaced(CONFIG, "example/format-note", "exmaple/format-note");
+    let message = "exmaple/format-note is not pinned in the lock file; \
+                   its folder is pinned as example/format-note";
+    refused(&typo, &lock(), 2, message);
+    let both = replaced(
+        CONFIG,
+        "skills = [\n",
+        "skills = [\n  \"exmaple/format-note\",\n",
+    );
+    refused(&both, "schema = 1\n", 1, message);
+}
+
+#[test]
+fn a_comment_in_an_empty_list_is_not_lost() {
+    let (head, _) = lock()
+        .split_once("\n[[package.files]]")
+        .map(|(a, b)| (a.to_owned(), b.to_owned()))
+        .unwrap();
+    let head = replaced(&head, "\"example/other\"", "");
+    for start in [
+        format!("{head}files = [\n  # note\n]\n"),
+        "schema = 1\npackage = [\n  # note\n]\n".to_owned(),
+    ] {
+        let dir = folder(CONFIG, &start);
+        let (exit, out) = pin(dir.path());
+        assert_eq!(read_lock(dir.path()), start);
+        let report = decode::<Report>(&out).unwrap();
+        assert_eq!((exit, report.problem_count), (Some(3), 1), "{report:?}");
+        assert!(report.problems[0].message.contains("write [[package]]"));
+    }
+}
+
+#[test]
+fn a_listed_folder_that_is_no_skill_says_why() {
+    for name in ["README.md", "skill.md"] {
+        let dir = folder(CONFIG, "schema = 1\n");
+        let skill = dir.path().join("skills/format-note");
+        fs::remove_file(skill.join("SKILL.md")).unwrap();
+        fs::write(skill.join(name), "").unwrap();
+        let report = decode::<Report>(&pin(dir.path()).1).unwrap();
+        let found = &report.problems[0];
+        assert_eq!(
+            (report.problem_count, found.code),
+            (1, ErrorCode::MissingFile)
+        );
+        assert_eq!(found.message, "skills/format-note has no SKILL.md");
+        assert_eq!(found.line, Some(line_of(CONFIG, "\"example/format-note\"")));
+    }
+}
+
+/// Writes `text` to the lock file while `fleet config pin` waits at a step of
+/// its own write. Gives the exit code and document of that run.
+#[cfg(feature = "crash-test")]
+fn pin_while_writing(dir: &Path, step: u32, text: &str) -> (Option<i32>, Vec<u8>) {
+    use std::io::{BufRead, BufReader, Write};
+    let mut child = Command::new(env!("CARGO_BIN_EXE_fleet"))
+        .args(["config", "pin", "--json", "--config"])
+        .arg(dir.join("fleet.toml"))
+        .env_clear()
+        .env("FLEET_PAUSE_AT", step.to_string())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut line = String::new();
+    let mut errors = BufReader::new(child.stderr.take().unwrap());
+    errors.read_line(&mut line).unwrap();
+    assert!(line.starts_with("paused at"), "{line}");
+    fs::write(dir.join("fleet.lock"), text).unwrap();
+    child.stdin.take().unwrap().write_all(b"\n").unwrap();
+    let out = child.wait_with_output().unwrap();
+    // Both files and the skills, and nothing temporary.
+    assert_eq!(fs::read_dir(dir).unwrap().count(), 3);
+    (out.status.code(), out.stdout)
+}
+
+/// The first four steps are before the new file is put in place.
+#[cfg(feature = "crash-test")]
+#[test]
+fn a_change_by_somebody_else_during_the_write_is_kept() {
+    for step in 1..=4 {
+        let dir = folder(CONFIG, &lock());
+        fs::write(dir.path().join("skills/other/SKILL.md"), "new").unwrap();
+        let edited = lock() + "# mine\n";
+        let (exit, out) = pin_while_writing(dir.path(), step, &edited);
+        assert_eq!(read_lock(dir.path()), edited, "step {step}");
+        assert_eq!(exit, Some(5));
+        assert_eq!(decode::<Error>(&out).unwrap().code, ErrorCode::Busy);
+    }
+}
+
+#[cfg(feature = "crash-test")]
+#[test]
+fn two_runs_at_the_same_time_agree() {
+    for start in [None, Some("schema = 1\n")] {
+        let prepared = || {
+            let dir = folder(CONFIG, start.unwrap_or_default());
+            if start.is_none() {
+                fs::remove_file(dir.path().join("fleet.lock")).unwrap();
+            }
+            dir
+        };
+        let other = prepared();
+        pinned(other.path());
+        let new = read_lock(other.path());
+        for step in 1..=4 {
+            let dir = prepared();
+            let (exit, _) = pin_while_writing(dir.path(), step, &new);
+            assert_eq!((exit, read_lock(dir.path())), (Some(0), new.clone()));
+
+            let dir = prepared();
+            let (exit, out) = pin_while_writing(dir.path(), step, "schema = 1 # mine\n");
+            assert_eq!(exit, Some(5));
+            assert_eq!(decode::<Error>(&out).unwrap().code, ErrorCode::Busy);
+            assert_eq!(read_lock(dir.path()), "schema = 1 # mine\n");
+        }
+    }
 }
 
 #[cfg(feature = "crash-test")]
