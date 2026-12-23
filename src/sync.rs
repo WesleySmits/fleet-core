@@ -71,6 +71,9 @@ pub enum Outcome {
     Changed,
     /// It is not as it should be. Fleet changed nothing, or put everything back.
     Refused,
+    /// Something of somebody else came in the way during the run. That was left
+    /// alone, and a part of what the run did can still be there.
+    Conflict,
     /// The run is not finished, or nobody here knows how it ended.
     Unknown,
 }
@@ -87,7 +90,7 @@ impl Synced {
                 .iter()
                 .map(move |skill| match skill.outcome {
                     Outcome::Unchanged | Outcome::Changed => 0,
-                    Outcome::Refused => 5,
+                    Outcome::Refused | Outcome::Conflict => 5,
                     Outcome::Unknown => unknown,
                 });
             skills.chain(error)
@@ -357,6 +360,15 @@ impl Skill {
                 let run = done.report.run;
                 match state {
                     Some(RunState::Committed) => (Outcome::Changed, Some(run), None),
+                    Some(RunState::Conflict) => {
+                        let (code, why) = reason.map_or_else(
+                            || (ErrorCode::NotManaged, "something was in the way".to_owned()),
+                            |reason| (reason.code, reason.to_string()),
+                        );
+                        let message = format!("{why}; 'fleet inspect {run}' says what it left");
+                        let reason = Some(Error::new(code, message));
+                        (Outcome::Conflict, Some(run), reason)
+                    }
                     Some(state) if state.is_final() => (Outcome::Refused, Some(run), reason),
                     _ => {
                         let reason = untold(&run, &reason.unwrap_or_else(|| unfinished(&run)));

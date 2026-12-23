@@ -681,3 +681,35 @@ fn a_sync_that_was_killed_anywhere_can_be_undone() {
     let kills = kills.into_inner();
     assert!(kills > 60, "{kills}");
 }
+
+#[cfg(feature = "crash-test")]
+#[test]
+fn a_conflict_is_told_with_what_shows_it() {
+    let world = World::new();
+    let mut command = world.command(&["sync"]);
+    command.env("FLEET_PAUSE_AT", "1-");
+    let terminal = terminal::Terminal::start(command);
+    let mine = world.skill("other");
+    let is_checking = || {
+        let store = fleet::store::Store::open_existing(&world.root()).unwrap()?;
+        let run = store.runs().unwrap().pop()?;
+        let state = store.read_run(&run).unwrap()?.run().state;
+        (state == RunState::Verifying).then_some(())
+    };
+    while terminal.pause().is_some() {
+        if is_checking().is_some() && mine.is_symlink() {
+            fs::remove_file(&mine).unwrap();
+            fs::write(&mine, "mine").unwrap();
+        }
+        terminal.answer("\n");
+    }
+    let done = terminal.end();
+    let text = String::from_utf8(done.stdout).unwrap();
+    assert_eq!(done.exit, Some(5), "{text}");
+    let run = world.store().runs().unwrap().remove(0);
+    let start = format!("desk\n  conflict: {SKILL} for codex, run {run}\n    not-managed: ");
+    assert!(text.starts_with(&start), "{text}");
+    let end = format!("; 'fleet inspect {run}' says what it left\n");
+    assert!(text.ends_with(&end), "{text}");
+    assert_eq!(fs::read_to_string(&mine).unwrap(), "mine");
+}

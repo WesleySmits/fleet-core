@@ -78,8 +78,11 @@ pub fn reply(synced: &Synced, is_undo: bool) -> Result<Reply, Error> {
         _ => " on the computers",
     };
     let mut skills = synced.computers.iter().flat_map(|c| &c.skills);
+    let has_conflict = skills.clone().any(|s| s.outcome == Outcome::Conflict);
     text += &match (&synced.id, synced.exit_code()) {
         (Some(id), _) => format!("To undo all of this{place}: fleet rollback {}\n", short(id)),
+        // A part of it can still be there.
+        (None, _) if has_conflict => String::new(),
         (None, 0) if is_undo => "Everything is as it was before. Nothing was changed.\n".into(),
         (None, 0) => {
             format!("Everything is as the configuration says. Nothing was changed{place}.\n")
@@ -105,6 +108,7 @@ fn block(computer: &Computer, is_undo: bool) -> String {
             Outcome::Changed if is_undo => "put back",
             Outcome::Changed => "placed",
             Outcome::Refused => "refused",
+            Outcome::Conflict => "conflict",
             Outcome::Unknown => "unknown",
         };
         let _ = write!(text, "  {word}: {} for {}", skill.skill, skill.product);
