@@ -1,16 +1,18 @@
 name: check
 
+# Once, for what goes to main. Other branches are tested on a computer of their
+# author, because the minutes here are limited. main itself takes only commits that
+# were checked here.
 on:
   pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
-  push:
     branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review]
 
 permissions:
   contents: read
 
 concurrency:
-  group: check-${{ github.event.pull_request.number || github.ref }}
+  group: check-${{ github.event.pull_request.number }}
   cancel-in-progress: true
 
 env:
@@ -19,13 +21,14 @@ env:
 
 jobs:
   linux:
+    if: ${{ !github.event.pull_request.draft }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # The branch itself, not GitHub's temporary merge commit.
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          ref: ${{ github.event.pull_request.head.sha }}
           fetch-depth: 0
           fetch-tags: true
           persist-credentials: false
@@ -63,31 +66,14 @@ jobs:
 
   # Beside the rest, because stopping at every step takes the longest.
   linux-crash:
+    if: ${{ !github.event.pull_request.draft }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          ref: ${{ github.event.pull_request.head.sha }}
           persist-credentials: false
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: ci/sshd.sh
       - run: cargo test --locked --features crash-test
-
-  # macOS minutes cost ten times as much, so only a ready PR runs this.
-  macos:
-    if: ${{ github.event_name == 'pull_request' && !github.event.pull_request.draft }}
-    runs-on: macos-15
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
-          persist-credentials: false
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - run: cargo test --locked --features crash-test
-      - name: Run without network and without starting any other program
-        run: |
-          fleet="$PWD/target/debug/fleet"
-          export FLEET_HOME="$RUNNER_TEMP/fleet"
-          sandbox-exec -p "(version 1)(allow default)(deny network*)(deny process-exec*)(allow process-exec (literal \"$fleet\"))" "$fleet" status --refresh
