@@ -63,6 +63,8 @@ Without asking on the target again, the controller may:
 - [let macOS remove such snapshots](snapshots.md#let-macos-choose-free) to make room. macOS chooses which ones, and they are gone then
 - [delete the build folders and caches](disk.md#delete-some-of-it) that somebody names there, if Fleet on the target finds that they can be made or downloaded again. They are gone then. Only a Mac does this
 - [remove the Git worktrees](worktrees.md#remove-one) that somebody names there, if Fleet on the target finds that nothing in them is lost. The branches stay, and the worktrees are gone then. Only a Mac does this
+- [move the changes that no commit has from a worktree to a backup](worktrees.md#move-them-to-a-backup) on the target
+- [put such a backup back](worktrees.md#put-a-backup-back). That never overwrites anything
 
 The offer names each kind before you type `yes`, and the pairing keeps that list. A pairing without it, also one from before this existed, refuses such a change with `not-permitted`. If a later version of Fleet can do something new, an old pairing does not allow it. To add or take away the permission, make a new offer and accept it.
 

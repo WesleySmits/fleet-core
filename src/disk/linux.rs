@@ -7,9 +7,10 @@ use std::os::fd::{BorrowedFd, OwnedFd};
 use std::path::{Path, PathBuf};
 
 use rustix::fs::{
-    AtFlags, FileType, RawDir, StatxAttributes, StatxFlags, fstat, major, minor, statvfs, statx,
+    AtFlags, CWD, FileType, Mode, OFlags, RawDir, ResolveFlags, StatxAttributes, StatxFlags, fstat,
+    major, minor, openat2, statvfs, statx,
 };
-use rustix::io::Errno;
+use rustix::io::{Errno, retry_on_intr};
 
 use super::entry::{Entry, Kind, millis, nanos};
 use super::volumes::{Disk, Volume, mounted};
@@ -88,11 +89,15 @@ pub fn disk_of(_: &Path) -> Option<PathBuf> {
     None
 }
 
-/// Nothing is deleted there yet, so this is never asked. `ENOSYS` says so.
-pub fn open_exactly(_: &Path) -> Result<OwnedFd, Errno> {
-    Err(Errno::NOSYS)
+/// Opens a folder by its whole path, and follows no link in any part of it.
+pub fn open_exactly(path: &Path) -> Result<OwnedFd, Errno> {
+    let flags = OFlags::DIRECTORY | OFlags::CLOEXEC;
+    let resolve = ResolveFlags::NO_SYMLINKS;
+    retry_on_intr(|| openat2(CWD, path, flags, Mode::empty(), resolve))
 }
 
+/// Nothing is deleted there yet, so this is never asked, and neither are the next ones.
+/// `ENOSYS` says so.
 pub fn may_delete(_: BorrowedFd<'_>, _: &OsStr) -> bool {
     false
 }

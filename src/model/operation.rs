@@ -7,8 +7,8 @@ use std::collections::BTreeSet;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    CheckoutId, Digest, FolderTask, MAX_CLOCK_SKEW_MS, Millis, Route, RunId, SnapshotTask, Target,
-    ThinTask, WorktreeTask,
+    CheckoutId, Digest, FolderTask, MAX_CLOCK_SKEW_MS, Millis, RestoreTask, Route, RunId, SaveTask,
+    SnapshotTask, Target, ThinTask, WorktreeTask,
 };
 use crate::contract::{self, Message};
 use crate::error::{Error, ErrorCode, quoted};
@@ -48,6 +48,14 @@ pub enum Wish {
     RemoveWorktrees {
         worktrees: Vec<CheckoutId>,
     },
+    /// Moves what no commit has to a backup.
+    SaveWorktree {
+        worktree: CheckoutId,
+    },
+    /// Puts such a backup back.
+    RestoreWorktree {
+        backup: RunId,
+    },
 }
 
 /// The kinds of changes that the owner of a computer can let another one ask for.
@@ -59,15 +67,19 @@ pub enum Change {
     ThinSnapshots,
     CleanFolders,
     RemoveWorktrees,
+    SaveWorktrees,
+    RestoreWorktrees,
 }
 
 impl Change {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 7] = [
         Self::StopContainers,
         Self::DeleteSnapshots,
         Self::ThinSnapshots,
         Self::CleanFolders,
         Self::RemoveWorktrees,
+        Self::SaveWorktrees,
+        Self::RestoreWorktrees,
     ];
 }
 
@@ -79,6 +91,8 @@ impl Wish {
             Self::ThinSnapshots { .. } => Change::ThinSnapshots,
             Self::CleanFolders { .. } => Change::CleanFolders,
             Self::RemoveWorktrees { .. } => Change::RemoveWorktrees,
+            Self::SaveWorktree { .. } => Change::SaveWorktrees,
+            Self::RestoreWorktree { .. } => Change::RestoreWorktrees,
         }
     }
 
@@ -99,7 +113,9 @@ impl Wish {
                 let snapshots = vec![what.clone()];
                 is_answered(what, Self::DeleteSnapshots { snapshots })
             }),
-            Self::ThinSnapshots { .. } => steps.len() + proposal.refused.len() == 1,
+            Self::ThinSnapshots { .. }
+            | Self::SaveWorktree { .. }
+            | Self::RestoreWorktree { .. } => steps.len() + proposal.refused.len() == 1,
             Self::CleanFolders { paths } => paths.iter().all(|what| {
                 let paths = vec![what.clone()];
                 is_answered(what, Self::CleanFolders { paths })
@@ -133,6 +149,12 @@ impl Wish {
             (Self::CleanFolders { paths }, Task::CleanFolder(task)) => paths.contains(&task.asked),
             (Self::RemoveWorktrees { worktrees }, Task::RemoveWorktree(task)) => {
                 worktrees.contains(&task.worktree)
+            }
+            (Self::SaveWorktree { worktree }, Task::SaveWorktree(task)) => {
+                *worktree == task.worktree
+            }
+            (Self::RestoreWorktree { backup }, Task::RestoreWorktree(task)) => {
+                *backup == task.backup
             }
             _ => false,
         }
@@ -172,6 +194,8 @@ pub enum Task {
     ThinSnapshots(ThinTask),
     CleanFolder(FolderTask),
     RemoveWorktree(WorktreeTask),
+    SaveWorktree(SaveTask),
+    RestoreWorktree(RestoreTask),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -219,6 +243,8 @@ impl Task {
             Self::ThinSnapshots(step) => step.check(),
             Self::CleanFolder(step) => step.check(),
             Self::RemoveWorktree(step) => step.check(),
+            Self::SaveWorktree(step) => step.check(),
+            Self::RestoreWorktree(step) => step.check(),
         }
     }
 
@@ -229,6 +255,8 @@ impl Task {
             Self::ThinSnapshots(_) => Change::ThinSnapshots,
             Self::CleanFolder(_) => Change::CleanFolders,
             Self::RemoveWorktree(_) => Change::RemoveWorktrees,
+            Self::SaveWorktree(_) => Change::SaveWorktrees,
+            Self::RestoreWorktree(_) => Change::RestoreWorktrees,
         }
     }
 
@@ -240,6 +268,7 @@ impl Task {
             | Self::ThinSnapshots(_)
             | Self::CleanFolder(_)
             | Self::RemoveWorktree(_) => Recovery::Irreversible,
+            Self::SaveWorktree(_) | Self::RestoreWorktree(_) => Recovery::Reversible,
         }
     }
 
@@ -252,24 +281,28 @@ impl Task {
             Self::ThinSnapshots(step) => &step.volume.uuid,
             Self::CleanFolder(step) => &step.path,
             Self::RemoveWorktree(step) => &step.path,
+            Self::SaveWorktree(step) => &step.path,
+            Self::RestoreWorktree(step) => &step.path,
         }
     }
 
-    /// Whether a step of it can have this about what is gone, and these words of a
-    /// program that ended well. Only one that lets macOS choose has them, once tried.
+    /// Whether a step of it can have this about what is gone, and these words after it
+    /// ended well. Only one that lets macOS choose has both, once tried.
     fn can_have(&self, step: &StepRecord) -> bool {
         use StepState::{Done, Failed, Unknown};
         if step.gone.is_empty() && step.said.is_none() {
             return true;
         }
-        let Self::ThinSnapshots(task) = self else {
-            return false;
+        let named = |uuid: &String| match self {
+            Self::ThinSnapshots(task) => task.snapshots.iter().any(|one| one.uuid == *uuid),
+            _ => false,
         };
-        let named = |uuid: &String| task.snapshots.iter().any(|one| one.uuid == *uuid);
+        let can_say = matches!(self, Self::ThinSnapshots(_) | Self::SaveWorktree(_));
         let once: BTreeSet<_> = step.gone.iter().collect();
         // One character more, for the sign that something was left out.
         let is_short = |said: &String| said.chars().count() <= MAX_ERROR + 1;
-        matches!(step.state, Done | Failed | Unknown)
+        can_say
+            && matches!(step.state, Done | Failed | Unknown)
             && once.len() == step.gone.len()
             && step.gone.iter().all(named)
             && step.said.as_ref().is_none_or(is_short)
@@ -285,7 +318,10 @@ impl Task {
             // Twice the time that the program gets.
             Self::DeleteSnapshot(_) | Self::ThinSnapshots(_) => 2 * SNAPSHOT_MS,
             // Fleet does this itself, so it stops with Fleet.
-            Self::CleanFolder(_) | Self::RemoveWorktree(_) => 0,
+            Self::CleanFolder(_)
+            | Self::RemoveWorktree(_)
+            | Self::SaveWorktree(_)
+            | Self::RestoreWorktree(_) => 0,
         }
     }
 
@@ -301,7 +337,10 @@ impl Task {
                 matches!(e.code, TimedOut | Interrupted | MessageTooLarge)
             }),
             // Fleet did it itself, and it ended.
-            Self::CleanFolder(_) | Self::RemoveWorktree(_) => false,
+            Self::CleanFolder(_)
+            | Self::RemoveWorktree(_)
+            | Self::SaveWorktree(_)
+            | Self::RestoreWorktree(_) => false,
         }
     }
 }
@@ -497,8 +536,9 @@ pub struct StepRecord {
     /// step that lets macOS choose, and only if there are any.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub gone: Vec<String>,
-    /// What the program said when it ended without an error. Only for a step of which
-    /// that is all that anybody can tell, because macOS chooses what it does.
+    /// What there is to say about a step that ended without an error. If macOS chose what
+    /// to do, these are the words of its program, and nobody can tell more. After a save
+    /// it is what Git still calls changed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub said: Option<String>,
 }

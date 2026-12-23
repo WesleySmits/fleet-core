@@ -126,6 +126,13 @@ fn allowed(change: Change) -> &'static str {
             "remove the Git worktrees that are named over there, if Fleet here finds that nothing \
              in them is lost. The branches stay. That CANNOT BE UNDONE"
         }
+        Change::SaveWorktrees => {
+            "move the changes that no commit has from a Git worktree to a backup on this \
+             computer. That can be put back"
+        }
+        Change::RestoreWorktrees => {
+            "put such a backup back in its worktree. That never overwrites anything"
+        }
     }
 }
 

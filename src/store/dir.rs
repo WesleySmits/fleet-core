@@ -123,6 +123,15 @@ pub fn sync(file: impl AsFd) -> Result<()> {
     retry_on_intr(|| fs::fsync(&file))
 }
 
+/// Gives something to the disk. What [`sync`] does on the same disk after this makes
+/// it last too. For many files at once, because this is much faster on a Mac.
+pub fn hand_over(file: impl AsFd) -> Result<()> {
+    match crash::skips_flushes() {
+        true => Ok(()),
+        false => retry_on_intr(|| fs::fsync(&file)),
+    }
+}
+
 /// Puts a complete file in place in one step, or changes nothing. An error from
 /// `input` or `check` means that nothing is put in place. `check` comes directly
 /// before that step. Returns whether the result is known to be durable.

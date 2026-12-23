@@ -12,8 +12,9 @@ use fleet::hands::System;
 use fleet::inspect::untold;
 use fleet::measure::clock;
 use fleet::model::{
-    Approval, FolderTask, Millis, NamedSnapshot, OPERATION_MS, Operation, OperationReport, Outcome,
-    Proposal, Recovery, RunId, StepRecord, StepState, Task, VolumeAt, Wish, WorktreeTask,
+    Approval, FolderTask, Millis, Moved, NamedSnapshot, OPERATION_MS, Operation, OperationReport,
+    Outcome, Proposal, Recovery, RestoreTask, RunId, SaveTask, StepRecord, StepState, TargetId,
+    Task, VolumeAt, Wish, WorktreeTask,
 };
 use fleet::operate::{self, Answered};
 use fleet::remote::{self, LIMIT};
@@ -36,7 +37,7 @@ pub fn carry_out(place: Place, wish: &Wish, is_dry_run: bool, json: bool) -> Res
             }
             approve(operation, title, now).map(Some)
         };
-        let answered = match spot {
+        let answered = match &spot {
             Spot::Here(_) => here(root, wish, approve, &mut line),
             Spot::There(desired, target, _) => {
                 let heard = line.heard();
@@ -48,7 +49,7 @@ pub fn carry_out(place: Place, wish: &Wish, is_dry_run: bool, json: bool) -> Res
             Answered::Proposal(proposal) => proposed(&proposal, title),
             Answered::Report(report) => {
                 let run = report.operation.run.clone();
-                reported(&report, title).map_err(|e| untold(&run, &e))
+                reported(&report, title, spot.other()).map_err(|e| untold(&run, &e))
             }
         }
     })
@@ -120,10 +121,10 @@ fn find(
 ) -> Result<Option<Reply>, Error> {
     if let Some(sent) = remote::sent_operation(store, run)? {
         let title = plan::there(&sent.target.id, Some(&sent.route));
-        return reported(&there(&sent)?, &title).map(Some);
+        return reported(&there(&sent)?, &title, Some(&sent.target.id)).map(Some);
     }
     match operate::find(store, run)? {
-        Some(_) => reported(&here()?, "").map(Some),
+        Some(_) => reported(&here()?, "", None).map(Some),
         None => Ok(None),
     }
 }
@@ -205,6 +206,8 @@ fn describe_task(task: &Task, now: Millis) -> String {
         }
         Task::CleanFolder(task) => text += &describe_folder(task, now),
         Task::RemoveWorktree(task) => text += &describe_worktree(task, now),
+        Task::SaveWorktree(task) => text += &describe_save(task),
+        Task::RestoreWorktree(task) => text += &describe_restore(task, now),
     }
     text
 }
@@ -222,6 +225,10 @@ fn name(task: &Task) -> String {
         ),
         Task::CleanFolder(task) => format!("Delete the folder {}", quoted(&task.path)),
         Task::RemoveWorktree(task) => format!("Remove the worktree {}", quoted(&task.path)),
+        Task::SaveWorktree(task) => {
+            format!("Move what is in no commit out of {}", quoted(&task.path))
+        }
+        Task::RestoreWorktree(task) => format!("Put a backup back in {}", quoted(&task.path)),
     }
 }
 
@@ -245,7 +252,10 @@ fn lost(task: &Task) -> String {
             task.snapshots.iter().for_each(|one| text += &listed(one));
             text
         }
-        Task::CleanFolder(_) | Task::RemoveWorktree(_) => String::new(),
+        Task::CleanFolder(_)
+        | Task::RemoveWorktree(_)
+        | Task::SaveWorktree(_)
+        | Task::RestoreWorktree(_) => String::new(),
     }
 }
 
@@ -256,7 +266,8 @@ fn listed(one: &NamedSnapshot) -> String {
 /// What macOS chose, as far as anybody can tell.
 fn chosen(task: &Task, step: &StepRecord) -> String {
     let Task::ThinSnapshots(task) = task else {
-        return String::new();
+        let said = step.said.as_ref();
+        return said.map_or(String::new(), |said| format!("    {}\n", printable(said)));
     };
     let mut text = String::new();
     if let Some(said) = &step.said {
@@ -350,9 +361,73 @@ fn describe_worktree(task: &WorktreeTask, now: Millis) -> String {
     text
 }
 
+fn describe_save(task: &SaveTask) -> String {
+    let commit = task.head.as_deref().unwrap_or("no commit yet");
+    let commit = printable(commit.get(..12).unwrap_or(commit));
+    let branch = match &task.branch {
+        Some(branch) => format!("{}, at {commit}", printable(branch)),
+        None => format!("none, at {commit}"),
+    };
+    let mut text = format!(
+        "    Branch: {branch}\n    To:     a backup in {}\n{}",
+        quoted(&task.git_dir),
+        moved(&task.moved)
+    );
+    text += "    The worktree gets the versions of the last commit back.\n";
+    if task.staged > 0 {
+        let _ = writeln!(
+            text,
+            "    {} of these are staged. Putting them back does not stage them again.",
+            task.staged
+        );
+    }
+    text
+}
+
+/// `now` is the clock of the computer that has the backup.
+fn describe_restore(task: &RestoreTask, now: Millis) -> String {
+    format!(
+        "    Backup: {}, saved {}\n    From:   {}\n{}    Nothing is staged again.\n",
+        task.backup,
+        since(now, task.saved_at_ms),
+        quoted(&task.folder),
+        moved(&task.moved)
+    )
+}
+
+fn moved(moved: &Moved) -> String {
+    let counts = [
+        (moved.changed, "changed"),
+        (moved.deleted, "deleted"),
+        (moved.new, "new"),
+        (moved.ignored, "ignored"),
+    ];
+    let counts = counts.iter().filter(|(count, _)| *count > 0);
+    let counts: Vec<_> = counts
+        .map(|(count, what)| format!("{count} {what}"))
+        .collect();
+    let mut text = format!(
+        "    What:   {}, {}\n",
+        counts.join(", "),
+        size(moved.disk_bytes)
+    );
+    for path in &moved.first {
+        let _ = writeln!(text, "      {}", quoted(path));
+    }
+    let more = moved.count() as usize - moved.first.len();
+    if more > 0 {
+        let _ = writeln!(text, "      and {more} more");
+    }
+    text
+}
+
 /// How to make good what was done, if that is one command.
-fn remedy(task: &Task) -> Option<String> {
+fn remedy(task: &Task, run: &RunId, other: Option<&TargetId>) -> Option<String> {
     match task {
+        Task::SaveWorktree(_) => {
+            let there = other.map_or(String::new(), |id| format!(" --target {id}"));
+            Some(format!("fleet worktrees restore {run}{there}"))
+        }
         Task::StopContainer(task) if !task.is_removed => {
             Some(format!("docker start {}", task.id.get(..12)?))
         }
@@ -360,32 +435,41 @@ fn remedy(task: &Task) -> Option<String> {
         | Task::DeleteSnapshot(_)
         | Task::ThinSnapshots(_)
         | Task::CleanFolder(_)
-        | Task::RemoveWorktree(_) => None,
+        | Task::RemoveWorktree(_)
+        | Task::RestoreWorktree(_) => None,
     }
 }
 
-fn reported(report: &OperationReport, title: &str) -> Result<Reply, Error> {
+/// `other` is the computer that it is about, if that is not this one.
+fn reported(
+    report: &OperationReport,
+    title: &str,
+    other: Option<&TargetId>,
+) -> Result<Reply, Error> {
     let operation = &report.operation;
-    let steps = || report.course.iter().flat_map(|course| &course.steps);
+    let steps = || {
+        let steps = report.course.iter().flat_map(|course| &course.steps);
+        operation.body.steps.iter().zip(steps)
+    };
     let mut text = format!(
         "{title}Operation {}\nOutcome: {}\n\n",
         operation.run,
         match report.outcome {
             Outcome::NotStarted => "it did not begin",
             Outcome::Unfinished => "not finished. It still goes on, or it was stopped",
-            Outcome::Done if steps().any(|step| step.said.is_some()) => ENDED,
+            Outcome::Done if steps().any(|(task, step)| is_only_told(task, step)) => ENDED,
             Outcome::Done => "done, and read back",
             Outcome::Partly => "done in part",
             Outcome::NotDone => "not done",
             Outcome::Unknown => "unknown. Of at least one step nobody can tell yet what it did",
         }
     );
-    let mut steps = steps();
+    let mut steps = steps().map(|(_, step)| step);
     let mut remedies = Vec::new();
     for task in &operation.body.steps {
         let step = steps.next();
         let told = step.map_or(told(StepState::Waiting), |step| match step.state {
-            StepState::Done if step.said.is_some() => ENDED,
+            StepState::Done if is_only_told(task, step) => ENDED,
             state => told(state),
         });
         let _ = writeln!(text, "  {}: {told}", name(task));
@@ -394,11 +478,15 @@ fn reported(report: &OperationReport, title: &str) -> Result<Reply, Error> {
         }
         text += &step.map_or(String::new(), |step| chosen(task, step));
         if step.is_some_and(|step| step.state == StepState::Done) {
-            remedies.extend(remedy(task));
+            remedies.extend(remedy(task, &operation.run, other));
         }
     }
     if !remedies.is_empty() {
-        let _ = writeln!(text, "\nTo start again:");
+        let is_save = |task: &Task| matches!(task, Task::SaveWorktree(_));
+        text += match operation.body.steps.iter().any(is_save) {
+            true => "\nTo put it back:\n",
+            false => "\nTo start again:\n",
+        };
         for remedy in remedies {
             let _ = writeln!(text, "  {remedy}");
         }
@@ -444,6 +532,10 @@ fn reported(report: &OperationReport, title: &str) -> Result<Reply, Error> {
 
 /// Nobody can read back whether macOS did as much as it was asked.
 const ENDED: &str = "macOS ended this without an error";
+
+fn is_only_told(task: &Task, step: &StepRecord) -> bool {
+    matches!(task, Task::ThinSnapshots(_)) && step.said.is_some()
+}
 
 fn told(state: StepState) -> &'static str {
     match state {
@@ -534,7 +626,7 @@ mod tests {
             course.steps = vec![step.with_said(said.map(str::to_owned)).with_gone(gone)];
             course.ended_at_ms = Some(1);
             let report = OperationReport::new(operation.clone(), Some(course)).unwrap();
-            reported(&report, "").unwrap().text
+            reported(&report, "", None).unwrap().text
         };
         for gone in [&[][..], &['A']] {
             let text = text(Some("\u{1b}[2JThinned"), gone);

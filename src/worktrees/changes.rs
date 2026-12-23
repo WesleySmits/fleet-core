@@ -1,4 +1,5 @@
-//! What is in one worktree that no commit has, for a person who asks.
+//! What is in one worktree that no commit has. The same look serves a person who
+//! asks, and [`save`](super::save), which moves all of it to a backup.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -8,6 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
+use rustix::fs::Stat;
 use serde::{Deserialize, Serialize};
 
 use super::look::{LIMIT, Made, at, cannot_read, is_in_made, local_files, quiet};
@@ -135,6 +137,34 @@ impl Stamp {
             bytes: stat.size(),
             written: (stat.mtime(), stat.mtime_nsec()),
             touched: (stat.ctime(), stat.ctime_nsec()),
+        }
+    }
+
+    /// The same number belongs to the same file.
+    pub fn file(&self) -> (u64, u64) {
+        self.file
+    }
+
+    pub fn has_other_names(&self) -> bool {
+        self.names > 1
+    }
+
+    /// A new name alone can change the rest.
+    pub fn has_same_contents(&self, other: &Self) -> bool {
+        (self.file, self.bytes, self.written) == (other.file, other.bytes, other.written)
+    }
+}
+
+/// The types differ from one system to the other.
+#[allow(clippy::unnecessary_cast)]
+impl From<Stat> for Stamp {
+    fn from(stat: Stat) -> Self {
+        Self {
+            file: (stat.st_dev as u64, stat.st_ino as u64),
+            names: stat.st_nlink as u64,
+            bytes: stat.st_size as u64,
+            written: (stat.st_mtime as i64, stat.st_mtime_nsec as i64),
+            touched: (stat.st_ctime as i64, stat.st_ctime_nsec as i64),
         }
     }
 }
@@ -362,4 +392,9 @@ fn piece(
         change,
         stamp: there.as_ref().map(Stamp::of),
     })))
+}
+
+/// How a message names a path.
+pub fn shown(folder: &Path, path: &str) -> String {
+    quoted(&folder.join(path).to_string_lossy())
 }

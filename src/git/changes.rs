@@ -3,11 +3,13 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
+use std::fs::File;
+use std::io::{self, Seek as _, Write as _};
 use std::os::unix::ffi::OsStrExt as _;
 use std::path::{Path, PathBuf};
 use std::str::from_utf8;
 
-use super::{Git, MAX_OUTPUT, STRICT, StatusLines, commit, success};
+use super::{Git, MAX_OUTPUT, STRICT, StatusLines, commit, is_whole, success};
 use crate::error::{Error, ErrorCode};
 use crate::model::not_understood;
 
@@ -33,6 +35,13 @@ pub struct Change {
     pub is_gone: bool,
     /// Git does not follow what is there.
     pub is_new: bool,
+}
+
+impl Change {
+    /// Git only knows that it will come (`git add -N`): no version has its contents.
+    pub fn is_announced(&self) -> bool {
+        self.is_staged && self.committed.is_none() && self.staged.is_none()
+    }
 }
 
 /// All changes in one checkout, below its folder.
@@ -111,6 +120,60 @@ impl Git {
         }
         Ok(())
     }
+
+    /// Gives `tell` the path of each file that Git keeps, sorted.
+    pub fn kept(
+        &self,
+        folder: &Path,
+        tell: &mut dyn FnMut(&Path) -> Result<(), Error>,
+    ) -> Result<(), Error> {
+        let tool = self.tool(folder, &["ls-files", "-z"]);
+        let tool = tool.env("GIT_WORK_TREE", folder);
+        is_whole(self.run_lines(&tool, &mut |line| tell(Path::new(OsStr::from_bytes(line))))?)
+    }
+
+    /// One version of a file as Git keeps it, without any filter. For something small.
+    pub fn contents(&self, folder: &Path, object: &str) -> Result<Vec<u8>, Error> {
+        success(self.ask(folder, &["cat-file", "blob", object])?)
+    }
+
+    /// The same for one of any size.
+    pub fn write(&self, folder: &Path, object: &str, to: File) -> Result<(), Error> {
+        let tool = self.tool(folder, &["cat-file", "blob", object]);
+        success(self.run(&tool.output(to))?).map(drop)
+    }
+
+    /// Makes the index say the same about these paths as the commit does. `None` is for
+    /// one that the commit does not have. `head` is that commit. `lines` is an empty file
+    /// to write them in. All of them change in one step, or none does. This starts no
+    /// hook, and Git does not look at the files.
+    pub fn unstage(
+        &self,
+        folder: &Path,
+        head: Option<&str>,
+        paths: &[(&str, Option<&Version>)],
+        mut lines: File,
+    ) -> Result<(), Error> {
+        let nothing = "0".repeat(head.map_or(40, str::len));
+        let mut text = Vec::new();
+        for (path, version) in paths {
+            // A mode of 0 takes it out, and then Git does not look at the object.
+            let (mode, object) = version.map_or(("0", &*nothing), |v| (&v.mode, &v.object));
+            write!(text, "{mode} {object}\t{path}\0").map_err(written)?;
+        }
+        lines.write_all(&text).map_err(written)?;
+        lines.rewind().map_err(written)?;
+        let args = [&STRICT[..], &["update-index", "-z", "--index-info"]].concat();
+        let tool = self.without_hooks(folder, &args)?;
+        success(self.run(&tool.input(lines))?).map(drop)
+    }
+}
+
+fn written(e: io::Error) -> Error {
+    Error::new(
+        ErrorCode::Internal,
+        format!("cannot tell Git what to do: {e}"),
+    )
 }
 
 /// Reads what `git status --porcelain=v2 -z` says about each path.

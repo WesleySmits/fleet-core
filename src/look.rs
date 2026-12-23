@@ -18,6 +18,7 @@ use crate::processes::{self, Processes};
 use crate::projects::{self, Projects};
 use crate::services::{self, Services};
 use crate::snapshots::{self, Disks, Snapshots};
+use crate::worktrees::backup::{self, Backups};
 use crate::worktrees::changes::{self, WorktreeChanges};
 use crate::worktrees::{self, Worktrees};
 
@@ -44,6 +45,8 @@ pub enum Question {
     Worktrees { refresh: bool, roots: Vec<String> },
     /// What is in this worktree that no commit has.
     WorktreeChanges { worktree: CheckoutId },
+    /// The backups that Fleet made of such changes.
+    Backups,
 }
 
 /// The answer to the question with the same name.
@@ -60,6 +63,7 @@ pub enum Seen {
     Snapshots(Snapshots),
     Worktrees(Worktrees),
     WorktreeChanges(WorktreeChanges),
+    Backups(Backups),
 }
 
 impl Seen {
@@ -74,6 +78,7 @@ impl Seen {
                 | (Question::Snapshots, Self::Snapshots(_))
                 | (Question::Worktrees { .. }, Self::Worktrees(_))
                 | (Question::WorktreeChanges { .. }, Self::WorktreeChanges(_))
+                | (Question::Backups, Self::Backups(_))
         )
     }
 }
@@ -84,7 +89,9 @@ impl Question {
     /// it is, without an end.
     pub fn is_slow(&self) -> bool {
         match self {
-            Self::Computer | Self::Processes | Self::Services | Self::Snapshots => false,
+            Self::Computer | Self::Processes | Self::Services | Self::Snapshots | Self::Backups => {
+                false
+            }
             // What is stored is there at once.
             Self::Projects { refresh, .. } | Self::Worktrees { refresh, .. } => *refresh,
             Self::Disk(ask) => ask.refresh,
@@ -143,6 +150,7 @@ pub fn answer(
         Question::WorktreeChanges { worktree } => {
             changes::answer(here, worktree, tell).map(Seen::WorktreeChanges)
         }
+        Question::Backups => backup::answer(here).map(Seen::Backups),
     }
 }
 

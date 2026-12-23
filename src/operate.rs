@@ -306,14 +306,22 @@ fn settle_one(
         }
         let mut tried = step.error.clone().map(Err);
         let after = hands.is_done(at(&operation, index), task, step.said.is_some());
-        let left = after.as_ref().ok().and_then(|after| after.left.as_ref());
+        // Nothing else goes on with a step that Fleet does itself. So the same command does
+        // the rest, if the step knows nothing better.
+        let is_own = task.goes_on_ms() == 0;
+        let again =
+            || String::from("It is not done, or only in part; the same command does the rest");
+        let left = after.as_ref().ok().filter(|after| !after.is_done);
+        let left = left.and_then(|after| after.left.clone().or_else(|| is_own.then(again)));
         if let Some(left) = left.filter(|_| !can_be_late) {
-            let what = match tried {
-                None => "Fleet was stopped while it did this",
-                Some(_) => "This was not finished",
+            let message = match &step.error {
+                None => format!("Fleet was stopped while it did this. {left}"),
+                // Why nobody could tell then. Now somebody can.
+                Some(then) => {
+                    format!("This was not finished. {left}. What was wrong before: {then}")
+                }
             };
-            let error = Error::new(ErrorCode::Interrupted, format!("{what}. {left}"));
-            tried = Some(Err(error));
+            tried = Some(Err(Error::new(ErrorCode::Interrupted, message)));
         }
         let (is_done, gone) = looked(after);
         let now = clock();

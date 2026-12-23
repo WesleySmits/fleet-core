@@ -1,11 +1,13 @@
 use std::fmt::Write as _;
+use std::str::FromStr;
 
-use fleet::error::{Error, printable};
+use fleet::error::{Error, ErrorCode, printable};
 use fleet::look::{Question, Seen, mixed_up};
 use fleet::model::worktree::{Reason, Size, Verdict, Worktree};
 use fleet::model::{
     CheckoutId, Merge, MergeState, SourceState, Staged, Unsaved, UnsavedKind, Wish,
 };
+use fleet::worktrees::backup::{BackupSeen, Backups};
 use fleet::worktrees::changes::{ChangeList, WorktreeChanges};
 use fleet::worktrees::{List, Worktrees};
 use lexopt::{Arg, ValueExt as _};
@@ -14,6 +16,49 @@ use super::look::{Place, ask, fit, look, since, size, state};
 use super::operate::carry_out;
 use super::projects::configured;
 use super::{Reply, config, once, usage};
+
+/// `fleet worktrees saved`. The exit code is 1 if one of them could not be read. One that
+/// went away with its project is no error, or this would never be 0 again.
+fn saved(mut args: lexopt::Parser, json: bool) -> Result<Reply, Error> {
+    let mut place = Place::default();
+    while let Some(arg) = args.next().map_err(usage)? {
+        match arg {
+            Arg::Long("target") => place.target(&mut args)?,
+            Arg::Long("config") => place.config(&mut args)?,
+            other => return Err(usage(other.unexpected())),
+        }
+    }
+    ask(place, &Question::Backups, json, |seen, title| {
+        let Seen::Backups(seen) = seen else {
+            return Err(mixed_up());
+        };
+        let mut reply = Reply::new(&seen, title.to_owned() + &backups(&seen))?;
+        let mut problems = seen.backups.iter().filter_map(|one| one.problem.as_ref());
+        reply.exit = u8::from(problems.any(|e| e.code != ErrorCode::MissingFile));
+        Ok(reply)
+    })
+}
+
+/// `fleet worktrees save` and `fleet worktrees restore`.
+fn change<T: FromStr<Err = Error>>(
+    mut args: lexopt::Parser,
+    expected: &str,
+    wish: impl FnOnce(T) -> Wish,
+    json: bool,
+) -> Result<Reply, Error> {
+    let (mut place, mut id, mut is_dry_run) = (Place::default(), None::<T>, false);
+    while let Some(arg) = args.next().map_err(usage)? {
+        match arg {
+            Arg::Long("dry-run") if !is_dry_run => is_dry_run = true,
+            Arg::Long("target") => place.target(&mut args)?,
+            Arg::Long("config") => place.config(&mut args)?,
+            Arg::Value(value) => once(&mut id, "ID", value.parse().map_err(usage)?)?,
+            other => return Err(usage(other.unexpected())),
+        }
+    }
+    let id = id.ok_or_else(|| usage(expected))?;
+    carry_out(place, &wish(id), is_dry_run, json)
+}
 
 /// `fleet worktrees changes`. The exit code is 1 if nobody can tell.
 fn changes(mut args: lexopt::Parser, json: bool) -> Result<Reply, Error> {
@@ -70,6 +115,20 @@ pub fn run(mut args: lexopt::Parser, json: bool) -> Result<Reply, Error> {
         match arg {
             Arg::Value(action) if action == "changes" && is_first => return changes(args, json),
             Arg::Value(action) if action == "remove" && is_first => return remove(args, json),
+            Arg::Value(action) if action == "saved" && is_first => return saved(args, json),
+            Arg::Value(action) if action == "save" && is_first => {
+                let wish = |worktree| Wish::SaveWorktree { worktree };
+                return change(args, "expected 'fleet worktrees save ID'", wish, json);
+            }
+            Arg::Value(action) if action == "restore" && is_first => {
+                let wish = |backup| Wish::RestoreWorktree { backup };
+                return change(
+                    args,
+                    "expected 'fleet worktrees restore BACKUP'",
+                    wish,
+                    json,
+                );
+            }
             Arg::Long("refresh") if !refresh => refresh = true,
             Arg::Long("target") => place.target(&mut args)?,
             Arg::Long("config") => place.config(&mut args)?,
@@ -122,6 +181,51 @@ fn text(seen: &Worktrees) -> String {
     }
     if let Some(processes) = &seen.processes {
         text += &state("\nPrograms", processes);
+    }
+    text
+}
+
+fn backups(seen: &Backups) -> String {
+    if seen.backups.is_empty() {
+        return "Fleet made no backup of a worktree here.\n".into();
+    }
+    let mut text = String::new();
+    for BackupSeen {
+        backup,
+        saved_at_ms,
+        folder,
+        path,
+        contents,
+        problem,
+    } in &seen.backups
+    {
+        let when = since(seen.now_ms, *saved_at_ms);
+        let _ = writeln!(text, "{backup}  saved {when}");
+        let _ = writeln!(text, "    From:  {}", printable(path));
+        let _ = writeln!(text, "    Is in: {}", printable(folder));
+        if let Some(contents) = contents {
+            let (left, all) = (contents.left, contents.changes);
+            let _ = match left {
+                0 => writeln!(
+                    text,
+                    "    Holds: nothing any more, all {all} are in the worktree"
+                ),
+                _ => {
+                    let bytes = size(contents.left_bytes);
+                    writeln!(text, "    Holds: {left} of {all} changes, {bytes}")
+                }
+            };
+        }
+        if let Some(e) = problem {
+            let _ = writeln!(text, "    {}: {e}", e.code);
+        }
+    }
+    if seen.left_out > 0 {
+        let _ = writeln!(
+            text,
+            "{} older ones do not fit in this list.",
+            seen.left_out
+        );
     }
     text
 }

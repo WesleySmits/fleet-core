@@ -61,7 +61,7 @@ target/release/fleet status --refresh
 
 [`fleet disk --refresh`](docs/disk.md) finds out what takes the space on your disks and what of it can be made or downloaded again, and `fleet disk` shows the last result. [`fleet disk clean PATH`](docs/disk.md#delete-some-of-it) deletes such a folder for good, on a Mac: it looks at every file again, shows what goes, and asks for a `yes`.
 
-[`fleet worktrees --refresh`](docs/worktrees.md) says which old Git worktrees can go, how much space they take, and why the others have to stay. `fleet worktrees changes ID` shows what one of them has that is in no commit. [`fleet worktrees remove ID`](docs/worktrees.md#remove-one) removes one for good, on a Mac: it looks at everything in it again, shows what goes, and asks for a `yes`. The branch stays.
+[`fleet worktrees --refresh`](docs/worktrees.md) says which old Git worktrees can go, how much space they take, and why the others have to stay. `fleet worktrees changes ID` shows what one of them has that is in no commit. [`fleet worktrees save ID`](docs/worktrees.md#move-them-to-a-backup) moves that to a backup, and `fleet worktrees restore BACKUP` puts it back without ever overwriting a file. [`fleet worktrees remove ID`](docs/worktrees.md#remove-one) removes one for good, on a Mac: it looks at everything in it again, shows what goes, and asks for a `yes`. The branch stays.
 
 ## Use a second computer
 

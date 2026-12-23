@@ -11,7 +11,7 @@ use crate::measure;
 use crate::model::{ContainerTask, MAX_STEPS, Millis, Refused, Task, Wish, is_id_of};
 use crate::operate::{After, Ask, At, Found, Hands, Ready, Tell};
 use crate::snapshots::Disks;
-use crate::worktrees::remove;
+use crate::worktrees::{remove, restore, save};
 
 /// What Docker does if the container says nothing about it.
 const PATIENCE_S: i64 = 10;
@@ -25,13 +25,15 @@ pub struct System<'a> {
     pub disks: Disks,
     /// A test can look at a worktree as somebody will in a few days.
     pub clock: fn() -> Millis,
-    /// What the last check found. The step that follows deletes only that.
+    /// What the last check found. The step that follows changes only that.
     held: RefCell<Option<Held>>,
 }
 
 enum Held {
     Folder(clean::Held),
     Worktree(remove::Held),
+    Save(Box<save::Held>),
+    Restore(Box<restore::Held>),
 }
 
 impl<'a> System<'a> {
@@ -69,6 +71,8 @@ impl Hands for System<'_> {
             Wish::ThinSnapshots { bytes } => self.disks.find_room(*bytes),
             Wish::CleanFolders { paths } => clean::find(self.places(), paths, tell),
             Wish::RemoveWorktrees { worktrees } => remove::find(&self.here(), worktrees, tell),
+            Wish::SaveWorktree { worktree } => save::find(&self.here(), worktree, tell),
+            Wish::RestoreWorktree { backup } => restore::find(&self.here(), backup, tell),
         }
     }
 
@@ -98,12 +102,22 @@ impl Hands for System<'_> {
                 let held = remove::check(&self.here(), planned, tell)?;
                 Ok(self.hold(held.map(Held::Worktree)))
             }
+            Task::SaveWorktree(planned) => {
+                let held = save::check(&self.here(), planned, tell)?;
+                self.held.replace(Some(Held::Save(Box::new(held))));
+                Ok(Ready::Yes)
+            }
+            Task::RestoreWorktree(planned) => {
+                let held = restore::check(&self.here(), planned, tell)?;
+                self.held.replace(Some(Held::Restore(Box::new(held))));
+                Ok(Ready::Yes)
+            }
         }
     }
 
     fn carry_out(
         &self,
-        _: At<'_>,
+        at: At<'_>,
         task: &Task,
         tell: &mut Tell<'_>,
     ) -> Result<Option<String>, Error> {
@@ -137,10 +151,18 @@ impl Hands for System<'_> {
                 }
                 _ => Err(outdated("nobody looked at this worktree first")),
             },
+            Task::SaveWorktree(planned) => match self.held.take() {
+                Some(Held::Save(held)) => save::save(&self.here(), *held, at.run, planned, tell),
+                _ => Err(outdated("nobody looked at this worktree first")),
+            },
+            Task::RestoreWorktree(_) => match self.held.take() {
+                Some(Held::Restore(held)) => restore::restore(*held, tell).map(|()| None),
+                _ => Err(outdated("nobody looked at this worktree first")),
+            },
         }
     }
 
-    fn is_done(&self, _: At<'_>, task: &Task, ended_well: bool) -> Result<After, Error> {
+    fn is_done(&self, at: At<'_>, task: &Task, ended_well: bool) -> Result<After, Error> {
         match task {
             Task::StopContainer(planned) => {
                 let container = self.docker(planned)?.container(&planned.id)?;
@@ -150,6 +172,8 @@ impl Hands for System<'_> {
             Task::ThinSnapshots(planned) => self.disks.is_thinned(planned, ended_well),
             Task::CleanFolder(planned) => clean::is_gone(planned).map(After::from),
             Task::RemoveWorktree(planned) => remove::is_done(planned),
+            Task::SaveWorktree(planned) => save::is_saved(at.run, planned),
+            Task::RestoreWorktree(planned) => restore::is_restored(planned).map(After::from),
         }
     }
 }

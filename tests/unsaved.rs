@@ -29,7 +29,11 @@ use std::process::{Command, Stdio};
 use fleet::contract::{Message, decode, encode};
 use fleet::error::ErrorCode;
 use fleet::measure::clock;
-use fleet::model::{SourceState, Staged, Unsaved, UnsavedKind};
+use fleet::model::{
+    ABOUT, BackupRecord, Committed, Digest, Form, Manifest, RunId, SavedEntry, SourceState, Staged,
+    Unsaved, UnsavedKind,
+};
+use fleet::worktrees::backup::{BackupContents, Backups};
 use fleet::worktrees::changes::{WorktreeChanges, answer};
 use repository::{git, repository};
 use route::{Two, perform};
@@ -405,6 +409,115 @@ fn a_paired_computer_shows_its_own_changes() {
     assert_eq!(all(&seen)[0].path, "new");
 }
 
+fn saved(shop: &Shop) -> (String, Option<i32>, Backups) {
+    let (text, out) = shop.world.both(&["worktrees", "saved"]);
+    (text, out.status.code(), decode(&out.stdout).unwrap())
+}
+
+/// A backup as `save` makes it, of a file that was changed, one that was deleted, and
+/// a new one.
+fn backup(shop: &Shop, number: u8) -> BackupRecord {
+    let backup = RunId::from_random([number; 16]);
+    let folder = shop.main.join(format!(".git/fleet-saved/{backup}"));
+    let committed = Committed {
+        object: shop.git(&["rev-parse", "HEAD:gone"]),
+        form: Form::File,
+        bytes: 4,
+        digest: Digest::of(b"old\n"),
+    };
+    let entry = |path: &str, kind, committed| SavedEntry {
+        path: path.into(),
+        kind,
+        is_folder: false,
+        was_staged: false,
+        disk_bytes: (kind != UnsavedKind::Deleted).then_some(4096),
+        committed,
+    };
+    let path = shop.side.to_str().unwrap().to_owned();
+    let manifest = Manifest {
+        about: ABOUT.into(),
+        backup: backup.clone(),
+        saved_at_ms: number.into(),
+        worktree: shop.id.clone(),
+        path: path.clone(),
+        branch: Some("side".into()),
+        head: None,
+        entries: vec![
+            entry("changed", UnsavedKind::Changed, Some(committed.clone())),
+            entry("gone", UnsavedKind::Deleted, Some(committed)),
+            entry("new", UnsavedKind::New, None),
+        ],
+    };
+    write(&folder.join("files/changed"), "new\n");
+    write(&folder.join("files/new"), "new\n");
+    fs::create_dir(folder.join("committed")).unwrap();
+    fs::write(folder.join("manifest.json"), encode(&manifest).unwrap()).unwrap();
+    let record = BackupRecord {
+        backup: backup.clone(),
+        folder: folder.to_str().unwrap().into(),
+        path,
+        saved_at_ms: number.into(),
+    };
+    let store = shop.world.store();
+    let name = format!("backups/{backup}.json");
+    store.create(&name, &encode(&record).unwrap()).unwrap();
+    record
+}
+
+#[test]
+fn it_tells_which_backups_there_are_and_what_is_still_in_them() {
+    let shop = Shop::new();
+    let (text, code, seen) = saved(&shop);
+    assert_eq!((code, seen.backups.len()), (Some(0), 0), "{text}");
+    let (old, new) = (backup(&shop, 1), backup(&shop, 2));
+    // One went back to the worktree, and of the other the deletion.
+    let folder = std::path::Path::new(&old.folder);
+    fs::remove_file(folder.join("files/new")).unwrap();
+    write(&folder.join("committed/gone"), "old\n");
+    let before = snapshot(&shop.world.path(""));
+    let (text, code, seen) = saved(&shop);
+    assert_eq!(code, Some(0), "{text}");
+    let of = |record: &BackupRecord| {
+        let one = seen.backups.iter().find(|one| one.backup == record.backup);
+        one.unwrap().contents.clone().unwrap()
+    };
+    assert_eq!(seen.backups[0].backup, new.backup);
+    assert_eq!(
+        of(&new),
+        BackupContents {
+            branch: Some("side".into()),
+            head: None,
+            changes: 3,
+            left: 3,
+            left_bytes: 8192,
+        }
+    );
+    assert_eq!((of(&old).left, of(&old).left_bytes), (1, 4096));
+    assert!(text.contains(&new.folder), "{text}");
+    assert!(text.contains("1 of 3 changes"), "{text}");
+    assert_eq!(snapshot(&shop.world.path("")), before);
+}
+
+#[test]
+fn a_backup_that_cannot_be_read_does_not_hide_the_others() {
+    let shop = Shop::new();
+    let [gone, broken, _] = [1, 2, 3].map(|number| backup(&shop, number));
+    // A project that was thrown away takes its backups with it. That is no failure.
+    fs::remove_dir_all(&gone.folder).unwrap();
+    let (text, code, seen) = saved(&shop);
+    assert_eq!(code, Some(0), "{text}");
+    let problem = seen.backups[2].problem.as_ref().unwrap();
+    assert_eq!(problem.code, ErrorCode::MissingFile);
+    // A link would lead to files that are not in the backup.
+    let files = std::path::Path::new(&broken.folder).join("files");
+    fs::remove_dir_all(&files).unwrap();
+    symlink(&shop.main, &files).unwrap();
+    let (text, code, seen) = saved(&shop);
+    assert_eq!(code, Some(1), "{text}");
+    assert!(seen.backups[0].contents.is_some());
+    assert!(seen.backups[1].contents.is_none(), "{text}");
+}
+
 /// The fields and values that a client can count on, and no others.
 #[test]
 fn clients_can_rely_on_this_document() {
@@ -415,4 +528,5 @@ fn clients_can_rely_on_this_document() {
         assert_eq!(now, promised);
     }
     keeps::<WorktreeChanges>(include_bytes!("client/worktree-changes.json"));
+    keeps::<Backups>(include_bytes!("client/backups.json"));
 }

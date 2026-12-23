@@ -1,5 +1,5 @@
 //! Asks a program of the system something. It gets fixed arguments, almost no
-//! environment and no input, and it cannot run or talk without end. What it
+//! environment and no input except a file, and it cannot run or talk without end. What it
 //! started itself ends with it.
 
 use std::ffi::{OsStr, OsString};
@@ -41,6 +41,8 @@ pub struct Tool {
     program: PathBuf,
     args: Vec<OsString>,
     env: Vec<(OsString, OsString)>,
+    input: Option<File>,
+    output: Option<File>,
     limit: Duration,
     most: usize,
 }
@@ -82,6 +84,8 @@ impl Tool {
             program: program.into(),
             args: Vec::new(),
             env: Vec::new(),
+            input: None,
+            output: None,
             limit: Duration::from_secs(10),
             most: 4 * 1024 * 1024,
         }
@@ -95,6 +99,19 @@ impl Tool {
 
     pub fn env(mut self, name: impl Into<OsString>, value: impl Into<OsString>) -> Self {
         self.env.push((name.into(), value.into()));
+        self
+    }
+
+    /// It reads this file, from where it is now.
+    pub fn input(mut self, input: File) -> Self {
+        self.input = Some(input);
+        self
+    }
+
+    /// It writes its output here, and [`Told::output`] stays empty. For what is too
+    /// large to keep in memory.
+    pub fn output(mut self, output: File) -> Self {
+        self.output = Some(output);
         self
     }
 
@@ -135,7 +152,11 @@ impl Tool {
         let failed = |e: io::Error| Error::new(ErrorCode::Internal, format!("{name}: {e}"));
         let deadline = Instant::now() + self.limit;
         let mut child = self.start(&name)?;
-        let mut output = Stream::new(child.child.stdout.take()).map_err(failed)?;
+        let mut output = match self.output {
+            Some(_) => Stream::none(),
+            None => Stream::new(child.child.stdout.take()),
+        }
+        .map_err(failed)?;
         let mut errors = Stream::new(child.child.stderr.take()).map_err(failed)?;
         let (mut ended, mut asked) = (None::<Instant>, Instant::now());
         let mut is_talking = true;
@@ -194,6 +215,13 @@ impl Tool {
     }
 
     fn start(&self, name: &str) -> Result<Running, Error> {
+        let given = |file: &Option<File>, other: fn() -> Stdio| match file {
+            Some(file) => file.try_clone().map(Stdio::from),
+            None => Ok(other()),
+        };
+        let failed = |e: io::Error| Error::new(ErrorCode::Internal, format!("{name}: {e}"));
+        let input = given(&self.input, Stdio::null).map_err(failed)?;
+        let output = given(&self.output, Stdio::piped).map_err(failed)?;
         let mut command = Command::new(&self.program);
         command
             .args(&self.args)
@@ -206,8 +234,8 @@ impl Tool {
             .envs([("PATH", PATH), ("LC_ALL", "C")])
             .envs(self.env.iter().map(|(name, value)| (name, value)))
             .current_dir("/")
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
+            .stdin(input)
+            .stdout(output)
             .stderr(Stdio::piped())
             // A group of its own, to end all of it at once.
             .process_group(0);
@@ -319,6 +347,15 @@ impl Stream {
         })
     }
 
+    /// One that is over already.
+    fn none() -> io::Result<Self> {
+        Ok(Self {
+            file: File::open("/dev/null")?,
+            taken: Vec::new(),
+            is_over: true,
+        })
+    }
+
     /// Takes one part of what is there, and never waits. Says if there was one.
     fn take(&mut self) -> io::Result<bool> {
         if self.is_over {
@@ -391,6 +428,20 @@ mod tests {
         let stop = |_: &mut Vec<u8>| Err(Error::new(ErrorCode::InvalidMessage, "odd"));
         let error = tool.run_using(&mut || Ok(()), &mut { stop }).unwrap_err();
         assert_eq!(error.code, ErrorCode::InvalidMessage);
+    }
+
+    #[test]
+    fn it_can_read_and_write_a_file() {
+        let folder = tempfile::tempdir().unwrap();
+        let [from, to] = ["from", "to"].map(|name| folder.path().join(name));
+        std::fs::write(&from, "a\nb\n").unwrap();
+        let copy = shell("cat; echo err >&2; exit 3")
+            .input(File::open(&from).unwrap())
+            .output(File::create(&to).unwrap());
+        let told = copy.run().unwrap();
+        assert_eq!((told.code, &*told.errors), (Some(3), "err\n"));
+        assert_eq!(told.output, b"");
+        assert_eq!(std::fs::read(&to).unwrap(), b"a\nb\n");
     }
 
     #[test]

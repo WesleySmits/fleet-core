@@ -1,6 +1,7 @@
 //! Types and decisions. Nothing in here reads a file, a socket or a clock;
 //! callers pass the time in.
 
+mod backup;
 mod desired;
 mod digest;
 mod folder;
@@ -20,6 +21,7 @@ mod recovery;
 mod removal;
 mod rollback;
 mod run;
+mod saving;
 mod sent;
 mod snapshot;
 mod source;
@@ -28,6 +30,7 @@ mod task;
 mod unsaved;
 pub mod worktree;
 
+pub use backup::{ABOUT, BackupRecord, Committed, Form, MAX_SAVED, Manifest, SavedEntry, clash};
 pub use desired::{Desired, DesiredTarget, Platform, Route, Selection, Wanted};
 pub(crate) use desired::{link_clashes, walk};
 pub use digest::Digest;
@@ -77,6 +80,7 @@ pub use removal::WorktreeTask;
 pub(crate) use rollback::recorded_in;
 pub use rollback::{Maker, reverse};
 pub use run::{Run, RunState};
+pub use saving::{MAX_NAMED, Moved, RestoreTask, SaveTask};
 pub use sent::Sent;
 pub use snapshot::{
     DATA, MAX_FREED, NamedSnapshot, Snapshot, SnapshotKind, SnapshotTask, ThinTask, VolumeAt,

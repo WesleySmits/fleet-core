@@ -111,6 +111,13 @@ Commands:
   worktrees remove ID... [--target ID [--config PATH]] [--dry-run]
                                   Remove these worktrees, which cannot be undone; the branches
                                   stay. It looks at them again, shows them and asks first
+  worktrees saved [--target ID [--config PATH]]
+                                  Show the backups of such changes, and where they are
+  worktrees save ID [--target ID [--config PATH]] [--dry-run]
+                                  Move such changes to a backup. The worktree is
+                                  then as its last commit
+  worktrees restore BACKUP [--target ID [--config PATH]] [--dry-run]
+                                  Put such a backup back. It never overwrites anything
 ";
 
 #[derive(Serialize, Deserialize)]

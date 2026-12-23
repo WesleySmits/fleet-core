@@ -1,0 +1,35 @@
+{
+  "schema": "fleet.backups",
+  "version": { "major": 1, "minor": 0 },
+  "data": {
+    "now_ms": 1767225660000,
+    "backups": [
+      {
+        "backup": "0123456789abcdef0123456789abcdef",
+        "saved_at_ms": 1767222000000,
+        "folder": "/home/example/Projects/shop/.git/fleet-saved/0123456789abcdef0123456789abcdef",
+        "path": "/home/example/worktrees/shop/cart",
+        "contents": {
+          "branch": "cart",
+          "head": "1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d",
+          "changes": 3,
+          "left": 2,
+          "left_bytes": 8192
+        },
+        "problem": null
+      },
+      {
+        "backup": "fedcba9876543210fedcba9876543210",
+        "saved_at_ms": 1767135600000,
+        "folder": "/home/example/Projects/old/.git/fleet-saved/fedcba9876543210fedcba9876543210",
+        "path": "/home/example/worktrees/old/fix",
+        "contents": null,
+        "problem": {
+          "code": "missing-file",
+          "message": "/home/example/Projects/old/.git/fleet-saved/fedcba9876543210fedcba9876543210 is not there"
+        }
+      }
+    ],
+    "left_out": 0
+  }
+}

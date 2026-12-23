@@ -33,6 +33,7 @@ use crate::store::Store;
 
 pub use find::{Category, WayBack};
 pub use item::{Suggestion, Suggestions};
+pub(crate) use system::open_exactly;
 pub use volumes::Volume;
 
 /// What to show.
@@ -167,7 +168,7 @@ const MOST_FOLDERS: usize = 10;
 const LEVELS: usize = 3;
 const MOST_FILES: usize = 20;
 const MOST_LISTED: usize = 20;
-/// Somebody who asks what is in a worktree has to know all of them.
+/// What moves these to a backup has to know all of them.
 const MOST_SECRETS: usize = 1000;
 const MOST_SUGGESTIONS: usize = 500;
 const MOST_CACHES: usize = 50;
