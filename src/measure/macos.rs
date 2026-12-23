@@ -4,6 +4,7 @@
 // calls, which have not changed for many years, so it does without.
 #![allow(deprecated)]
 
+use std::ffi::CStr;
 use std::ptr::null_mut;
 
 use super::failed;
@@ -49,18 +50,62 @@ fn used_pages(pages: &libc::vm_statistics64) -> u64 {
 }
 
 fn total_memory() -> Result<u64, Error> {
-    let mut total = 0_u64;
-    let mut size = size_of::<u64>();
-    // SAFETY: the name ends in a zero byte. `total` and `size` live during the
-    // call, and `size` is the size of `total`, so nothing is written past it.
+    sysctl_number(c"hw.memsize")
+}
+
+/// A value of the system in at most this many bytes, and how many it has.
+fn sysctl<const MOST: usize>(name: &CStr) -> Result<([u8; MOST], usize), Error> {
+    let mut value = [0; MOST];
+    let mut size = MOST;
+    // SAFETY: `name` ends in a zero byte. `value` and `size` live during the call,
+    // and `size` is the size of `value`, so nothing is written past it.
     let status = unsafe {
-        let total = (&raw mut total).cast();
-        libc::sysctlbyname(c"hw.memsize".as_ptr(), total, &mut size, null_mut(), 0)
+        let value = value.as_mut_ptr().cast();
+        libc::sysctlbyname(name.as_ptr(), value, &mut size, null_mut(), 0)
     };
-    if status != 0 || size != size_of::<u64>() {
-        return Err(failed("macOS does not say how much memory there is"));
+    match status {
+        0 => Ok((value, size)),
+        _ => Err(unknown(name)),
     }
-    Ok(total)
+}
+
+fn unknown(name: &CStr) -> Error {
+    failed(format!(
+        "macOS does not say what {} is",
+        name.to_string_lossy()
+    ))
+}
+
+pub fn sysctl_text(name: &CStr) -> Result<String, Error> {
+    let (value, size) = sysctl::<256>(name)?;
+    let text = CStr::from_bytes_until_nul(&value[..size]).ok();
+    let text = text.and_then(|text| text.to_str().ok());
+    text.filter(|text| !text.is_empty())
+        .map(str::to_owned)
+        .ok_or_else(|| unknown(name))
+}
+
+/// Some numbers have four bytes and some eight.
+pub fn sysctl_number(name: &CStr) -> Result<u64, Error> {
+    let (value, size) = sysctl::<8>(name)?;
+    let half = || u32::from_ne_bytes([value[0], value[1], value[2], value[3]]);
+    match size {
+        8 => Ok(u64::from_ne_bytes(value)),
+        4 => Ok(half().into()),
+        _ => Err(unknown(name)),
+    }
+}
+
+/// A moment in milliseconds since 1970.
+pub fn sysctl_time(name: &CStr) -> Result<u64, Error> {
+    // Seconds in eight bytes, microseconds in four, and four that mean nothing.
+    let (value, size) = sysctl::<16>(name)?;
+    let seconds = value.first_chunk().map(|bytes| i64::from_ne_bytes(*bytes));
+    let seconds = seconds.and_then(|seconds| u64::try_from(seconds).ok());
+    match (seconds, size) {
+        (Some(seconds), 16) => Ok(seconds * 1000),
+        _ => Err(unknown(name)),
+    }
 }
 
 /// Fills `info`. An older macOS may leave the last fields as they are.

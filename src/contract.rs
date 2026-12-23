@@ -41,6 +41,8 @@ pub trait Message: Serialize + DeserializeOwned {
 
 impl Message for Error {
     const SCHEMA: &'static str = "fleet.error";
+    /// 1.1: `not-installed` and `timed-out`.
+    const VERSION: Version = Version { major: 1, minor: 1 };
 }
 
 /// Writes one document as a single line without the line ending. The same value

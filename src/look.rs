@@ -1,0 +1,96 @@
+//! Questions about this computer that take more than measuring it. The same code
+//! answers a person here and [the worker](crate::worker) for another computer.
+//! `docs/readers.md` says what every reader has to keep to.
+
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+use serde::{Deserialize, Serialize};
+
+use crate::computer::{self, Computer};
+use crate::error::{Error, ErrorCode};
+use crate::model::Millis;
+
+/// Everything that can be asked. It is a closed list, and none of it holds a
+/// command, a program or an option of one.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+pub enum Question {
+    /// Which computer this is.
+    Computer,
+}
+
+/// The answer to the question with the same name.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+pub enum Seen {
+    Computer(Computer),
+}
+
+impl Seen {
+    pub fn answers(&self, question: &Question) -> bool {
+        match (question, self) {
+            (Question::Computer, Self::Computer(_)) => true,
+        }
+    }
+}
+
+/// How far a question is that takes long. Only to show: the numbers can stand
+/// still, and nobody knows how much there is.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Progress {
+    pub items: u64,
+    pub bytes: u64,
+    /// What it is looking at. It can hold any character, so quote it.
+    pub at: Option<String>,
+}
+
+/// What a reader needs to know about where it runs.
+#[derive(Clone, Copy)]
+pub struct Here<'a> {
+    /// The state folder. It can be missing.
+    pub root: &'a Path,
+    pub home: Option<&'a Path>,
+    pub clock: fn() -> Millis,
+}
+
+/// Looks, and tells in the meantime how far it is. An error of `tell` means that
+/// nobody waits for the answer any more: the reader stops at once and returns it.
+///
+/// A question that can take more than ten seconds has to tell something at least
+/// that often. What could not be read is in the answer, see
+/// [`Source`](crate::model::Source). An error means that there is no answer at all.
+pub fn answer(
+    question: &Question,
+    here: &Here<'_>,
+    tell: &mut dyn FnMut(Progress) -> Result<(), Error>,
+) -> Result<Seen, Error> {
+    let _ = tell;
+    match question {
+        Question::Computer => Ok(Seen::Computer(computer::read(here.clock))),
+    }
+}
+
+/// How often it helps to hear about progress.
+pub const PACE: Duration = Duration::from_millis(250);
+
+/// Passes on at most one progress each [`PACE`], so that a reader can tell as
+/// often as it likes.
+pub fn paced(
+    mut tell: impl FnMut(Progress) -> Result<(), Error>,
+) -> impl FnMut(Progress) -> Result<(), Error> {
+    let mut last = None::<Instant>;
+    move |progress| {
+        if last.is_some_and(|last| last.elapsed() < PACE) {
+            return Ok(());
+        }
+        last = Some(Instant::now());
+        tell(progress)
+    }
+}
+
+/// For a caller that got the answer to another question, which cannot happen.
+pub fn mixed_up() -> Error {
+    Error::new(ErrorCode::Internal, "the answer is about something else")
+}

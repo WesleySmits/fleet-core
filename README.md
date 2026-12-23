@@ -51,6 +51,8 @@ target/release/fleet rollback 65e814b7
 target/release/fleet status --refresh
 ```
 
+[`fleet computer`](docs/computer.md) says which computer this is, with its system, model, processor and memory. This and [all other commands that look](docs/readers.md) change nothing, also work for a paired computer with `--target`, and say what they could not read.
+
 ## Use a second computer
 
 [Pair it](docs/pairing.md) once, and `fleet status --target laptop --refresh` measures that one over your own SSH connection. [`fleet worker`](docs/worker.md) is what answers there: a fixed list of questions, only for the computer that it is paired with.

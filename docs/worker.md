@@ -14,6 +14,7 @@ These are all the requests. None of them holds a command or an option, or says w
 | `pair` | `paired`: what this computer says about itself. Only if the other side knows the code of an open offer |
 | `authenticate` | `authenticated`: the other side proved that it is the paired controller |
 | `observe` | `status`: measures processor, memory and disk use, [like `fleet status --refresh`](status.md), but stores nothing. This takes about a second |
+| `look` | `seen`: the answer to one [question about this computer](readers.md), like the command with the same name gives. Before it any number of `progress` can come |
 | `inspect` | `run-report`: what [`fleet inspect`](apply.md) says about one run. It needs the whole ID |
 | `propose` | `plan-answer`: the answer of [`fleet plan`](plan.md) for one skill. The request holds what a configuration and lock file would say about it. The plan is stored here |
 | `propose-rollback` | `plan-answer`: the same for a plan that puts back what one run changed. Also stored here |
@@ -24,7 +25,7 @@ These are all the requests. None of them holds a command or an option, or says w
 
 Everything after `authenticate` works only with it, and only while [the pairing](pairing.md) is there. Without that the worker tells its version, platform and clock, and nothing else. A `hello` with a known pairing also gets the name and random ID of this computer.
 
-The worker starts no other program, opens no port and uses no network. `observe` and `inspect` change no file and hold no lock. `pair` uses up an offer and stores the pairing, or counts a wrong code; without an offer it changes nothing. No request makes the state folder. When the worker ends, nothing else stays behind.
+The worker opens no port and uses no network. It starts no other program, except for `look`: some questions need a program of the operating system, and those that Fleet starts are [a fixed list](readers.md#programs-that-fleet-starts). A request can never name one. `observe` and `inspect` change no file and hold no lock. `look` changes nothing that it looks at. `pair` uses up an offer and stores the pairing, or counts a wrong code; without an offer it changes nothing. No request makes the state folder. When the worker ends, nothing else stays behind.
 
 ## What a controller can change
 
@@ -50,14 +51,16 @@ Only `objects` is followed by something else: the contents of the files in its `
 The documents follow [the contracts](contracts.md#json-documents). Requests are `fleet.request` and answers `fleet.reply`. This is a whole conversation, without the first five bytes of each message:
 
 ```json
-{"data":{"hello":{"program":"0.1.0","protocol":{"major":1,"minor":0},"session":{"nonce":"<64 digits>","pairing":"<32 digits>"}}},"schema":"fleet.request","version":{"major":1,"minor":0}}
-{"data":{"welcome":{"now_ms":1767225600000,"nonce":"<64 digits>","paired":{"proof":"<64 digits>","target":{"id":"laptop","instance":"<32 digits>"}},"platform":"macos-arm64","program":"0.1.0","protocol":{"major":1,"minor":0}}},"schema":"fleet.reply","version":{"major":1,"minor":0}}
-{"data":{"authenticate":{"proof":"<64 digits>"}},"schema":"fleet.request","version":{"major":1,"minor":0}}
-{"data":"authenticated","schema":"fleet.reply","version":{"major":1,"minor":0}}
-{"data":"observe","schema":"fleet.request","version":{"major":1,"minor":0}}
-{"data":{"status":{...}},"schema":"fleet.reply","version":{"major":1,"minor":0}}
-{"data":{"inspect":{"run":"65e814b7c0de4a5f9b1d2e3f40516273"}},"schema":"fleet.request","version":{"major":1,"minor":0}}
-{"data":{"run-report":{...}},"schema":"fleet.reply","version":{"major":1,"minor":0}}
+{"data":{"hello":{"program":"0.1.0","protocol":{"major":1,"minor":0},"session":{"nonce":"<64 digits>","pairing":"<32 digits>"}}},"schema":"fleet.request","version":{"major":1,"minor":1}}
+{"data":{"welcome":{"now_ms":1767225600000,"nonce":"<64 digits>","paired":{"proof":"<64 digits>","target":{"id":"laptop","instance":"<32 digits>"}},"platform":"macos-arm64","program":"0.1.0","protocol":{"major":1,"minor":0}}},"schema":"fleet.reply","version":{"major":1,"minor":1}}
+{"data":{"authenticate":{"proof":"<64 digits>"}},"schema":"fleet.request","version":{"major":1,"minor":1}}
+{"data":"authenticated","schema":"fleet.reply","version":{"major":1,"minor":1}}
+{"data":"observe","schema":"fleet.request","version":{"major":1,"minor":1}}
+{"data":{"status":{...}},"schema":"fleet.reply","version":{"major":1,"minor":1}}
+{"data":{"look":{"question":"computer"}},"schema":"fleet.request","version":{"major":1,"minor":1}}
+{"data":{"seen":{"computer":{...}}},"schema":"fleet.reply","version":{"major":1,"minor":1}}
+{"data":{"inspect":{"run":"65e814b7c0de4a5f9b1d2e3f40516273"}},"schema":"fleet.request","version":{"major":1,"minor":1}}
+{"data":{"run-report":{...}},"schema":"fleet.reply","version":{"major":1,"minor":1}}
 ```
 
 - All these digits are lowercase hexadecimal. [How the proofs are made](pairing.md#the-conversation).
@@ -66,6 +69,7 @@ The documents follow [the contracts](contracts.md#json-documents). Requests are 
 - `propose` has `ask`, with `target`, `product` and `skill`, and `desired`, with `owner`, the digests `config` and `lock`, and `packages`, each like in a plan. `apply` has `run` and `grant`. `objects` has `run` and `list`. The other requests for changes only have `run`.
 - `plan-answer` holds the fields of a `fleet.plan-answer`, `missing` is a list of digests, and `ended` has `applied` and `report`. In a plan that a controller asked for, `sources` is `null`.
 - `status` holds the fields of a `fleet.status` document and `run-report` those of a `fleet.run-report`.
+- `progress` has `items`, `bytes` and `at`, which is `null` or what the worker is looking at. It is only there to show, and it can hold any character. It comes at least every ten seconds while a question takes that long, so silence means that something is wrong. It belongs to the `look` that is being answered, and `seen` or `error` still follows.
 - `program` is the version of the program that speaks. It is only shown to people.
 - Any request can get `{"error":{"code":"...","message":"..."}}` instead, with the fields of a `fleet.error`.
 - Answers come in the order of the requests. You may send the next request before you have the answer, but keep reading meanwhile: if nobody reads the answers, the worker stops reading too, and both sides wait forever.
@@ -99,6 +103,7 @@ It does not judge a plan. Whoever shows one for approval has to check first that
 
 ## What you cannot rely on
 
+- **That it stops at once.** If you close the connection during a `look`, the worker notices it when it wants to say how far it is, and then stops.
 - **How long it takes.** Neither side has a time limit of its own. The client waits as long as the stream stays open and nothing comes. Whoever makes the connection has to end it, as Fleet does [over SSH](pairing.md#when-it-does-not-work).
 - **Secrecy and origin.** The messages are not encrypted, and the proofs do not cover the answers that follow them. That is up to the connection.
 - **An answer that did not come.** If the connection breaks, ask again in a new conversation. `inspect` tells what a run did. It is also safe to repeat `apply` or `reconcile` for the same run: a run that is finished is not carried out twice, and you get its outcome. After a lost answer to `pair`, make a new offer.

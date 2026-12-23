@@ -3,7 +3,8 @@ use std::io::{stdin, stdout};
 use std::path::Path;
 
 use fleet::error::Error;
-use fleet::measure::this_computer;
+use fleet::look::Here;
+use fleet::measure::{clock, this_computer};
 use fleet::store::state_root;
 use fleet::worker::serve;
 
@@ -18,6 +19,11 @@ pub fn run(args: lexopt::Parser, json: bool) -> Result<(), Error> {
     no_more(args)?;
     let root = state_root(|name| var_os(name))?;
     let home = var_os("HOME");
-    let measure = || this_computer(home.as_deref().map(Path::new));
-    serve(stdin().lock(), stdout().lock(), &root, measure)
+    let here = Here {
+        root: &root,
+        home: home.as_deref().map(Path::new),
+        clock,
+    };
+    let measure = || this_computer(here.home);
+    serve(stdin().lock(), stdout().lock(), &here, measure)
 }

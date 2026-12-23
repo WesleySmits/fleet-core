@@ -1,6 +1,6 @@
 {
   "schema": "fleet.error",
-  "version": {"major": 1, "minor": 0},
+  "version": {"major": 1, "minor": 1},
   "data": {
     "code": "usage",
     "message": "for people"

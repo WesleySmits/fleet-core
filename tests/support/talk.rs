@@ -11,6 +11,7 @@ use std::sync::Mutex;
 
 use fleet::contract::{Message, Version, decode, digest, encode};
 use fleet::error::Error;
+use fleet::look::Here;
 use fleet::measure::clock;
 use fleet::model::*;
 use fleet::pair;
@@ -32,6 +33,15 @@ pub fn request(request: &Request) -> Vec<u8> {
 
 pub fn reply(reply: &Reply) -> Vec<u8> {
     frame(b'J', &encode(reply).unwrap())
+}
+
+/// A worker in this process, with this state folder and no home folder.
+pub fn here(root: &Path) -> Here<'_> {
+    Here {
+        root,
+        home: None,
+        clock,
+    }
 }
 
 /// Without a pairing.

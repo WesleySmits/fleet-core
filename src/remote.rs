@@ -11,6 +11,7 @@ use rustix::fs::{Access, access};
 
 use crate::contract::{decode, encode};
 use crate::error::{Error, ErrorCode};
+use crate::look::{Progress, Question, Seen};
 use crate::model::{
     Attempt, Code, Desired, Enrolment, Millis, Observation, Paired, Reading, Route, TargetId,
 };
@@ -161,6 +162,30 @@ pub fn refresh(
         Err(Error::new(ErrorCode::Busy, message))
     };
     status::refresh_if(&store, Some(id), ask, still_paired, &clock)
+}
+
+/// Lets this target look at something, and stores nothing here. It gets `limit`
+/// again each time that it says how far it is. If this ends, so does the looking.
+pub fn look(
+    root: &Path,
+    desired: &Desired,
+    id: &TargetId,
+    question: &Question,
+    limit: Duration,
+    mut show: impl FnMut(Progress),
+) -> Result<Seen, Error> {
+    let route = route(desired, id)?;
+    let store = Store::open_existing(root)?.ok_or_else(|| unknown(id))?;
+    let (paired, _) = known(&store, desired, id)?;
+    let answer = talk(route, limit, PATIENCE, |connection| {
+        let (mut client, _) = Client::open(connection, connection, &paired)?;
+        connection.more_time();
+        client.look(question, |progress| {
+            connection.more_time();
+            show(progress);
+        })
+    });
+    answer.map_err(|e| advise(id, e))
 }
 
 /// The pairing with this target, which has to be what the configuration is about

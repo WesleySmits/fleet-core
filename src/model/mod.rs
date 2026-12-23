@@ -14,6 +14,7 @@ mod recovery;
 mod rollback;
 mod run;
 mod sent;
+mod source;
 mod status;
 
 pub use desired::{Desired, DesiredTarget, Platform, Route, Selection, Wanted};
@@ -46,6 +47,7 @@ pub(crate) use rollback::recorded_in;
 pub use rollback::{Maker, reverse};
 pub use run::{Run, RunState};
 pub use sent::Sent;
+pub use source::{Problem, Problems, Source, SourceState};
 pub use status::{
     Attempt, BasisPoints, FRESH_MS, Failure, Measured, Observation, Reading, Ticks, Usage,
 };

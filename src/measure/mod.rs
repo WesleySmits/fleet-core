@@ -1,6 +1,7 @@
 //! Asks the operating system how busy this computer is. `docs/status.md` says
 //! what exactly each number means.
 
+pub mod about;
 #[cfg(any(target_os = "linux", test))]
 mod linux;
 #[cfg(target_os = "macos")]

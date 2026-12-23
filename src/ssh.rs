@@ -8,7 +8,6 @@ use std::io::{self, ErrorKind, Read, Write};
 use std::os::fd::OwnedFd;
 use std::path::Path;
 use std::process::{Child, Command, ExitStatus, Stdio};
-use std::sync::{Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -18,6 +17,7 @@ use rustix::process::{Pid, Signal, kill_process};
 
 use crate::error::{Error, ErrorCode, quoted};
 use crate::model::Route;
+use crate::tool::spawn;
 
 const SSH: &str = "/usr/bin/ssh";
 
@@ -111,15 +111,6 @@ fn with<T>(
     let result = work(&connection);
     let end = connection.end(&mut child, leave);
     result.map_err(|e| end.explain(e, host))
-}
-
-/// Starts one program at a time. macOS makes a pipe and marks it as not for other
-/// programs in two steps. A program that another thread starts in between gets a
-/// copy of its ends, and then this conversation does not end before that one.
-fn spawn(command: &mut Command) -> io::Result<Child> {
-    static ALONE: Mutex<()> = Mutex::new(());
-    let _alone = ALONE.lock().unwrap_or_else(PoisonError::into_inner);
-    command.spawn()
 }
 
 /// Whatever happens, no process stays behind and none is left unwaited for.

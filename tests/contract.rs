@@ -220,7 +220,7 @@ fn codes_and_schemas_are_stable() {
     let error = Error::new(ErrorCode::ForeignOwner, "no");
     assert_eq!(
         String::from_utf8(encode(&error).unwrap()).unwrap(),
-        r#"{"data":{"code":"foreign-owner","message":"no"},"schema":"fleet.error","version":{"major":1,"minor":0}}"#
+        r#"{"data":{"code":"foreign-owner","message":"no"},"schema":"fleet.error","version":{"major":1,"minor":1}}"#
     );
     assert_eq!(ProgramVersion::SCHEMA, "fleet.version");
 }

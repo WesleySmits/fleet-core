@@ -41,7 +41,7 @@ fn parse_stat(text: &str) -> Result<Ticks, Error> {
     })
 }
 
-fn parse_meminfo(text: &str) -> Result<Usage, Error> {
+pub(super) fn parse_meminfo(text: &str) -> Result<Usage, Error> {
     let bytes = |name: &str| {
         let line = text.lines().find_map(|line| line.strip_prefix(name));
         line.and_then(|line| line.strip_prefix(':')?.strip_suffix(" kB"))

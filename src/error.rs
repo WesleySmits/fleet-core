@@ -99,6 +99,10 @@ pub enum ErrorCode {
     NotReachable,
     /// The two computers do not know each other, or not any more.
     NotPaired,
+    /// The program or service that has to answer is not on this computer.
+    NotInstalled,
+    /// Something on this computer gave no answer in time.
+    TimedOut,
     /// Nobody offers a pairing here, or the offer cannot be used any more.
     NoOffer,
     /// Something in or around the state folder is not as Fleet leaves it, such
@@ -110,7 +114,7 @@ impl ErrorCode {
     /// Exit codes group errors by what the caller should do next.
     pub fn exit_code(self) -> u8 {
         match self {
-            Self::Internal | Self::InvalidTransition | Self::NotDurable => 1,
+            Self::Internal | Self::InvalidTransition | Self::NotDurable | Self::TimedOut => 1,
             Self::Usage => 2,
             Self::InvalidValue
             | Self::InvalidMessage
@@ -158,7 +162,8 @@ impl ErrorCode {
             | Self::Withdrawn
             | Self::NothingToRollBack
             | Self::StillRequired
-            | Self::NotReachable => 5,
+            | Self::NotReachable
+            | Self::NotInstalled => 5,
             Self::OutcomeUnknown | Self::UnsettledRun => 6,
         }
     }
@@ -357,6 +362,8 @@ mod tests {
             (NotReachable, "not-reachable", 5),
             (NotPaired, "not-paired", 4),
             (NoOffer, "no-offer", 4),
+            (NotInstalled, "not-installed", 5),
+            (TimedOut, "timed-out", 1),
         ] {
             assert_eq!(serde_json::to_value(code).unwrap(), name);
             assert_eq!(code.exit_code(), exit, "{name}");

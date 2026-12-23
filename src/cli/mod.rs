@@ -3,9 +3,11 @@
 
 mod apply;
 mod ask;
+mod computer;
 mod config;
 mod explain;
 mod inspect;
+mod look;
 mod overview;
 mod pair;
 mod plan;
@@ -37,6 +39,8 @@ Commands:
   apply RUN                       Show a stored plan, ask for approval and carry it out
   apply --target ID --select skill:NAME [--product ID] [--config PATH]
                                   Plan and apply in one, also on a computer behind SSH
+  computer [--target ID [--config PATH]]
+                                  Show which computer this is: its system and hardware
   config check [--config PATH]    Check the configuration and its lock file
   config pin [--config PATH]      Bring the lock file in line with the folders of the skills
   explain TARGET skill:NAME [--product ID] [--config PATH]
@@ -158,6 +162,7 @@ fn run(mut args: Vec<OsString>, json: bool) -> Result<Reply, Error> {
             Reply::new(&help, USAGE.into())
         }
         Some("apply") => apply::run(args),
+        Some("computer") => computer::run(args, json),
         Some("config") => config::run(args),
         Some("explain") => explain::run(args),
         Some("inspect") => inspect::run(args),

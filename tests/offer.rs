@@ -646,7 +646,7 @@ fn an_answer_is_not_sent_if_the_pairing_ends_during_the_work() {
         };
         let asked = [observe(), observe()].concat();
         let (input, output, given) = scripted(&known, &asked[..]);
-        serve(input, output, &one.laptop.root(), measure).unwrap();
+        serve(input, output, &here(&one.laptop.root()), measure).unwrap();
         let mut replies = answers(&given.take());
         assert_eq!(replies.len(), 4);
         refuses(replies.remove(3), ErrorCode::NotPaired);

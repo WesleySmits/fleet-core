@@ -12,6 +12,7 @@ For programs that show or use what Fleet knows, such as a desktop app. Start `fl
 | `fleet status --all --refresh --json` | `fleet.overview`, after measuring all of them | At least a second, at most 5 |
 | `fleet status --refresh --json` | [`fleet.status`](status.md#json), after measuring only this computer. Works without a configuration, and `--all` does not | About a second |
 | `fleet status --target ID --refresh --json` | [`fleet.status`](status.md#json), after measuring one | At least a second, at most 5 |
+| `fleet computer --json`, or with `--target ID` | [`fleet.computer`](computer.md) | At once, or as long as the connection takes |
 
 The 5 seconds are for one call. With many computers, a second call at the same time can already make both take longer, because all answers wait for the same disk. [An example](limits.md#what-it-does-not-say). More than about ten computers behind one host need [a setting there](status.md#all-computers-at-once).
 
@@ -79,6 +80,21 @@ Without `--refresh` nobody looks at the pairing, so a computer that was never pa
 
 - `now_ms` and all other times come from the clock of this computer, also for values of others.
 - `cpu` is in steps of 0.01%, so 10000 is all of it. `memory` and `disk` are in bytes.
+
+## Show what is on a computer
+
+`fleet computer` and other commands that [look at a computer](readers.md) print a document with `now_ms` and one or more sources. Every source looks the same:
+
+| `state` | `data` | What it means |
+|---|---|---|
+| `complete` | there | This is all. An empty list means that there is nothing |
+| `partial` | there | What you see is right, but something is missing. `problems` says what |
+| `absent` | `null` | This computer does not have it, such as Docker |
+| `failed` | `null` | Nobody knows. Never show this as an empty list |
+
+The exit code is 1 if a source is `failed`, and the document still has the others. `problems[].error.code` can be used, and `problems[].count` says how often it happened. **`now_ms` and all times in these documents come from the clock of the computer that was asked.** Calculate an age with the `now_ms` of the same document.
+
+If the whole computer gave no answer, you get a `fleet.error`, such as `not-reachable`, and nothing of an earlier answer.
 
 ## Show the last day
 

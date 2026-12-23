@@ -4,6 +4,7 @@
 //! Everything else is an edge that feeds it validated values.
 
 pub mod apply;
+pub mod computer;
 pub mod config;
 pub mod contract;
 pub mod crash;
@@ -11,6 +12,7 @@ pub mod error;
 pub mod explain;
 pub mod inspect;
 pub mod link;
+pub mod look;
 pub mod measure;
 pub mod model;
 pub mod overview;
@@ -22,5 +24,6 @@ mod ssh;
 pub mod status;
 pub mod store;
 pub mod sync;
+pub mod tool;
 pub mod version;
 pub mod worker;

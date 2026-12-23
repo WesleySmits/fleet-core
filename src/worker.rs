@@ -16,6 +16,7 @@ use crate::apply::Applied;
 use crate::contract::{self, MAX_MESSAGE_BYTES, Message, Version};
 use crate::error::{Error, ErrorCode, quoted};
 use crate::inspect::{RunReport, inspect};
+use crate::look::{self, Here, Progress, Question, Seen, paced};
 use crate::measure::clock;
 use crate::model::{
     Attempt, Digest, Enrolment, Exchange, Grant, Millis, Nonce, PairingId, Purpose, RunId, Seal,
@@ -60,6 +61,10 @@ pub enum Request {
         proof: Seal,
     },
     Observe,
+    /// Looks at something else than how busy this computer is.
+    Look {
+        question: Question,
+    },
     Inspect {
         run: RunId,
     },
@@ -102,6 +107,7 @@ impl Request {
                 | Self::Pair { .. }
                 | Self::Authenticate { .. }
                 | Self::Observe
+                | Self::Look { .. }
                 | Self::Inspect { .. }
         )
     }
@@ -117,6 +123,8 @@ pub struct Opening {
 
 impl Message for Request {
     const SCHEMA: &'static str = "fleet.request";
+    /// 1.1: `look`.
+    const VERSION: Version = Version { major: 1, minor: 1 };
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -129,6 +137,9 @@ pub enum Reply {
     },
     Authenticated,
     Status(Box<Status>),
+    /// Comes any number of times before the answer to `look`.
+    Progress(Progress),
+    Seen(Box<Seen>),
     RunReport(Box<RunReport>),
     PlanAnswer(Box<Answer>),
     Missing(Vec<Digest>),
@@ -145,6 +156,8 @@ pub enum Reply {
 
 impl Message for Reply {
     const SCHEMA: &'static str = "fleet.reply";
+    /// 1.1: `progress` and `seen`, and two error codes.
+    const VERSION: Version = Version { major: 1, minor: 1 };
 }
 
 /// The texts come from the other side. Quote them before you show them.
@@ -183,12 +196,11 @@ enum Stage {
 }
 
 /// Answers until the input ends. After an error the conversation is over: the
-/// other side was told, if it still listens. `root` is the state folder, which
-/// this does not make.
+/// other side was told, if it still listens. This does not make the state folder.
 pub fn serve(
     mut input: impl Read,
     mut output: impl Write,
-    root: &Path,
+    here: &Here<'_>,
     measure: impl Fn() -> Attempt,
 ) -> Result<(), Error> {
     let mut stage = Stage::New;
@@ -211,7 +223,8 @@ pub fn serve(
                 }
                 Ok(request) => {
                     is_last = request.is_last_after_error();
-                    let reply = answer(request, &mut stage, root, &measure, &mut input);
+                    let reply =
+                        answer(request, &mut stage, here, &measure, &mut input, &mut output);
                     is_last &= reply.is_err();
                     reply
                 }
@@ -237,10 +250,12 @@ pub fn serve(
 fn answer(
     request: Request,
     stage: &mut Stage,
-    root: &Path,
+    here: &Here<'_>,
     measure: impl Fn() -> Attempt,
     input: &mut impl Read,
+    output: &mut impl Write,
 ) -> Result<Reply, Error> {
+    let root = here.root;
     match (request, &*stage) {
         (Request::Hello { session, .. }, Stage::New) => {
             let (welcome, next) = welcome(root, session)?;
@@ -283,7 +298,17 @@ fn answer(
         (request, Stage::Paired(pairing)) => {
             let work = Work { root, pairing };
             match request {
-                Request::Inspect { run } => look(root, pairing, || report(root, &run)),
+                Request::Look { question } => while_paired(root, pairing, || {
+                    // If nobody listens any more, the reader stops.
+                    let mut tell = paced(|progress| {
+                        let progress = encoded(&Reply::Progress(progress))?;
+                        write_frame(output, DOCUMENT, &progress)
+                            .map_err(|e| failed("cannot tell how far it is", e))
+                    });
+                    let seen = look::answer(&question, here, &mut tell)?;
+                    Ok(Reply::Seen(Box::new(seen)))
+                }),
+                Request::Inspect { run } => while_paired(root, pairing, || report(root, &run)),
                 Request::Propose { ask, desired } => work.propose(ask, *desired),
                 Request::ProposeRollback { run } => work.propose_rollback(&run),
                 Request::Missing { run } => work.missing(&run),
@@ -291,7 +316,7 @@ fn answer(
                 Request::Apply { run, grant } => work.apply(&run, &grant),
                 Request::Reconcile { run } => work.reconcile(&run),
                 // The others were handled above.
-                _ => look(root, pairing, || {
+                _ => while_paired(root, pairing, || {
                     Ok(Reply::Status(Box::new(measured(measure, clock))))
                 }),
             }
@@ -302,7 +327,7 @@ fn answer(
 
 /// For what only reads. The pairing is looked up each time, so that taking it back
 /// also ends the conversations that are going on.
-fn look(
+fn while_paired(
     root: &Path,
     pairing: &PairingId,
     work: impl FnOnce() -> Result<Reply, Error>,

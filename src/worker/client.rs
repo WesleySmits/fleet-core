@@ -11,6 +11,7 @@ use crate::apply::Applied;
 use crate::contract::{self, MAX_MESSAGE_BYTES};
 use crate::error::{Error, ErrorCode};
 use crate::inspect::{RunReport, untold};
+use crate::look::{Progress, Question, Seen};
 use crate::model::{
     Agreement, Code, Digest, Exchange, Grant, Nonce, Paired, Purpose, RunId, TargetId, Wanted,
 };
@@ -159,6 +160,34 @@ impl<R: Read, W: Write> Client<R, W> {
             Reply::Status(status) => Some(*status),
             _ => None,
         })?
+    }
+
+    /// Lets the worker look at something. `heard` is called each time that it says
+    /// how far it is, and otherwise only the stream can tell that it is still there.
+    pub fn look(
+        &mut self,
+        question: &Question,
+        mut heard: impl FnMut(Progress),
+    ) -> Result<Seen, Error> {
+        let request = Request::Look {
+            question: question.clone(),
+        };
+        self.request(&request)?;
+        loop {
+            let answer = self.answer(|reply| match reply {
+                Reply::Progress(progress) => Some(Err(progress)),
+                Reply::Seen(seen) if seen.answers(question) => Some(Ok(*seen)),
+                _ => None,
+            })?;
+            match answer? {
+                Ok(seen) => return Ok(seen),
+                Err(progress) => {
+                    // The answer itself is still to come.
+                    self.is_over = true;
+                    heard(progress);
+                }
+            }
+        }
     }
 
     pub fn inspect(&mut self, run: &RunId) -> Result<RunReport, Error> {

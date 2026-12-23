@@ -339,7 +339,10 @@ fn a_request_cannot_say_where_something_goes() {
         let bad = good.replace(from, to);
         let input = frame(b'J', bad.as_bytes());
         let (input, output, given) = scripted(&known, &input[..]);
-        serve(input, output, &world.root(), || panic!("nobody asked")).unwrap();
+        serve(input, output, &here(&world.root()), || {
+            panic!("nobody asked")
+        })
+        .unwrap();
         let [_, _, Reply::Error(error)] = &answers(&given.take())[..] else {
             panic!("{to}")
         };
@@ -432,7 +435,10 @@ fn only_what_the_plan_names_and_lacks_is_taken() {
         let after = if is_cut { &[][..] } else { &after };
         let input = [&asking(list), &bytes[..], after].concat();
         let (input, output, given) = scripted(&known, &input[..]);
-        serve(input, output, &world.root(), || panic!("nobody asked")).unwrap();
+        serve(input, output, &here(&world.root()), || {
+            panic!("nobody asked")
+        })
+        .unwrap();
         let [_, _, Reply::Error(error)] = &answers(&given.take())[..] else {
             panic!("{what}")
         };
@@ -444,7 +450,10 @@ fn only_what_the_plan_names_and_lacks_is_taken() {
     let parts: Vec<_> = right.chunks(5).flat_map(|p| frame(b'B', p)).collect();
     let input = [asking(one), parts].concat();
     let (input, output, given) = scripted(&known, &input[..]);
-    serve(input, output, &world.root(), || panic!("nobody asked")).unwrap();
+    serve(input, output, &here(&world.root()), || {
+        panic!("nobody asked")
+    })
+    .unwrap();
     assert_eq!(answers(&given.take())[2], Reply::Stored);
     assert_eq!(objects(&world).len(), 2);
 }
@@ -475,7 +484,7 @@ fn a_large_file_is_not_believed_before_it_comes() {
     let (input, output, given) = scripted(&known, &input[..]);
     let (result, most) = counted::most_held(|| {
         let root = world.root();
-        serve(input, output, &root, || panic!("nobody asked"))
+        serve(input, output, &here(&root), || panic!("nobody asked"))
     });
     assert_eq!(result, Ok(()));
     assert!(matches!(answers(&given.take())[2], Reply::Error(_)));
