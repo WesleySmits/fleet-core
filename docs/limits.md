@@ -9,6 +9,7 @@ Fleet has to stay fast and small, also with many skills. These limits are fixed 
 | B3 | Repeating something that is done costs little, and no link, release or record is written again | 95% within 250 ms |
 | B4 | One skill of 5 KiB goes to a second computer over one connection | 95% within 2 s, always at most 128 KiB up and down together, and exactly one connection |
 | B7 | `fleet status` and `fleet plan` need little memory, and no process of Fleet stays behind | always at most 64 MiB |
+| B8 | `fleet status --all` shows 101 computers with a full day of history at once, also while one of them does not answer to somebody else | 95% within 150 ms |
 | recovery | After a crash, `fleet reconcile` settles the run quickly | 95% within 1 s |
 
 ## Measure it yourself
@@ -31,6 +32,7 @@ A time is from the start of the program to its end, with only the variables that
 - **B2** plans a skill that requires another one. Neither is installed yet. A plan looks whether the files of a package are there. It does not read what is in them, because `fleet apply` does that.
 - **B3** has three rows. `B3.run` gives `fleet apply RUN` again for a run that was finished before. That only reads its journal and plan. `B3.select` is the more common case: `fleet apply --target … --select …` while everything is right already. That reads the configuration and checks every file of the skill that is installed. `B3.large` does the same for a package of 6.5 MB.
 - **B4** is a whole `fleet apply --target … --select …`: connect, plan, ask, send and install. The `yes` comes at once, so the time to read the plan is not in it. Every run brings a new version that replaces the one before. The skills folder there also holds an instruction file and a link of somebody else, and both have to stay as they are. The bytes include everything that `ssh` adds. Pairing is not in it.
+- **B8** shows what is stored about this computer and 100 others, which is the most that a configuration can have. A fifth of them had failures. In the meantime a `--refresh` in another process waits for a computer that accepts the connection and says nothing. Every value and every step of every history is compared with what was stored.
 - **recovery** kills `fleet apply` from outside, later and later after the `yes`. Only runs that `fleet inspect` calls unfinished count, at least 30. Afterwards both links have to be there and lead to the right release, or neither. Everything else in the skills folder and all other records of owners have to be as they were. The last column says in which state the runs were when they were killed.
 
 ## What it does not say

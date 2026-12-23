@@ -28,26 +28,28 @@ A target with `transport = "local"` has to be this computer, and shows the same 
 
 ```
 desk (this computer)
-  CPU     12.3%
-  Memory  14.2 of 16.0 GiB (88.7%)
-  Disk    180.4 of 228.2 GiB (79.0%)
+  CPU     12.3%                            ·······▂▂▃▃▂▆▁▁▂▂█▃▂▁▁▁▂
+  Memory  14.2 of 16.0 GiB (88.7%)         ·······▆▆▆▆▆▆▆▆▆▇▇▇▇▇▇▇█
+  Disk    180.4 of 228.2 GiB (79.0%)       ·······▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇
   measured 0 s ago
 laptop
-  CPU     5.0%                          OLD
-  Memory  4.0 of 16.0 GiB (25.0%)       OLD
-  Disk    100.0 of 400.0 GiB (25.0%)    OLD
+  CPU     5.0%                        OLD  ▁▁▁▁▁··········▂▂▂▂xxxxx
+  Memory  4.0 of 16.0 GiB (25.0%)     OLD  ▃▃▃▃▃··········▃▃▃▃xxxxx
+  Disk    100.0 of 400.0 GiB (25.0%)  OLD  ▃▃▃▃▃··········▃▃▃▃xxxxx
   measured 5 h ago. The last attempt, 0 s ago, failed: laptop gave no answer within 4.5 s
+Last 24 hours, the highest of each: ▁ 0%, █ 100%, · nobody measured, x no value.
 ```
 
 - Each computer appears as soon as it is known, so one that is off does not hold up the others. Its answer is also stored at that moment, and another `fleet status --all` can show it before this one has ended.
 - **`OLD`** means that a value does not say how the computer is now: the last attempt failed, the value is more than 30 seconds old, or nobody can tell its age.
-- `error` is there for a computer that could not be asked, for example because it is not paired. The values from before are still shown if there are any.
+- Behind each value is [the last day](#the-last-day), one character for each hour with the highest value in it. The last one is the past 60 minutes. The scale is always from 0 to 100%, so computers can be compared. Here nobody measured `laptop` for ten hours, and in the last five it gave no answer.
+- `error` is there for a computer that could not be asked, for example because it is not paired. The values from before are still shown if there are any. It is also there if only the history cannot be used.
 - This computer is always the first, also if the configuration has no target for it. A target with `transport = "local"` that is another computer gets the error `wrong-target` and no numbers. As long as nothing on this computer says which target it is, the first one by name counts.
 - With many computers each gets a little less than 4.5 seconds, because their outcomes are stored one by one: 3.1 seconds with a hundred. The message tells the real number.
 
 Without `--refresh` it shows what is stored for all of them, by name, and makes no connection.
 
-The exit code is 1 if you gave `--refresh` and at least one value of one computer was not measured now. Without `--refresh` it is 0, also if a computer has an `error`.
+The exit code is 1 if you gave `--refresh` and at least one value of one computer was not measured now, or did not get into its history. Without `--refresh` it is 0, also if a computer has an `error`.
 
 ## What the numbers mean
 
@@ -78,7 +80,7 @@ A measurement counts at the time that it was made, also if it is stored later. W
 
 A new [pairing](pairing.md) under the same name starts an empty history.
 
-No command shows the history yet. If `--refresh` cannot add to it, the values are stored and shown all the same, and the text says why.
+`fleet status --all` shows the history. Without `--all` it is not even read. If `--refresh` cannot add to it, the values are stored and shown all the same, and the text says why.
 
 ## When the stored file cannot be used
 
@@ -87,7 +89,7 @@ No command shows the history yet. If `--refresh` cannot add to it, the values ar
 
 The history has a file of its own with the same two rules, but it never keeps the values from being shown. `--refresh` replaces a damaged one and says so once, together with the values. It leaves one of a newer version alone.
 
-With `--all` this is the `error` of that one computer, and the others are shown as always.
+With `--all` each of these is the `error` of that one computer, and the others are shown as always.
 
 ## Clocks and simultaneous measurements
 
@@ -108,5 +110,12 @@ A `fleet.overview` document, from `--all`, has one `now_ms` and a list `computer
 - `target`: its name, or `null` for this computer if the configuration has none. `is_here` is `true` for this computer only.
 - `error`: why it could not be asked, or why what is stored about it cannot be used, or `null`. A computer that was asked and gave no answer has a `failure` at each value instead.
 - `lost`, `cpu`, `memory` and `disk` as above. Each of the three also has `is_old`, which is `true` where the text says `OLD`.
+- `history`: the last day, or `null` if it cannot be used. Then `error` says why. If nobody ever measured, it is a day without values.
+
+A `history` has:
+
+- `start_ms`, when the first step starts, and `step_ms`, how long each takes. There are 96, and `now_ms` is in the last one.
+- `cpu`, `memory` and `disk`: the highest share in each step, from 0 to 10000 in steps of 0.01%, or `null` if there is none.
+- `failed`: for each step, `true` if an attempt gave no value for at least one of the three. So `null` with `false` means that nobody measured, and `null` with `true` that somebody tried.
 
 A document has room for 1 MiB. If a hundred computers have such long errors that they do not fit, every message is cut to 300 characters and ends with `…`.
