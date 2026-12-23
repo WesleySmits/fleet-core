@@ -92,4 +92,4 @@ A `fleet.overview` document, from `--all`, has one `now_ms` and a list `computer
 - `error`: why it could not be asked, or why what is stored about it cannot be used, or `null`. A computer that was asked and gave no answer has a `failure` at each value instead.
 - `lost`, `cpu`, `memory` and `disk` as above. Each of the three also has `is_old`, which is `true` where the text says `OLD`.
 
-A document has room for 1 MiB. If a hundred computers have such long errors that they do not fit, every message is cut to 300 characters and ends with `…`.
+[Build a program on Fleet](client.md) says what each combination means. A document has room for 1 MiB. If a hundred computers have such long errors that they do not fit, every message is cut to 300 characters and ends with `…`.

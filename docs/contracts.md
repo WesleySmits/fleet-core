@@ -1,6 +1,6 @@
 # Contracts
 
-What programs can rely on, and what every change to Fleet has to keep.
+What programs can rely on, and what every change to Fleet has to keep. To build a program that shows your computers, start with [Build a program on Fleet](client.md).
 
 ## JSON documents
 

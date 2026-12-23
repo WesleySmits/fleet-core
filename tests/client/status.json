@@ -1,0 +1,11 @@
+{
+  "schema": "fleet.status",
+  "version": {"major": 1, "minor": 0},
+  "data": {
+    "now_ms": 1790000000000,
+    "lost": null,
+    "cpu": {"age_ms": 5000, "reading": {"failure": {"error": {"code": "not-reachable", "message": "for people"}, "failed_at_ms": 1789999997000}, "last_good": {"measured_at_ms": 1789999995000, "value": 500}}},
+    "memory": {"age_ms": 5000, "reading": {"failure": {"error": {"code": "not-reachable", "message": "for people"}, "failed_at_ms": 1789999997000}, "last_good": {"measured_at_ms": 1789999995000, "value": {"total_bytes": 17179869184, "used_bytes": 4294967296}}}},
+    "disk": {"age_ms": 5000, "reading": {"failure": {"error": {"code": "not-reachable", "message": "for people"}, "failed_at_ms": 1789999997000}, "last_good": {"measured_at_ms": 1789999995000, "value": {"total_bytes": 429496729600, "used_bytes": 107374182400}}}}
+  }
+}

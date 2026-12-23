@@ -1,0 +1,11 @@
+{
+  "schema": "fleet.config-check",
+  "version": {"major": 1, "minor": 0},
+  "data": {
+    "chosen_by": "environment",
+    "config": "/Users/example/fleet.toml",
+    "lock": "/Users/example/fleet.lock",
+    "problem_count": 1,
+    "problems": [{"code": "missing-file", "file": "config", "line": null, "message": "for people"}]
+  }
+}
