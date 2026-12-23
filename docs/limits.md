@@ -49,7 +49,7 @@ A time is from the start of the program to its end, with only the variables that
 
 ## Measured
 
-Apple M1 with 8 cores, macOS, 22 December 2026, with nothing else to do than a normal desktop (load 2.9). The second pair comes from the Linux runner of the check, with 2 cores. B5 is from a day later (load 4.0), and was not measured on Linux yet.
+Apple M1 with 8 cores, macOS, 22 December 2026, with nothing else to do than a normal desktop (load 2.9). The second pair comes from the Linux runner of the check, with 2 cores. B5 and B8 are from a day later (load 4.0 and 9.5), and were not measured on Linux yet.
 
 | Row | Mac: median | 95% within | Linux: median | 95% within |
 |---|---|---|---|---|
@@ -66,4 +66,5 @@ Apple M1 with 8 cores, macOS, 22 December 2026, with nothing else to do than a n
 | B5.silent | 4527 ms | 4568 ms | | |
 | B7.status | 2.5 MiB | 2.5 MiB | 3.9 MiB | 4.0 MiB |
 | B7.plan | 6.0 MiB | 6.0 MiB | 5.4 MiB | 5.4 MiB |
+| B8 | 23.9 ms | 26.1 ms | | |
 | recovery | 42.4 ms | 83.8 ms | 4.1 ms | 7.4 ms |
