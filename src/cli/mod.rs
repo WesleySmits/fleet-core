@@ -75,6 +75,11 @@ Commands:
                                   Stop these Docker containers, and no others
   snapshots [--target ID [--config PATH]]
                                   Show the snapshots of each volume of a Mac
+  snapshots delete UUID... [--target ID [--config PATH]] [--dry-run]
+                                  Remove these local snapshots of Time Machine, for good
+  snapshots free SIZE [--target ID [--config PATH]] [--dry-run]
+                                  Let macOS remove as many of them as it needs to free this,
+                                  such as 20GB. It chooses which
   status [--target ID [--config PATH]] [--refresh]
                                   Show processor, memory and disk use; --refresh measures first
   status --all [--config PATH] [--refresh]

@@ -2,6 +2,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::error::{Error, ErrorCode, quoted};
+
 /// Who made a snapshot. Only its name tells.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -66,6 +68,91 @@ fn moment(date: &str) -> Option<String> {
         let (day, time) = (&date[..10], &date[11..]);
         format!("{day} {}:{}:{}", &time[..2], &time[2..4], &time[4..])
     })
+}
+
+/// A volume as it was when somebody planned to change it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VolumeAt {
+    pub uuid: String,
+    pub mount_point: String,
+    /// Such as `disk3s5`.
+    pub device: String,
+}
+
+/// Removes this one snapshot.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SnapshotTask {
+    pub volume: VolumeAt,
+    pub uuid: String,
+    pub name: String,
+    pub moment: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NamedSnapshot {
+    pub uuid: String,
+    pub name: String,
+}
+
+/// Lets macOS remove snapshots of Time Machine until this many bytes are free.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ThinTask {
+    pub volume: VolumeAt,
+    pub bytes: u64,
+    /// All that can go. macOS chooses among them.
+    pub snapshots: Vec<NamedSnapshot>,
+}
+
+/// More than any disk of a Mac has.
+pub const MAX_FREED: u64 = 1_000_000_000_000_000;
+
+impl VolumeAt {
+    /// These end up in a command, also in one that a person is told to use.
+    fn check(&self) -> Result<(), Error> {
+        let numbers = self.device.strip_prefix("disk");
+        let numbers = numbers.and_then(|rest| rest.split_once('s'));
+        let is_number = |text: &str| !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
+        let is_device = numbers.is_some_and(|(disk, part)| is_number(disk) && is_number(part));
+        match is_uuid(&self.uuid) && is_device && self.mount_point.starts_with('/') {
+            true => Ok(()),
+            false => Err(wrong("this is no volume of a Mac", &self.device)),
+        }
+    }
+}
+
+impl SnapshotTask {
+    pub(super) fn check(&self) -> Result<(), Error> {
+        self.volume.check()?;
+        check_snapshot(&self.uuid, &self.name)
+    }
+}
+
+impl ThinTask {
+    pub(super) fn check(&self) -> Result<(), Error> {
+        self.volume.check()?;
+        if self.snapshots.is_empty() || !(1..=MAX_FREED).contains(&self.bytes) {
+            let bytes = self.bytes.to_string();
+            return Err(wrong("nothing can free this many bytes", &bytes));
+        }
+        let mut all = self.snapshots.iter();
+        all.try_for_each(|one| check_snapshot(&one.uuid, &one.name))
+    }
+}
+
+/// Fleet removes no others than those of Time Machine.
+fn check_snapshot(uuid: &str, name: &str) -> Result<(), Error> {
+    match is_uuid(uuid) && time_machine(name).is_some() {
+        true => Ok(()),
+        false => Err(wrong("this is no local snapshot of Time Machine", name)),
+    }
+}
+
+fn wrong(what: &str, text: &str) -> Error {
+    Error::new(ErrorCode::InvalidValue, format!("{what}: {}", quoted(text)))
 }
 
 /// Whether it is a whole UUID, as macOS writes it.

@@ -110,6 +110,14 @@ fn allowed(change: Change) -> &'static str {
             "stop the Docker containers that are named over there. One that was made to be \
              removed when it stops is gone then, and that CANNOT BE UNDONE"
         }
+        Change::DeleteSnapshots => {
+            "remove the local snapshots of Time Machine that are named over there. That CANNOT BE \
+             UNDONE"
+        }
+        Change::ThinSnapshots => {
+            "let macOS remove local snapshots of Time Machine to make room. macOS chooses which \
+             ones, and that CANNOT BE UNDONE"
+        }
     }
 }
 

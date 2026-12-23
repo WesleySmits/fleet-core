@@ -1,6 +1,7 @@
 //! `fleet snapshots`: what is on the volumes of a Mac. A script stands for
-//! `diskutil`, and gives the answer in a file for each question. No test makes or
-//! removes a snapshot.
+//! `diskutil`, and gives the answer in a file for each question. Another one stands
+//! for `tmutil`. No test makes or removes a snapshot: what the program itself is
+//! asked here ends before that.
 
 #[allow(dead_code)]
 #[path = "support/route.rs"]
@@ -23,11 +24,17 @@ use std::time::{Duration, Instant};
 
 use fleet::contract::decode;
 use fleet::error::ErrorCode;
+use fleet::hands::System;
 use fleet::measure::clock;
-use fleet::model::{SnapshotKind, SourceState};
+use fleet::model::{
+    Approval, Millis, Operation, OperationReport, Outcome, Proposal, Recovery, SnapshotKind,
+    SourceState, StepState, Wish,
+};
+use fleet::operate::{carry_out, propose, settle};
 use fleet::snapshots::{Disks, Snapshots, read};
+use fleet::store::Store;
 use route::{Two, perform};
-use support::snapshot;
+use support::{Scratch, empty_store, snapshot};
 use world::*;
 
 #[test]
@@ -53,23 +60,27 @@ impl Stand {
         fs::create_dir(&folder).unwrap();
         let script = format!(
             "#!/bin/sh\ncd '{}' || exit 9\necho \"$*\" >>calls\n\
-             case $1 in list) name=list ;; *) name=$4 ;; esac\n\
+             case \"$1 $2\" in list*) name=list ;; *listSnapshots) name=$4 ;; *) . ./change; exit ;; esac\n\
              [ -e \"fail-$name\" ] && {{ cat \"fail-$name\" >&2; exit 1; }}\n\
              [ -e \"hang-$name\" ] && exec sleep 20\ncat \"$name\"\n",
             folder.display()
         );
-        fs::write(folder.join("diskutil"), script).unwrap();
-        chmod(&folder.join("diskutil"), 0o755);
+        for program in ["diskutil", "tmutil"] {
+            fs::write(folder.join(program), &script).unwrap();
+            chmod(&folder.join(program), 0o755);
+        }
         let stand = Self { folder };
         stand.mount(&[("disk3s5", DATA, 5), ("disk5s1", "/Volumes/Example", 7)]);
         stand.hold(5, &[]);
         stand.hold(7, &[]);
+        stand.set("change", "exit 9");
         stand
     }
 
     fn disks(&self) -> Disks {
         Disks {
             diskutil: self.folder.join("diskutil"),
+            tmutil: self.folder.join("tmutil"),
         }
     }
 
@@ -230,4 +241,408 @@ fn clients_can_rely_on_this_document() {
     let [written, promised] = [&written[..], promised]
         .map(|bytes| serde_json::from_slice::<serde_json::Value>(bytes).unwrap());
     assert_eq!(written, promised);
+}
+
+const OLD: (usize, &str) = (1, "com.apple.TimeMachine.2026-01-05-143012.local");
+const NEW: (usize, &str) = (2, "com.apple.TimeMachine.2026-01-05-153040.local");
+const UPDATE: (usize, &str) = (3, "com.apple.os.update-0123ABCD");
+/// Too long ago for anything to be still going on.
+const LONG: Millis = 60 * 60_000;
+
+/// A Mac with two snapshots of Time Machine and one of an update on the volume of the
+/// users, and a store for the plans.
+struct Mac {
+    stand: Stand,
+    store: Store,
+    _scratch: Scratch,
+    _world: World,
+}
+
+impl Mac {
+    fn new() -> Self {
+        let world = World::new();
+        let stand = Stand::new(&world);
+        stand.hold(5, &[OLD, NEW, UPDATE]);
+        let (scratch, _, store) = empty_store();
+        Self {
+            stand,
+            store,
+            _scratch: scratch,
+            _world: world,
+        }
+    }
+
+    fn hands(&self) -> System<'static> {
+        System {
+            home: None,
+            disks: self.stand.disks(),
+        }
+    }
+
+    fn propose(&self, wish: &Wish) -> Proposal {
+        propose(&self.store, &self.hands(), wish, &clock).unwrap()
+    }
+
+    fn planned(&self, wish: &Wish) -> Operation {
+        self.propose(wish).operation.unwrap()
+    }
+
+    fn approved(&self, operation: &Operation) -> OperationReport {
+        let approval = Approval::confirmed(operation, clock());
+        let hands = self.hands();
+        carry_out(&self.store, &hands, &approval, &clock, &mut |_| ()).unwrap()
+    }
+
+    fn settled(&self, operation: &Operation, passed: Millis) -> OperationReport {
+        let later = || clock() + passed;
+        settle(&self.store, &self.hands(), &operation.run, &later).unwrap()
+    }
+
+    /// While something is removed, the volume gets these, and then the program ends
+    /// like this.
+    fn on_change(&self, left: &[(usize, &str)], end: &str) {
+        let (volume, kept) = (uuid(5), self.stand.folder.join("kept"));
+        let now = self.stand.folder.join(&volume);
+        fs::rename(&now, &kept).unwrap();
+        self.stand.hold(5, left);
+        fs::rename(&now, self.stand.folder.join("after")).unwrap();
+        fs::rename(&kept, &now).unwrap();
+        self.stand
+            .set("change", &format!("mv after {volume}\n{end}"));
+    }
+
+    /// What was asked for besides looking.
+    fn changes(&self) -> Vec<String> {
+        let calls = fs::read_to_string(self.stand.folder.join("calls")).unwrap();
+        let calls = calls.lines().filter(|line| !line.contains("-plist"));
+        calls.map(str::to_owned).collect()
+    }
+}
+
+fn delete(numbers: &[usize]) -> Wish {
+    Wish::DeleteSnapshots {
+        snapshots: numbers.iter().map(|number| uuid(*number)).collect(),
+    }
+}
+
+const FREE: Wish = Wish::ThinSnapshots { bytes: 20 << 30 };
+
+/// The state of the only step, and the code of its error.
+fn step(report: &OperationReport) -> (StepState, Option<ErrorCode>) {
+    let [step] = &report.course.as_ref().unwrap().steps[..] else {
+        panic!("{report:?}")
+    };
+    (step.state, step.error.as_ref().map(|e| e.code))
+}
+
+fn gone(report: &OperationReport) -> &[String] {
+    &report.course.as_ref().unwrap().steps[0].gone
+}
+
+const OUTDATED: (StepState, Option<ErrorCode>) =
+    (StepState::Blocked, Some(ErrorCode::OutdatedPlan));
+
+#[test]
+fn exactly_the_named_snapshot_is_removed_and_that_is_read_back() {
+    let mac = Mac::new();
+    let operation = mac.planned(&delete(&[1]));
+    assert_eq!(operation.body.recovery, Recovery::Irreversible);
+    assert!(mac.changes().is_empty());
+    mac.on_change(&[NEW, UPDATE], "exit 0");
+    let done = mac.approved(&operation);
+    assert_eq!((done.outcome, step(&done).1), (Outcome::Done, None));
+    let expected = format!("apfs deleteSnapshot disk3s5 -uuid {} -wait", uuid(1));
+    assert_eq!(mac.changes(), [expected]);
+    // Asking again does nothing again.
+    assert_eq!(mac.approved(&operation), done);
+    assert_eq!(mac.changes().len(), 1);
+}
+
+#[test]
+fn nothing_is_removed_without_a_yes() {
+    let mac = Mac::new();
+    for wish in [delete(&[1]), FREE] {
+        let operation = mac.planned(&wish);
+        let approval = Approval::new(&operation, clock());
+        let result = carry_out(&mac.store, &mac.hands(), &approval, &clock, &mut |_| ());
+        assert_eq!(result.unwrap_err().code, ErrorCode::ApprovalRequired);
+    }
+    assert!(mac.changes().is_empty());
+}
+
+#[test]
+fn an_update_snapshot_is_refused() {
+    let mac = Mac::new();
+    mac.stand.hold(7, &[(4, "com.example.backup")]);
+    let proposal = mac.propose(&delete(&[3, 4, 9]));
+    assert_eq!(proposal.operation, None);
+    let codes: Vec<_> = proposal.refused.iter().map(|r| r.error.code).collect();
+    let no = ErrorCode::NotPermitted;
+    assert_eq!(codes, [no, no, ErrorCode::InvalidValue]);
+}
+
+/// The disk is the same one for `diskutil`, and still another volume.
+#[test]
+fn another_volume_at_the_same_mount_point_blocks() {
+    let mac = Mac::new();
+    let plans = [delete(&[1]), FREE].map(|wish| mac.planned(&wish));
+    mac.stand.mount(&[("disk3s5", DATA, 8)]);
+    mac.stand.hold(8, &[OLD, NEW]);
+    for operation in &plans {
+        assert_eq!(step(&mac.approved(operation)), OUTDATED);
+    }
+    assert!(mac.changes().is_empty());
+}
+
+#[test]
+fn a_volume_at_another_place_or_twice_blocks() {
+    let mac = Mac::new();
+    let plans = [1, 2, 1].map(|number| mac.planned(&delete(&[number])));
+    let twice = [("disk3s5", DATA, 5), ("disk9s1", "/Volumes/Example", 5)];
+    let blocked = (StepState::Blocked, Some(ErrorCode::NameConflict));
+    for (volumes, expected) in [
+        (&[("disk4s5", DATA, 5)][..], OUTDATED),
+        (&[("disk3s5", "/Volumes/Example", 5)], OUTDATED),
+        (&twice, blocked),
+    ]
+    .into_iter()
+    .zip(&plans)
+    .map(|((volumes, expected), plan)| (volumes, (plan, expected)))
+    {
+        mac.stand.mount(volumes);
+        assert_eq!(step(&mac.approved(expected.0)), expected.1);
+    }
+    assert!(mac.changes().is_empty());
+}
+
+#[test]
+fn a_snapshot_with_the_same_name_and_another_uuid_blocks() {
+    let mac = Mac::new();
+    let operation = mac.planned(&delete(&[1]));
+    mac.stand.hold(5, &[(6, OLD.1), NEW]);
+    assert_eq!(step(&mac.approved(&operation)), OUTDATED);
+    assert!(mac.changes().is_empty());
+}
+
+#[test]
+fn a_snapshot_that_is_gone_already_is_left_at_that() {
+    let mac = Mac::new();
+    let operation = mac.planned(&delete(&[1]));
+    mac.stand.hold(5, &[NEW]);
+    let done = mac.approved(&operation);
+    assert_eq!(step(&done), (StepState::Already, None));
+    assert!(mac.changes().is_empty());
+}
+
+#[test]
+fn a_volume_that_is_gone_is_not_done() {
+    let mac = Mac::new();
+    let [before, during] = [1, 2].map(|number| mac.planned(&delete(&[number])));
+    let there = fs::read_to_string(mac.stand.folder.join("list")).unwrap();
+    mac.stand.mount(&[]);
+    assert_eq!(step(&mac.approved(&before)), OUTDATED);
+    // Or it goes away while the snapshot is removed.
+    fs::rename(
+        mac.stand.folder.join("list"),
+        mac.stand.folder.join("empty"),
+    )
+    .unwrap();
+    mac.stand.set("list", &there);
+    mac.stand.set("change", "mv empty list");
+    let unknown = (StepState::Unknown, Some(ErrorCode::Unreadable));
+    assert_eq!(step(&mac.approved(&during)), unknown);
+    // Back again, it still holds the snapshot.
+    mac.stand.set("list", &there);
+    assert_eq!(step(&mac.settled(&during, LONG)).0, StepState::Failed);
+}
+
+#[test]
+fn an_incomplete_list_is_unknown_and_not_done() {
+    let mac = Mac::new();
+    let plans = [delete(&[1]), FREE].map(|wish| mac.planned(&wish));
+    for operation in &plans {
+        mac.stand.hold(5, &[OLD, NEW]);
+        // The snapshot is not in it, but one entry says nothing about itself.
+        let broken = "<dict><key>Snapshots</key><array><dict/></array></dict>";
+        mac.stand.list("after", broken);
+        let change = format!("mv after {}", uuid(5));
+        mac.stand.set("change", &change);
+        let report = mac.approved(operation);
+        assert_eq!(step(&report).0, StepState::Unknown, "{report:?}");
+        // And before the step nobody can say that it is still the same.
+        let next = mac.approved(&{
+            let now = mac.stand.folder.join(uuid(5));
+            let bad = fs::read(&now).unwrap();
+            mac.stand.hold(5, &[OLD, NEW]);
+            let next = mac.planned(&FREE);
+            fs::write(now, bad).unwrap();
+            next
+        });
+        assert_eq!(step(&next).0, StepState::Blocked);
+    }
+    assert_eq!(mac.changes().len(), 2);
+}
+
+#[test]
+fn a_program_that_says_fine_while_the_snapshot_is_still_there_has_failed() {
+    let mac = Mac::new();
+    let operation = mac.planned(&delete(&[1]));
+    mac.stand.set("change", "echo Finished; exit 0");
+    let failed = (StepState::Failed, Some(ErrorCode::Internal));
+    assert_eq!(step(&mac.approved(&operation)), failed);
+}
+
+#[test]
+fn a_refusal_of_macos_has_failed_and_says_what_a_person_can_do() {
+    let mac = Mac::new();
+    let refusal = "echo 'Ownership of the affected disks is required' >&2; exit 1";
+    mac.stand.set("change", refusal);
+    let by_hand = [
+        format!(
+            "/usr/sbin/diskutil apfs deleteSnapshot disk3s5 -uuid {}",
+            uuid(1)
+        ),
+        format!(
+            "/usr/bin/tmutil thinlocalsnapshots {DATA} {} 4",
+            20u64 << 30
+        ),
+    ];
+    for (wish, by_hand) in [delete(&[1]), FREE].iter().zip(by_hand) {
+        let report = mac.approved(&mac.planned(wish));
+        assert_eq!(step(&report).0, StepState::Failed);
+        let why = report.error().unwrap().to_string();
+        assert!(why.contains(&by_hand), "{why}");
+        assert!(why.contains("Ownership of the affected"), "{why}");
+        assert!(gone(&report).is_empty());
+    }
+}
+
+#[test]
+fn a_program_that_was_killed_can_still_be_at_it() {
+    let mac = Mac::new();
+    let operation = mac.planned(&delete(&[1]));
+    mac.stand.set("change", "kill -9 $$");
+    let unknown = (StepState::Unknown, Some(ErrorCode::Interrupted));
+    assert_eq!(step(&mac.approved(&operation)), unknown);
+    mac.stand.hold(5, &[NEW, UPDATE]);
+    assert_eq!(step(&mac.settled(&operation, 0)), (StepState::Done, None));
+}
+
+#[test]
+fn free_says_which_ones_macos_chose() {
+    let mac = Mac::new();
+    let operation = mac.planned(&FREE);
+    // All that can go, and nothing of an update.
+    let plan = serde_json::to_value(&operation.body.steps[0]).unwrap();
+    let named = plan["thin-snapshots"]["snapshots"].as_array().unwrap();
+    let named: Vec<_> = named.iter().map(|one| one["uuid"].as_str()).collect();
+    assert_eq!(named, [Some(&uuid(2)[..]), Some(&uuid(1)[..])]);
+    mac.on_change(&[NEW, UPDATE], "exit 0");
+    let done = mac.approved(&operation);
+    assert_eq!(done.outcome, Outcome::Done);
+    assert_eq!(gone(&done), [uuid(1)]);
+    let expected = format!("thinlocalsnapshots {DATA} {} 4", 20u64 << 30);
+    assert_eq!(mac.changes(), [expected]);
+}
+
+#[test]
+fn free_is_done_if_macos_found_that_none_had_to_go() {
+    let mac = Mac::new();
+    mac.stand.set("change", "exit 0");
+    let done = mac.approved(&mac.planned(&FREE));
+    assert_eq!((done.outcome, gone(&done).len()), (Outcome::Done, 0));
+}
+
+/// Then nobody saw whether macOS wanted to remove more.
+#[test]
+fn free_that_was_cut_off_is_only_done_if_all_are_gone() {
+    let mac = Mac::new();
+    let operation = mac.planned(&FREE);
+    mac.on_change(&[NEW], "kill -9 $$");
+    let report = mac.approved(&operation);
+    assert_eq!(step(&report).0, StepState::Unknown);
+    assert_eq!(gone(&report), [uuid(1)]);
+    assert_eq!(step(&mac.settled(&operation, LONG)).0, StepState::Failed);
+    mac.stand.hold(5, &[]);
+    let known = mac.settled(&operation, LONG);
+    assert_eq!((step(&known).0, gone(&known).len()), (StepState::Done, 2));
+}
+
+#[test]
+fn free_names_the_list_and_blocks_if_it_got_longer() {
+    let mac = Mac::new();
+    let [longer, shorter, empty] = [(); 3].map(|()| mac.planned(&FREE));
+    mac.stand.set("change", "exit 0");
+    let later = (6, "com.apple.TimeMachine.2026-01-05-163040.local");
+    mac.stand.hold(5, &[OLD, NEW, later]);
+    assert_eq!(step(&mac.approved(&longer)), OUTDATED);
+    // The person agreed to lose the ones that are left.
+    mac.stand.hold(5, &[NEW]);
+    assert_eq!(step(&mac.approved(&shorter)).0, StepState::Done);
+    mac.stand.hold(5, &[UPDATE]);
+    assert_eq!(step(&mac.approved(&empty)).0, StepState::Already);
+    assert_eq!(mac.changes().len(), 1);
+    let nothing = mac.propose(&FREE);
+    assert_eq!((nothing.operation, nothing.refused.len()), (None, 1));
+}
+
+#[test]
+fn without_the_programs_of_a_mac_it_is_not_installed() {
+    let mac = Mac::new();
+    let code = |wish: &Wish| {
+        let result = propose(&mac.store, &mac.hands(), wish, &clock);
+        result.unwrap_err().code
+    };
+    fs::remove_file(mac.stand.disks().tmutil).unwrap();
+    assert_eq!(code(&FREE), ErrorCode::NotInstalled);
+    fs::remove_file(mac.stand.disks().diskutil).unwrap();
+    assert_eq!(code(&FREE), ErrorCode::NotInstalled);
+    assert_eq!(code(&delete(&[1])), ErrorCode::NotInstalled);
+}
+
+/// Nothing here can remove anything: no volume has this UUID, and the rest is no
+/// command.
+#[test]
+fn what_is_no_snapshot_or_no_size_is_refused() {
+    let world = World::new();
+    let out = world.fleet(&["snapshots", "delete", &uuid(1), "--dry-run", "--json"]);
+    if cfg!(target_os = "macos") {
+        let proposal: Proposal = decode(&out.stdout).unwrap();
+        assert_eq!((proposal.operation, proposal.refused.len()), (None, 1));
+        assert!(!out.status.success());
+    } else {
+        let args = ["snapshots", "delete", &uuid(1), "--dry-run"];
+        assert_eq!(world.error(&args).0, ErrorCode::NotInstalled);
+    }
+    for args in [
+        &["snapshots", "delete", "--dry-run"][..],
+        &["snapshots", "free", "--dry-run"],
+        &["snapshots", "free", "20", "--dry-run"],
+        &["snapshots", "free", "1GB", "2GB", "--dry-run"],
+        &["snapshots", "--dry-run"],
+    ] {
+        assert_eq!(world.error(args).0, ErrorCode::Usage, "{args:?}");
+    }
+}
+
+#[test]
+fn a_pairing_without_these_changes_is_refused() {
+    let two = Two::new();
+    two.pair();
+    let file = two.laptop.root().join("pairing.json");
+    let text = fs::read_to_string(&file).unwrap();
+    let old = text.replace(r#","delete-snapshots","thin-snapshots"]"#, "]");
+    assert_ne!(old, text);
+    fs::write(&file, old).unwrap();
+    let one = uuid(1);
+    for change in [["delete", &one], ["free", "1MB"]] {
+        let args = [
+            &["snapshots"][..],
+            &change,
+            &["--target", "laptop", "--dry-run"],
+        ]
+        .concat();
+        let (code, _) = two.desk.error(&args);
+        assert_eq!(code, ErrorCode::NotPermitted, "{args:?}");
+    }
 }

@@ -21,6 +21,7 @@ For programs that show or use what Fleet knows, such as a desktop app. Start `fl
 | `fleet projects --refresh --json`, or with `--target ID` | [`fleet.projects`](projects.md), after looking | Seconds to minutes, without a limit |
 | `fleet disk --json`, or with `--target ID` | [`fleet.disk`](disk.md) with the last scan | At once. With `--target` at most a minute |
 | `fleet disk --refresh --json`, or with `--target ID` | [`fleet.disk`](disk.md), after scanning | Minutes, without a limit |
+| `fleet snapshots delete UUID... --json` or `fleet snapshots free SIZE --json`, also with `--target ID` | [`fleet.proposal`](snapshots.md#the-answer-as-json). Without a terminal nothing is removed, so an app can only use `--dry-run` | Mostly within a second, at most 25. With `--target` at most a minute |
 
 The 5 seconds are for one call. With many computers, a second call at the same time can already make both take longer, because all answers wait for the same disk. [An example](limits.md#what-it-does-not-say). More than about ten computers behind one host need [a setting there](status.md#all-computers-at-once).
 

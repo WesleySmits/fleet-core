@@ -58,4 +58,5 @@ These are the programs:
 | `/usr/bin/git` | [Projects](projects.md#how-it-asks-git) |
 | `/usr/bin/sqlite3` | [Tasks of the T3 Code app](projects.md#tasks-of-t3-code) |
 | `/usr/bin/xcode-select`, on a Mac | Whether Git is there, without opening a window that offers to install it |
-| `/usr/sbin/diskutil` | [The snapshots of a Mac](snapshots.md#where-it-comes-from) |
+| `/usr/sbin/diskutil` | [The snapshots of a Mac](snapshots.md#where-it-comes-from), also to remove one |
+| `/usr/bin/tmutil` | [Letting macOS remove snapshots](snapshots.md#let-macos-choose-free) |

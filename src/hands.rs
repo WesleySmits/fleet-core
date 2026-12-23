@@ -6,7 +6,8 @@ use crate::docker::{Container, Docker};
 use crate::error::{Error, ErrorCode, quoted};
 use crate::look::Progress;
 use crate::model::{ContainerTask, MAX_STEPS, Refused, Task, Wish, is_id_of};
-use crate::operate::{At, Found, Hands, Ready, Tell};
+use crate::operate::{After, At, Found, Hands, Ready, Tell};
+use crate::snapshots::Disks;
 
 /// What Docker does if the container says nothing about it.
 const PATIENCE_S: i64 = 10;
@@ -15,12 +16,24 @@ const MAX_PATIENCE_S: i64 = 600;
 
 pub struct System<'a> {
     pub home: Option<&'a Path>,
+    pub disks: Disks,
+}
+
+impl<'a> System<'a> {
+    pub fn new(home: Option<&'a Path>) -> Self {
+        Self {
+            home,
+            disks: Disks::default(),
+        }
+    }
 }
 
 impl Hands for System<'_> {
     fn find(&self, wish: &Wish) -> Result<Found, Error> {
         match wish {
             Wish::StopContainers { containers } => self.find_containers(containers),
+            Wish::DeleteSnapshots { snapshots } => self.disks.find(snapshots),
+            Wish::ThinSnapshots { bytes } => self.disks.find_room(*bytes),
         }
     }
 
@@ -40,29 +53,48 @@ impl Hands for System<'_> {
                     false => Ready::Already,
                 })
             }
+            Task::DeleteSnapshot(planned) => self.disks.check_delete(planned),
+            Task::ThinSnapshots(planned) => self.disks.check_thin(planned),
         }
     }
 
     fn carry_out(&self, _: At<'_>, task: &Task, tell: &mut Tell<'_>) -> Result<(), Error> {
+        let mut beat = |name: &str| {
+            tell(Progress {
+                at: Some(name.to_owned()),
+                ..Progress::default()
+            });
+        };
         match task {
             Task::StopContainer(planned) => {
                 let docker = self.docker(planned)?;
-                docker.stop(&planned.id, planned.patience_s, &mut || {
-                    tell(Progress {
-                        at: Some(planned.name.clone()),
-                        ..Progress::default()
-                    });
-                })
+                docker.stop(&planned.id, planned.patience_s, &mut || beat(&planned.name))
+            }
+            Task::DeleteSnapshot(planned) => {
+                self.disks.delete(planned, &mut || beat(&planned.name))
+            }
+            Task::ThinSnapshots(planned) => {
+                let at = &planned.volume.mount_point;
+                self.disks.thin(planned, &mut || beat(at))
             }
         }
     }
 
-    fn is_done(&self, _: At<'_>, task: &Task) -> Result<bool, Error> {
+    fn is_done(
+        &self,
+        _: At<'_>,
+        task: &Task,
+        tried: Option<&Result<(), Error>>,
+    ) -> Result<After, Error> {
         match task {
             Task::StopContainer(planned) => {
                 let container = self.docker(planned)?.container(&planned.id)?;
-                Ok(container.is_none_or(|container| !container.is_running))
+                Ok(container.is_none_or(|one| !one.is_running).into())
             }
+            Task::DeleteSnapshot(planned) => self.disks.is_deleted(planned).map(After::from),
+            Task::ThinSnapshots(planned) => self
+                .disks
+                .is_thinned(planned, matches!(tried, Some(Ok(())))),
         }
     }
 }
@@ -105,7 +137,7 @@ impl System<'_> {
     }
 }
 
-fn outdated(message: &str) -> Error {
+pub(crate) fn outdated(message: &str) -> Error {
     Error::new(ErrorCode::OutdatedPlan, message)
 }
 

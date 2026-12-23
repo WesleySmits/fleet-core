@@ -40,8 +40,8 @@ pub use journal::{
 pub use listing::{Found, Listing, Root};
 pub use operation::{
     Approval, Change, ContainerTask, Course, MAX_STEPS, OPERATION_MS, Operation, OperationBody,
-    OperationReport, Outcome, Proposal, Recovery, Refused, SentOperation, StepRecord, StepState,
-    Task, Unsettled, Wish, is_id_of, judge,
+    OperationReport, Outcome, Proposal, Recovery, Refused, SNAPSHOT_MS, SentOperation, StepRecord,
+    StepState, Task, Unsettled, Wish, is_id_of, judge,
 };
 pub use package::{MAX_PACKAGE_BYTES, Package, PackageFile, RelativePath, tree_digest};
 pub(crate) use package::{SKILL_FILE, is_label, path_clashes};
@@ -65,7 +65,10 @@ pub(crate) use rollback::recorded_in;
 pub use rollback::{Maker, reverse};
 pub use run::{Run, RunState};
 pub use sent::Sent;
-pub use snapshot::{Snapshot, SnapshotKind, is_uuid, sort_snapshots};
+pub use snapshot::{
+    MAX_FREED, NamedSnapshot, Snapshot, SnapshotKind, SnapshotTask, ThinTask, VolumeAt, is_uuid,
+    sort_snapshots,
+};
 pub use source::{Problem, Problems, Source, SourceState};
 pub use status::{
     Attempt, BasisPoints, FRESH_MS, Failure, Measured, Observation, Reading, Ticks, Usage,

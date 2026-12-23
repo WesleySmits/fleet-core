@@ -1,6 +1,8 @@
 //! The snapshots of the volumes of a Mac, through `diskutil`. `docs/snapshots.md`
 //! says what each value means. Reading needs no extra rights.
 
+mod change;
+
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -53,16 +55,18 @@ impl Snapshots {
 const LIMIT: Duration = Duration::from_secs(5);
 const ALL: Duration = Duration::from_secs(20);
 
-/// Where the program is. Only a test names another place.
+/// Where the programs are. Only a test names other places.
 #[derive(Clone, Debug)]
 pub struct Disks {
     pub diskutil: PathBuf,
+    pub tmutil: PathBuf,
 }
 
 impl Default for Disks {
     fn default() -> Self {
         Self {
             diskutil: "/usr/sbin/diskutil".into(),
+            tmutil: "/usr/bin/tmutil".into(),
         }
     }
 }
@@ -98,23 +102,28 @@ impl Disks {
     pub fn snapshots(&self, volume: &Mounted) -> Result<(Vec<Snapshot>, Problems), Error> {
         held(&self.ask(&["apfs", "listSnapshots", "-plist", &volume.asked])?)
     }
+
+    /// What all volumes hold, one after the other.
+    fn all(&self, clock: impl Fn() -> Millis) -> Result<(Vec<Looked>, Problems), Error> {
+        let start = Instant::now();
+        let (volumes, problems) = self.volumes()?;
+        let volumes = volumes.into_iter().map(|volume| {
+            let at = clock();
+            let held = match start.elapsed() < ALL {
+                true => self.snapshots(&volume),
+                false => Err(late()),
+            };
+            (volume, at, held)
+        });
+        Ok((volumes.collect(), problems))
+    }
 }
 
 pub fn read(disks: &Disks, clock: impl Fn() -> Millis) -> Snapshots {
-    let (at, start) = (clock(), Instant::now());
-    let volumes = match disks.volumes() {
+    let at = clock();
+    let volumes = match disks.all(&clock) {
         Err(e) => Source::without(at, e),
-        Ok((all, problems)) => {
-            let volumes = all.into_iter().map(|volume| {
-                let at = clock();
-                let held = match start.elapsed() < ALL {
-                    true => disks.snapshots(&volume),
-                    false => Err(late()),
-                };
-                (volume, at, held)
-            });
-            Source::new(at, fitting(volumes), problems)
-        }
+        Ok((all, problems)) => Source::new(at, fitting(all), problems),
     };
     Snapshots {
         now_ms: clock(),
@@ -128,11 +137,13 @@ fn late() -> Error {
 }
 
 type Held = Result<(Vec<Snapshot>, Problems), Error>;
+/// A volume, just before anybody looked, and what it holds.
+type Looked = (Mounted, Millis, Held);
 
 /// Puts them together, with no more than fits in one document.
-fn fitting(all: impl Iterator<Item = (Mounted, Millis, Held)>) -> Vec<Volume> {
+fn fitting(all: Vec<Looked>) -> Vec<Volume> {
     let mut room = Room::default();
-    let volumes = all.map(|(volume, at, held)| {
+    let volumes = all.into_iter().map(|(volume, at, held)| {
         let held = held.and_then(|(mut snapshots, mut problems)| {
             sort_snapshots(&mut snapshots);
             let gone = room.fit(&mut snapshots)?;
@@ -412,7 +423,7 @@ mod tests {
             (volume(1), 1, Ok((many.collect(), Problems::default()))),
             (volume(2), 1, Err(late())),
         ];
-        let volumes = fitting(all.into_iter());
+        let volumes = fitting(all.into());
         let shown = volumes[0].snapshots.data().unwrap().len();
         assert_eq!(volumes[0].snapshots.state(), SourceState::Partial);
         let problem = volumes[0].snapshots.problems()[0].error.to_string();

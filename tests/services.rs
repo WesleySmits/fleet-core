@@ -545,7 +545,9 @@ fn the_real_docker_stops_a_container_of_this_test() {
     let old: Proposal = decode(&out.stdout).unwrap();
     docker(&["rm", &quick]).unwrap();
     assert_ne!(start(&quick, &["--init"], &["sleep", "300"]), quick_id);
-    let Task::StopContainer(task) = &old.operation.unwrap().body.steps[0];
+    let Task::StopContainer(task) = &old.operation.unwrap().body.steps[0] else {
+        panic!()
+    };
     assert_eq!(task.id, quick_id);
     let out = fleet(&stop(&[&quick_id, "--json"]));
     let refused: Proposal = decode(&out.stdout).unwrap();
@@ -584,7 +586,10 @@ fn a_pairing_from_before_this_existed_stops_nothing() {
     let docker = Docker::new(&two.laptop);
     let file = two.laptop.root().join("pairing.json");
     let text = fs::read_to_string(&file).unwrap();
-    let old = text.replace(r#""changes":["stop-containers"],"#, "");
+    let old = text.replace(
+        r#""changes":["stop-containers","delete-snapshots","thin-snapshots"],"#,
+        "",
+    );
     assert_ne!(old, text);
     fs::write(&file, old).unwrap();
 

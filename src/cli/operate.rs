@@ -11,14 +11,14 @@ use fleet::hands::System;
 use fleet::inspect::untold;
 use fleet::measure::clock;
 use fleet::model::{
-    Approval, Millis, OPERATION_MS, Operation, OperationReport, Outcome, Proposal, Recovery, RunId,
-    StepState, Task, Wish,
+    Approval, Millis, NamedSnapshot, OPERATION_MS, Operation, OperationReport, Outcome, Proposal,
+    Recovery, RunId, StepState, Task, VolumeAt, Wish,
 };
 use fleet::operate::{self, Answered};
 use fleet::remote::{self, LIMIT};
 use fleet::store::Store;
 
-use super::look::{Line, Place, Spot};
+use super::look::{Line, Place, Spot, size};
 use super::{Reply, plan, terminal};
 
 /// Plans what is wished for and carries it out. If any part of it is refused, or for
@@ -60,9 +60,7 @@ fn here(
     line: &mut Line,
 ) -> Result<Answered, Error> {
     let home = var_os("HOME");
-    let hands = System {
-        home: home.as_deref().map(Path::new),
-    };
+    let hands = System::new(home.as_deref().map(Path::new));
     let store = Store::open(root)?;
     let proposal = operate::propose(&store, &hands, wish, &clock)?;
     let Some(approval) = approve(&proposal, &clock)? else {
@@ -98,9 +96,7 @@ pub fn inspect(store: &Store, run: &RunId) -> Result<Option<Reply>, Error> {
 /// `fleet reconcile` for an operation.
 pub fn reconcile(store: &Store, run: &RunId) -> Result<Option<Reply>, Error> {
     let home = var_os("HOME");
-    let hands = System {
-        home: home.as_deref().map(Path::new),
-    };
+    let hands = System::new(home.as_deref().map(Path::new));
     find(
         store,
         run,
@@ -160,7 +156,8 @@ fn describe(operation: &Operation) -> String {
     };
     for task in &operation.body.steps {
         if task.recovery() == Recovery::Irreversible {
-            let _ = writeln!(text, "  {}\n    ID:    {}", name(task), printable(id(task)));
+            let _ = writeln!(text, "  {}", name(task));
+            text += &lost(task);
         }
     }
     text
@@ -187,6 +184,18 @@ fn describe_task(task: &Task) -> String {
                 text += "    Docker starts it again when Docker itself starts.\n";
             }
         }
+        Task::DeleteSnapshot(task) => {
+            let _ = writeln!(text, "    Name:   {}", quoted(&task.name));
+            text += &volume(&task.volume);
+            text += "    What it held can no longer be brought back from it. Nobody can tell how \
+                     much room this gives.\n";
+        }
+        Task::ThinSnapshots(task) => {
+            let _ = writeln!(text, "    Asked:  {} bytes", task.bytes);
+            text += &volume(&task.volume);
+            text += "    macOS itself chooses which of the snapshots below go. It can be all of \
+                     them, or none.\n";
+        }
     }
     text
 }
@@ -194,14 +203,60 @@ fn describe_task(task: &Task) -> String {
 fn name(task: &Task) -> String {
     match task {
         Task::StopContainer(task) => format!("Stop the container {}", quoted(&task.name)),
+        Task::DeleteSnapshot(task) => match &task.moment {
+            Some(moment) => format!("Remove the Time Machine snapshot of {}", printable(moment)),
+            None => format!("Remove the Time Machine snapshot {}", quoted(&task.name)),
+        },
+        Task::ThinSnapshots(task) => format!(
+            "Let macOS remove Time Machine snapshots to free {}",
+            size(task.bytes)
+        ),
     }
 }
 
-/// What tells it apart from another one with the same name.
-fn id(task: &Task) -> &str {
+fn volume(volume: &VolumeAt) -> String {
+    format!(
+        "    Volume: {} ({}), {}\n",
+        printable(&volume.uuid),
+        printable(&volume.device),
+        quoted(&volume.mount_point)
+    )
+}
+
+/// Exactly what is gone then, or can be.
+fn lost(task: &Task) -> String {
+    let id = |id: &str| format!("    ID:    {}\n", printable(id));
     match task {
-        Task::StopContainer(task) => &task.id,
+        Task::StopContainer(task) => id(&task.id),
+        Task::DeleteSnapshot(task) => id(&task.uuid),
+        Task::ThinSnapshots(task) => {
+            let mut text = "    Each of these can be gone then:\n".to_owned();
+            task.snapshots.iter().for_each(|one| text += &listed(one));
+            text
+        }
     }
+}
+
+fn listed(one: &NamedSnapshot) -> String {
+    format!("      {}  {}\n", printable(&one.uuid), quoted(&one.name))
+}
+
+/// What macOS chose.
+fn chosen(task: &Task, state: StepState, gone: &[String]) -> String {
+    let Task::ThinSnapshots(task) = task else {
+        return String::new();
+    };
+    if gone.is_empty() {
+        return match state {
+            StepState::Done => "    macOS found that none had to go, or could.\n".into(),
+            _ => String::new(),
+        };
+    }
+    let mut text = format!("    Gone, {} of {}:\n", gone.len(), task.snapshots.len());
+    let all = task.snapshots.iter();
+    all.filter(|one| gone.contains(&one.uuid))
+        .for_each(|one| text += &listed(one));
+    text
 }
 
 /// How to make good what was done, if that is one command.
@@ -210,7 +265,7 @@ fn remedy(task: &Task) -> Option<String> {
         Task::StopContainer(task) if !task.is_removed => {
             Some(format!("docker start {}", task.id.get(..12)?))
         }
-        Task::StopContainer(_) => None,
+        Task::StopContainer(_) | Task::DeleteSnapshot(_) | Task::ThinSnapshots(_) => None,
     }
 }
 
@@ -229,14 +284,15 @@ fn reported(report: &OperationReport, title: &str) -> Result<Reply, Error> {
         }
     );
     let states = report.course.iter().flat_map(|course| &course.steps);
-    let mut states = states.map(|step| (step.state, step.error.as_ref()));
+    let mut states = states.map(|step| (step.state, step.error.as_ref(), &step.gone[..]));
     let mut remedies = Vec::new();
     for task in &operation.body.steps {
-        let (state, error) = states.next().unwrap_or((StepState::Waiting, None));
+        let (state, error, gone) = states.next().unwrap_or((StepState::Waiting, None, &[]));
         let _ = writeln!(text, "  {}: {}", name(task), told(state));
         if let Some(error) = error {
             let _ = writeln!(text, "    {}: {error}", error.code);
         }
+        text += &chosen(task, state, gone);
         if state == StepState::Done {
             remedies.extend(remedy(task));
         }
@@ -295,5 +351,57 @@ fn told(state: StepState) -> &'static str {
         StepState::Blocked => "blocked, so nothing was done",
         StepState::Failed => "failed",
         StepState::Unknown => "unknown",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use fleet::model::{OperationBody, SnapshotTask, ThinTask};
+
+    use super::*;
+
+    const UUID: &str = "00000000-0000-4000-8000-00000000000A";
+    const NAME: &str = "com.apple.TimeMachine.2026-01-05-143012.local";
+
+    fn question(task: Task) -> String {
+        let run = RunId::from_random([1; 16]);
+        describe(&Operation::new(run, OperationBody::new(1, vec![task])).unwrap())
+    }
+
+    /// A person says yes to this text, and nothing brings a snapshot back.
+    #[test]
+    fn the_question_names_every_snapshot_that_can_go() {
+        let volume = VolumeAt {
+            uuid: "00000000-0000-4000-8000-000000000005".into(),
+            mount_point: "/System/Volumes/Data".into(),
+            device: "disk3s5".into(),
+        };
+        let (uuid, name) = (UUID.to_owned(), NAME.to_owned());
+        let thin = Task::ThinSnapshots(ThinTask {
+            volume: volume.clone(),
+            bytes: 20_000_000_000,
+            snapshots: vec![NamedSnapshot {
+                uuid: uuid.clone(),
+                name: name.clone(),
+            }],
+        });
+        let text = question(thin.clone());
+        let (_, last) = text.split_once("THIS CANNOT BE UNDONE").unwrap();
+        assert!(last.contains(UUID) && last.contains(NAME), "{text}");
+        for part in ["macOS itself chooses", "20000000000 bytes", "disk3s5"] {
+            assert!(text.contains(part), "{text}");
+        }
+        assert!(chosen(&thin, StepState::Done, &[]).contains("none"));
+        assert!(chosen(&thin, StepState::Done, std::slice::from_ref(&uuid)).contains(NAME));
+
+        let text = question(Task::DeleteSnapshot(SnapshotTask {
+            volume,
+            uuid,
+            name,
+            moment: Some("2026-01-05 14:30:12".into()),
+        }));
+        let (_, last) = text.split_once("THIS CANNOT BE UNDONE").unwrap();
+        assert!(last.contains(UUID) && last.contains("14:30:12"), "{text}");
+        assert!(text.contains(NAME) && text.contains("disk3s5"), "{text}");
     }
 }

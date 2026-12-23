@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use fleet::contract::{Message, decode, encode};
 use fleet::error::{Error, ErrorCode};
 use fleet::model::*;
-use fleet::operate::{At, Found, Hands, Ready, Tell, carry_out, propose, report, settle};
+use fleet::operate::{After, At, Found, Hands, Ready, Tell, carry_out, propose, report, settle};
 use fleet::store::Store;
 use support::{code, empty_store};
 
@@ -50,7 +50,9 @@ impl Files {
     }
 
     fn look(&self, task: &Task) -> Result<bool, Error> {
-        let Task::StopContainer(task) = task;
+        let Task::StopContainer(task) = task else {
+            panic!()
+        };
         let Some(left) = self.looks.get().checked_sub(1) else {
             return Err(Error::new(ErrorCode::TimedOut, "no answer"));
         };
@@ -61,7 +63,9 @@ impl Files {
 
 impl Hands for Files {
     fn find(&self, wish: &Wish) -> Result<Found, Error> {
-        let Wish::StopContainers { containers } = wish;
+        let Wish::StopContainers { containers } = wish else {
+            panic!()
+        };
         let mut found = Found::default();
         for name in containers {
             if self.runs(name) {
@@ -76,7 +80,9 @@ impl Hands for Files {
     }
 
     fn check(&self, _: At<'_>, task: &Task) -> Result<Ready, Error> {
-        let Task::StopContainer(container) = task;
+        let Task::StopContainer(container) = task else {
+            panic!()
+        };
         if container.name.starts_with("changed") {
             return Err(Error::new(ErrorCode::OutdatedPlan, "it is another one now"));
         }
@@ -87,7 +93,9 @@ impl Hands for Files {
     }
 
     fn carry_out(&self, at: At<'_>, task: &Task, _: &mut Tell<'_>) -> Result<(), Error> {
-        let Task::StopContainer(task) = task;
+        let Task::StopContainer(task) = task else {
+            panic!()
+        };
         let mut log = fs::File::options();
         let mut log = log
             .create(true)
@@ -105,8 +113,13 @@ impl Hands for Files {
         Ok(())
     }
 
-    fn is_done(&self, _: At<'_>, task: &Task) -> Result<bool, Error> {
-        self.look(task).map(|runs| !runs)
+    fn is_done(
+        &self,
+        _: At<'_>,
+        task: &Task,
+        _: Option<&Result<(), Error>>,
+    ) -> Result<After, Error> {
+        self.look(task).map(|runs| After::from(!runs))
     }
 }
 

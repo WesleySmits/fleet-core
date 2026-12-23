@@ -17,7 +17,7 @@ use crate::model::{
     Actor, Approval, Digest, Grant, Millis, Operation, Pairing, PairingId, Plan, Platform, RunId,
     Task, Wanted, Wish,
 };
-use crate::operate::{self, At, Found, Hands, Ready, Tell};
+use crate::operate::{self, After, At, Found, Hands, Ready, Tell};
 use crate::pair;
 use crate::plan::{self, Ask, Outcome};
 use crate::rollback;
@@ -105,7 +105,7 @@ impl Work<'_> {
     pub fn propose_operation(&self, home: Option<&Path>, wish: &Wish) -> Result<Reply, Error> {
         self.act(|store, pairing| {
             pairing.allows(wish.change())?;
-            let proposal = operate::propose(store, &System { home }, wish, &clock)?;
+            let proposal = operate::propose(store, &System::new(home), wish, &clock)?;
             Ok(Reply::Proposed(Box::new(proposal)))
         })
     }
@@ -125,7 +125,7 @@ impl Work<'_> {
         let store = Store::open_existing(self.root)?.ok_or_else(not_paired)?;
         let hands = WhilePaired {
             work: self,
-            hands: System { home },
+            hands: System::new(home),
         };
         let report = operate::carry_out(&store, &hands, approval, &clock, tell)?;
         Ok(Reply::Operation(Box::new(report)))
@@ -138,7 +138,7 @@ impl Work<'_> {
             if known.course.is_none() {
                 allows_all(pairing, &known.operation)?;
             }
-            let report = operate::settle(store, &System { home }, run, &clock)?;
+            let report = operate::settle(store, &System::new(home), run, &clock)?;
             Ok(Reply::Operation(Box::new(report)))
         })
     }
@@ -172,8 +172,13 @@ impl Hands for WhilePaired<'_> {
         self.hands.carry_out(at, task, tell)
     }
 
-    fn is_done(&self, at: At<'_>, task: &Task) -> Result<bool, Error> {
-        self.hands.is_done(at, task)
+    fn is_done(
+        &self,
+        at: At<'_>,
+        task: &Task,
+        tried: Option<&Result<(), Error>>,
+    ) -> Result<After, Error> {
+        self.hands.is_done(at, task, tried)
     }
 }
 

@@ -4,7 +4,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::{Digest, MAX_CLOCK_SKEW_MS, Millis, Route, RunId, Target};
+use super::{Digest, MAX_CLOCK_SKEW_MS, Millis, Route, RunId, SnapshotTask, Target, ThinTask};
 use crate::contract::{self, Message};
 use crate::error::{Error, ErrorCode, quoted};
 
@@ -28,6 +28,12 @@ pub enum Wish {
         /// Names or whole IDs.
         containers: Vec<String>,
     },
+    DeleteSnapshots {
+        /// Whole UUIDs.
+        snapshots: Vec<String>,
+    },
+    /// macOS itself chooses which ones of Time Machine go.
+    ThinSnapshots { bytes: u64 },
 }
 
 /// The kinds of changes that the owner of a computer can let another one ask for.
@@ -35,16 +41,24 @@ pub enum Wish {
 #[serde(rename_all = "kebab-case")]
 pub enum Change {
     StopContainers,
+    DeleteSnapshots,
+    ThinSnapshots,
 }
 
 impl Change {
-    pub const ALL: [Self; 1] = [Self::StopContainers];
+    pub const ALL: [Self; 3] = [
+        Self::StopContainers,
+        Self::DeleteSnapshots,
+        Self::ThinSnapshots,
+    ];
 }
 
 impl Wish {
     pub fn change(&self) -> Change {
         match self {
             Self::StopContainers { .. } => Change::StopContainers,
+            Self::DeleteSnapshots { .. } => Change::DeleteSnapshots,
+            Self::ThinSnapshots { .. } => Change::ThinSnapshots,
         }
     }
 
@@ -54,22 +68,25 @@ impl Wish {
         let steps = proposal.operation.iter().flat_map(|o| &o.body.steps);
         let steps: Vec<_> = steps.collect();
         let refused = |what: &str| proposal.refused.iter().any(|r| r.what == what);
-        let message = match self {
+        let is_answered =
+            |what: &String, one: Self| refused(what) || steps.iter().any(|task| one.covers(task));
+        let is_whole = match self {
+            Self::StopContainers { containers } => containers.iter().all(|what| {
+                let containers = vec![what.clone()];
+                is_answered(what, Self::StopContainers { containers })
+            }),
+            Self::DeleteSnapshots { snapshots } => snapshots.iter().all(|what| {
+                let snapshots = vec![what.clone()];
+                is_answered(what, Self::DeleteSnapshots { snapshots })
+            }),
+            Self::ThinSnapshots { .. } => steps.len() + proposal.refused.len() == 1,
+        };
+        let message = match is_whole {
             _ if !steps.iter().all(|task| self.covers(task)) => {
                 "the computer there plans something else than it was asked"
             }
-            Self::StopContainers { containers } => {
-                let is_answered = |what: &String| {
-                    let one = Self::StopContainers {
-                        containers: vec![what.clone()],
-                    };
-                    refused(what) || steps.iter().any(|task| one.covers(task))
-                };
-                match containers.iter().all(is_answered) {
-                    true => return Ok(()),
-                    false => "the computer there says nothing about a part of what it was asked",
-                }
-            }
+            true => return Ok(()),
+            false => "the computer there says nothing about a part of what it was asked",
         };
         Err(Error::new(ErrorCode::InvalidMessage, message))
     }
@@ -81,6 +98,11 @@ impl Wish {
             (Self::StopContainers { containers }, Task::StopContainer(task)) => containers
                 .iter()
                 .any(|what| *what == task.name || is_id_of(what, &task.id)),
+            (Self::DeleteSnapshots { snapshots }, Task::DeleteSnapshot(task)) => snapshots
+                .iter()
+                .any(|what| what.eq_ignore_ascii_case(&task.uuid)),
+            (Self::ThinSnapshots { bytes }, Task::ThinSnapshots(task)) => *bytes == task.bytes,
+            _ => false,
         }
     }
 }
@@ -93,6 +115,9 @@ const MIN_CONTAINER_ID: usize = 12;
 pub fn is_id_of(what: &str, id: &str) -> bool {
     what.len() >= MIN_CONTAINER_ID && id.starts_with(what)
 }
+
+/// How long a program gets to remove snapshots.
+pub const SNAPSHOT_MS: Millis = 5 * 60_000;
 
 /// What can be done about it afterwards.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -111,6 +136,8 @@ pub enum Recovery {
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
 pub enum Task {
     StopContainer(ContainerTask),
+    DeleteSnapshot(SnapshotTask),
+    ThinSnapshots(ThinTask),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -154,12 +181,16 @@ impl Task {
                     )),
                 }
             }
+            Self::DeleteSnapshot(step) => step.check(),
+            Self::ThinSnapshots(step) => step.check(),
         }
     }
 
     pub fn change(&self) -> Change {
         match self {
             Self::StopContainer(_) => Change::StopContainers,
+            Self::DeleteSnapshot(_) => Change::DeleteSnapshots,
+            Self::ThinSnapshots(_) => Change::ThinSnapshots,
         }
     }
 
@@ -167,6 +198,7 @@ impl Task {
         match self {
             Self::StopContainer(step) if step.is_removed => Recovery::Irreversible,
             Self::StopContainer(_) => Recovery::Compensable,
+            Self::DeleteSnapshot(_) | Self::ThinSnapshots(_) => Recovery::Irreversible,
         }
     }
 
@@ -176,6 +208,22 @@ impl Task {
         match self {
             // Docker finishes what it was asked to.
             Self::StopContainer(step) => (Millis::from(step.patience_s) + 30) * 1000,
+            // The program goes on without Fleet, and macOS can go on without the program.
+            // Twice the time that the program gets.
+            Self::DeleteSnapshot(_) | Self::ThinSnapshots(_) => 2 * SNAPSHOT_MS,
+        }
+    }
+
+    /// Whether something can still be doing it after the attempt ended like this.
+    pub fn goes_on_after(&self, tried: &Result<(), Error>) -> bool {
+        match self {
+            // Not even an error says that Docker did not get the question.
+            Self::StopContainer(_) => true,
+            // If these end by themselves, an error is a refusal. Only one that was cut off
+            // says nothing.
+            Self::DeleteSnapshot(_) | Self::ThinSnapshots(_) => tried
+                .as_ref()
+                .is_err_and(|e| matches!(e.code, ErrorCode::TimedOut | ErrorCode::Interrupted)),
         }
     }
 }
@@ -362,6 +410,10 @@ pub struct StepRecord {
     pub at_ms: Option<Millis>,
     /// Why it is blocked, failed or unknown.
     pub error: Option<Error>,
+    /// The UUIDs of the snapshots in the plan that are not there any more. Only for a
+    /// step that lets macOS choose, and only if there are any.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub gone: Vec<String>,
 }
 
 impl StepRecord {
@@ -370,6 +422,7 @@ impl StepRecord {
             state: StepState::Waiting,
             at_ms: None,
             error: None,
+            gone: Vec::new(),
         }
     }
 
@@ -385,7 +438,13 @@ impl StepRecord {
             state,
             at_ms: Some(at_ms),
             error,
+            gone: Vec::new(),
         }
+    }
+
+    pub fn with_gone(mut self, gone: Vec<String>) -> Self {
+        self.gone = gone;
+        self
     }
 }
 
@@ -650,7 +709,9 @@ mod tests {
         lying.digest = contract::digest(&lying.body).unwrap();
         assert_eq!(lying.check().unwrap_err().code, ErrorCode::DamagedPlan);
         let mut long = container(false);
-        let Task::StopContainer(step) = &mut long;
+        let Task::StopContainer(step) = &mut long else {
+            panic!()
+        };
         step.name = "x".repeat(MAX_BODY);
         for steps in [vec![], vec![container(false); MAX_STEPS + 1], vec![long]] {
             let body = OperationBody::new(1, steps);
@@ -662,7 +723,9 @@ mod tests {
     #[test]
     fn whatever_happens_to_the_largest_plan_can_be_written_down() {
         let mut step = container(false);
-        let Task::StopContainer(task) = &mut step;
+        let Task::StopContainer(task) = &mut step else {
+            panic!()
+        };
         task.name = "\u{1}".repeat(270);
         let plan = operation(vec![step; MAX_STEPS]);
         assert!(contract::encode(&plan.body).unwrap().len() > MAX_BODY * 9 / 10);
