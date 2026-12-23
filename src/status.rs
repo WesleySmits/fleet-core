@@ -157,9 +157,11 @@ pub fn measured(measure: impl FnOnce() -> Attempt, clock: impl FnOnce() -> Milli
 #[derive(Debug)]
 pub struct Refreshed {
     pub status: Status,
-    /// An error if the attempt could not be added. The values are stored and right
-    /// all the same.
-    pub history: Result<DayHistory, Error>,
+    /// The history as it is stored now. `None` if it cannot be used.
+    pub history: Option<DayHistory>,
+    /// Why there is no history, why it lacks this attempt or can still lose it, or
+    /// why it started again. The values are stored and right all the same.
+    pub history_error: Option<Error>,
 }
 
 /// Measures, and adds the result to what is stored at that moment. The lock is
@@ -193,35 +195,63 @@ pub(crate) fn refresh_if(
     store.replace(&file, &contract::encode(&known)?)?;
     // After the values, because whatever is wrong with the history may not keep
     // those from being stored.
-    let (history, damage) = match add(store, &history_file(target), &attempt, now) {
-        Ok((history, damage)) => (Ok(history), damage),
-        Err(e) => (Err(e), None),
-    };
-    let lost = match (lost, damage) {
-        (Some(one), Some(other)) => Some(Error::new(one.code, format!("{one}; {other}"))),
-        (one, other) => one.or(other),
-    };
-    let status = Status::new(known, lost, now);
-    Ok(Refreshed { status, history })
+    let (history, history_error) = add(store, &history_file(target), &attempt, now);
+    Ok(Refreshed {
+        status: Status::new(known, lost, now),
+        history,
+        history_error,
+    })
 }
 
-/// Adds an attempt to the stored history. Also gives why the history from before
-/// is gone, if it is.
+/// Adds an attempt to the stored history. Gives what is known afterwards, and what
+/// went wrong, see [`Refreshed`].
 fn add(
     store: &Store,
     file: &str,
     attempt: &Attempt,
     now: Millis,
-) -> Result<(DayHistory, Option<Error>), Error> {
-    let (known, damage) = usable(load(store, file))?;
-    let mut history = known.unwrap_or_else(|| DayHistory::empty(now));
+) -> (Option<DayHistory>, Option<Error>) {
+    let problem = |code, what: &str| {
+        let message = format!("the history of the last day {what}");
+        Some(Error::new(code, message))
+    };
+    let (known, damage) = match usable(load(store, file)) {
+        Ok(found) => found,
+        Err(e) => {
+            let what = format!("did not get this measurement: {e}");
+            return (None, problem(e.code, &what));
+        }
+    };
+    let before = known.unwrap_or_else(|| DayHistory::empty(now));
+    let mut history = before.clone();
     history.record(attempt, now);
-    store.replace(file, &contract::encode(&history)?)?;
-    let damage = damage.map(|e| {
-        let message = format!("the history of the last day was damaged: {e}");
-        Error::new(e.code, message)
-    });
-    Ok((history, damage))
+    let stored = contract::encode(&history).and_then(|bytes| store.replace(file, &bytes));
+    match (stored, damage) {
+        (Ok(()), None) => (Some(history), None),
+        (Ok(()), Some(damage)) => {
+            let what = format!("was damaged and starts again: {damage}");
+            (Some(history), problem(damage.code, &what))
+        }
+        // The new history is there.
+        (Err(e), None) if e.code == ErrorCode::NotDurable => {
+            let what = format!("may lose this measurement: {e}");
+            (Some(history), problem(e.code, &what))
+        }
+        (Err(e), Some(damage)) if e.code == ErrorCode::NotDurable => {
+            let what = format!(
+                "was damaged and starts again, which may not survive a loss of power: {damage}"
+            );
+            (Some(history), problem(damage.code, &what))
+        }
+        (Err(e), None) => {
+            let what = format!("did not get this measurement: {e}");
+            (Some(before), problem(e.code, &what))
+        }
+        (Err(e), Some(_)) => {
+            let what = format!("was damaged, and a new one could not be stored: {e}");
+            (None, problem(e.code, &what))
+        }
+    }
 }
 
 /// For a new measurement a damaged file is as good as none. The error says that

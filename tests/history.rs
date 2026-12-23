@@ -144,30 +144,50 @@ fn a_damaged_history_is_replaced_once_and_hides_no_value() {
         assert_eq!(fs::read(root.join(FILE)).unwrap(), contents.as_bytes());
 
         let refreshed = refresh(&store, broken(NOW));
-        let lost = refreshed.status.lost.expect("a message");
-        assert_eq!(lost.code, expected);
-        assert!(lost.to_string().contains(FILE), "{lost}");
+        // The values from before are not lost.
+        assert_eq!(refreshed.status.lost, None);
+        let error = refreshed.history_error.expect("a message");
+        assert_eq!(error.code, expected);
+        let says = "the history of the last day was damaged and starts again: ";
+        assert!(error.to_string().starts_with(says), "{error}");
+        assert!(error.to_string().contains(FILE), "{error}");
         let good = refreshed.status.cpu.reading.last_good.unwrap();
         assert_eq!(u16::from(good.value), 1234);
         assert_eq!(stored(&store), refreshed.history.unwrap());
-        assert_eq!(refresh(&store, works(NOW, 7)).status.lost, None);
+        assert_eq!(refresh(&store, works(NOW, 7)).history_error, None);
         assert_eq!(cpu(&stored(&store)), [7]);
     }
 }
 
 #[test]
-fn one_message_tells_that_values_and_history_were_both_damaged() {
+fn values_and_history_that_were_both_damaged_are_told_apart() {
     let (_scratch, root, store) = empty_store();
     refresh(&store, works(NOW, 1));
     let values = "status/this-computer.json";
-    for file in [FILE, values] {
-        fs::write(root.join(file), "nonsense").unwrap();
-    }
-    let lost = refresh(&store, works(NOW, 2)).status.lost.unwrap();
-    for file in [FILE, values] {
-        assert!(lost.to_string().contains(file), "{lost}");
+    let damage = || {
+        for file in [FILE, values] {
+            fs::write(root.join(file), "nonsense").unwrap();
+        }
+    };
+    damage();
+    let refreshed = refresh(&store, works(NOW, 2));
+    let (lost, error) = (refreshed.status.lost, refreshed.history_error);
+    let (lost, error) = (lost.unwrap().to_string(), error.unwrap().to_string());
+    assert!(lost.contains(values) && !lost.contains(FILE), "{lost}");
+    assert!(error.contains(FILE) && !error.contains(values), "{error}");
+
+    damage();
+    let text = text(&fleet(&root, &["--refresh"]));
+    let lines = [
+        "The values from before are gone: ",
+        "The history of the last day was damaged and starts again: ",
+    ];
+    for line in lines {
+        assert_eq!(text.matches(line).count(), 1, "{text}");
     }
 }
+
+const UNKEPT: &str = "The history of the last day did not get this measurement: ";
 
 #[test]
 fn a_history_of_a_newer_version_is_left_alone() {
@@ -181,7 +201,9 @@ fn a_history_of_a_newer_version_is_left_alone() {
     );
 
     let refreshed = refresh(&store, works(NOW, 1234));
-    assert_eq!(code(refreshed.history), ErrorCode::UnsupportedVersion);
+    assert_eq!(refreshed.history, None);
+    let error = refreshed.history_error.unwrap();
+    assert_eq!(error.code, ErrorCode::UnsupportedVersion);
     assert_eq!(refreshed.status.lost, None);
     let known = status::stored(&store, None, || NOW).unwrap();
     assert_eq!(known, refreshed.status);
@@ -191,7 +213,7 @@ fn a_history_of_a_newer_version_is_left_alone() {
     assert_eq!(out.status.code(), Some(0));
     let text = text(&out);
     assert!(text.contains("CPU: "), "{text}");
-    assert!(text.contains("The history did not get this"), "{text}");
+    assert!(text.contains(UNKEPT), "{text}");
     assert_eq!(fs::read(root.join(FILE)).unwrap(), newer.as_bytes());
 }
 
@@ -200,7 +222,9 @@ fn a_history_that_cannot_be_written_keeps_no_value_from_being_stored() {
     let (_scratch, root, store) = empty_store();
     fs::write(root.join("history"), "in the way").unwrap();
     let refreshed = refresh(&store, works(NOW, 1234));
-    assert_eq!(code(refreshed.history), ErrorCode::UnsafeStorage);
+    assert_eq!(refreshed.history, None);
+    let error = refreshed.history_error.unwrap();
+    assert_eq!(error.code, ErrorCode::UnsafeStorage);
     let known = status::stored(&store, None, || NOW).unwrap();
     assert_eq!(known, refreshed.status);
     assert!(!known.is_empty());
@@ -263,7 +287,7 @@ fn all_computers_are_shown_with_their_last_day() {
     for computer in &all.computers[..4] {
         let history = shown(computer);
         assert_eq!(history["start_ms"], (all.now_ms / STEP - 95) * STEP);
-        assert_eq!(computer.error, None);
+        assert_eq!((&computer.error, &computer.history_error), (&None, &None));
     }
     let has = |computer: &Computer, name: &str| {
         let history = shown(computer);
@@ -284,7 +308,8 @@ fn all_computers_are_shown_with_their_last_day() {
         (newer, ErrorCode::UnsupportedVersion),
     ] {
         assert_eq!(shown(computer), Value::Null);
-        assert_eq!(computer.error.as_ref().unwrap().code, code);
+        assert_eq!(computer.history_error.as_ref().unwrap().code, code);
+        assert_eq!(computer.error, None);
         assert!(computer.cpu.reading.last_good.is_some());
     }
 
@@ -305,6 +330,10 @@ fn all_computers_are_shown_with_their_last_day() {
     assert_eq!(lines("t01"), expected, "{text}");
     assert!(text.contains("t02\n  not measured yet\n"), "{text}");
     assert_eq!(text.matches("Last 24 hours").count(), 1, "{text}");
+    assert_eq!(
+        text.matches("\n  Cannot use the stored history/").count(),
+        2
+    );
 }
 
 const NEWER: &str = r#"{"data":{},"schema":"fleet.history","version":{"major":2,"minor":0}}"#;
@@ -326,17 +355,23 @@ fn a_refresh_of_all_tells_what_happened_to_the_history() {
         (out.status.code(), all.computers.remove(0))
     };
     let (exit, one) = ask();
-    assert_eq!((exit, &one.error), (Some(0), &None));
-    assert!(one.lost.as_ref().unwrap().to_string().contains(FILE));
+    assert_eq!((exit, &one.error, &one.lost), (Some(0), &None, &None));
+    let error = one.history_error.unwrap();
+    assert!(error.to_string().contains("starts again: "), "{error}");
     assert!(!cpu(one.history.as_ref().unwrap()).is_empty());
 
     fs::write(root.join(FILE), NEWER).unwrap();
     let (exit, one) = ask();
-    // Something needs a look, and yet the values are new.
-    assert_eq!((exit, &one.history), (Some(1), &None));
-    assert_eq!(one.error.unwrap().code, ErrorCode::UnsupportedVersion);
+    // Every value was measured, so this is no failure.
+    assert_eq!((exit, &one.error, &one.history), (Some(0), &None, &None));
+    let error = one.history_error.unwrap();
+    assert_eq!(error.code, ErrorCode::UnsupportedVersion);
     assert!(one.cpu.reading.last_good.is_some() && !one.cpu.is_old);
     assert_eq!(fs::read_to_string(root.join(FILE)).unwrap(), NEWER);
+
+    let text = text(&overview(&root, 0, &["--refresh"]));
+    let says = "\n  The history of the last day did not get this measurement: ";
+    assert_eq!(text.matches(says).count(), 1, "{text}");
 }
 
 /// As many computers as a configuration can have, with the largest histories and
@@ -383,7 +418,7 @@ fn a_hundred_full_histories_with_long_errors_fit_in_one_document() {
     let out = overview(&root, 100, &["--json"]);
     assert_eq!(out.status.code(), Some(0));
     // This also counts the bytes and the values.
-    let all: Overview = decode(&out.stdout).unwrap();
+    let mut all: Overview = decode(&out.stdout).unwrap();
     assert_eq!(all.computers.len(), 101);
     for one in &all.computers {
         assert_eq!(one.history, Some(history.moved_to(all.now_ms)));
@@ -392,6 +427,38 @@ fn a_hundred_full_histories_with_long_errors_fit_in_one_document() {
         let message = failure.error.to_string();
         assert!(message.starts_with("disk💾") && message.ends_with('…'));
     }
+    // A refresh can add two more to each: lost values, and a new history.
+    for one in &mut all.computers {
+        let short = one.disk.reading.failure.as_ref().unwrap().error.clone();
+        (one.lost, one.history_error) = (Some(short.clone()), Some(short));
+    }
+    encode(&all).unwrap();
+}
+
+/// What is shown is what is stored, and the message tells which of the two it is.
+#[test]
+fn a_history_that_can_only_be_read_stays_as_it_is() {
+    let (_scratch, root, store) = empty_store();
+    let folder = |mode| {
+        let mode = std::os::unix::fs::PermissionsExt::from_mode(mode);
+        fs::set_permissions(root.join("history"), mode).unwrap();
+    };
+    refresh(&store, works(NOW, 1));
+    folder(0o500);
+    let refreshed = refresh(&store, works(NOW, 2));
+    assert_eq!(refreshed.history, Some(stored(&store)));
+    assert_eq!(cpu(&stored(&store)), [1]);
+    let error = refreshed.history_error.unwrap().to_string();
+    assert!(error.contains("did not get this measurement: "), "{error}");
+
+    fs::write(root.join(FILE), "nonsense").unwrap();
+    let refreshed = refresh(&store, works(NOW, 2));
+    folder(0o700);
+    assert_eq!(refreshed.history, None);
+    let error = refreshed.history_error.unwrap().to_string();
+    let says = "was damaged, and a new one could not be stored: ";
+    assert!(error.contains(says), "{error}");
+    assert_eq!(fs::read(root.join(FILE)).unwrap(), b"nonsense");
 }
 
 /// What other processes do for the tests below.
@@ -403,11 +470,11 @@ fn other_process() {
         Some(("refresh", first)) => {
             for step in (first.parse().unwrap()..96).step_by(2) {
                 let at = NOW - (95 - step) * STEP;
-                refresh(&store, works(at, step as u16)).history.unwrap();
+                assert_eq!(refresh(&store, works(at, step as u16)).history_error, None);
             }
         }
         _ => {
-            refresh(&store, works(NOW, 2)).history.unwrap();
+            assert_eq!(refresh(&store, works(NOW, 2)).history_error, None);
         }
     }
 }
@@ -490,10 +557,34 @@ mod crash {
                 // The values come first.
                 assert!(u16::from(value) == 2 || history == old, "{history:?}");
                 let next = refresh(store, works(NOW, 3));
-                assert_eq!(next.status.lost, None);
+                assert_eq!((next.status.lost, next.history_error), (None, None));
                 assert_eq!(cpu(&next.history.unwrap()), [1, 3]);
             },
         );
+    }
+
+    /// The new file is there, but nobody knows whether it stays.
+    #[test]
+    fn a_history_that_may_not_survive_says_so_and_still_tells_of_the_damage() {
+        let (_scratch, root, store) = empty_store();
+        refresh(&store, works(NOW, 1));
+        let last_flush_fails = || {
+            let mut command = Command::new(env!("CARGO_BIN_EXE_fleet"));
+            command.args(["status", "--refresh"]).env_clear();
+            command.env("HOME", &root).env("FLEET_HOME", &root);
+            let out = command.env("FLEET_FAIL_AT", "6").output().unwrap();
+            assert_eq!(out.status.code(), Some(0), "{out:?}");
+            text(&out)
+        };
+        let said = last_flush_fails();
+        assert!(said.contains("may lose this measurement: "), "{said}");
+        fs::write(root.join(FILE), "nonsense").unwrap();
+        let said = last_flush_fails();
+        let says = "was damaged and starts again, which may not survive a loss of power: ";
+        assert!(said.contains(says) && said.contains(FILE), "{said}");
+        // The program used the real time.
+        let history = status::history(&store, None).unwrap();
+        assert_eq!(cpu(&history).len(), 1);
     }
 
     #[test]
@@ -506,7 +597,7 @@ mod crash {
                 0 => broken(at),
                 _ => works(at, 10_000),
             };
-            refresh(&store, attempt).history.unwrap();
+            assert_eq!(refresh(&store, attempt).history_error, None);
         }
         assert!(fs::metadata(root.join(FILE)).unwrap().len() <= MOST as u64);
         let files = |folder: &str| fs::read_dir(root.join(folder)).unwrap().count();

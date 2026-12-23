@@ -49,8 +49,13 @@ pub struct Computer {
     pub memory: Known<Usage>,
     pub disk: Known<Usage>,
     /// The day until `now_ms`, which is empty if nobody measured. `None` if it
-    /// cannot be used or if this computer was refused; `error` then says why.
+    /// cannot be used, or if nothing can be told about this computer; `error` then
+    /// says why.
     pub history: Option<DayHistory>,
+    /// Why the history cannot be used. If there is one, why it started again, or why
+    /// it lacks this measurement or can still lose it. It says nothing about the
+    /// values.
+    pub history_error: Option<Error>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -100,9 +105,11 @@ impl Computer {
             failure(&mut self.memory),
             failure(&mut self.disk),
         ];
-        let all = failures
-            .into_iter()
-            .chain([self.error.as_mut(), self.lost.as_mut()]);
+        let all = failures.into_iter().chain([
+            self.error.as_mut(),
+            self.lost.as_mut(),
+            self.history_error.as_mut(),
+        ]);
         all.flatten().for_each(|e| *e = e.shortened(SHORT));
     }
 }
@@ -124,6 +131,7 @@ struct Found {
     values: Observation,
     /// As it was stored last.
     history: Option<DayHistory>,
+    history_error: Option<Error>,
 }
 
 impl Found {
@@ -135,6 +143,7 @@ impl Found {
             lost: None,
             values: Observation::NEVER,
             history: None,
+            history_error: None,
         }
     }
 
@@ -156,6 +165,7 @@ impl Found {
             memory: known(self.values.memory, now),
             disk: known(self.values.disk, now),
             history: self.history.map(|history| history.moved_to(now)),
+            history_error: self.history_error,
         }
     }
 }
@@ -220,16 +230,16 @@ fn look(root: &Path, who: Who) -> Found {
         Ok(None) => (Ok(Observation::NEVER), Ok(DayHistory::empty(0))),
         Err(e) => return Found::refused(who, e),
     };
-    // Each is shown if it can be, whatever is wrong with the other. The values
-    // matter most, so their error comes first.
-    let (history, unread) = apart(history);
-    let (values, unusable) = apart(values);
+    // Each is shown if it can be, whatever is wrong with the other.
+    let (values, error) = apart(values);
+    let (history, history_error) = apart(history);
     Found {
         who,
-        error: unusable.or(unread),
+        error,
         lost: None,
         values: values.unwrap_or(Observation::NEVER),
         history,
+        history_error,
     }
 }
 
@@ -296,15 +306,15 @@ fn ask(
         (None, None, None) => return look(root, who),
     };
     match asked {
-        Ok(Refreshed { status, history }) => {
-            let (values, lost) = status.into_known();
-            let (history, error) = apart(history);
+        Ok(refreshed) => {
+            let (values, lost) = refreshed.status.into_known();
             Found {
                 who,
-                error,
+                error: None,
                 lost,
                 values,
-                history,
+                history: refreshed.history,
+                history_error: refreshed.history_error,
             }
         }
         // It was not asked, or the answer could not be stored. What is known from

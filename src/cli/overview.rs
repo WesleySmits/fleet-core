@@ -7,7 +7,7 @@ use fleet::model::{DayHistory, Desired, Millis, Reading};
 use fleet::overview::{self, Computer, Known, Overview};
 use fleet::remote::STATUS_LIMIT;
 
-use super::status::{ago, amount, measure, percentage};
+use super::status::{ago, amount, measure, percentage, sentence};
 use super::{Reply, print};
 
 const LEGEND: &str =
@@ -81,6 +81,9 @@ fn block(computer: &Computer, now: Millis) -> String {
     if let Some(error) = &computer.lost {
         let _ = writeln!(text, "  The values from before are gone: {error}");
     }
+    if let Some(error) = &computer.history_error {
+        let _ = writeln!(text, "  {}", sentence(error));
+    }
     text + &values(computer, now)
 }
 
@@ -98,9 +101,7 @@ fn values(computer: &Computer, now: Millis) -> String {
     let history = computer.history.as_ref().map(DayHistory::lines);
     let [cpu, memory, disk] = history.unwrap_or_default();
     let lines = [
-        line("CPU", &computer.cpu, now, &cpu, |cpu| {
-            percentage(u16::from(*cpu).into())
-        }),
+        line("CPU", &computer.cpu, now, &cpu, |cpu| percentage(*cpu)),
         line("Memory", &computer.memory, now, &memory, amount),
         line("Disk", &computer.disk, now, &disk, amount),
     ];

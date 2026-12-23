@@ -43,13 +43,13 @@ Last 24 hours, the highest of each: ▁ 0%, █ 100%, · nobody measured, x no v
 - Each computer appears as soon as it is known, so one that is off does not hold up the others. Its answer is also stored at that moment, and another `fleet status --all` can show it before this one has ended.
 - **`OLD`** means that a value does not say how the computer is now: the last attempt failed, the value is more than 30 seconds old, or nobody can tell its age.
 - Behind each value is [the last day](#the-last-day), one character for each hour with the highest value in it. The last one is the past 60 minutes. The scale is always from 0 to 100%, so computers can be compared. Here nobody measured `laptop` for ten hours, and in the last five it gave no answer.
-- `error` is there for a computer that could not be asked, for example because it is not paired. The values from before are still shown if there are any. It is also there if only the history cannot be used.
+- `error` is there for a computer that could not be asked, for example because it is not paired. The values from before are still shown if there are any.
 - This computer is always the first, also if the configuration has no target for it. A target with `transport = "local"` that is another computer gets the error `wrong-target` and no numbers. As long as nothing on this computer says which target it is, the first one by name counts.
 - With many computers each gets a little less than 4.5 seconds, because storing all outcomes takes time: 3.1 seconds with a hundred. The message tells the real number.
 
 Without `--refresh` it shows what is stored for all of them, by name, and makes no connection.
 
-The exit code is 1 if you gave `--refresh` and at least one value of one computer was not measured now, or did not get into its history. Without `--refresh` it is 0, also if a computer has an `error`.
+The exit code is 1 if you gave `--refresh` and at least one value of one computer was not measured now. A problem with only the history does not change it. Without `--refresh` it is 0, also if a computer has an `error`.
 
 ## What the numbers mean
 
@@ -80,16 +80,16 @@ A measurement counts at the time that it was made, also if it is stored later. W
 
 A new [pairing](pairing.md) under the same name starts an empty history.
 
-`fleet status --all` shows the history. Without `--all` it is not even read. If `--refresh` cannot add to it, the values are stored and shown all the same, and the text says why.
+`fleet status --all` shows the history. Without `--all` it is not even read. If `--refresh` cannot add to it, the values are stored and shown all the same, and the text says so.
 
 ## When the stored file cannot be used
 
 - **Damaged:** `fleet status`, with or without `--target`, reports an error with exit code 3 and shows no numbers. `--refresh` replaces the file and says once that the old values are gone.
 - **Written by a newer version of Fleet:** both report `unsupported-version` with exit code 3 and leave the file alone.
 
-The history has a file of its own with the same two rules, but it never keeps the values from being shown. `--refresh` replaces a damaged one and says so once, together with the values. It leaves one of a newer version alone.
+The history has a file of its own with the same two rules, but it never keeps the values from being shown. `--refresh` replaces a damaged one and says once that it starts again. It leaves one of a newer version alone.
 
-With `--all` each of these is the `error` of that one computer, and the others are shown as always.
+With `--all` this is the `error` of that one computer, or its `history_error`, and the others are shown as always.
 
 ## Clocks and simultaneous measurements
 
@@ -110,7 +110,15 @@ A `fleet.overview` document, from `--all`, has one `now_ms` and a list `computer
 - `target`: its name, or `null` for this computer if the configuration has none. `is_here` is `true` for this computer only.
 - `error`: why it could not be asked, or why what is stored about it cannot be used, or `null`. A computer that was asked and gave no answer has a `failure` at each value instead.
 - `lost`, `cpu`, `memory` and `disk` as above. Each of the three also has `is_old`, which is `true` where the text says `OLD`.
-- `history`: the last day, or `null` if it cannot be used. Then `error` says why. If nobody ever measured, it is a day without values.
+- `history`: the last day. If nobody ever measured, it is a day without values.
+- `history_error`: what is wrong with the history, or `null`. It says nothing about the values.
+
+| `history` | `history_error` | Meaning |
+|---|---|---|
+| a day | `null` | All is well |
+| a day | an error | It is shown, but it was damaged and starts again, or it did not get this measurement or can still lose it. The message says which |
+| `null` | an error | It cannot be used |
+| `null` | `null` | Nothing can be told about this computer, and `error` says why |
 
 A `history` has:
 
