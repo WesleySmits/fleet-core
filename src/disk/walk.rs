@@ -1,6 +1,7 @@
 //! Goes through folders with a few threads and adds everything up. It opens
 //! folders only, never a file, and follows no link.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{CStr, CString, OsStr};
 use std::mem::take;
@@ -17,10 +18,12 @@ use rustix::io::{Errno, retry_on_intr};
 use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
 
 use super::entry::{Entry, Kind, Links, Seen, device};
-use super::places::{DEEPEST, Root, Start, would_ask};
+use super::find::{Sight, find, is_sealed};
+use super::item::{self, Item, LinkRoom, Suggestions};
+use super::places::{DEEPEST, Identity, Root, Start, would_ask};
 use super::{
-    BigFile, Branch, Cloud, LEVELS, Listed, MOST_FILES, MOST_FOLDERS, MOST_LISTED, Scan, Total,
-    keep_largest, system,
+    BigFile, Branch, Cloud, LEVELS, Listed, MOST_CACHES, MOST_FILES, MOST_FOLDERS, MOST_LISTED,
+    MOST_SUGGESTIONS, Scan, Total, keep_largest, system,
 };
 use crate::error::{Error, ErrorCode};
 use crate::look::Progress;
@@ -88,7 +91,7 @@ fn allow_open_folders() {
     }
 }
 
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+pub fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
@@ -101,6 +104,10 @@ struct Folder {
     level: usize,
     /// Its path from the home folder, if it is close enough to matter.
     below: Option<PathBuf>,
+    /// What can go as a whole, if this folder is it or is in it.
+    item: Option<Arc<Item>>,
+    /// It is in something that was installed, so nothing in it can go.
+    is_sealed: bool,
     sum: Mutex<Sum>,
 }
 
@@ -172,6 +179,8 @@ struct Walk<'a> {
     links: BTreeMap<u64, Mutex<Links>>,
     /// A file smaller than this is not one of the largest.
     bar: AtomicU64,
+    /// For the links in items.
+    link_room: LinkRoom,
     found: Mutex<Found>,
 }
 
@@ -182,6 +191,8 @@ struct Found {
     cloud: Cloud,
     mount_points: BTreeSet<String>,
     unread: BTreeSet<String>,
+    suggestions: Suggestions,
+    caches: Suggestions,
     /// What did not fit in these two, which keep the first of the alphabet.
     others: [u64; 2],
     problems: Problems,
@@ -218,9 +229,71 @@ struct Next {
 /// What is directly in one folder, and the folder itself.
 struct Contents {
     total: Total,
+    /// The same for the item that it is in. There a file with more names counts even
+    /// if one of those was seen somewhere else.
+    item: item::Sum,
     /// The folders in it, as in [`Batch`].
     names: Vec<u8>,
     folders: usize,
+    /// Which of the three things are there that make it a repository of Git without a
+    /// checkout.
+    bare: [bool; 3],
+}
+
+impl Contents {
+    /// Whether this makes the folder a repository of Git, or shows that it is one. An
+    /// empty `.git` is none: uv has one, so that Git leaves its cache alone.
+    fn is_repository(&mut self, entry: &Entry<'_>) -> bool {
+        let is_empty = entry.kind == Kind::File && entry.apparent_bytes == 0;
+        if entry.name.eq_ignore_ascii_case(b".git") && !is_empty {
+            return true;
+        }
+        let parts: [&[u8]; 3] = [b"HEAD", b"objects", b"refs"];
+        let Some(part) = parts.iter().position(|part| *part == entry.name) else {
+            return false;
+        };
+        self.bare[part] = true;
+        self.bare == [true; 3]
+    }
+
+    /// The folder itself.
+    fn folder(&mut self, entry: &Entry<'_>) {
+        self.total = entry.total();
+        self.item.add(entry);
+    }
+}
+
+/// Whether this folder can go as a whole.
+fn item(folder: &Folder, opened: &OwnedFd, identity: Identity) -> Option<Arc<Item>> {
+    if folder.is_sealed {
+        return None;
+    }
+    let category = find(&Sight {
+        name: std::str::from_utf8(last(&folder.name)).ok()?,
+        below: folder.below.as_deref(),
+        above: folder.level,
+        at: &|path| {
+            let stat = statat(opened, path, AtFlags::SYMLINK_NOFOLLOW).ok()?;
+            Some(Entry::from_stat(b"", &stat).kind)
+        },
+    })?;
+    Some(Arc::new(Item::new(category, identity)))
+}
+
+/// The last name of a path.
+fn last(path: &[u8]) -> &[u8] {
+    path.rsplit(|byte| *byte == b'/').next().unwrap_or(path)
+}
+
+/// Whether one of the folders of this path is sealed, or the last one itself.
+fn seals(path: &[u8]) -> bool {
+    let mut above = Cow::default();
+    path.split(|byte| *byte == b'/').any(|name| {
+        let name = String::from_utf8_lossy(name);
+        let is_one = is_sealed(&above, &name);
+        above = name;
+        is_one
+    })
 }
 
 /// Why a folder could not be read. Without its name, so that the same reason
@@ -264,6 +337,7 @@ impl<'a> Walk<'a> {
                 .map(|root| (root.device, Mutex::default()))
                 .collect(),
             bar: AtomicU64::new(1),
+            link_room: LinkRoom::default(),
             found: Mutex::default(),
         }
     }
@@ -340,8 +414,10 @@ impl<'a> Walk<'a> {
         let inside = next.inside.as_ref().map_or(CWD, |inside| inside.as_fd());
         let mut contents = Contents {
             total: Total::NONE,
+            item: item::Sum::default(),
             names: Vec::new(),
             folders: 0,
+            bare: [false; 3],
         };
         match self.open(&folder, root, inside, &next.name) {
             // It went away after its name was read.
@@ -351,7 +427,7 @@ impl<'a> Walk<'a> {
             Err(e) => {
                 let stat = statat(inside, &next.name, AtFlags::SYMLINK_NOFOLLOW);
                 if let Ok(stat) = stat {
-                    contents.total = Entry::from_stat(&folder.name, &stat).total();
+                    contents.folder(&Entry::from_stat(&folder.name, &stat));
                 }
                 contents.total.is_at_least = true;
                 let why = match e {
@@ -365,12 +441,16 @@ impl<'a> Walk<'a> {
                 let device = device(&stat);
                 if device != root.device {
                     lock(&self.found).mount_point(folder.path_text());
+                    folder.item.iter().for_each(|item| item.is_unfit());
                     return self.leave(folder.parent);
                 }
-                contents.total = Entry::from_stat(&folder.name, &stat).total();
+                contents.folder(&Entry::from_stat(&folder.name, &stat));
                 let home = self.start.home.as_ref();
                 if home.is_some_and(|home| home.identity == (device, stat.st_ino)) {
                     folder.below = Some(PathBuf::new());
+                }
+                if folder.item.is_none() {
+                    folder.item = item(&folder, &opened, (device, stat.st_ino));
                 }
                 if let Err(e) = self.list(&folder, root, &opened, &mut contents, buffer) {
                     contents.total.is_at_least = true;
@@ -399,6 +479,14 @@ impl<'a> Walk<'a> {
             name: name.into(),
             level: next.parent.as_ref().map_or(0, |parent| parent.level + 1),
             below,
+            item: next.parent.as_ref().and_then(|parent| parent.item.clone()),
+            is_sealed: match &next.parent {
+                None => seals(name),
+                Some(parent) => {
+                    let above = String::from_utf8_lossy(last(&parent.name));
+                    parent.is_sealed || is_sealed(&above, &String::from_utf8_lossy(name))
+                }
+            },
             sum: Mutex::new(Sum {
                 total: Total::NONE,
                 folders: Vec::new(),
@@ -472,6 +560,11 @@ impl<'a> Walk<'a> {
     }
 
     fn count(&self, folder: &Folder, root: &Root, entry: &Entry<'_>, contents: &mut Contents) {
+        if let Some(item) = &folder.item
+            && (entry.is_mount || contents.is_repository(entry))
+        {
+            item.is_unfit();
+        }
         if entry.is_mount {
             return lock(&self.found).mount_point(folder.path_of(entry.name));
         }
@@ -481,7 +574,17 @@ impl<'a> Walk<'a> {
             contents.folders += 1;
             return;
         }
-        if entry.links > 1 && entry.kind != Kind::Folder {
+        let has_links = entry.links > 1 && entry.kind != Kind::Folder;
+        match &folder.item {
+            Some(item) if has_links => {
+                if !item.link(entry, &self.link_room) {
+                    lock(&self.found).problems.add(too_many_links());
+                }
+            }
+            Some(_) => contents.item.add(entry),
+            None => {}
+        }
+        if has_links {
             match lock(&self.links[&root.device]).see(entry) {
                 Seen::First => {}
                 Seen::Again => return,
@@ -521,6 +624,11 @@ impl<'a> Walk<'a> {
 
     /// Adds what is directly in the folder, and lets others open the folders in it.
     fn add(&self, folder: Folder, contents: Contents, inside: Option<OwnedFd>, root: usize) {
+        let mut contents = contents;
+        contents.item.total.is_at_least = contents.total.is_at_least;
+        if let Some(item) = &folder.item {
+            item.add(contents.item);
+        }
         let folder = Arc::new(folder);
         {
             let mut sum = lock(&folder.sum);
@@ -561,6 +669,7 @@ impl<'a> Walk<'a> {
                 }
                 (sum.total, take(&mut sum.folders))
             };
+            self.keep_item(&folder);
             let name = || String::from_utf8_lossy(&folder.name).into_owned();
             let branch = (folder.level <= LEVELS).then(|| Branch::new(name(), total, folders));
             let Some(parent) = folder.parent.clone() else {
@@ -577,6 +686,25 @@ impl<'a> Walk<'a> {
             }
             self.close();
             folder = parent;
+        }
+    }
+
+    /// Everything in this folder is ready. If it is one that can go, keep it.
+    fn keep_item(&self, folder: &Folder) {
+        let is_inside = folder.parent.as_ref().is_some_and(|one| one.item.is_some());
+        let Some(item) = folder.item.as_ref().filter(|_| !is_inside) else {
+            return;
+        };
+        let Some(one) = item.result(folder.path_text(), &self.link_room) else {
+            return;
+        };
+        if one.total.disk_bytes == 0 {
+            return;
+        }
+        let mut found = lock(&self.found);
+        match one.category.is_advised() {
+            true => found.suggestions.add(one, MOST_SUGGESTIONS),
+            false => found.caches.add(one, MOST_CACHES),
         }
     }
 
@@ -599,6 +727,8 @@ impl<'a> Walk<'a> {
         let most = found.roots.len();
         keep_largest(&mut found.roots, most, Branch::key);
         keep_largest(&mut found.files, MOST_FILES, BigFile::key);
+        found.suggestions.keep(MOST_SUGGESTIONS);
+        found.caches.keep(MOST_CACHES);
         let listed = |paths: BTreeSet<String>, others| Listed {
             paths: paths.into_iter().collect(),
             others,
@@ -611,6 +741,9 @@ impl<'a> Walk<'a> {
             largest_files: found.files,
             mount_points: listed(found.mount_points, found.others[0]),
             unread: listed(found.unread, found.others[1]),
+            suggestions: found.suggestions,
+            caches: found.caches,
+            snapshots: system::snapshots(self.start.roots.iter().map(|root| &*root.path)),
         };
         (scan, found.problems)
     }

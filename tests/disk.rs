@@ -26,7 +26,7 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use fleet::contract::decode;
-use fleet::disk::{Ask, Branch, Disk, Scan, Total};
+use fleet::disk::{Ask, Branch, Category, Disk, Scan, Total, WayBack};
 use fleet::error::{Error, ErrorCode};
 use fleet::look::{PACE, Question, answer};
 use fleet::measure::clock;
@@ -69,6 +69,11 @@ fn scanned(world: &World, path: &Path) -> Disk {
 
 fn scan(disk: &Disk) -> &Scan {
     disk.scan.as_ref().unwrap().data().unwrap()
+}
+
+/// For where `scan` is the name of a result.
+fn scan_of(disk: &Disk) -> &Scan {
+    scan(disk)
 }
 
 /// The same count with `lstat` for each name, one by one.
@@ -366,18 +371,31 @@ fn another_disk_is_told_and_left_out() {
     write(&at.join("large"), 3_000_000);
 
     let disk = scanned(&world, &top);
-    let scan_of = scan(&disk);
-    assert_eq!(scan_of.mount_points.paths, [at.to_str().unwrap()]);
+    let seen = scan(&disk);
+    assert_eq!(seen.mount_points.paths, [at.to_str().unwrap()]);
     // Only the folder that it covers is not there.
-    assert_eq!(scan_of.all.disk_bytes, expected.disk_bytes);
-    assert_eq!(scan_of.all.folders, expected.folders - 1);
-    assert_eq!(scan_of.all.disk_bytes.div_ceil(1024), du(&top));
+    assert_eq!(seen.all.disk_bytes, expected.disk_bytes);
+    assert_eq!(seen.all.folders, expected.folders - 1);
+    assert_eq!(seen.all.disk_bytes.div_ceil(1024), du(&top));
 
     // Who names it gets it. It is hidden for people, so it is not one of the disks.
     let volumes = disk.volumes.data().unwrap();
     assert!(volumes.iter().all(|one| Path::new(&one.path) != at));
     let inside = scanned(&world, &at);
     assert!(scan(&inside).all.disk_bytes >= 3_000_000);
+    drop(image);
+
+    // With another disk in it, it cannot go as a whole.
+    packages(&world.path("work"));
+    let inside = world.path("work/node_modules/a/disk");
+    fs::create_dir(&inside).unwrap();
+    let work = || scanned(&world, &world.path("work"));
+    assert_eq!(scan_of(&work()).suggestions.largest.len(), 1);
+    fs::remove_file(world.path("disk.dmg")).unwrap();
+    let image = Image::new(&world, &inside);
+    let disk = work();
+    assert!(scan_of(&disk).suggestions.largest.is_empty());
+    assert_eq!(scan_of(&disk).mount_points.paths.len(), 1);
     drop(image);
 }
 
@@ -759,6 +777,223 @@ fn killing_the_command_ends_the_scan_on_the_other_computer() {
     is_kept(&two.laptop, &before);
 }
 
+/// A project with packages that npm installed.
+fn packages(at: &Path) {
+    write(&at.join("package.json"), 10);
+    write(&at.join("package-lock.json"), 10);
+    write(&at.join("node_modules/.package-lock.json"), 10);
+    write(&at.join("node_modules/a/index.js"), 500_000);
+}
+
+/// Projects with what was built and downloaded for them, and a store that shares
+/// files with one of those.
+fn projects(home: &Path) {
+    write(&home.join("code/app/Cargo.toml"), 10);
+    write(&home.join("code/app/target/CACHEDIR.TAG"), 10);
+    write(&home.join("code/app/target/debug/deps/lib"), 3_000_000);
+    write(&home.join("code/app/target/debug/build"), 1_000_000);
+    fs::hard_link(
+        home.join("code/app/target/debug/build"),
+        home.join("code/app/target/debug/again"),
+    )
+    .unwrap();
+    packages(&home.join("code/site"));
+    write(&home.join("code/site/node_modules/a/package.json"), 10);
+    write(
+        &home.join("code/site/node_modules/a/node_modules/b"),
+        100_000,
+    );
+    write(
+        &home.join("code/site/node_modules/a/target/CACHEDIR.TAG"),
+        10,
+    );
+    write(&home.join(".local/share/pnpm/store/v10/files/01"), 700_000);
+    fs::hard_link(
+        home.join(".local/share/pnpm/store/v10/files/01"),
+        home.join("code/site/node_modules/linked"),
+    )
+    .unwrap();
+    // Nobody knows who made these.
+    write(&home.join("code/notes/target/plan"), 900_000);
+    write(&home.join("code/other/Cargo.toml"), 10);
+    write(&home.join("code/other/target/plan"), 900_000);
+    write(&home.join("code/site/dist/index.js"), 900_000);
+    write(&home.join(".cache/thing/data"), 200_000);
+}
+
+#[test]
+fn it_suggests_what_can_be_made_or_downloaded_again() {
+    let world = World::new();
+    let home = world.path("private");
+    projects(&home);
+    let disk = seen(&world, &["--refresh"]);
+    let scan = scan(&disk);
+    let all = &scan.suggestions;
+    let found: Vec<_> = all
+        .largest
+        .iter()
+        .map(|one| (one.category, &*one.path))
+        .collect();
+    let [target, modules, store] = [
+        "code/app/target",
+        "code/site/node_modules",
+        ".local/share/pnpm/store",
+    ]
+    .map(|path| home.join(path));
+    let expected = [
+        (Category::RustTarget, target.to_str().unwrap()),
+        (Category::NodeModules, modules.to_str().unwrap()),
+        (Category::PnpmStore, store.to_str().unwrap()),
+    ];
+    assert_eq!(found, expected);
+    assert_eq!((all.others, all.others_disk_bytes), (0, 0));
+
+    // Each one is as large as it is on its own, and it says which folder it is.
+    for (one, path) in all.largest.iter().zip([&target, &modules, &store]) {
+        is_the_same(one.total, counted(path));
+        let data = fs::metadata(path).unwrap();
+        assert_eq!((one.device, one.inode), (data.dev(), data.ino()));
+        assert!(!one.why.is_empty());
+        assert!(disk.now_ms - one.changed_at_ms < 60_000);
+    }
+    // The file that is in both stays if only one of them goes.
+    let shared = fs::metadata(modules.join("linked")).unwrap().blocks() * 512;
+    let linked: Vec<_> = all
+        .largest
+        .iter()
+        .map(|one| one.linked_elsewhere_bytes)
+        .collect();
+    assert_eq!(linked, [0, shared, shared]);
+    for one in &all.largest {
+        let freed = one.total.disk_bytes - one.linked_elsewhere_bytes;
+        let is_known = cfg!(target_os = "macos");
+        assert_eq!(one.at_least_freed_bytes, is_known.then_some(freed));
+    }
+
+    let [cache] = &scan.caches.largest[..] else {
+        panic!("{:?}", scan.caches);
+    };
+    assert_eq!(
+        (cache.category, cache.way_back),
+        (Category::OtherCache, WayBack::Unknown)
+    );
+    let (text, _) = world.both(&["disk"]);
+    assert!(
+        text.contains("\nCan be made or downloaded again\n"),
+        "{text}"
+    );
+    assert!(
+        text.contains(", build again") && text.contains(", download again"),
+        "{text}"
+    );
+
+    // A scan of only a part of a suggestion is no suggestion, and of just that is.
+    let inside = scanned(&world, &target.join("debug"));
+    assert!(scan_of(&inside).suggestions.largest.is_empty());
+    let itself = scanned(&world, &target);
+    assert_eq!(scan_of(&itself).suggestions.largest.len(), 1);
+}
+
+/// Each of these has all signs of packages or a build, and cannot be made again.
+#[test]
+fn what_looks_like_it_and_is_part_of_something_else_is_no_suggestion() {
+    let world = World::new();
+    let home = world.path("private");
+    for place in [
+        "Applications/Example.app/Contents/Resources/app",
+        ".vscode/extensions/example.tool-1.0.0",
+        "Library/Application Support/Example",
+        "code/with-repository",
+        "code/with-bare",
+        "code/real",
+        "code/in-repository",
+    ] {
+        packages(&home.join(place));
+    }
+    let modules = |name: &str| home.join("code").join(name).join("node_modules");
+    write(&modules("with-repository").join("a/b/.git/HEAD"), 10);
+    write(&modules("with-bare").join("a/HEAD"), 10);
+    fs::create_dir_all(modules("with-bare").join("a/objects")).unwrap();
+    fs::create_dir_all(modules("with-bare").join("a/refs")).unwrap();
+    // An empty one is a sign to Git and no repository, and one around it is normal.
+    fs::write(modules("real").join("a/.git"), "").unwrap();
+    write(&home.join("code/in-repository/.git/HEAD"), 10);
+    // A cache with a repository in it is only told.
+    write(&home.join(".npm/_cacache/index-v5/a"), 10);
+    write(&home.join(".npm/_cacache/content-v2/.git/HEAD"), 10);
+
+    let found = |disk: &Disk| {
+        let all = scan(disk).suggestions.largest.iter();
+        let paths: BTreeSet<_> = all.map(|one| PathBuf::from(&one.path)).collect();
+        paths
+    };
+    let disk = seen(&world, &["--refresh"]);
+    assert_eq!(
+        found(&disk),
+        BTreeSet::from([modules("real"), modules("in-repository")])
+    );
+    let [cache] = &scan(&disk).caches.largest[..] else {
+        panic!("{:?}", scan(&disk).caches);
+    };
+    assert!(cache.path.ends_with(".npm/_cacache"), "{}", cache.path);
+
+    // Also if the scan begins inside.
+    let inside = scanned(&world, &home.join(".vscode/extensions/example.tool-1.0.0"));
+    assert!(scan_of(&inside).suggestions.largest.is_empty());
+    // A lock file outside the scan does not count.
+    fs::rename(
+        home.join("code/real/package-lock.json"),
+        home.join("code/package-lock.json"),
+    )
+    .unwrap();
+    let above = scanned(&world, &home.join("code"));
+    assert_eq!(scan_of(&above).suggestions.largest.len(), 2);
+    let below = scanned(&world, &home.join("code/real"));
+    assert!(scan_of(&below).suggestions.largest.is_empty());
+}
+
+/// What it promises about free space is tried on a disk of its own.
+#[cfg(target_os = "macos")]
+#[test]
+fn deleting_a_suggestion_frees_at_least_what_it_says() {
+    let world = World::new();
+    let at = world.path("disk");
+    fs::create_dir(&at).unwrap();
+    let image = Image::new(&world, &at);
+    let modules = at.join("app/node_modules");
+    packages(&at.join("app"));
+    write(&modules.join("own"), 3_500_000);
+    write(&modules.join("cloned"), 3_000_000);
+    write(&modules.join("linked"), 2_000_000);
+    fs::hard_link(modules.join("linked"), at.join("name")).unwrap();
+    let [from, to] =
+        [modules.join("cloned"), at.join("clone")].map(|path| path.to_str().unwrap().to_owned());
+    run("/bin/cp", &["-c", &from, &to]);
+
+    let disk = scanned(&world, &at);
+    let one = &scan_of(&disk).suggestions.largest[0];
+    let freed = one.at_least_freed_bytes.unwrap();
+    assert!((4_000_000..4_100_000).contains(&freed), "{freed}");
+    assert!(one.total.disk_bytes > 9_000_000);
+    assert_eq!(scan_of(&disk).snapshots, Some(0));
+
+    let free = || {
+        run("/bin/sync", &[]);
+        let space = rustix::fs::statvfs(&at).unwrap();
+        space.f_bavail * space.f_frsize
+    };
+    let before = free();
+    fs::remove_dir_all(&modules).unwrap();
+    // The disk needs a moment. The room that it keeps for itself can move a little.
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while free() < before + freed - 200_000 {
+        assert!(Instant::now() < deadline, "{} of {freed}", free() - before);
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert!(free() < before + 6_000_000, "the clone and the link stay");
+    drop(image);
+}
+
 /// The names of the fields that a client can count on.
 #[test]
 fn clients_can_rely_on_this_document() {
@@ -782,8 +1017,11 @@ fn clients_can_rely_on_this_document() {
     let world = World::new();
     let top = tree(&world);
     chmod(&top.join("empty"), 0o000);
-    let path = top.to_str().unwrap();
-    let out = world.fleet(&["disk", "--json", "--refresh", "--path", path]);
+    let home = world.path("private");
+    projects(&home);
+    let paths = [top.to_str().unwrap(), home.to_str().unwrap()];
+    let paths = ["--path", paths[0], "--path", paths[1]];
+    let out = world.fleet(&[&["disk", "--json", "--refresh"], &paths[..]].concat());
     chmod(&top.join("empty"), 0o755);
     let [now, promised] = [&out.stdout[..], promised].map(|bytes| {
         let mut all = BTreeSet::new();

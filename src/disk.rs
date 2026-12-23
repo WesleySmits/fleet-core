@@ -2,6 +2,8 @@
 //! long, so the last result is stored. `docs/disk.md` says what each number means.
 
 mod entry;
+mod find;
+mod item;
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "macos")]
@@ -27,6 +29,8 @@ use crate::look::{Here, Progress};
 use crate::model::{Digest, Millis, Problems, Source};
 use crate::store::Store;
 
+pub use find::{Category, WayBack};
+pub use item::{Suggestion, Suggestions};
 pub use volumes::Volume;
 
 /// What to show.
@@ -69,6 +73,13 @@ pub struct Scan {
     pub mount_points: Listed,
     /// Folders of which nobody knows what is in them.
     pub unread: Listed,
+    /// What can be made or downloaded again. None is inside another one.
+    pub suggestions: Suggestions,
+    /// Other caches, only to know.
+    pub caches: Suggestions,
+    /// How many snapshots there are of the disks that were scanned. Each can hold on
+    /// to what is deleted. `None` if the system does not tell.
+    pub snapshots: Option<u64>,
 }
 
 /// What is in a folder, with everything below it.
@@ -154,6 +165,8 @@ const MOST_FOLDERS: usize = 10;
 const LEVELS: usize = 3;
 const MOST_FILES: usize = 20;
 const MOST_LISTED: usize = 20;
+const MOST_SUGGESTIONS: usize = 500;
+const MOST_CACHES: usize = 50;
 /// A folder with less than this part of everything is in the rest.
 const SMALLEST_PART: u64 = 200;
 /// The most paths in one question.
@@ -191,7 +204,7 @@ impl Branch {
 
     fn sum(&mut self) {
         let shown: u64 = self.largest.iter().map(|one| one.total.disk_bytes).sum();
-        self.rest_disk_bytes = self.total.disk_bytes - shown;
+        self.rest_disk_bytes = self.total.disk_bytes.saturating_sub(shown);
     }
 
     /// Moves to the rest what is smaller than this or more levels down.
@@ -240,7 +253,9 @@ impl Scan {
             problems.add(Error::new(ErrorCode::MessageTooLarge, message));
         }
         self.mount_points.fit(&mut room)?;
-        self.unread.fit(&mut room)
+        self.unread.fit(&mut room)?;
+        self.suggestions.fit(&mut room)?;
+        self.caches.fit(&mut room)
     }
 }
 
@@ -469,6 +484,9 @@ mod tests {
                 paths: vec!["\u{1}/".repeat(20_000); MOST_LISTED],
                 others: 3,
             },
+            suggestions: Suggestions::default(),
+            caches: Suggestions::default(),
+            snapshots: None,
         };
         let mut problems = Problems::default();
         scan.cut(&mut problems).unwrap();

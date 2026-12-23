@@ -138,7 +138,7 @@ fn apart(chosen: Vec<(PathBuf, Metadata)>) -> Vec<Root> {
 }
 
 /// The deepest place below, counted in names from the home folder.
-pub const DEEPEST: usize = 3;
+pub const DEEPEST: usize = 4;
 
 /// Whether macOS asks the user before a program without full access may read this
 /// folder. `below` is its path from the home folder.

@@ -70,7 +70,60 @@
           }
         ],
         "mount_points": {"paths": ["/Users/example/disk"], "others": 0},
-        "unread": {"paths": ["/Users/example/closed"], "others": 0}
+        "unread": {"paths": ["/Users/example/closed"], "others": 0},
+        "suggestions": {
+          "largest": [
+            {
+              "category": "rust-target",
+              "path": "/Users/example/Code/app/target",
+              "device": 16777234,
+              "inode": 1234567,
+              "total": {
+                "files": 2,
+                "folders": 1,
+                "disk_bytes": 5000000,
+                "apparent_bytes": 4900000,
+                "shared_bytes": 1000000,
+                "is_at_least": false
+              },
+              "linked_elsewhere_bytes": 500000,
+              "at_least_freed_bytes": 3500000,
+              "changed_at_ms": 1767000000000,
+              "why": "for people",
+              "way_back": "rebuild"
+            }
+          ],
+          "others": 0,
+          "others_disk_bytes": 0,
+          "at_least_freed_bytes": 3500000
+        },
+        "caches": {
+          "largest": [
+            {
+              "category": "other-cache",
+              "path": "/Users/example/.cache/thing",
+              "device": 16777234,
+              "inode": 1234567,
+              "total": {
+                "files": 2,
+                "folders": 1,
+                "disk_bytes": 5000000,
+                "apparent_bytes": 4900000,
+                "shared_bytes": 1000000,
+                "is_at_least": false
+              },
+              "linked_elsewhere_bytes": 500000,
+              "at_least_freed_bytes": 3500000,
+              "changed_at_ms": 1767000000000,
+              "why": "for people",
+              "way_back": "unknown"
+            }
+          ],
+          "others": 0,
+          "others_disk_bytes": 0,
+          "at_least_freed_bytes": 3500000
+        },
+        "snapshots": 0
       },
       "problems": [
         {

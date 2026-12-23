@@ -20,6 +20,10 @@ Scanned 2 hours ago, in 95 s
 
 Together 212.8 GiB in 2210431 files and 310722 folders
 Of that, 9.1 GiB can belong to a clone too
+
+Can be made or downloaded again
+     8.1 GiB  /Users/example/Code/app/target
+              changed 3 weeks ago, build again, at least 8.1 GiB becomes free
 ```
 
 `--refresh` scans, which can take minutes. It shows how far it is, and Ctrl-C stops it. Without `--refresh` you see the last result at once, with its age. The disks at the top are always from this moment. `fleet disk` deletes nothing, and it opens no file.
@@ -60,6 +64,45 @@ With `--target` [a paired computer](pairing.md) scans itself and keeps the resul
 
 Disks that the system hides from people are not in the list, such as the one with the swap space of macOS.
 
+## What can be made or downloaded again
+
+The scan also lists folders that a program can make again. A name alone is never enough, because people and other programs use the same ones. Every sign in the table has to be there. Fleet looks only whether these files and folders are there, and opens none of them:
+
+| `category` | Which folder | Signs | `way_back` |
+|---|---|---|---|
+| `rust-target` | `target` | `CACHEDIR.TAG` in it, and `Cargo.toml` next to it or `.rustc_info.json` in it | `rebuild` |
+| `node-modules` | `node_modules` | `package.json` next to it. One of `.package-lock.json`, `.modules.yaml`, `.yarn-integrity` and `.yarn-state.yml` in it. A lock file of npm, pnpm, Yarn or Bun next to it, or in a folder above it within the scan | `download` |
+| `next-build` | `.next` | `BUILD_ID` or `build-manifest.json` in it. `package.json` and a folder `app`, `pages` or `src` next to it | `rebuild` |
+| `xcode-derived-data` | `~/Library/Developer/Xcode/DerivedData` | `ModuleCache.noindex` in it | `rebuild` |
+| `homebrew-cache` | `~/Library/Caches/Homebrew`, `~/.cache/Homebrew` | `api` and `downloads` in it | `download` |
+| `npm-cache` | `~/.npm/_cacache` | `content-v2` and `index-v5` in it | `download` |
+| `pnpm-store` | `~/Library/pnpm/store`, `~/.local/share/pnpm/store`, and `.pnpm-store` anywhere | The folder of a version in it, such as `v10`, with `files` in that | `download` |
+| `yarn-cache` | `~/Library/Caches/Yarn`, `~/.cache/yarn` | The folder of a version in it, such as `v6` | `download` |
+| `pip-cache` | `~/Library/Caches/pip`, `~/.cache/pip` | `http-v2` or `http` in it | `download` |
+| `uv-cache` | `~/.cache/uv`, `~/Library/Caches/uv` | `CACHEDIR.TAG` and `archive-v0` in it | `download` |
+| `cargo-registry` | `~/.cargo/registry` | `index` and `cache` in it | `download` |
+| `go-build-cache` | `~/Library/Caches/go-build`, `~/.cache/go-build` | `README` and `00` in it, and no `fuzz`: nobody can build again what fuzzing found | `rebuild` |
+
+**These are never a suggestion**, whatever signs they have:
+
+- Anything in an app or another bundle, in the extensions of an editor such as `~/.vscode/extensions`, or in `Library/Application Support`. That is a part of what was installed.
+- A folder with a Git repository anywhere in it. An empty file `.git` is no repository.
+- A folder with another disk mounted anywhere in it.
+
+The scan does not ask Git whether it keeps a file in such a folder, because that would take a question for each one.
+
+These are in `suggestions`. **A suggestion is not a promise that you can do without.** Somebody can have put a file of their own in such a folder, or be offline when the download is needed. Look at `changed_at_ms`: what changed today is probably in use.
+
+All other folders in `~/Library/Caches` and `~/.cache` are in `caches`, with the category `other-cache`. So is a place from the table without its signs or with a repository in it, and `~/.yarn/berry/cache`, which has no sign of its own. That is only to know. Some programs keep things there that they cannot get again.
+
+- **A suggestion inside another one is not told.** Its size is in the outer one.
+- **Its `total` is as if nothing else was scanned.** A file with a name in two suggestions is in both sizes. `linked_elsewhere_bytes` is the part with a name outside this one, so that stays if you delete only this one. With pnpm that is often almost everything.
+- **A file that changes during the scan** and has two names in a suggestion counts there as it was at the first one.
+- **`at_least_freed_bytes` leaves out everything that something else has too**: a file with another name outside, and the blocks of a clone. More can become free, for example if you delete both sides. It is `null` if the disk does not tell what is shared, as on Linux.
+- **A snapshot can hold on to all of it.** `snapshots` says how many there are of the disks that were scanned, or `null` if the system does not tell. The space becomes free when they are gone. macOS removes those of Time Machine by itself, mostly within a day.
+
+What is not told: `dist`, `build` and other names that a project can also have in Git, the build cache of Docker, a cache that you moved to another place, and a Cargo target folder with another name.
+
 ## What could not be read
 
 Fleet never asks for more rights. A folder that it may not read is in `unread`, the scan is `partial`, and everything above that folder is `is_at_least`.
@@ -78,6 +121,10 @@ macOS asks for permission when a program reads some folders, such as `Documents`
 | `roots` | The folders where it began, with the whole path as `name` |
 | `largest_files` | The 20 that take most. `changed_at_ms` is when the contents changed |
 | `mount_points`, `unread` | The first 20 `paths` of the alphabet, and how many `others` there are |
+| `suggestions`, `caches` | The `largest` ones, at most 500 and 50. `others` is how many more there are, and `others_disk_bytes` how large those are. `at_least_freed_bytes` is for all of them together |
+| `snapshots` | See [above](#what-can-be-made-or-downloaded-again) |
+
+Each suggestion has a `category`, `path`, `total`, `linked_elsewhere_bytes`, `at_least_freed_bytes` and `way_back`. `device` and `inode` say which folder it was at the time of the scan; a disk can get another number when it is connected again, so never decide with these what to delete. Further, `changed_at_ms` is the newest change of anything in it, and `why` is a sentence for people.
 
 Each root has a `total`, and in `largest` its 10 largest folders, which have the same fields, three levels deep. `rest_disk_bytes` is everything else in it: files, and smaller folders. So the `disk_bytes` of `largest` plus `rest_disk_bytes` are exactly those of `total`. A folder with less than 0.5% of everything is always in the rest.
 

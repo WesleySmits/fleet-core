@@ -79,6 +79,11 @@ pub fn disk_of(_: &Path) -> Option<PathBuf> {
     None
 }
 
+/// Each file system has its own way, or none.
+pub fn snapshots<'a>(_: impl Iterator<Item = &'a Path>) -> Option<u64> {
+    None
+}
+
 pub fn volumes() -> Result<Vec<Volume>, Error> {
     let path = "/proc/self/mountinfo";
     let text = std::fs::read(path)

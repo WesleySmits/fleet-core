@@ -2,7 +2,7 @@ use std::ffi::OsString;
 use std::fmt::Write as _;
 use std::path::PathBuf;
 
-use fleet::disk::{Ask, Branch, Disk, Listed, Scan, Total};
+use fleet::disk::{Ask, Branch, Disk, Listed, Scan, Suggestions, Total, WayBack};
 use fleet::error::{Error, printable};
 use fleet::look::{Question, Seen, mixed_up};
 use fleet::model::{Source, SourceState};
@@ -76,6 +76,7 @@ fn text(disk: &Disk) -> String {
             text += "NOT EVERYTHING COULD BE READ. The reasons are at the end\n";
         }
         text += &tree(scan);
+        text += &suggested(disk, scan);
         text += &more(scan);
     }
     text + &state("Scan", source)
@@ -138,6 +139,58 @@ fn tree(scan: &Scan) -> String {
             scan.cloud.files,
             size(scan.cloud.apparent_bytes),
             scan.cloud.folders
+        );
+    }
+    text
+}
+
+/// How many suggestions a person gets to see. JSON has more.
+const MOST_SHOWN: usize = 15;
+
+fn suggested(disk: &Disk, scan: &Scan) -> String {
+    let mut text = String::new();
+    let mut list = |title: &str, all: &Suggestions| {
+        if all.largest.is_empty() {
+            return;
+        }
+        let _ = writeln!(text, "\n{title}");
+        for one in all.largest.iter().take(MOST_SHOWN) {
+            let back = match one.way_back {
+                WayBack::Download => ", download again",
+                WayBack::Rebuild => ", build again",
+                WayBack::Unknown => "",
+            };
+            let changed = since(disk.now_ms, one.changed_at_ms);
+            line(&mut text, &shown(&one.total), 0, &one.path);
+            let _ = write!(text, "{:>14}changed {changed}{back}", "");
+            if let Some(freed) = one.at_least_freed_bytes {
+                let _ = write!(text, ", at least {} becomes free", size(freed));
+            }
+            text.push('\n');
+        }
+        let hidden = all.largest.iter().skip(MOST_SHOWN);
+        let bytes = hidden.clone().map(|one| one.total.disk_bytes).sum::<u64>();
+        let (count, bytes) = (
+            hidden.count() as u64 + all.others,
+            bytes + all.others_disk_bytes,
+        );
+        if count > 0 {
+            line(&mut text, &size(bytes), 0, &format!("({count} more)"));
+        }
+        if let Some(freed) = all.at_least_freed_bytes {
+            let _ = writeln!(
+                text,
+                "Of all of these, at least {} becomes free",
+                size(freed)
+            );
+        }
+    };
+    list("Can be made or downloaded again", &scan.suggestions);
+    list("Other caches; look at the program first", &scan.caches);
+    if let Some(count @ 1..) = scan.snapshots {
+        let _ = writeln!(
+            text,
+            "\nSnapshots: {count}. What you delete can stay in use until they are gone"
         );
     }
     text

@@ -1,6 +1,7 @@
 //! The calls into macOS that no safe library covers.
 #![allow(unsafe_code)]
 
+use std::collections::BTreeSet;
 use std::ffi::{CStr, c_int, c_void};
 use std::ops::ControlFlow;
 use std::os::fd::{AsRawFd as _, BorrowedFd};
@@ -17,6 +18,13 @@ use crate::error::{Error, ErrorCode};
 
 unsafe extern "C" {
     fn setiopolicy_np(kind: c_int, scope: c_int, policy: c_int) -> c_int;
+    fn fs_snapshot_list(
+        disk: c_int,
+        wanted: *mut c_void,
+        buffer: *mut c_void,
+        size: usize,
+        flags: u32,
+    ) -> c_int;
 }
 
 /// Looking must never download anything. This is for the thread that calls it. If it
@@ -216,6 +224,50 @@ fn parse(record: &[u8]) -> Option<Found<'_>> {
 /// The folder in which everything of the disk of this folder is.
 pub fn disk_of(folder: &Path) -> Option<PathBuf> {
     Some(text(&statfs(folder).ok()?.f_mntonname).into())
+}
+
+/// Of all disks with these folders together.
+pub fn snapshots<'a>(folders: impl Iterator<Item = &'a Path>) -> Option<u64> {
+    let mut disks = BTreeSet::new();
+    for folder in folders {
+        let at = statfs(folder).ok()?.f_mntonname;
+        disks.insert(at.map(|byte| byte as u8));
+    }
+    disks.iter().map(|at| snapshots_of(at)).sum()
+}
+
+/// `at` is where the disk is mounted, with a zero byte after it.
+fn snapshots_of(at: &[u8]) -> Option<u64> {
+    let at = CStr::from_bytes_until_nul(at).ok()?;
+    let disk = openat(CWD, at, OFlags::DIRECTORY | OFlags::CLOEXEC, Mode::empty()).ok()?;
+    let mut wanted = libc::attrlist {
+        bitmapcount: libc::ATTR_BIT_MAP_COUNT,
+        reserved: 0,
+        commonattr: libc::ATTR_CMN_RETURNED_ATTRS | libc::ATTR_CMN_NAME,
+        volattr: 0,
+        dirattr: 0,
+        fileattr: 0,
+        forkattr: 0,
+    };
+    let mut buffer = vec![0_u8; 16 * 1024];
+    let mut all = 0;
+    loop {
+        // SAFETY: both live longer than the call, which writes at most as much as
+        // fits in the buffer. It goes on where the last call with this file ended.
+        let count = unsafe {
+            fs_snapshot_list(
+                disk.as_raw_fd(),
+                (&raw mut wanted).cast(),
+                buffer.as_mut_ptr().cast(),
+                buffer.len(),
+                0,
+            )
+        };
+        match u64::try_from(count).ok()? {
+            0 => return Some(all),
+            more => all += more,
+        }
+    }
 }
 
 /// What is mounted, except what the system keeps out of sight.
