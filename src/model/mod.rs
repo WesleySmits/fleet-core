@@ -7,6 +7,7 @@ mod grant;
 mod history;
 mod id;
 mod journal;
+mod operation;
 mod package;
 mod pairing;
 mod plan;
@@ -31,6 +32,11 @@ pub use id::{
 pub use journal::{
     ChangeState, Direction, Event, History, LeftAlone, MAX_RECORDS, Prepared, Record, StateChange,
     Step,
+};
+pub use operation::{
+    Approval, ContainerTask, Course, MAX_STEPS, OPERATION_MS, Operation, OperationBody,
+    OperationReport, Outcome, Proposal, Recovery, Refused, SentOperation, StepRecord, StepState,
+    Task, Wish, judge,
 };
 pub use package::{MAX_PACKAGE_BYTES, Package, PackageFile, RelativePath, tree_digest};
 pub(crate) use package::{SKILL_FILE, is_label, path_clashes};

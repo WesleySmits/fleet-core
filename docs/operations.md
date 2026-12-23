@@ -1,0 +1,51 @@
+# Operations
+
+An operation changes something on a computer that is not a skill, such as stopping a container. This page has the rules for all of them. Skills keep [their own way](plan.md), because a skill can always be put back as a whole. What an operation did can often not be put back.
+
+## What Fleet always does
+
+1. **Plan.** You name what you want. The computer that it is about looks up exactly what that is there, and stores it as a plan. Nothing changes yet. What cannot be done, or not safely, is refused with a reason.
+2. **Allow.** The approval is for that one plan, by its digest. Both the plan and the approval last at most 15 minutes.
+3. **Look again.** Directly before each step Fleet checks that it is still the same thing. If not, that step is `blocked` and nothing happens to it.
+4. **Write down, then do.** The step is in the journal before it is taken.
+5. **Read back.** Afterwards Fleet looks what is there. Only that decides whether the step is `done`, not what a program said about it.
+
+## Can it be undone
+
+Every plan says it, in one of three words:
+
+| Word | Meaning | What you have to do |
+|---|---|---|
+| `reversible` | Fleet can put it back exactly | Give the command |
+| `compensable` | It can be made good in another way, such as starting a container again | Give the command, which names exactly what it is about |
+| `irreversible` | It is gone | See exactly what it is, with the words that it cannot be undone, and type `yes`. A program cannot do that for you |
+
+An operation is as final as its worst step. With `--dry-run` you see the plan, and nothing happens.
+
+## The steps
+
+Each step stands alone. If one is blocked or fails, the others go on.
+
+| State | Meaning |
+|---|---|
+| `waiting` | Not begun. If the operation has ended, it never will |
+| `started` | It is going on, or Fleet was stopped during it |
+| `done` | It was read back |
+| `already` | It was so already, and nothing was done |
+| `blocked` | It is not what was planned any more, or nobody could tell, so nothing was done |
+| `failed` | It was tried, and it is not done, or only in part |
+| `unknown` | It was tried, and nobody can tell what is there now |
+
+The whole is `not-started`, `unfinished`, `done`, `partly`, `not-done` or `unknown`.
+
+## If Fleet is stopped halfway
+
+Fleet never does a step again by itself, and does not go on with the steps that were still to come. The next operation, or `fleet reconcile`, looks what became of the step that was going on, writes that down and ends the operation. To do the rest, give the command again. That makes a new plan of what is there then.
+
+One operation at a time goes on on each computer. Another one gets `busy`.
+
+## What you cannot rely on
+
+- **Between the last look and the step there is a moment.** Each kind of operation says how small it is and what Fleet does against it.
+- **An approval is no wall against programs of the same user.** They can do the same as you without Fleet.
+- **Plans that were not carried out disappear** after half an hour, at the next plan. Journals stay.

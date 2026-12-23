@@ -15,6 +15,7 @@ pub mod link;
 pub mod look;
 pub mod measure;
 pub mod model;
+pub mod operate;
 pub mod overview;
 pub mod pair;
 pub mod plan;
