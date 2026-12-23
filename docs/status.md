@@ -2,6 +2,7 @@
 
 ```sh
 fleet status [--target ID [--config PATH]] [--refresh] [--json]
+fleet status --all [--config PATH] [--refresh] [--json]
 ```
 
 `fleet status` shows how much of the processor, memory and disk of this computer is in use, and how old each number is. It shows the last stored measurement. It measures nothing, writes nothing and uses no network.
@@ -20,6 +21,33 @@ The time of a value is the moment on this computer just before it connected. So 
 If the other computer cannot be reached or gives no answer, that is a failed measurement, see below. Without a pairing nothing is asked or stored: `not-paired`, exit code 4.
 
 A target with `transport = "local"` has to be this computer, and shows the same as without `--target`.
+
+## All computers at once
+
+`fleet status --all --refresh` measures this computer and all targets of [the configuration](configuration.md) at the same time. It takes at most 5 seconds, however many of them are off:
+
+```
+desk (this computer)
+  CPU     12.3%
+  Memory  14.2 of 16.0 GiB (88.7%)
+  Disk    180.4 of 228.2 GiB (79.0%)
+  measured 0 s ago
+laptop
+  CPU     5.0%                          OLD
+  Memory  4.0 of 16.0 GiB (25.0%)       OLD
+  Disk    100.0 of 400.0 GiB (25.0%)    OLD
+  measured 5 h ago. The last attempt, 0 s ago, failed: laptop gave no answer within 4.5 s
+```
+
+- Each computer appears as soon as it is known, so one that is off does not hold up the others. Its answer is also stored at that moment, and another `fleet status --all` can show it before this one has ended.
+- **`OLD`** means that a value does not say how the computer is now: the last attempt failed, the value is more than 30 seconds old, or nobody can tell its age.
+- `error` is there for a computer that could not be asked, for example because it is not paired. The values from before are still shown if there are any.
+- This computer is always the first, also if the configuration has no target for it. A target with `transport = "local"` that is another computer gets the error `wrong-target` and no numbers. As long as nothing on this computer says which target it is, the first one by name counts.
+- With many computers each gets a little less than 4.5 seconds, because their outcomes are stored one by one: 3.1 seconds with a hundred. The message tells the real number.
+
+Without `--refresh` it shows what is stored for all of them, by name, and makes no connection.
+
+The exit code is 1 if you gave `--refresh` and at least one value of one computer was not measured now. Without `--refresh` it is 0, also if a computer has an `error`.
 
 ## What the numbers mean
 
@@ -42,6 +70,8 @@ The old value stays, with its own time. Fleet says that it is old, and when and 
 - **Damaged:** `fleet status`, with or without `--target`, reports an error with exit code 3 and shows no numbers. `--refresh` replaces the file and says once that the old values are gone.
 - **Written by a newer version of Fleet:** both report `unsupported-version` with exit code 3 and leave the file alone.
 
+With `--all` this is the `error` of that one computer, and the others are shown as always.
+
 ## Clocks and simultaneous measurements
 
 Several refreshes may run at the same time. The newest attempt wins, whichever finishes last.
@@ -55,3 +85,11 @@ A `fleet.status` document has `now_ms`, `lost` (why old values are gone, or `nul
 - `reading.last_good`: `value` and `measured_at_ms`, or `null` if there never was a value. The value for `cpu` is a whole number from 0 to 10000, in steps of 0.01%. The others have `used_bytes` and `total_bytes`.
 - `reading.failure`: `error` and `failed_at_ms`, or `null` if the last attempt worked.
 - `age_ms`: the age of `last_good`, or `null` if there is none or it is unknown.
+
+A `fleet.overview` document, from `--all`, has one `now_ms` and a list `computers`. Each of these has:
+
+- `target`: its name, or `null` for this computer if the configuration has none. `is_here` is `true` for this computer only.
+- `error`: why it could not be asked, or why what is stored about it cannot be used, or `null`. A computer that was asked and gave no answer has a `failure` at each value instead.
+- `lost`, `cpu`, `memory` and `disk` as above. Each of the three also has `is_old`, which is `true` where the text says `OLD`.
+
+A document has room for 1 MiB. If a hundred computers have such long errors that they do not fit, every message is cut to 300 characters and ends with `…`.

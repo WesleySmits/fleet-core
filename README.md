@@ -47,6 +47,12 @@ target/release/fleet status --refresh
 
 [Pair it](docs/pairing.md) once, and `fleet status --target laptop --refresh` measures that one over your own SSH connection. [`fleet worker`](docs/worker.md) is what answers there: a fixed list of questions, only for the computer that it is paired with.
 
+`fleet status --all --refresh` shows [all your computers at once](docs/status.md#all-computers-at-once) within 5 seconds. One that is off is marked and does not hold up the others.
+
+```sh
+target/release/fleet status --all --refresh
+```
+
 [Bring a skill to it](docs/remote.md) with one command. It shows the plan of the other computer, asks for a `yes`, sends what is lacking and says how it ended. After that, `fleet inspect` and `fleet rollback` find the right computer by themselves. The page also says what to do if the connection is lost halfway.
 
 ```sh
