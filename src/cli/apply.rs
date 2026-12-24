@@ -1,3 +1,4 @@
+use std::ffi::OsString;
 use std::path::Path;
 
 use fleet::apply::{Applied, apply, granted, ready};
@@ -8,19 +9,23 @@ use fleet::model::{Grant, Millis, Plan, Route, RunId, RunState};
 use fleet::plan::{Outcome, propose, target};
 use fleet::remote::{self, Done, Finished, LIMIT};
 use fleet::store::Store;
-use lexopt::Arg;
+use lexopt::{Arg, Parser};
 
-use super::{Reply, find, inspect, plan, terminal};
+use super::text::{Text, Yes};
+use super::{Reply, find, inspect, plan, terminal, usage};
 
-/// `fleet apply`. It changes a skills folder only after somebody typed `yes`.
-pub fn run(args: lexopt::Parser) -> Result<Reply, Error> {
+/// `fleet apply`. It changes a skills folder only after somebody said yes.
+pub fn run(mut args: Vec<OsString>) -> Result<Reply, Error> {
+    let yes = take_yes(&mut args)?;
+    let yes = yes.as_ref();
+    let args = Parser::from_args(args);
     let expected = "fleet apply RUN' or 'fleet apply --target ID --select skill:NAME";
     if !matches!(args.clone().next(), Ok(Some(Arg::Long(_)))) {
         let (root, store, run) = find(args, expected)?;
         return match remote::sent(&store, &run)? {
-            None => here(&root, &store, &run),
+            None => here(&root, &store, &run, yes),
             Some(sent) => {
-                let ask = ask(Some(&sent.route), true);
+                let ask = ask(Some(&sent.route), true, yes);
                 there(remote::apply(&store, &sent, LIMIT, ask)?, Some(&sent.route))
             }
         };
@@ -32,9 +37,9 @@ pub fn run(args: lexopt::Parser) -> Result<Reply, Error> {
             let Outcome::Planned(plan) = &answer.outcome else {
                 return plan::reply(&answer, None);
             };
-            return here(root, &Store::open(root)?, &plan.run);
+            return here(root, &Store::open(root)?, &plan.run, yes);
         };
-        let ask = ask(Some(route), false);
+        let ask = ask(Some(route), false, yes);
         match remote::install(root, desired, &sources, question, LIMIT, ask)? {
             Finished::Not(answer) => plan::reply(&answer, Some(route)),
             Finished::Run(done) => there(*done, Some(route)),
@@ -42,11 +47,23 @@ pub fn run(args: lexopt::Parser) -> Result<Reply, Error> {
     })
 }
 
+/// Takes `--yes CODE` out, because the rest has two forms that are read elsewhere.
+fn take_yes(args: &mut Vec<OsString>) -> Result<Option<Yes>, Error> {
+    let Some(at) = args.iter().position(|arg| arg == "--yes") else {
+        return Ok(None);
+    };
+    args.remove(at);
+    if at == args.len() {
+        return Err(usage("--yes: expected a code"));
+    }
+    args.remove(at).to_string_lossy().parse().map(Some)
+}
+
 /// Carries out a plan that is stored here, on this computer.
-fn here(root: &Path, store: &Store, run: &RunId) -> Result<Reply, Error> {
+fn here(root: &Path, store: &Store, run: &RunId, yes: Option<&Yes>) -> Result<Reply, Error> {
     let mut applied = Applied::Before;
     if let Some((plan, _)) = ready(store, run, clock())? {
-        let grant = ask(None, true)(&plan, &clock)?;
+        let grant = ask(None, true, yes)(&plan, &clock)?;
         applied = apply(store, root, run, &grant, &grant.granted_to, clock)?;
     }
     tell(store, run, applied)
@@ -99,15 +116,17 @@ fn exit(report: &RunReport) -> u8 {
     }
 }
 
-/// Shows a plan and waits for a `yes` in a terminal. The clock is that of the
-/// computer that will carry it out.
+/// Shows a plan and needs a yes to it. The clock is that of the computer that will
+/// carry it out.
 fn ask(
     route: Option<&Route>,
     is_stored: bool,
+    yes: Option<&Yes>,
 ) -> impl Fn(&Plan, &dyn Fn() -> Millis) -> Result<Grant, Error> {
     move |plan, clock| {
-        let text = plan::there(&plan.body.target.id, route) + &plan::describe(plan, is_stored);
-        terminal::approve(&text, "carry out this plan")?;
+        let mut text = Text::from(plan::there(&plan.body.target.id, route));
+        text.append(&plan::describe(plan, is_stored));
+        terminal::approve(&text, "carry out this plan", yes)?;
         granted(plan, clock())
     }
 }

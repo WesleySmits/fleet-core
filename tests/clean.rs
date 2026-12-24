@@ -38,7 +38,7 @@ use image::Image;
 use repository::{commit, git};
 use route::{Two, perform, run};
 use rustix::fs::{AtFlags, CWD, FlockOperation, Timespec, Timestamps, flock, utimensat};
-use terminal::{Done, QUESTION, Terminal, answered};
+use terminal::{Done, QUESTION, Terminal, answered, code_in};
 use world::*;
 
 const HOUR: i64 = 3600;
@@ -726,6 +726,50 @@ fn a_disk_or_a_build_that_comes_before_the_yes_stops_it_too() {
     fs::remove_dir_all(&target).unwrap();
     terminal.answer("yes\n");
     assert_eq!(ended(&terminal.end()).0, StepState::Already);
+}
+
+/// The folder is on the other computer, which makes its own plan each time.
+#[test]
+fn a_yes_that_is_passed_on_is_for_what_was_there_then() {
+    let two = Two::new();
+    two.pair();
+    let there = built(&two.laptop.path("private/code/app"));
+    let home = two.laptop.path("private");
+    let ask = |more: &[&str]| {
+        let more = [&["--target", "laptop", "--json"], more].concat();
+        two.fleet(&two.desk, &clean(&[&there], &more))
+    };
+    let first = ask(&[]);
+    let shown = stderr(&first);
+    for part in ["laptop", text(&there), "THIS CANNOT BE UNDONE"] {
+        assert!(shown.contains(part), "{part}: {shown}");
+    }
+    let yes = code_in(&first);
+    // The same without a name of a computer is a question about this one.
+    let here = built(&two.desk.path("private/code/app"));
+    let own = two.fleet(&two.desk, &clean(&[&here], &["--json", "--yes", &yes]));
+    assert_eq!(own.status.code(), Some(4), "{own:?}");
+    assert!(here.exists());
+
+    write(&there.join("debug/deps/new"), 10);
+    age(&there);
+    let all = kept(&home, &[]);
+    let late = ask(&["--yes", &yes]);
+    let error: fleet::error::Error = decode(&late.stdout).unwrap();
+    assert_eq!(error.code, ErrorCode::NotApproved);
+    assert_eq!(kept(&home, &[]), all);
+
+    // It has another age and another size now, and is still the same folder.
+    let yes = code_in(&late);
+    write(&there.join("debug/deps/new"), 90_000);
+    age(&there);
+    let done = ask(&["--yes", &yes]);
+    let done: OperationReport = decode(&done.stdout).unwrap();
+    assert_eq!(done.outcome, Outcome::Done);
+    assert!(!there.exists() && here.exists());
+
+    let both = clean(&[&here], &["--dry-run", "--yes", &yes]);
+    assert_eq!(two.desk.error(&both).0, ErrorCode::Usage);
 }
 
 /// The other computer decides whether this may be asked for, and does all of the work.

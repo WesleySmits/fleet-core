@@ -1,8 +1,8 @@
 # Carry out a plan
 
 ```sh
-fleet apply RUN [--json]
-fleet apply --target desk --select skill:example/format-note [--product codex] [--config PATH] [--json]
+fleet apply RUN [--yes CODE] [--json]
+fleet apply --target desk --select skill:example/format-note [--product codex] [--config PATH] [--yes CODE] [--json]
 fleet inspect RUN [--json]
 ```
 
@@ -18,7 +18,7 @@ A person has to type `yes` after the question. Any other answer, the end of the 
 
 Ctrl-C after the `yes` stops Fleet without a word. A run on this computer can be left unfinished then, and one on another computer goes on. `fleet inspect RUN` tells, with the ID at the end of the plan.
 
-Standard input and standard error both have to be a terminal. Otherwise the answer is `approval-required`. With `--json` the question goes to standard error too, so that standard output stays one document. There is no option to skip the question. To place what the configuration asks for without one, use [`fleet sync`](sync.md).
+Standard input and standard error both have to be a terminal. Otherwise Fleet shows the plan, changes nothing, and answers `approval-required` with a code. With [`--yes CODE`](operations.md#pass-on-a-yes) an agent then passes on the yes of a person to exactly that. With `--json` the question goes to standard error too, so that standard output stays one document. No option skips the question. To place what the configuration asks for without one, use [`fleet sync`](sync.md).
 
 ## What happens
 
@@ -51,7 +51,7 @@ If you save something in the place of a link at the very moment that it changes,
 | 1 | Fleet or the operating system failed before the run started |
 | 2 | The command line is wrong |
 | 3 | There is no such run (`unknown-run`) |
-| 4 | Not approved, no terminal, an expired plan, another owner or computer, or a folder that you may not change |
+| 4 | Not approved, no terminal and no `--yes`, an expired plan, another owner or computer, or a folder that you may not change |
 | 5 | The run ended without success, or another Fleet process is busy (`busy`) |
 | 6 | The run stopped before it was finished, or it was carried out but the answer could not be printed, or [the connection was lost](remote.md#when-the-connection-is-lost) after the approval (all `outcome-unknown`). Or it or another run was unfinished already (`unsettled-run`) |
 

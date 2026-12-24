@@ -13,7 +13,7 @@ use fleet::worktrees::{List, Worktrees};
 use lexopt::{Arg, ValueExt as _};
 
 use super::look::{Place, ask, fit, look, since, size, state};
-use super::operate::carry_out;
+use super::operate::{How, carry_out};
 use super::projects::configured;
 use super::{Reply, config, once, usage};
 
@@ -46,10 +46,10 @@ fn change<T: FromStr<Err = Error>>(
     wish: impl FnOnce(T) -> Wish,
     json: bool,
 ) -> Result<Reply, Error> {
-    let (mut place, mut id, mut is_dry_run) = (Place::default(), None::<T>, false);
+    let (mut place, mut id, mut how) = (Place::default(), None::<T>, How::default());
     while let Some(arg) = args.next().map_err(usage)? {
         match arg {
-            Arg::Long("dry-run") if !is_dry_run => is_dry_run = true,
+            Arg::Long("dry-run") => how.dry_run()?,
             Arg::Long("target") => place.target(&mut args)?,
             Arg::Long("config") => place.config(&mut args)?,
             Arg::Value(value) => once(&mut id, "ID", value.parse().map_err(usage)?)?,
@@ -57,7 +57,7 @@ fn change<T: FromStr<Err = Error>>(
         }
     }
     let id = id.ok_or_else(|| usage(expected))?;
-    carry_out(place, &wish(id), is_dry_run, json)
+    carry_out(place, &wish(id), &how, json)
 }
 
 /// `fleet worktrees changes`. The exit code is 1 if nobody can tell.
@@ -85,12 +85,13 @@ fn changes(mut args: lexopt::Parser, json: bool) -> Result<Reply, Error> {
 
 /// `fleet worktrees remove`.
 fn remove(mut args: lexopt::Parser, json: bool) -> Result<Reply, Error> {
-    let (mut place, mut is_dry_run, mut worktrees) = (Place::default(), false, Vec::new());
+    let (mut place, mut how, mut worktrees) = (Place::default(), How::default(), Vec::new());
     while let Some(arg) = args.next().map_err(usage)? {
         match arg {
             Arg::Long("target") => place.target(&mut args)?,
             Arg::Long("config") => place.config(&mut args)?,
-            Arg::Long("dry-run") => is_dry_run = true,
+            Arg::Long("dry-run") => how.dry_run()?,
+            Arg::Long("yes") => how.yes(&mut args)?,
             Arg::Value(id) => worktrees.push(id.parse().map_err(usage)?),
             other => return Err(usage(other.unexpected())),
         }
@@ -98,12 +99,7 @@ fn remove(mut args: lexopt::Parser, json: bool) -> Result<Reply, Error> {
     if worktrees.is_empty() {
         return Err(usage("expected 'fleet worktrees remove ID...'"));
     }
-    carry_out(
-        place,
-        &Wish::RemoveWorktrees { worktrees },
-        is_dry_run,
-        json,
-    )
+    carry_out(place, &Wish::RemoveWorktrees { worktrees }, &how, json)
 }
 
 /// `fleet worktrees` only shows what is stored. With `--refresh` it looks first. The

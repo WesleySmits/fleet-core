@@ -87,7 +87,7 @@ THIS CANNOT BE UNDONE:
   Update jq with Homebrew
 ```
 
-**Fleet cannot put an old version back.** So it shows every formula that changes, and you have to type `yes`. Without a terminal it is refused with `approval-required`. A paired computer has to be paired with [`--allow-changes`](pairing.md#what-the-target-allows).
+**Fleet cannot put an old version back.** So it shows every formula that changes, and you have to type `yes`. An agent can [pass on your yes](operations.md#pass-on-a-yes). A paired computer has to be paired with [`--allow-changes`](pairing.md#what-the-target-allows).
 
 It is [an operation](operations.md): planned, looked at again, written down, done and read back. Each tool is one step.
 

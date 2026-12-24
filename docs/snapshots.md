@@ -47,7 +47,7 @@ The exit code is 1 if the list of the volumes or one of the volumes is `failed`.
 
 ## Remove snapshots
 
-**Nothing brings a snapshot back.** Fleet shows exactly what it is about, and you have to type `yes`. Without a terminal it is refused with `approval-required`. `--dry-run` shows the same and removes nothing. A paired computer has to be paired with [`--allow-changes`](pairing.md#what-the-target-allows).
+**Nothing brings a snapshot back.** Fleet shows exactly what it is about, and you have to type `yes`. An agent can [pass on your yes](operations.md#pass-on-a-yes). `--dry-run` shows the same and removes nothing. A paired computer has to be paired with [`--allow-changes`](pairing.md#what-the-target-allows).
 
 Both are [an operation](operations.md): planned, looked at again, written down, done and read back. Fleet only removes local snapshots of Time Machine. macOS can need the one of an update to start, and one of another program is for that program.
 

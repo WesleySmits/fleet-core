@@ -20,14 +20,48 @@ use fleet::operate::{self, Answered};
 use fleet::remote::{self, LIMIT};
 use fleet::store::Store;
 use fleet::tools::is_old;
+use lexopt::Parser;
 
 use super::look::{Line, Place, Spot, since, size};
-use super::{Reply, plan, terminal};
+use super::text::{Text, Yes};
+use super::{Reply, once, plan, terminal, usage};
+
+/// The options `--dry-run` and `--yes`.
+#[derive(Default)]
+pub struct How {
+    is_dry_run: bool,
+    yes: Option<Yes>,
+}
+
+impl How {
+    pub fn dry_run(&mut self) -> Result<(), Error> {
+        self.is_dry_run = true;
+        self.check()
+    }
+
+    pub fn yes(&mut self, args: &mut Parser) -> Result<(), Error> {
+        let value = args.value().map_err(usage)?;
+        once(&mut self.yes, "--yes", value.to_string_lossy().parse()?)?;
+        self.check()
+    }
+
+    /// Both have no meaning for a command that only looks.
+    pub fn is_given(&self) -> bool {
+        self.is_dry_run || self.yes.is_some()
+    }
+
+    fn check(&self) -> Result<(), Error> {
+        match self.is_dry_run && self.yes.is_some() {
+            true => Err(usage("--dry-run changes nothing, so it cannot have --yes")),
+            false => Ok(()),
+        }
+    }
+}
 
 /// Plans what is wished for and carries it out. For `--dry-run` it only shows the plan, and
 /// also if a part of it is refused, unless the rest can go on without that.
-pub fn carry_out(place: Place, wish: &Wish, is_dry_run: bool, json: bool) -> Result<Reply, Error> {
-    place.find(|root, spot, title| carry_out_at(root, &spot, title, wish, is_dry_run, json))
+pub fn carry_out(place: Place, wish: &Wish, how: &How, json: bool) -> Result<Reply, Error> {
+    place.find(|root, spot, title| carry_out_at(root, &spot, title, wish, how, json))
 }
 
 /// The same for a computer that was found already.
@@ -36,7 +70,7 @@ pub fn carry_out_at(
     spot: &Spot<'_>,
     title: &str,
     wish: &Wish,
-    is_dry_run: bool,
+    how: &How,
     json: bool,
 ) -> Result<Reply, Error> {
     let mut line = Line::new(json);
@@ -46,12 +80,12 @@ pub fn carry_out_at(
         let Some(operation) = &proposal.operation else {
             return Ok(None);
         };
-        if is_dry_run || !(proposal.refused.is_empty() || wish.can_be_partial()) {
+        if how.is_dry_run || !(proposal.refused.is_empty() || wish.can_be_partial()) {
             return Ok(None);
         }
         left_out.clone_from(&proposal.refused);
         let title = title.to_owned() + &refused(&left_out);
-        approve(operation, &title, now).map(Some)
+        approve(operation, title, now, how.yes.as_ref()).map(Some)
     };
     let answered = match spot {
         Spot::Here(_) => here(root, wish, approve, &mut line),
@@ -99,18 +133,27 @@ fn here(
     Ok(Answered::Report(report))
 }
 
+/// A yes that somebody gives is always checked, also if the list became one that needs none.
 fn approve(
     operation: &Operation,
-    title: &str,
+    title: String,
     now: &dyn Fn() -> Millis,
+    yes: Option<&Yes>,
 ) -> Result<Approval, Error> {
-    if operation.body.recovery != Recovery::Irreversible {
-        return Ok(Approval::new(operation, now()));
+    let is_final = operation.body.recovery == Recovery::Irreversible;
+    if is_final || yes.is_some() {
+        let mut text = Text::from(title);
+        text.append(&describe(operation));
+        let what = match is_final {
+            true => "do this. It cannot be undone",
+            false => "do this",
+        };
+        terminal::approve(&text, what, yes)?;
     }
-    // How far another computer was can still be on this line.
-    let text = format!("\r\x1b[K{title}{}", describe(operation));
-    terminal::approve(&text, "do this. It cannot be undone")?;
-    Ok(Approval::confirmed(operation, now()))
+    Ok(match is_final {
+        true => Approval::confirmed(operation, now()),
+        false => Approval::new(operation, now()),
+    })
 }
 
 /// `fleet inspect` for an operation. `None` if this is not the ID of one.
@@ -155,7 +198,7 @@ fn find(
 fn proposed(proposal: &Proposal, title: &str) -> Result<Reply, Error> {
     let mut text = title.to_owned();
     if let Some(operation) = &proposal.operation {
-        text += &describe(operation);
+        text += describe(operation).shown();
     }
     text += &refused(&proposal.refused);
     text += "\nNothing was changed.\n";
@@ -174,10 +217,10 @@ fn refused(all: &[Refused]) -> String {
     text
 }
 
-fn describe(operation: &Operation) -> String {
-    let mut text = String::from("This is what Fleet would do:\n");
+fn describe(operation: &Operation) -> Text {
+    let mut text = Text::from("This is what Fleet would do:\n");
     for task in &operation.body.steps {
-        text += &describe_task(task, operation.body.made_at_ms);
+        text.append(&describe_task(task, operation.body.made_at_ms));
     }
     let _ = match operation.body.recovery {
         Recovery::Reversible => writeln!(text, "\nFleet can put this back."),
@@ -195,8 +238,8 @@ fn describe(operation: &Operation) -> String {
 }
 
 /// What it does, in one line, and then exactly what it is about.
-fn describe_task(task: &Task, now: Millis) -> String {
-    let mut text = format!("  {}\n", name(task));
+fn describe_task(task: &Task, now: Millis) -> Text {
+    let mut text = Text::from(format!("  {}\n", name(task)));
     match task {
         Task::StopContainer(task) => {
             let _ = writeln!(text, "    ID:    {}", printable(&task.id));
@@ -227,11 +270,11 @@ fn describe_task(task: &Task, now: Millis) -> String {
             text += "    macOS itself chooses which of the snapshots below go. It can be all of \
                      them, or none.\n";
         }
-        Task::CleanFolder(task) => text += &describe_folder(task, now),
-        Task::RemoveWorktree(task) => text += &describe_worktree(task, now),
-        Task::SaveWorktree(task) => text += &describe_save(task),
-        Task::RestoreWorktree(task) => text += &describe_restore(task, now),
-        Task::UpdateTool(task) => text += &describe_update(task, now),
+        Task::CleanFolder(task) => text.append(&describe_folder(task, now)),
+        Task::RemoveWorktree(task) => text.append(&describe_worktree(task, now)),
+        Task::SaveWorktree(task) => text.append(&describe_save(task)),
+        Task::RestoreWorktree(task) => text.append(&describe_restore(task, now)),
+        Task::UpdateTool(task) => text.append(&describe_update(task, now)),
     }
     text
 }
@@ -324,35 +367,45 @@ fn chosen(task: &Task, step: &StepRecord) -> String {
 }
 
 /// `now` is the clock of the computer that has the folder.
-fn describe_folder(task: &FolderTask, now: Millis) -> String {
+fn describe_folder(task: &FolderTask, now: Millis) -> Text {
     let back = match task.way_back {
         WayBack::Download => "download it again",
         _ => "build it again",
     };
-    let lines = [
-        ("What", task.category.why().to_owned()),
-        (
-            "Size",
-            format!(
-                "{} in {} files and {} folders",
-                size(task.disk_bytes),
-                task.files,
-                task.folders
-            ),
-        ),
+    let mut lines = vec![
+        ("What", task.category.why().into()),
+        ("Size", measured(task.disk_bytes, task.files, task.folders)),
         ("Frees", freed(task.at_least_freed_bytes, task.snapshots)),
-        ("Changed", since(now, task.changed_at_ms)),
+        ("Changed", Text::passing(since(now, task.changed_at_ms))),
         ("Back", back.into()),
         ("Git", "no repository around it keeps a file in it".into()),
-        ("Named", quoted(&task.asked)),
     ];
-    let is_shown = |(name, _): &(&str, String)| *name != "Named" || task.asked != task.path;
-    let line = |(name, value): (&str, String)| format!("    {:<8} {value}\n", format!("{name}:"));
-    lines.into_iter().filter(is_shown).map(line).collect()
+    if task.asked != task.path {
+        lines.push(("Named", quoted(&task.asked).into()));
+    }
+    table(&lines)
 }
 
-fn freed(at_least_bytes: Option<u64>, snapshots: Option<u64>) -> String {
-    match (at_least_bytes, snapshots) {
+fn table(lines: &[(&str, Text)]) -> Text {
+    let mut text = Text::default();
+    for (name, value) in lines {
+        let _ = write!(text, "    {:<8} ", format!("{name}:"));
+        text.append(value);
+        text += "\n";
+    }
+    text
+}
+
+/// The same files can take another number of bytes on the disk later.
+fn measured(disk_bytes: u64, files: u64, folders: u64) -> Text {
+    let mut text = Text::passing(size(disk_bytes));
+    let _ = write!(text, " in {files} files and {folders} folders");
+    text
+}
+
+/// The snapshots and the other files of the disk decide it, not this folder.
+fn freed(at_least_bytes: Option<u64>, snapshots: Option<u64>) -> Text {
+    Text::passing(match (at_least_bytes, snapshots) {
         (None, _) | (_, None) => "nobody can tell how much".into(),
         (Some(bytes), Some(0)) => format!("at least {}", size(bytes)),
         (Some(bytes), Some(snapshots)) => format!(
@@ -360,34 +413,25 @@ fn freed(at_least_bytes: Option<u64>, snapshots: Option<u64>) -> String {
              removes its own, mostly within a day",
             size(bytes)
         ),
-    }
+    })
 }
 
 /// `now` is the clock of the computer that has the worktree.
-fn describe_worktree(task: &WorktreeTask, now: Millis) -> String {
+fn describe_worktree(task: &WorktreeTask, now: Millis) -> Text {
     let branch = match &task.branch {
         Some(branch) => format!("{}. It stays, with all its commits", quoted(branch)),
         None => "none. Its commit is also somewhere else, and stays".into(),
     };
     let lines = [
-        ("ID", task.worktree.to_string()),
-        ("Project", quoted(&task.project_name)),
-        ("Branch", branch),
-        ("Commit", printable(&task.head)),
-        (
-            "Size",
-            format!(
-                "{} in {} files and {} folders",
-                size(task.disk_bytes),
-                task.files,
-                task.folders
-            ),
-        ),
+        ("ID", task.worktree.to_string().into()),
+        ("Project", quoted(&task.project_name).into()),
+        ("Branch", branch.into()),
+        ("Commit", printable(&task.head).into()),
+        ("Size", measured(task.disk_bytes, task.files, task.folders)),
         ("Frees", freed(task.at_least_freed_bytes, task.snapshots)),
-        ("Changed", since(now, task.last_change_ms)),
+        ("Changed", Text::passing(since(now, task.last_change_ms))),
     ];
-    let line = |(name, value): (&str, String)| format!("    {:<8} {value}\n", format!("{name}:"));
-    let mut text: String = lines.into_iter().map(line).collect();
+    let mut text = table(&lines);
     text += "    Everything in it goes: also what Git ignores, such as packages and builds, and what\n    \
              a commit does not keep of a file, such as tags and other extra attributes.\n    \
              What Git keeps for this worktree alone goes too: its log, its own settings, and a\n    \
@@ -399,8 +443,8 @@ fn describe_worktree(task: &WorktreeTask, now: Millis) -> String {
 }
 
 /// `now` is the clock of the computer that has this Homebrew.
-fn describe_update(task: &UpdateTask, now: Millis) -> String {
-    let mut text = "    All that changes:\n".to_owned();
+fn describe_update(task: &UpdateTask, now: Millis) -> Text {
+    let mut text = Text::from("    All that changes:\n");
     for one in &task.changes {
         text += &changed(one);
     }
@@ -424,28 +468,28 @@ fn describe_update(task: &UpdateTask, now: Millis) -> String {
         );
     }
     if is_old(now, task.listed_at_ms) {
-        let _ = writeln!(
-            text,
+        // The versions above are what matters, and they are in the yes.
+        text.append(&Text::passing(format!(
             "    Homebrew got its list of versions {}, so there can be newer ones. 'brew update'\n    \
-             gets a new list.",
+             gets a new list.\n",
             since(now, task.listed_at_ms)
-        );
+        )));
     }
     text
 }
 
-fn describe_save(task: &SaveTask) -> String {
+fn describe_save(task: &SaveTask) -> Text {
     let commit = task.head.as_deref().unwrap_or("no commit yet");
     let commit = printable(commit.get(..12).unwrap_or(commit));
     let branch = match &task.branch {
         Some(branch) => format!("{}, at {commit}", printable(branch)),
         None => format!("none, at {commit}"),
     };
-    let mut text = format!(
+    let mut text = Text::from(format!(
         "    Branch: {branch}\n    To:     a backup in {}\n{}",
         quoted(&task.git_dir),
         moved(&task.moved)
-    );
+    ));
     text += "    The worktree gets the versions of the last commit back.\n";
     if task.staged > 0 {
         let _ = writeln!(
@@ -458,14 +502,15 @@ fn describe_save(task: &SaveTask) -> String {
 }
 
 /// `now` is the clock of the computer that has the backup.
-fn describe_restore(task: &RestoreTask, now: Millis) -> String {
-    format!(
+fn describe_restore(task: &RestoreTask, now: Millis) -> Text {
+    let text = format!(
         "    Backup: {}, saved {}\n    From:   {}\n{}    Nothing is staged again.\n",
         task.backup,
         since(now, task.saved_at_ms),
         quoted(&task.folder),
         moved(&task.moved)
-    )
+    );
+    text.into()
 }
 
 fn moved(moved: &Moved) -> String {
@@ -649,9 +694,84 @@ mod tests {
     const UUID: &str = "00000000-0000-4000-8000-00000000000A";
     const NAME: &str = "com.apple.TimeMachine.2026-01-05-143012.local";
 
+    fn asked(run: u8, at: Millis, task: Task) -> Text {
+        let run = RunId::from_random([run; 16]);
+        describe(&Operation::new(run, OperationBody::new(at, vec![task])).unwrap())
+    }
+
     fn question(task: Task) -> String {
-        let run = RunId::from_random([1; 16]);
-        describe(&Operation::new(run, OperationBody::new(1, vec![task])).unwrap())
+        asked(1, 1, task).shown().to_owned()
+    }
+
+    /// What was measured and how long ago something was says nothing about what is lost.
+    #[test]
+    fn a_yes_holds_while_only_time_goes_by() {
+        const DAY: Millis = 24 * 60 * 60 * 1000;
+        let now = 100 * DAY;
+        let folder = FolderTask {
+            path: "/a/target".into(),
+            asked: "/a/target".into(),
+            category: fleet::disk::Category::RustTarget,
+            way_back: WayBack::Rebuild,
+            volume: UUID.into(),
+            device: 1,
+            inode: 2,
+            disk_bytes: 4096,
+            at_least_freed_bytes: Some(4096),
+            snapshots: Some(0),
+            changed_at_ms: now - DAY,
+            files: 3,
+            folders: 1,
+            contents: Digest::of(b""),
+        };
+        let yes = |at, task: &FolderTask| {
+            let text = asked(at as u8, at, Task::CleanFolder(task.clone()));
+            text.yes("do this")
+        };
+        let mut later = folder.clone();
+        (later.disk_bytes, later.at_least_freed_bytes) = (8192, None);
+        later.snapshots = Some(2);
+        assert_eq!(yes(now, &folder), yes(now + DAY, &later));
+        (later.files, later.contents) = (4, Digest::of(b"a"));
+        assert_ne!(yes(now, &folder), yes(now, &later));
+
+        let change = |to: &str| FormulaChange {
+            formula: "jq".parse().unwrap(),
+            from: Some("1".parse().unwrap()),
+            to: to.parse().unwrap(),
+        };
+        let update = UpdateTask {
+            formula: "jq".parse().unwrap(),
+            command: "jq".parse().unwrap(),
+            changes: vec![change("2")],
+            can_break: vec![],
+            stay: vec![],
+            listed_at_ms: now,
+        };
+        let yes = |at, task: &UpdateTask| {
+            let text = asked(1, at, Task::UpdateTool(task.clone()));
+            (text.yes("do this"), text.shown().contains("brew update"))
+        };
+        let (first, is_old) = yes(now, &update);
+        assert!(!is_old);
+        // The list got old, and that alone is only good to know.
+        assert_eq!(yes(now + 30 * DAY, &update), (first.clone(), true));
+        for change in [
+            UpdateTask {
+                changes: vec![change("3")],
+                ..update.clone()
+            },
+            UpdateTask {
+                can_break: vec!["php".into()],
+                ..update.clone()
+            },
+            UpdateTask {
+                stay: vec!["php".into()],
+                ..update.clone()
+            },
+        ] {
+            assert_ne!(yes(now, &change).0, first, "{change:?}");
+        }
     }
 
     /// A person says yes to this text, and nothing brings a snapshot back.

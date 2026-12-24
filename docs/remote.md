@@ -103,7 +103,7 @@ What `fleet pair` and `fleet status` say about a connection is in [Pairing](pair
 | `damaged-plan` | 5 | The error names the file. See [Damaged files](recovery.md#damaged-files) |
 | `not-permitted` | 4 | The target has the file by now, for example from another run at the same moment. Give the command again |
 | `unsettled-run` | 6 | The message names a run on the target that has to be finished first, with `fleet reconcile` |
-| `approval-required` | 4 | `apply` needs a person at a terminal |
+| `approval-required`, `not-approved` | 4 | `apply` needs a yes to exactly this plan: typed in a terminal, or [passed on](operations.md#pass-on-a-yes) |
 
 The other codes are those of [`plan`](plan.md), [`apply`](apply.md#how-a-run-can-end) and [`rollback`](recovery.md#undo-a-run).
 

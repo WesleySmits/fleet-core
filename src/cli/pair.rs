@@ -97,7 +97,8 @@ fn offer(mut args: Parser) -> Result<Reply, Error> {
             "It is paired with {controller} now. The new pairing replaces that one."
         );
     }
-    terminal::approve(&text, "offer this")?;
+    // It shows a secret after that, so only to a person.
+    terminal::ask(&text, "offer this")?;
 
     let offer = pair::offer(&root, enrolment, clock)?;
     let minutes = OFFER_MS / 60_000;

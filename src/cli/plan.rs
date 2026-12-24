@@ -8,6 +8,7 @@ use fleet::model::{
 use fleet::plan::{Answer, Outcome, propose, target};
 use fleet::remote::{self, LIMIT};
 
+use super::text::Text;
 use super::{Reply, ask};
 
 /// How many executable files the text names for each package.
@@ -47,7 +48,7 @@ pub fn there(target: &TargetId, route: Option<&Route>) -> String {
 fn text(answer: &Answer) -> String {
     let (skill, product, target) = (&answer.skill, &answer.product, &answer.target);
     match &answer.outcome {
-        Outcome::Planned(plan) => describe(plan, true),
+        Outcome::Planned(plan) => describe(plan, true).shown().to_owned(),
         Outcome::Unchanged(installed_as) => {
             let mut text = format!(
                 "Nothing to change: {skill} and everything it requires is there for {product} on \
@@ -86,13 +87,13 @@ pub fn refused(what: &str, refusals: &[Refusal]) -> String {
 
 /// What a person approves. It uses only what is in the plan, and says what it
 /// leaves out. A plan that is not stored cannot be carried out with its ID.
-pub fn describe(plan: &Plan, is_stored: bool) -> String {
+pub fn describe(plan: &Plan, is_stored: bool) -> Text {
     let body = &plan.body;
-    let mut text = format!(
+    let mut text = Text::from(format!(
         "Plan to {}\n\nFolder: {}\n",
         purpose(body),
         quoted(&body.folder.path)
-    );
+    ));
     for change in &body.changes {
         let side = |tree| side(body, &change.name, tree, change.foreign.as_deref());
         let (now, then) = (side(&change.before), side(&change.after));
@@ -113,10 +114,6 @@ pub fn describe(plan: &Plan, is_stored: bool) -> String {
         PlanAction::Remove => String::new(),
         PlanAction::Rollback { .. } => "\nPackages that come back:\n".into(),
     };
-    let how = match is_stored {
-        true => format!(", with 'fleet apply {}'", &plan.run.as_str()[..8]),
-        false => String::new(),
-    };
     let after = body.changes.iter().filter_map(|change| {
         let tree = change.after.as_ref()?;
         body.package(&change.name, tree)
@@ -127,23 +124,30 @@ pub fn describe(plan: &Plan, is_stored: bool) -> String {
         false => &after,
     };
     text += &(heading + after);
+    // All of this is about the plan itself. The same change gets another ID and digest
+    // each time that it is planned.
+    let run = &plan.run.as_str()[..8];
     let _ = write!(
         text,
-        "\nOwner: {owner}\n\
-         Approval: {owner} has to approve this in a terminal{how}\n\
-         Expires: {minutes} minutes after it was made\n\
-         Undo: 'fleet rollback {run}' can put every link back to what it is now. Fleet keeps the old \
-         packages.\n\
-         Digest: {}\n\
-         Run: {}\n\
-         Only shown with --json: every file, all full digests, the folder with the releases, and \
-         the identity of the skills folder and of this installation.\n",
-        plan.digest,
-        plan.run,
-        run = &plan.run.as_str()[..8],
-        owner = body.owner,
-        minutes = PLAN_MS / 60_000,
+        "\nOwner: {owner}\nApproval: {owner} has to approve this",
+        owner = body.owner
     );
+    if is_stored {
+        text.append(&Text::passing(format!(", with 'fleet apply {run}'")));
+    }
+    let _ = write!(
+        text,
+        "\nExpires: {} minutes after it was made\n",
+        PLAN_MS / 60_000
+    );
+    text.append(&Text::passing(format!("Undo: 'fleet rollback {run}'")));
+    text += " can put every link back to what it is now. Fleet keeps the old packages.\n";
+    text.append(&Text::passing(format!(
+        "Digest: {}\nRun: {}\n",
+        plan.digest, plan.run
+    )));
+    text += "Only shown with --json: every file, all full digests, the folder with the releases, and \
+             the identity of the skills folder and of this installation.\n";
     text
 }
 

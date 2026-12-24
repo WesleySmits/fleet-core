@@ -9,17 +9,18 @@ use fleet::model::{Source, SourceState, Wish};
 use lexopt::Arg;
 
 use super::look::{Place, ask, since, size, state};
-use super::operate::carry_out;
+use super::operate::{How, carry_out};
 use super::{Reply, usage};
 
 /// `fleet disk clean`.
 fn clean(mut args: lexopt::Parser, json: bool) -> Result<Reply, Error> {
-    let (mut place, mut is_dry_run, mut paths) = (Place::default(), false, Vec::new());
+    let (mut place, mut how, mut paths) = (Place::default(), How::default(), Vec::new());
     while let Some(arg) = args.next().map_err(usage)? {
         match arg {
             Arg::Long("target") => place.target(&mut args)?,
             Arg::Long("config") => place.config(&mut args)?,
-            Arg::Long("dry-run") => is_dry_run = true,
+            Arg::Long("dry-run") => how.dry_run()?,
+            Arg::Long("yes") => how.yes(&mut args)?,
             Arg::Value(path) => paths.push(path),
             other => return Err(usage(other.unexpected())),
         }
@@ -30,7 +31,7 @@ fn clean(mut args: lexopt::Parser, json: bool) -> Result<Reply, Error> {
     let is_here = !place.has_target();
     let paths = paths.into_iter().map(|path| absolute(path, is_here));
     let paths = paths.collect::<Result<_, _>>()?;
-    carry_out(place, &Wish::CleanFolders { paths }, is_dry_run, json)
+    carry_out(place, &Wish::CleanFolders { paths }, &how, json)
 }
 
 /// `fleet disk`. The exit code is 1 if a source as a whole could not be read.

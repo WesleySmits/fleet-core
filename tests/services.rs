@@ -364,6 +364,19 @@ fn what_cannot_be_undone_needs_a_person_who_types_yes() {
     assert_eq!(docker.running(), ["db"]);
 }
 
+/// A container that can be started again needs no yes. One that is given is checked.
+#[test]
+fn an_old_yes_does_not_count_for_a_list_that_needs_none() {
+    let world = World::new();
+    let docker = Docker::new(&world);
+    let yes = code_in(&world.fleet(&stop(&["temporary", "--json"])));
+    let out = world.fleet(&stop(&["web", "--json", "--yes", &yes]));
+    assert_eq!(error(&out), ErrorCode::NotApproved);
+    assert_eq!(docker.stops(), 0);
+    let out = world.fleet(&stop(&["web", "--json", "--yes", &code_in(&out)]));
+    assert_eq!(report(&out).outcome, Outcome::Done);
+}
+
 #[test]
 fn another_computer_stops_its_own_containers() {
     let two = Two::new();

@@ -7,24 +7,25 @@ use fleet::tools::{Manager, Program, State, ToolState, Tools};
 use lexopt::{Arg, ValueExt as _};
 
 use super::look::{Place, look, since, state};
-use super::operate::carry_out_at;
+use super::operate::{How, carry_out_at};
 use super::{Reply, usage};
 
 /// `fleet tools`, and `fleet tools update`. When it only looks, the exit code is 1 if
 /// Homebrew is there and could not be asked.
 pub fn run(mut args: lexopt::Parser, json: bool) -> Result<Reply, Error> {
-    let (mut place, mut is_dry_run, mut words) = (Place::default(), false, Vec::new());
+    let (mut place, mut how, mut words) = (Place::default(), How::default(), Vec::new());
     while let Some(arg) = args.next().map_err(usage)? {
         match arg {
             Arg::Long("target") => place.target(&mut args)?,
             Arg::Long("config") => place.config(&mut args)?,
-            Arg::Long("dry-run") => is_dry_run = true,
+            Arg::Long("dry-run") => how.dry_run()?,
+            Arg::Long("yes") => how.yes(&mut args)?,
             Arg::Value(word) => words.push(word.string().map_err(usage)?),
             other => return Err(usage(other.unexpected())),
         }
     }
     let is_update = words.first().is_some_and(|word| word == "update");
-    if !is_update && (is_dry_run || !words.is_empty()) {
+    if !is_update && (how.is_given() || !words.is_empty()) {
         return Err(usage(
             "expected 'fleet tools' or 'fleet tools update [NAME...]'",
         ));
@@ -36,7 +37,7 @@ pub fn run(mut args: lexopt::Parser, json: bool) -> Result<Reply, Error> {
         }
         if is_update {
             let wish = wish(&desired.tools, &words[1..])?;
-            return carry_out_at(root, &spot, title, &wish, is_dry_run, json);
+            return carry_out_at(root, &spot, title, &wish, &how, json);
         }
         let tools = desired.tools.clone();
         let seen = look(root, &spot, |_| Question::Tools { tools }, json)?;

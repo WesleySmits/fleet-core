@@ -24,6 +24,7 @@ mod snapshots;
 mod status;
 mod sync;
 mod terminal;
+mod text;
 mod tools;
 mod version;
 mod worker;
@@ -46,8 +47,8 @@ const USAGE: &str = "\
 Usage: fleet <command> [--json]
 
 Commands:
-  apply RUN                       Show a stored plan, ask for approval and carry it out
-  apply --target ID --select skill:NAME [--product ID] [--config PATH]
+  apply RUN [--yes CODE]          Show a stored plan, ask for approval and carry it out
+  apply --target ID --select skill:NAME [--product ID] [--config PATH] [--yes CODE]
                                   Plan and apply in one, also on a computer behind SSH
   computer [--target ID [--config PATH]]
                                   Show which computer this is: its system and hardware
@@ -56,7 +57,7 @@ Commands:
   disk [--refresh] [--path PATH]... [--target ID [--config PATH]]
                                   Show what takes space on the disks, as it was at the last
                                   scan; --refresh scans first, which can take minutes
-  disk clean PATH... [--target ID [--config PATH]] [--dry-run]
+  disk clean PATH... [--target ID [--config PATH]] [--dry-run|--yes CODE]
                                   Delete these build folders and caches, which cannot be
                                   undone. It shows them and asks first
   explain TARGET skill:NAME [--product ID] [--config PATH]
@@ -89,13 +90,13 @@ Commands:
   rollback RUN                    Put back what a run or a whole sync changed
   services [--all] [--target ID [--config PATH]]
                                   Show which services and Docker containers run
-  services stop NAME... [--target ID [--config PATH]] [--dry-run]
+  services stop NAME... [--target ID [--config PATH]] [--dry-run|--yes CODE]
                                   Stop these Docker containers, and no others
   snapshots [--target ID [--config PATH]]
                                   Show the snapshots of each volume of a Mac
-  snapshots delete UUID... [--target ID [--config PATH]] [--dry-run]
+  snapshots delete UUID... [--target ID [--config PATH]] [--dry-run|--yes CODE]
                                   Remove these local snapshots of Time Machine, for good
-  snapshots free SIZE [--target ID [--config PATH]] [--dry-run]
+  snapshots free SIZE [--target ID [--config PATH]] [--dry-run|--yes CODE]
                                   Let macOS remove as many of them as it needs to free this,
                                   such as 20GB. It chooses which
   status [--target ID [--config PATH]] [--refresh]
@@ -110,7 +111,7 @@ Commands:
   tools [--target ID] [--config PATH]
                                   Show which tools of your configuration Homebrew has, which
                                   are missing or outdated, and what else has the same command
-  tools update [NAME...] [--target ID] [--config PATH] [--dry-run]
+  tools update [NAME...] [--target ID] [--config PATH] [--dry-run|--yes CODE]
                                   Let Homebrew install and update these tools, or all that
                                   are missing or outdated. It cannot be undone
   version                         Show the program version, protocol version and platform
@@ -122,7 +123,7 @@ Commands:
   worktrees changes ID [--target ID [--config PATH]]
                                   Show what is in this worktree that no commit has, and never
                                   what is in the files
-  worktrees remove ID... [--target ID [--config PATH]] [--dry-run]
+  worktrees remove ID... [--target ID [--config PATH]] [--dry-run|--yes CODE]
                                   Remove these worktrees, which cannot be undone; the branches
                                   stay. It looks at them again, shows them and asks first
   worktrees saved [--target ID [--config PATH]]
@@ -132,6 +133,10 @@ Commands:
                                   then as its last commit
   worktrees restore BACKUP [--target ID [--config PATH]] [--dry-run]
                                   Put such a backup back. It never overwrites anything
+
+--yes CODE is for an agent that has no terminal. Without it, a command that needs a yes shows
+what it would do on standard error, changes nothing and gives the code. Show that to the person,
+and only if they say yes to it, run the same command again with the code.
 ";
 
 #[derive(Serialize, Deserialize)]
@@ -219,6 +224,9 @@ fn run(mut args: Vec<OsString>, json: bool) -> Result<Reply, Error> {
     } else {
         args.remove(0)
     };
+    if command == "apply" {
+        return apply::run(args);
+    }
     let args = lexopt::Parser::from_args(args);
     match command.to_str() {
         Some("help" | "--help" | "-h") => {
@@ -228,7 +236,6 @@ fn run(mut args: Vec<OsString>, json: bool) -> Result<Reply, Error> {
             };
             Reply::new(&help, USAGE.into())
         }
-        Some("apply") => apply::run(args),
         Some("computer") => computer::run(args, json),
         Some("config") => config::run(args),
         Some("disk") => disk::run(args, json),

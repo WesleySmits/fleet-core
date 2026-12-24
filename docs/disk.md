@@ -114,7 +114,7 @@ fleet disk clean ~/Code/app/target ~/Code/site/node_modules
 fleet disk clean /Users/example/Code/app/target --target laptop
 ```
 
-**This cannot be undone.** The files do not go to the Trash. You see each folder with its real path, and what it is, its size, how much surely becomes free, its newest change and how to get it back. Then you have to type `yes`. No option leaves that out, so a program or a script cannot do this for you. `--dry-run` shows the same and deletes nothing.
+**This cannot be undone.** The files do not go to the Trash. You see each folder with its real path, and what it is, its size, how much surely becomes free, its newest change and how to get it back. Then you have to type `yes`. No option leaves that out. An agent can only [pass on your yes](operations.md#pass-on-a-yes) to exactly this list. `--dry-run` shows the same and deletes nothing.
 
 It is an [operation](operations.md) with one step for each folder, at most 200. If one folder is refused, nothing is deleted at all. A [paired computer](pairing.md#what-the-target-allows) looks and deletes itself, and only if its owner allowed that.
 

@@ -70,9 +70,9 @@ pub enum ErrorCode {
     GrantExpired,
     /// A plan can only be carried out for a short time.
     ExpiredPlan,
-    /// Nobody can be asked, because there is no terminal.
+    /// Nobody said yes to it, and there is no terminal to ask in.
     ApprovalRequired,
-    /// The answer was not `yes`.
+    /// The answer was not `yes`, or it was a yes to something else.
     NotApproved,
     /// What is there is not what the plan was made for.
     OutdatedPlan,

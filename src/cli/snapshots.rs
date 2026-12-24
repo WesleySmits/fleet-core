@@ -7,7 +7,7 @@ use fleet::snapshots::Snapshots;
 use lexopt::{Arg, ValueExt as _};
 
 use super::look::{Place, ask, state};
-use super::operate::carry_out;
+use super::operate::{How, carry_out};
 use super::{Reply, usage};
 
 const EXPECTED: &str = "expected 'fleet snapshots', 'fleet snapshots delete UUID...' or \
@@ -16,18 +16,19 @@ const EXPECTED: &str = "expected 'fleet snapshots', 'fleet snapshots delete UUID
 /// `fleet snapshots`, and what it can change. When it only looks, the exit code is 1 if
 /// a volume, or the list of them, could not be read.
 pub fn run(mut args: lexopt::Parser, json: bool) -> Result<Reply, Error> {
-    let (mut place, mut is_dry_run, mut words) = (Place::default(), false, Vec::new());
+    let (mut place, mut how, mut words) = (Place::default(), How::default(), Vec::new());
     while let Some(arg) = args.next().map_err(usage)? {
         match arg {
             Arg::Long("target") => place.target(&mut args)?,
             Arg::Long("config") => place.config(&mut args)?,
-            Arg::Long("dry-run") => is_dry_run = true,
+            Arg::Long("dry-run") => how.dry_run()?,
+            Arg::Long("yes") => how.yes(&mut args)?,
             Arg::Value(word) => words.push(word.string().map_err(usage)?),
             other => return Err(usage(other.unexpected())),
         }
     }
     let wish = match &words.iter().map(String::as_str).collect::<Vec<_>>()[..] {
-        [] if !is_dry_run => return look(place, json),
+        [] if !how.is_given() => return look(place, json),
         ["delete", _, ..] => Wish::DeleteSnapshots {
             snapshots: words.split_off(1),
         },
@@ -36,7 +37,7 @@ pub fn run(mut args: lexopt::Parser, json: bool) -> Result<Reply, Error> {
         },
         _ => return Err(usage(EXPECTED)),
     };
-    carry_out(place, &wish, is_dry_run, json)
+    carry_out(place, &wish, &how, json)
 }
 
 /// Reads `20GB` or `20GiB`. A number without a unit could mean anything.

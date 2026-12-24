@@ -7,7 +7,7 @@ use std::os::fd::OwnedFd;
 use std::os::unix::fs::symlink;
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command, Output, Stdio};
 use std::sync::mpsc::{Receiver, channel};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
@@ -198,6 +198,14 @@ impl Terminal {
             stdout: self.stdout.join().unwrap(),
         }
     }
+}
+
+/// The code in the message of a command that needs a yes and had nobody to ask.
+pub fn code_in(out: &Output) -> String {
+    let error: Error = decode(&out.stdout).unwrap_or_else(|e| panic!("{e}: {out:?}"));
+    let message = error.to_string();
+    let (_, rest) = message.split_once("'--yes ").expect("a code");
+    rest.split_once('\'').unwrap().0.to_owned()
 }
 
 pub fn contains(text: &[u8], part: &str) -> bool {

@@ -69,7 +69,7 @@ fleet worktrees remove 9c2b7a10d4e5 --target laptop
 
 **This cannot be undone.** The folder goes with everything in it, also what Git ignores. A commit does not have everything of a file either: the tags and other extra attributes that macOS keeps with it go too. So does what Git keeps for this worktree alone: its log, its own settings (`config.worktree`), its own references, and a commit message that is not finished. **The branch stays**, with all its commits and its own log. So do stashes, the other worktrees and the main checkout.
 
-You see each one with its whole path, project, branch, commit and size, and then you have to type `yes`. No option leaves that out, so a program or a script cannot do this for you. `--dry-run` shows the same and removes nothing. You name each one: there is no option for all of them. Something that has to stay is refused with all its reasons, before any question, and then nothing is removed at all.
+You see each one with its whole path, project, branch, commit and size, and then you have to type `yes`. No option leaves that out. An agent can only [pass on your yes](operations.md#pass-on-a-yes) to exactly this list. `--dry-run` shows the same and removes nothing. You name each one: there is no option for all of them. Something that has to stay is refused with all its reasons, before any question, and then nothing is removed at all.
 
 It is an [operation](operations.md) with one step for each worktree, at most 200. A [paired computer](pairing.md#what-the-target-allows) looks and removes itself, and only if its owner allowed that. **Only on a Mac, and only on a disk with APFS.** On Linux Fleet refuses it, for the plan too.
 

@@ -10,6 +10,8 @@ use rustix::termios::{
     tcsetattr,
 };
 
+use super::text::{Text, Yes};
+
 /// More than any answer needs.
 const MAX_TYPED: usize = 200;
 
@@ -32,9 +34,49 @@ pub fn show(text: &str) -> Result<(), Error> {
     stderr().write_all(text.as_bytes()).map_err(failed)
 }
 
-/// Shows the text and waits for a `yes`. An error if it is anything else.
-pub fn approve(text: &str, what: &str) -> Result<(), Error> {
+/// An error unless a person says yes to this: with a `yes` in the terminal, or with the
+/// code of exactly this text, which somebody passes on for them.
+pub fn approve(text: &Text, what: &str, yes: Option<&Yes>) -> Result<(), Error> {
+    let now = text.yes(what);
+    if yes.is_none() && need_person().is_ok() {
+        return ask(text.shown(), what);
+    }
+    start_line()?;
+    show(text.shown())?;
+    let again = format!("run the same command again with '--yes {now}', to {what}");
+    match yes {
+        Some(yes) if *yes == now => show(&format!("\nApproved with --yes {now}.\n")),
+        Some(_) => Err(Error::new(
+            ErrorCode::NotApproved,
+            format!(
+                "this --yes is not for the list as it is now, so nothing was changed. The list \
+                 changed, or this was a yes to something else. Ask the person again: show them \
+                 the list on standard error, and only if they say yes to it, {again}"
+            ),
+        )),
+        None => Err(Error::new(
+            ErrorCode::ApprovalRequired,
+            format!(
+                "nobody can type yes here, so nothing was changed. Show the list on standard \
+                 error to the person who has to decide, and only if they say yes to it, {again}"
+            ),
+        )),
+    }
+}
+
+/// Another text about how far it is can still be on this line.
+fn start_line() -> Result<(), Error> {
+    match stderr().is_terminal() {
+        true => show("\r\x1b[K"),
+        false => Ok(()),
+    }
+}
+
+/// Shows the text and waits for a `yes`. An error if it is anything else, and if there is
+/// nobody to type it.
+pub fn ask(text: &str, what: &str) -> Result<(), Error> {
     need_person()?;
+    start_line()?;
     show(&format!("{text}\n"))?;
     // What was typed or pasted before the question is not an answer to it.
     tcflush(stdin(), QueueSelector::IFlush).map_err(failed)?;

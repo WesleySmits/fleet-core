@@ -427,7 +427,7 @@ New packages:
     executable: scripts/run.sh
 
 Owner: alice
-Approval: alice has to approve this in a terminal, with 'fleet apply {}'
+Approval: alice has to approve this, with 'fleet apply {}'
 Expires: 15 minutes after it was made
 Undo: 'fleet rollback {}' can put every link back to what it is now. Fleet keeps the old packages.
 Digest: {}

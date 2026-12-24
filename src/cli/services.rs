@@ -7,7 +7,7 @@ use fleet::services::{Container, Origin, Service, ServiceState, Services, Units}
 use lexopt::{Arg, Parser, ValueExt as _};
 
 use super::look::{Place, ask, fit, state};
-use super::operate::carry_out;
+use super::operate::{How, carry_out};
 use super::{Reply, usage};
 
 /// `fleet services` and `fleet services stop`.
@@ -40,12 +40,13 @@ pub fn run(mut args: Parser, json: bool) -> Result<Reply, Error> {
 }
 
 fn stop(mut args: Parser, json: bool) -> Result<Reply, Error> {
-    let (mut place, mut is_dry_run, mut containers) = (Place::default(), false, Vec::new());
+    let (mut place, mut how, mut containers) = (Place::default(), How::default(), Vec::new());
     while let Some(arg) = args.next().map_err(usage)? {
         match arg {
             Arg::Long("target") => place.target(&mut args)?,
             Arg::Long("config") => place.config(&mut args)?,
-            Arg::Long("dry-run") => is_dry_run = true,
+            Arg::Long("dry-run") => how.dry_run()?,
+            Arg::Long("yes") => how.yes(&mut args)?,
             Arg::Value(name) => containers.push(name.string().map_err(usage)?),
             other => return Err(usage(other.unexpected())),
         }
@@ -54,7 +55,7 @@ fn stop(mut args: Parser, json: bool) -> Result<Reply, Error> {
         return Err(usage("expected 'fleet services stop NAME...'"));
     }
     let wish = Wish::StopContainers { containers };
-    carry_out(place, &wish, is_dry_run, json)
+    carry_out(place, &wish, &how, json)
 }
 
 /// What somebody put there and that runs or went wrong. The rest is only counted,

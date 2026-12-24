@@ -10,7 +10,7 @@ mod terminal;
 mod world;
 
 use std::fs::{self, File};
-use std::io::Write;
+use std::io::{Read, Write};
 use std::os::unix::fs::{MetadataExt, symlink};
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
@@ -282,10 +282,22 @@ fn without_a_person_at_a_terminal_nothing_is_approved() {
         (File::from(side), user.unwrap())
     };
     // Only one of the two streams is a terminal.
-    let (_other_side, user) = terminal();
+    let (mut other_side, user) = terminal();
+    let screen = thread::spawn(move || {
+        // A terminal shows what it gets. If nobody took it, the program would wait.
+        let (mut text, mut bytes) = (Vec::new(), [0; 4096]);
+        while let Ok(count @ 1..) = other_side.read(&mut bytes) {
+            text.extend(&bytes[..count]);
+        }
+        String::from_utf8(text).unwrap()
+    });
     let mut command = world.command(&["apply", &run, "--json"]);
     command.stdout(Stdio::piped()).stderr(user);
     check(piped(&mut command), "input from a pipe");
+    // It still holds this side of the terminal open.
+    drop(command);
+    let screen = screen.join().unwrap();
+    assert!(screen.contains("Plan to install") && !screen.contains("Type yes"));
     let (mut other_side, user) = terminal();
     other_side.write_all(b"yes\n").unwrap();
     let mut command = world.command(&["apply", &run, "--json"]);
@@ -297,6 +309,74 @@ fn without_a_person_at_a_terminal_nothing_is_approved() {
         thread::sleep(std::time::Duration::from_millis(20));
     }
     check(child.wait_with_output().unwrap(), "errors to a pipe");
+}
+
+/// Each time it is another plan, with another ID, digest and time. The change is the same.
+#[test]
+fn a_code_passes_on_the_yes_to_exactly_what_was_shown() {
+    let world = World::new();
+    let ask = |more: &[&str]| {
+        let plain = ["apply", "--target", "desk", "--select", PLAN[4], "--json"];
+        world.fleet(&[&plain, more].concat())
+    };
+    let error = |out: &Output| decode::<Error>(&out.stdout).unwrap();
+    let nothing = world.untouched();
+
+    let first = ask(&[]);
+    assert_eq!(error(&first).code, ErrorCode::ApprovalRequired);
+    let shown = stderr(&first);
+    for part in ["install example/format-note for codex on desk", "MIT"] {
+        assert!(shown.contains(part), "{part}: {shown}");
+    }
+    assert!(!shown.contains('\u{1b}') && !shown.contains("Type yes"));
+    let yes = code_in(&first);
+    assert_eq!(code_in(&ask(&[])), yes);
+
+    // The change is another one now, so the yes to the old one is worth nothing.
+    world.pin("2.0.0");
+    let before = world.untouched();
+    let late = ask(&["--yes", &yes]);
+    assert_eq!(error(&late).code, ErrorCode::NotApproved);
+    assert!(stderr(&late).contains("version \"2.0.0\""), "{late:?}");
+    let new = code_in(&late);
+    assert_ne!(new, yes);
+    // Also in a terminal, where somebody could type yes. It does not ask that.
+    let args = ["apply", "--yes", &yes, "--target", "desk", "--json"];
+    let command = world.command(&[&args[..], &["--select", PLAN[4]]].concat());
+    let done = Terminal::start(command).end();
+    assert_eq!(done.error(), ErrorCode::NotApproved);
+    assert!(!done.screen.contains("Type yes"), "{done:?}");
+    assert_eq!(world.untouched(), before);
+    assert_ne!(before, nothing);
+
+    let done = ask(&["--yes", &new]);
+    let report: RunReport = decode(&done.stdout).unwrap();
+    assert_eq!(report.state, Some(RunState::Committed));
+    assert!(stderr(&done).contains("version \"2.0.0\""), "{done:?}");
+    assert!(stderr(&done).contains(&format!("Approved with --yes {new}")));
+}
+
+#[test]
+fn a_stored_plan_takes_a_code_too_and_only_in_one_form() {
+    let world = World::new();
+    let plan = world.planned();
+    let run = plan.run.to_string();
+    let yes = code_in(&world.fleet(&["apply", &run, "--json"]));
+    let usage = (ErrorCode::Usage, Some(2));
+    assert_eq!(world.error(&["apply", &run, "--yes"]), usage);
+    for wrong in ["yes", &yes.to_uppercase()[..7], &format!("{yes}0")] {
+        assert_eq!(world.error(&["apply", &run, "--yes", wrong]), usage);
+    }
+    assert_eq!(
+        world
+            .error(&["apply", &run, "--yes", &yes, "--yes", &yes])
+            .0,
+        ErrorCode::Usage
+    );
+    // Nobody can pass on a yes to a command that never asks.
+    assert_eq!(world.error(&["rollback", &run, "--yes", &yes]), usage);
+    let done = answered(applying(&world, &plan.run, &["--yes", &yes, "--json"]), "");
+    assert_eq!(done.report().state, Some(RunState::Committed), "{done:?}");
 }
 
 /// Installed: both skills. Planned: a new version of `format-note`, which

@@ -18,9 +18,23 @@ Every plan says it as `recovery`, in one of three words:
 |---|---|---|
 | `reversible` | Fleet can put it back exactly | Give the command |
 | `compensable` | It can be made good in another way, such as starting a container again | Give the command, which names exactly what it is about |
-| `irreversible` | It is gone | See exactly what it is, with the words that it cannot be undone, and type `yes`. A program cannot do that for you |
+| `irreversible` | It is gone | See exactly what it is, with the words that it cannot be undone, and say yes to it: type `yes`, or let your agent [pass it on](#pass-on-a-yes) |
 
 An operation is as final as its worst step. With `--dry-run` you see the plan, and nothing happens.
+
+## Pass on a yes
+
+An agent has no terminal, so it cannot type `yes`. It can pass on yours, for exactly the list that you saw. This goes for every command that asks for a `yes`, also [`fleet apply`](apply.md#approval), except `fleet pair offer`.
+
+1. It gives the command. Fleet shows the list on standard error, changes nothing and ends with `approval-required`. The message has a code, such as `--yes 1a2b3c4d`.
+2. It shows you the list, and asks.
+3. Only if you say yes, it gives the same command again with that code. Fleet then does it without another question, and shows what was approved.
+
+- **The code is of the list.** It is the start of a SHA-256 of what was shown, and of what the question says that Fleet does. If anything in the list is different by then, such as another version, another file count or a new warning, Fleet changes nothing. It shows the new list and ends with `not-approved` and a new code. That list needs a new yes. An old one never counts.
+- **What changes by itself does not matter:** the ID, digest and time of a plan, how long ago something was, how many bytes something takes or gives back, and that Homebrew's list of versions is old.
+- **A code is always checked,** also for something that needs no yes. It cannot go together with `--dry-run`.
+- **It is not a secret, and proves nothing.** Whoever can give the command gets the code too. It keeps an honest agent from passing on a yes to something else than you saw. It does not hold back a program that does not ask you.
+- **All other checks stay the same,** also those on another computer.
 
 ## The steps
 

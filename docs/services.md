@@ -69,7 +69,7 @@ fleet services stop web --dry-run
 
 This stops exactly the containers that you name, on this computer or on [a paired one](pairing.md). That one has to be paired with [`--allow-changes`](pairing.md#what-the-target-allows). A name is a whole name, or at least the first 12 characters of an ID. If one of the names is wrong, nothing is stopped at all.
 
-Naming a container is the permission to stop it, because `docker start` starts it again. The command that does that is in the answer. **One kind asks more of you:** a container that was started with `--rm` is removed by Docker as soon as it stops, with everything in it and in its volumes without a name. Fleet then shows exactly what it is and that it cannot be undone, and you have to type `yes`. Without a terminal it is refused with `approval-required`.
+Naming a container is the permission to stop it, because `docker start` starts it again. The command that does that is in the answer. **One kind asks more of you:** a container that was started with `--rm` is removed by Docker as soon as it stops, with everything in it and in its volumes without a name. Fleet then shows exactly what it is and that it cannot be undone, and you have to type `yes`. An agent can [pass on your yes](operations.md#pass-on-a-yes).
 
 `--dry-run` shows the same and stops nothing.
 
