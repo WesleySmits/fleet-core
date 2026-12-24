@@ -10,6 +10,7 @@ cd "$(dirname "$0")/.."
 commit=$(git rev-parse HEAD)
 echo "testing $commit"
 export RUSTFLAGS="-D warnings"
+ci/install-test.sh
 ci/quality.sh
 cargo test --locked
 cargo test --locked --features crash-test

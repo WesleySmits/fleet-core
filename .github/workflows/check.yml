@@ -35,6 +35,7 @@ jobs:
           persist-credentials: false
       - run: ci/scan-test.sh
       - run: ci/scan.sh
+      - run: ci/install-test.sh
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: ci/deps.sh
       - run: cargo fmt --check

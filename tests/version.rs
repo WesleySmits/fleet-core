@@ -93,3 +93,17 @@ fn json_after_two_dashes_is_an_ordinary_argument() {
     assert_eq!(out.status.code(), Some(2));
     assert!(out.stdout.is_empty());
 }
+
+/// It has to find this text in what is there already, and otherwise does not replace it.
+#[test]
+fn install_sh_can_tell_this_program_from_others_named_fleet() {
+    let script = include_str!("../install.sh");
+    let (_, rest) = script.split_once("grep -aqF '").unwrap();
+    let (mark, _) = rest.split_once('\'').unwrap();
+    let program = std::fs::read(env!("CARGO_BIN_EXE_fleet")).unwrap();
+    assert!(
+        program
+            .windows(mark.len())
+            .any(|part| part == mark.as_bytes())
+    );
+}
