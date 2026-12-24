@@ -377,12 +377,17 @@ pub fn go_back(world: &World) -> (Plan, Plan) {
     world.pin("2.0.0");
     bystanders(world);
     let first = applied(world);
-    let store = world.store();
-    let answer = propose(&store, &world.root(), &first.run, clock).unwrap();
+    let back = going_back(world, &first);
+    (first, back)
+}
+
+/// Stores a plan to undo this.
+pub fn going_back(world: &World, done: &Plan) -> Plan {
+    let answer = propose(&world.store(), &world.root(), &done.run, clock).unwrap();
     let Outcome::Planned(back) = answer.outcome else {
         panic!("{answer:?}")
     };
-    (first, *back)
+    *back
 }
 
 /// A run as a process leaves it that was killed right after it claimed the ID.

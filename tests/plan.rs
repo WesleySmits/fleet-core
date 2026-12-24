@@ -310,7 +310,8 @@ fn every_reason_is_listed_and_one_stops_the_whole_plan() {
         "Configuration: {:?}\n\
          example/format-note cannot be installed for codex on desk:\n  \
          {:?}\n    not-managed: a file that Fleet did not make is in the way\n  \
-         {:?}\n    not-managed: a link that Fleet did not make leads to \"else\\u{{1b}}[2J\"\n\
+         {:?}\n    not-managed: a link that Fleet did not make leads to \"else\\u{{1b}}[2J\"; \
+         'fleet sync --take-over' replaces it\n\
          Nothing was changed and no plan was stored.\n",
         world.path("fleet.toml"),
         world.skill("other"),

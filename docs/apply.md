@@ -29,7 +29,7 @@ Standard input and standard error both have to be a terminal. Otherwise the answ
 
 If a step fails, Fleet puts back what it did, in reverse. Old releases stay, so nothing has to be made again for that. To undo a run that succeeded, use [`fleet rollback`](recovery.md#undo-a-run).
 
-**Fleet never overwrites or removes something it did not make.** A new link is only made where nothing is. An old link is first moved to a temporary name, `.fleet-<run>-<number>` in the same folder, and looked at there. If it turns out to be something else, it goes back.
+**Fleet never overwrites or removes something it did not make.** The only exception is a link that you asked to [take over](sync.md#take-over-links-that-something-else-made). A new link is only made where nothing is. An old link is first moved to a temporary name, `.fleet-<run>-<number>` in the same folder, and looked at there. If it turns out to be something else, it goes back.
 
 ## How a run can end
 

@@ -18,12 +18,13 @@ mod world;
 
 use std::fs;
 use std::io::{self, BufRead, Write};
+use std::os::unix::fs::symlink;
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
 use std::thread;
 use std::time::Duration;
 
-use Outcome::{Changed, Refused, Unchanged};
+use Outcome::{Changed, Planned, Refused, Unchanged};
 use fleet::apply::{Applied, apply, granted};
 use fleet::config::Change;
 use fleet::contract::decode;
@@ -251,6 +252,156 @@ fn what_is_not_of_fleet_stays_and_the_rest_goes_on() {
     assert_eq!((exit, outcomes(&back)), (Some(0), vec![Changed]));
     assert_eq!(fs::read_to_string(&mine).unwrap(), "mine");
     assert!(!world.skill("other").exists());
+}
+
+/// The texts of the two links, exactly as they are.
+fn links(world: &World) -> [Option<String>; 2] {
+    ["format-note", "other"].map(|name| terminal::link_text(&world.skill(name)))
+}
+
+fn taken(synced: &Synced) -> Vec<(&str, &str)> {
+    let skills = synced.computers.iter().flat_map(|c| &c.skills);
+    let taken = skills.flat_map(|s| &s.taken_over);
+    taken.map(|t| (t.path.as_str(), t.to.as_str())).collect()
+}
+
+/// A relative link to a folder, and one that leads to nothing: what is behind them
+/// never matters, and never changes.
+#[test]
+fn links_of_somebody_else_are_taken_over_when_asked_and_come_back() {
+    let world = one();
+    let gone = world.path("old/../releases/other");
+    let before = ["own-skill", gone.to_str().unwrap()];
+    symlink(before[0], world.skill("format-note")).unwrap();
+    symlink(before[1], world.skill("other")).unwrap();
+    let (theirs, was) = (bystanders_now(&world.path("skills")), links(&world));
+    assert_eq!(was, before.map(|text| Some(text.into())));
+    let paths = ["format-note", "other"].map(|name| world.skill(name));
+    let paths = paths.each_ref().map(|path| path.to_str().unwrap());
+    let expected = vec![(paths[0], before[0]), (paths[1], before[1])];
+
+    let (exit, synced) = sync(&world);
+    assert_eq!((exit, outcomes(&synced)), (Some(5), vec![Refused, Refused]));
+    let why = synced.computers[0].skills[0].reason.as_ref().unwrap();
+    assert_eq!(why.code, ErrorCode::NotManaged);
+    assert!(why.to_string().contains("--take-over"), "{why}");
+    assert_eq!((links(&world), taken(&synced)), (was.clone(), Vec::new()));
+
+    // Looking tells the same as doing, and does nothing.
+    let look = ["sync", "--take-over", "--dry-run"];
+    let (text, out) = world.both(&look);
+    let (exit, looked) = read(&out);
+    assert_eq!((exit, looked.id.is_none()), (Some(0), true));
+    assert_eq!(outcomes(&looked), [Planned, Planned]);
+    assert_eq!(
+        (taken(&looked), links(&world)),
+        (expected.clone(), was.clone())
+    );
+    assert_eq!(world.store().runs().unwrap(), []);
+    let line = format!(
+        "  would place: example/format-note for codex\n    in the place of the link {:?} to \"own-skill\"\n",
+        paths[0]
+    );
+    assert!(text.contains(&line), "{text}");
+    assert!(
+        text.ends_with("This only looked. Nothing was changed.\n"),
+        "{text}"
+    );
+
+    let (exit, synced) = read(&world.fleet(&["sync", "--take-over", "--json"]));
+    assert_eq!((exit, outcomes(&synced)), (Some(0), vec![Changed, Changed]));
+    assert_eq!(
+        (taken(&synced), versions(&world)),
+        (expected, all_at("1.0.0"))
+    );
+    // From now on they are of Fleet, so a new text needs nothing more.
+    world.pin_alone("2.0.0");
+    let (exit, newer) = sync(&world);
+    assert_eq!((exit, outcomes(&newer)), (Some(0), vec![Changed, Changed]));
+    assert_eq!(
+        (taken(&newer), versions(&world)),
+        (Vec::new(), all_at("2.0.0"))
+    );
+
+    for id in [&newer.id, &synced.id] {
+        let (exit, back) = undo(&world, id);
+        assert_eq!((exit, outcomes(&back)), (Some(0), vec![Changed, Changed]));
+    }
+    assert_eq!(links(&world), was);
+    assert_eq!(bystanders_now(&world.path("skills")), theirs);
+    // It is theirs again.
+    assert_eq!(sync(&world).0, Some(5));
+}
+
+#[test]
+fn only_a_link_is_taken_over() {
+    let world = one();
+    let (file, folder) = (world.skill("format-note"), world.skill("other"));
+    fs::write(&file, "mine").unwrap();
+    fs::create_dir(&folder).unwrap();
+    let was = snapshot(&world.path("skills"));
+    let out = world.fleet(&["sync", "--take-over", "--json"]);
+    let (exit, synced) = read(&out);
+    assert_eq!((exit, outcomes(&synced)), (Some(5), vec![Refused, Refused]));
+    assert_eq!(snapshot(&world.path("skills")), was);
+    fs::remove_file(&file).unwrap();
+    fs::remove_dir(&folder).unwrap();
+
+    // Not one that says it is of another installation of Fleet either.
+    let mut record = world.record("other");
+    record.owner = "bob".parse().unwrap();
+    world.write_record(&record, "other");
+    symlink("own-skill", &folder).unwrap();
+    let out = world.fleet(&["sync", "--take-over", "--json"]);
+    let (exit, synced) = read(&out);
+    assert_eq!((exit, outcomes(&synced)), (Some(5), vec![Changed, Refused]));
+    let why = synced.computers[0].skills[1].reason.as_ref().unwrap();
+    assert_eq!(why.code, ErrorCode::ForeignOwner);
+    assert_eq!(links(&world)[1].as_deref(), Some("own-skill"));
+}
+
+/// Somebody changes the link after it was taken over, or before that is undone.
+#[test]
+fn an_undo_of_a_take_over_leaves_a_newer_link_alone() {
+    let world = one();
+    symlink("own-skill", world.skill("other")).unwrap();
+    let (_, synced) = read(&world.fleet(&["sync", "--take-over", "--json"]));
+    fs::remove_file(world.skill("other")).unwrap();
+    symlink("nowhere", world.skill("other")).unwrap();
+    let (exit, back) = undo(&world, &synced.id);
+    assert_eq!((exit, outcomes(&back)), (Some(5), vec![Refused, Changed]));
+    assert_eq!(links(&world), [None, Some("nowhere".into())]);
+}
+
+#[test]
+fn links_on_another_computer_are_taken_over_and_come_back_too() {
+    let two = two();
+    let place = two.laptop.skill("other");
+    symlink("../old/other", &place).unwrap();
+    let (exit, synced) = sync(&two.desk);
+    let expected = vec![Changed, Changed, Changed, Refused];
+    assert_eq!((exit, outcomes(&synced)), (Some(5), expected), "{synced:?}");
+    let (exit, looked) = read(
+        &two.desk
+            .fleet(&["sync", "--take-over", "--dry-run", "--json"]),
+    );
+    let expected = vec![Unchanged, Unchanged, Unchanged, Planned];
+    assert_eq!((exit, outcomes(&looked)), (Some(0), expected), "{looked:?}");
+    let theirs = || terminal::link_text(&place);
+    assert_eq!(theirs().as_deref(), Some("../old/other"));
+    let (exit, synced) = read(&two.desk.fleet(&["sync", "--take-over", "--json"]));
+    assert_eq!(exit, Some(0));
+    for synced in [&looked, &synced] {
+        assert_eq!(taken(synced), [(place.to_str().unwrap(), "../old/other")]);
+    }
+    assert_eq!(versions(&two.laptop), all_at("1.0.0"));
+    let (exit, back) = undo(&two.desk, &synced.id);
+    assert_eq!(
+        (exit, outcomes(&back)),
+        (Some(0), vec![Changed]),
+        "{back:?}"
+    );
+    assert_eq!(theirs().as_deref(), Some("../old/other"));
 }
 
 #[test]

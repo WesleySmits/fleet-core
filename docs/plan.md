@@ -35,6 +35,8 @@ Fleet installs a skill as a symbolic link in the skills folder of a product. The
 - Fleet's record of this path names the same release, a skill with this link name, this owner and this installation.
 - Every file of that release is as it was pinned.
 
+The one other case is a link that Fleet did not make and that you asked to [take over](sync.md#take-over-links-that-something-else-made). Its text is in the plan (`foreign`), so that an undo can put back the same.
+
 Everything else is left alone and refused: files, folders, other links, and links that Fleet cannot prove it made. An empty place is free, unless there is a record of it that is damaged or belongs to somebody else. If a release of the pinned version is already there but was changed, the plan is refused too. That includes its permissions.
 
 The skills folder has to exist, belong to you and be writable. It may not be a symbolic link, but folders above it may be. It may not lie in or above Fleet's state folder, whatever path is used for it. Fleet never makes it.
@@ -54,7 +56,7 @@ If `identity.json` is damaged, `plan` and `explain` fail with exit code 3 and ch
 
 A plan has two parts:
 
-- **The body** is what somebody approves: action (`install`, or [`rollback`](recovery.md#undo-a-run) with the run that it undoes), owner, target, product, skill, the digests of both configuration files, the skills folder with its device and inode, each link and package before and after, and the links that are right already and have to stay so. The same situation gives the same body and digest. A comment or another order in `fleet.toml` or `fleet.lock` changes the digest of that file, and so the plan.
+- **The body** is what somebody approves: action (`install`, or [`rollback`](recovery.md#undo-a-run) with the run that it undoes), owner, target, product, skill, the digests of both configuration files, the skills folder with its device and inode, each link and package before and after, the text of a link that Fleet did not make on either side, and the links that are right already and have to stay so. The same situation gives the same body and digest. A comment or another order in `fleet.toml` or `fleet.lock` changes the digest of that file, and so the plan.
 - **Around it** are the run ID, the times, the folder with the package sources (`null` if they are on another computer) and the digest of the body.
 
 A plan is valid for 15 minutes. Fleet refuses a stored plan whose body does not match its digest, that says it is valid for longer, that was made later than it is now, or that is for another owner, target or installation. An expired plan can still be read, but not carried out.

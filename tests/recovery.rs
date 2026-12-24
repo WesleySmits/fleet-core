@@ -810,10 +810,12 @@ fn a_damaged_file_is_named_and_the_manual_steps_work() {
 }
 
 /// What happens when a process is killed, a user does something, or a flush
-/// fails. Both kinds of run change two links:
+/// fails. All kinds of run change two links:
 ///
 /// - `Install` makes `other` and replaces `format-note`.
 /// - `Back` puts the old `format-note` back and removes `other`.
+/// - `TakeOver` is `Install` where `other` was a link of the user.
+/// - `GiveBack` is `Back` that puts that link back.
 #[cfg(feature = "crash-test")]
 mod interrupted {
     use std::collections::BTreeSet;
@@ -821,6 +823,7 @@ mod interrupted {
     use std::process::Output;
     use std::sync::Mutex;
 
+    use fleet::plan::{Ask, propose};
     use rustix::fs::{FlockOperation, flock};
 
     use super::*;
@@ -829,14 +832,30 @@ mod interrupted {
     enum Kind {
         Install,
         Back,
+        TakeOver,
+        GiveBack,
     }
 
-    const KINDS: [Kind; 2] = [Kind::Install, Kind::Back];
+    const KINDS: [Kind; 4] = [Kind::Install, Kind::Back, Kind::TakeOver, Kind::GiveBack];
+
+    /// The link of the user, to one of the bystanders. Those never change.
+    const THEIRS: &str = "own-skill";
+
+    impl Kind {
+        fn is_back(self) -> bool {
+            matches!(self, Self::Back | Self::GiveBack)
+        }
+
+        fn is_about_theirs(self) -> bool {
+            matches!(self, Self::TakeOver | Self::GiveBack)
+        }
+    }
 
     /// A link and who made it.
     type Side = (Option<String>, Option<(RunId, Digest)>);
 
     struct Case {
+        kind: Kind,
         world: World,
         plan: Plan,
         before: Vec<Side>,
@@ -846,24 +865,23 @@ mod interrupted {
     impl Case {
         fn new(kind: Kind) -> Self {
             fleet::crash::NO_FLUSH.store(true, std::sync::atomic::Ordering::Relaxed);
-            let (world, plan) = match kind {
-                Kind::Install => {
-                    let world = World::new();
-                    world.pin_alone("1.0.0");
-                    world.install("format-note");
-                    world.pin("2.0.0");
-                    bystanders(&world);
-                    let plan = world.planned();
-                    (world, plan)
-                }
-                Kind::Back => {
-                    let (world, _, back) = before_going_back();
-                    (world, back)
-                }
-            };
+            let world = World::new();
+            world.pin_alone("1.0.0");
+            world.install("format-note");
+            world.pin("2.0.0");
+            bystanders(&world);
+            if kind.is_about_theirs() {
+                symlink(THEIRS, world.skill("other")).unwrap();
+            }
+            let mut plan = wanted(kind, &world).expect("something to do");
+            if kind.is_back() {
+                assert_eq!(quick(&world, &plan, &[]).end().exit, Some(0));
+                plan = going_back(&world, &plan);
+            }
             assert_eq!(plan.body.changes.len(), 2);
             let others = bystanders_now(&world.path("skills"));
             let mut case = Self {
+                kind,
                 world,
                 plan,
                 before: Vec::new(),
@@ -886,8 +904,8 @@ mod interrupted {
         fn after(&self) -> Vec<Side> {
             let changes = self.plan.body.changes.iter();
             let side = |change: &LinkChange| {
+                let [_, link] = change.texts(&self.plan.body.releases);
                 let tree = change.after.as_ref();
-                let link = tree.map(|tree| release_path(&self.plan.body.releases, tree));
                 (link, tree.map(|t| (self.plan.run.clone(), t.clone())))
             };
             changes.map(side).collect()
@@ -1043,13 +1061,9 @@ mod interrupted {
         /// Fleet works again, and has not lost the old version.
         fn go_on(&self) {
             let world = &self.world;
-            match world.outcome() {
-                Outcome::Planned(plan) => {
-                    let done = quick(world, &plan, &[]).end();
-                    assert_eq!(done.exit, Some(0), "{done:?}");
-                }
-                Outcome::Unchanged(_) => {}
-                other => panic!("{other:?}"),
+            if let Some(plan) = wanted(self.kind, world) {
+                let done = quick(world, &plan, &[]).end();
+                assert_eq!(done.exit, Some(0), "{done:?}");
             }
             for change in &self.plan.body.changes {
                 for tree in [&change.before, &change.after].into_iter().flatten() {
@@ -1057,6 +1071,24 @@ mod interrupted {
                     world.store().verify_release(tree, &package.files).unwrap();
                 }
             }
+        }
+    }
+
+    /// A plan to install what the configuration asks for, if anything is missing.
+    fn wanted(kind: Kind, world: &World) -> Option<Plan> {
+        let checked = world.checked();
+        let ask = Ask {
+            target: "desk".parse().unwrap(),
+            product: Some("codex".parse().unwrap()),
+            skill: SKILL.parse().unwrap(),
+            take_over: kind.is_about_theirs(),
+        };
+        let (sources, desired) = (checked.folder.to_str(), checked.desired.unwrap());
+        let answer = propose(&world.root(), &desired, sources, ask, clock).unwrap();
+        match answer.outcome {
+            Outcome::Planned(plan) => Some(*plan),
+            Outcome::Unchanged(_) => None,
+            other => panic!("{other:?}"),
         }
     }
 
@@ -1095,9 +1127,9 @@ mod interrupted {
             .unwrap()
             + 1;
         // Not at the link itself: a file there would stop the undo as well.
-        let edited = match kind {
-            Kind::Install => Act::Remove(1),
-            Kind::Back => Act::File(2),
+        let edited = match kind.is_back() {
+            false => Act::Remove(1),
+            true => Act::File(2),
         };
         [(second, Act::File(2)), (verifying, edited)]
     }
@@ -1281,7 +1313,7 @@ mod interrupted {
         let mut work = Vec::new();
         for (index, (kind, disturb, kill)) in moments(is_all()).into_iter().enumerate() {
             for (number, act) in acts.into_iter().enumerate() {
-                let has_release = (kind, act) != (Kind::Back, Act::EditNew(2));
+                let has_release = !kind.is_back() || act != Act::EditNew(2);
                 let is_taken = is_all() || (index + number) % 2 == 0;
                 if disturb.is_none() && has_release && is_taken {
                     work.push((kind, kill, act));
@@ -1495,6 +1527,7 @@ mod interrupted {
         let (world, skills) = below_home();
         let plan = world.planned();
         let case = Case {
+            kind: Kind::Install,
             world,
             plan,
             before: Vec::new(),
@@ -1527,6 +1560,7 @@ mod interrupted {
         world.pin("2.0.0");
         let plan = world.planned();
         let case = Case {
+            kind: Kind::Install,
             world,
             plan,
             before: Vec::new(),
@@ -1566,7 +1600,7 @@ mod interrupted {
     fn an_edited_version_stays_in_sight() {
         for kind in KINDS {
             // The second change of a rollback leaves no version behind.
-            let number = if kind == Kind::Install { 2 } else { 1 };
+            let number = if kind.is_back() { 1 } else { 2 };
             let case = Case::new(kind);
             let place = move_mine_away(&case, number);
             let new = link_text(&place).unwrap();
@@ -1883,6 +1917,8 @@ mod interrupted {
         for (kind, is_edited) in [
             (Kind::Install, false),
             (Kind::Back, false),
+            (Kind::TakeOver, false),
+            (Kind::GiveBack, false),
             (Kind::Install, true),
         ] {
             let case = Case::new(kind);
@@ -1941,6 +1977,7 @@ mod interrupted {
             // It dies after the first change, so all of it is put back.
             let plan = world.planned();
             let case = Case {
+                kind: Kind::Install,
                 before: Vec::new(),
                 others: others.clone(),
                 world,
