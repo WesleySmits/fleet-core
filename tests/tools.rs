@@ -67,7 +67,7 @@ impl Stand {
              case $1 in services) cat services; exit ;;\n\
              linkage) [ -e \"linkage-$3\" ] && . \"./linkage-$3\"; exit 0 ;;\n\
              install) if [ \"$4\" != --dry-run ]; then . \"./do-$3\"; fi\n\
-             [ -e \"warn-$3\" ] && cat \"warn-$3\" >&2; cat \"plan-$3\"; exit ;;\n\
+             cat \"plan-$3\"; exit ;;\n\
              info) ;; *) exit 9 ;; esac\n\
              [ \"$4\" = --installed ] && set -- 1 2 3 $(cd formulae && grep -L '\"installed\":\\[\\]' *)\n\
              shift 3\n\
@@ -804,14 +804,29 @@ fn a_service_that_somebody_started_by_hand_counts_too() {
     mac.set("services", &stopped);
     let program = mac.stand.brew("Cellar/pad/1/bin/run");
     symlink("/bin/sleep", &program).unwrap();
-    for start in [program, mac.stand.brew("opt/pad/bin/run")] {
-        let mut running = std::process::Command::new(start).arg("60").spawn().unwrap();
+    let linked = mac.stand.brew("bin/run");
+    symlink(&program, &linked).unwrap();
+    let hidden = mac.stand.brew("Cellar/pad/1/libexec/other");
+    fs::create_dir_all(hidden.parent().unwrap()).unwrap();
+    symlink("/bin/sleep", &hidden).unwrap();
+    // As somebody types it who has the folder in `PATH`.
+    let typed = PathBuf::from("run");
+    for start in [
+        program,
+        mac.stand.brew("opt/pad/bin/run"),
+        hidden,
+        linked,
+        typed,
+    ] {
+        let mut running = std::process::Command::new(&start);
+        running.env("PATH", mac.stand.brew("bin"));
+        let mut running = running.arg("60").spawn().unwrap();
         let refused = mac.refused(&["jq"]);
         running.kill().unwrap();
         running.wait().unwrap();
         assert!(
             refused[0].1.contains("pad can need it, which runs now"),
-            "{refused:?}"
+            "{start:?}: {refused:?}"
         );
         assert_eq!(mac.refused(&["jq"]), []);
     }
@@ -897,11 +912,6 @@ fn a_plan_that_fleet_does_not_understand_is_refused() {
         );
     }
     mac.set("plan-jq", &good);
-    mac.set(
-        "warn-jq",
-        "Warning: pkgconf would be reinstalled because the SDK is another one",
-    );
-    assert!(mac.refused(&["jq"])[0].1.contains("would be reinstalled"));
     // And one that Homebrew refuses itself.
     mac.set(
         "change",
@@ -1194,6 +1204,8 @@ fn what_does_not_work_any_more_after_it_is_told() {
         ),
         (refused.to_owned(), Some(unseen)),
         (after(refused), Some(unseen)),
+        // Of a long error only the end is left.
+        (after("exit 1"), Some(unseen)),
         (after("kill -9 $$"), Some(unseen)),
         (
             "echo 'System libraries:'; echo '  /usr/lib/a.dylib'".to_owned(),
@@ -1222,6 +1234,50 @@ fn what_does_not_work_any_more_after_it_is_told() {
     assert!(told.contains("no link"), "{told}");
 }
 
+#[test]
+fn what_nobody_could_see_does_not_hide_the_rest() {
+    let mac = Mac::new();
+    for number in 1..=40 {
+        let name = format!("a-neighbour-{number:02}");
+        mac.stand.keg(&name, "1", &["onig"]);
+        mac.set(&format!("linkage-{name}"), "exit 1");
+    }
+    let operation = mac.planned(&["jq"]);
+    let text = fs::read_to_string(mac.stand.brew("do-jq")).unwrap();
+    let more = "rm -r Cellar/gh opt/gh; exit 0";
+    mac.set("do-jq", &text.replace("exit 0", more));
+    assert_eq!(
+        said(&mac.approved(&operation)),
+        Some(
+            "Changed without being planned: gh is nothing now. Nobody could see whether these \
+             still work: a-neighbour-01, a-neighbour-02, a-neighbour-03 and 37 more"
+        )
+    );
+}
+
+#[test]
+fn what_broke_before_a_stop_is_still_told_when_it_is_done_after_all() {
+    let mac = Mac::new();
+    let operation = mac.planned(&["jq"]);
+    mac.set(
+        "linkage-pad",
+        &format!("[ -e Cellar/onig/2 ] || exit 0; {LACKS}"),
+    );
+    let onig = mac.moves("onig", "2");
+    mac.set("do-jq", &format!("{onig}kill -9 $$"));
+    assert_eq!(ends(&mac.approved(&operation))[0].0, StepState::Unknown);
+    mac.stand.keg("jq", "2", &["onig"]);
+    let report = mac.settled(&operation, LONG);
+    assert_eq!(ends(&report), [(StepState::Done, None)]);
+    let told = said(&report).unwrap();
+    for words in [
+        "Nobody saw whether",
+        "BROKEN NOW, because a library is gone: pad.",
+    ] {
+        assert!(told.contains(words), "{told}");
+    }
+}
+
 /// Homebrew reads it too, and it goes before what Fleet says.
 #[test]
 fn settings_of_homebrew_that_undo_those_of_fleet_are_refused() {
@@ -1239,6 +1295,7 @@ fn settings_of_homebrew_that_undo_those_of_fleet_are_refused() {
             "HOMEBREW_NO_INSTALL_CLEANUP=",
             "  HOMEBREW_NO_AUTO_UPDATE=0",
             "HOMEBREW_NO_INSTALL_UPGRADE=1",
+            "HOMEBREW_FORCE_API_AUTO_UPDATE=1",
             "HOMEBREW_XDG_CONFIG_HOME=/x",
         ] {
             fs::write(&file, format!("HOMEBREW_NO_EMOJI=1\n{line}\n")).unwrap();

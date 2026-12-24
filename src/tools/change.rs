@@ -180,14 +180,19 @@ impl Brew {
             .most(64 * 1024 * 1024)
             .run_while(&mut go_on);
         let mut remarks = Vec::new();
+        let mut unseen = None;
         if let Ok(after) = versions(&prefix) {
             let lacks = lacking(&brew, planned, &after, &mut go_on);
-            remarks.extend(newly(&lacked, &lacks));
+            let broken;
+            (broken, unseen) = newly(&lacked, &lacks);
+            remarks.extend(broken);
             if after.get(planned.formula.as_str()) != before.get(planned.formula.as_str()) {
                 remarks.extend(self.unlinked(planned, home));
             }
             remarks.extend(unplanned(planned, &before, &after));
         }
+        // What somebody did see is worth more, and the end can be cut off.
+        remarks.extend(unseen);
         let remark = (!remarks.is_empty()).then(|| remarks.join(". "));
         let ended = told.and_then(|told| match told.code {
             // Something that it started can still go on.
@@ -332,8 +337,12 @@ fn check_settings(prefix: &Path, home: Option<&Path>) -> Result<(), Error> {
             }
             Err(e) => return Err(unreadable(&file.to_string_lossy(), &e)),
         };
-        // The last two: it would not update anything, or read another file too.
-        let more = ["HOMEBREW_NO_INSTALL_UPGRADE", "HOMEBREW_XDG_CONFIG_HOME"];
+        // It would get a new list anyway, not update anything, or read another file too.
+        let more = [
+            "HOMEBREW_FORCE_API_AUTO_UPDATE",
+            "HOMEBREW_NO_INSTALL_UPGRADE",
+            "HOMEBREW_XDG_CONFIG_HOME",
+        ];
         let ours = |name: &str| QUIET.iter().chain(&more).any(|our| *our == name);
         let text = String::from_utf8_lossy(&text);
         let is_name = |c: char| c.is_ascii_alphanumeric() || c == '_';
@@ -387,9 +396,6 @@ impl Around {
             .args(["install", "--formula", formula.as_str(), "--dry-run"])
             .limit(PLAN)
             .run_while(go_on)?;
-        if told.errors.contains("would be reinstalled") {
-            return Err(unclear(&quoted(told.errors.trim())));
-        }
         let changes = parse(&String::from_utf8_lossy(&told.success()?), formula)?;
         match changes.iter().any(|change| change.formula == *formula) {
             true => Ok(changes),
@@ -557,10 +563,12 @@ fn lacking(
             .limit(LINKAGE.checked_sub(start.elapsed())?)
             .run_while(go_on)
             .ok()?;
-        // It ends with 1 if it finds something, but also if it cannot look.
-        let has_failed = told.errors.lines().any(|line| line.starts_with("Error:"));
-        if has_failed || !matches!(told.code, Some(0 | 1)) {
-            return None;
+        // It ends with 1 if it finds something, but also if it cannot look. Then it does
+        // not say what it found.
+        match told.code {
+            Some(0) => {}
+            Some(1) if !told.output.trim_ascii().is_empty() => {}
+            _ => return None,
         }
         let (mut lacks, mut is_lack) = (BTreeSet::new(), false);
         for line in str::from_utf8(&told.output).ok()?.lines() {
@@ -576,8 +584,11 @@ fn lacking(
     names.map(|name| (name.to_owned(), lacks(name))).collect()
 }
 
-/// What lacks something now that it did not lack before.
-fn newly(before: &BTreeMap<String, Lacks>, after: &BTreeMap<String, Lacks>) -> Vec<String> {
+/// What lacks something now that it did not lack before, and of what nobody can tell.
+fn newly(
+    before: &BTreeMap<String, Lacks>,
+    after: &BTreeMap<String, Lacks>,
+) -> (Option<String>, Option<String>) {
     let (mut broken, mut unseen) = (Vec::new(), Vec::new());
     for (name, after) in after {
         match (before.get(name), after) {
@@ -587,20 +598,20 @@ fn newly(before: &BTreeMap<String, Lacks>, after: &BTreeMap<String, Lacks>) -> V
             _ => broken.push(&name[..]),
         }
     }
-    let mut said = Vec::new();
-    if !broken.is_empty() {
+    let broken = (!broken.is_empty()).then(|| {
         let names = broken.join(", ");
-        said.push(format!(
-            "BROKEN NOW, because a library is gone: {names}. 'brew upgrade NAME' can help"
-        ));
-    }
-    if !unseen.is_empty() {
-        said.push(format!(
-            "Nobody could see whether these still work: {}",
-            unseen.join(", ")
-        ));
-    }
-    said
+        format!("BROKEN NOW, because a library is gone: {names}. 'brew upgrade NAME' can help")
+    });
+    let unseen = (!unseen.is_empty()).then(|| {
+        let (first, more) = unseen.split_at(unseen.len().min(3));
+        let more = match more.len() {
+            0 => String::new(),
+            more => format!(" and {more} more"),
+        };
+        let first = first.join(", ");
+        format!("Nobody could see whether these still work: {first}{more}")
+    });
+    (broken, unseen)
 }
 
 /// What changed next to what was planned, and what was planned and did not change.
@@ -653,24 +664,40 @@ fn held(
         if service.status != "none" {
             return Ok(Some("is in use as a service"));
         }
-        // Somebody can also have started it by hand.
+        // Somebody can also have started it by hand, and `ps` only tells what was typed. So
+        // another program with the same name counts too.
+        let mut programs = files(prefix, name, "bin")?;
+        programs.extend(files(prefix, name, "sbin")?);
         let folders = ["opt", "Cellar"].map(|folder| prefix.join(folder).join(name));
-        let is_running = |folder: &PathBuf| running.contains(&format!("{}/", folder.display()));
-        return Ok(folders.iter().any(is_running).then_some("runs now"));
+        let is_running = |line: &str| {
+            let program = Path::new(line).file_name().map(Path::new);
+            folders
+                .iter()
+                .any(|folder| Path::new(line).starts_with(folder))
+                || program.is_some_and(|program| programs.iter().any(|one| one == program))
+        };
+        return Ok(running.lines().any(is_running).then_some("runs now"));
     }
     // Homebrew does not tell about a service of a tap that it does not trust.
-    let files = match fs::read_dir(prefix.join("opt").join(name)) {
-        Ok(files) => files,
-        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(unreadable(name, &e)),
-    };
-    let is_service = |file: fs::DirEntry| {
-        let file = PathBuf::from(file.file_name());
+    let is_service = |file: &PathBuf| {
         let extension = file.extension();
         extension.is_some_and(|extension| extension == "plist" || extension == "service")
     };
-    let has_service = files.flatten().any(is_service);
+    let has_service = files(prefix, name, "")?.iter().any(is_service);
     Ok(has_service.then_some("has a service of which Homebrew does not say whether it runs"))
+}
+
+/// The names in a folder of a formula. None if there is no such folder.
+fn files(prefix: &Path, name: &str, folder: &str) -> Result<Vec<PathBuf>, Error> {
+    let files = match fs::read_dir(prefix.join("opt").join(name).join(folder)) {
+        Ok(files) => files,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(unreadable(name, &e)),
+    };
+    let names = files.map(|file| file.map(|file| file.file_name().into()));
+    names
+        .collect::<Result<_, _>>()
+        .map_err(|e| unreadable(name, &e))
 }
 
 fn unreadable(name: &str, e: &io::Error) -> Error {

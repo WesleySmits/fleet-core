@@ -96,7 +96,7 @@ It is [an operation](operations.md): planned, looked at again, written down, don
 - **Only the tool and what it needs change.** Homebrew can also update other formulae that use the tool, but Fleet switches that off. The plan names what is installed, uses something that gets another version, and stays as it is. What is outdated itself is named first, because it can need exactly the old version of a library.
 - **Directly before each step Fleet makes the whole plan again.** If a formula or a version is different, or if something else uses it now, the step is `blocked`, with `outdated-plan`. Only what an earlier step did already may be missing. It is `blocked` too if the command comes from somewhere else by now.
 - **`done` means that the folders of Homebrew have the new version of the tool.** What Homebrew said is not enough. If more changed than was planned, or less, the report says which. If the command does not lead to the formula, it says so, with `brew link NAME`.
-- **Before and after the step Fleet asks `brew linkage --test`** about the tool and all that stays. What lacks a library now that it did not lack before is in the report as `BROKEN NOW`, also if the step is `done`. `brew upgrade NAME` can help then. What was broken already is not named. If Homebrew does not tell, such as about a tap that it does not trust, the report says that nobody could see it. Homebrew keeps what it finds in its own cache.
+- **Before and after the step Fleet asks `brew linkage --test`** about the tool and all that stays. What lacks a library now that it did not lack before is in the report as `BROKEN NOW`, also if the step is `done`. `brew upgrade NAME` can help then. What was broken already is not named. If Homebrew does not tell, such as about a tap that it does not trust, the report says that nobody could see it, with the first three names. Homebrew keeps what it finds in its own cache.
 - **Fleet never gives `brew update`, and never cleans up.** So it can only update to what Homebrew knows. If that is more than a week old, the plan says so. Old versions stay on the disk until you give `brew cleanup`.
 
 ### What is refused
@@ -122,13 +122,13 @@ Cassandra, CouchDB, Dolt, Elasticsearch, etcd, InfluxDB, Kafka, KeyDB, MariaDB, 
 
 #### Your own settings
 
-Homebrew reads `brew.env` in `/etc/homebrew`, in `etc/homebrew` of its own folder and in `~/.homebrew`. What is in there goes before what Fleet tells it, also if the value is empty. So it could clean up or update more than the plan shows. Fleet refuses if one of them names any of these: `HOMEBREW_NO_AUTO_UPDATE`, `HOMEBREW_NO_ANALYTICS`, `HOMEBREW_NO_ASK`, `HOMEBREW_NO_AUTOREMOVE`, `HOMEBREW_NO_ENV_HINTS`, `HOMEBREW_NO_INSTALL_CLEANUP`, `HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK`, `HOMEBREW_NO_INSTALL_UPGRADE`, `HOMEBREW_FORBID_PACKAGES_FROM_PATHS` or `HOMEBREW_XDG_CONFIG_HOME`. Other settings count for the plan just as they do for the step.
+Homebrew reads `brew.env` in `/etc/homebrew`, in `etc/homebrew` of its own folder and in `~/.homebrew`. What is in there goes before what Fleet tells it, also if the value is empty. So it could clean up or update more than the plan shows. Fleet refuses if one of them names any of these: `HOMEBREW_NO_AUTO_UPDATE`, `HOMEBREW_NO_ANALYTICS`, `HOMEBREW_NO_ASK`, `HOMEBREW_NO_AUTOREMOVE`, `HOMEBREW_NO_ENV_HINTS`, `HOMEBREW_NO_INSTALL_CLEANUP`, `HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK`, `HOMEBREW_NO_INSTALL_UPGRADE`, `HOMEBREW_FORCE_API_AUTO_UPDATE`, `HOMEBREW_FORBID_PACKAGES_FROM_PATHS` or `HOMEBREW_XDG_CONFIG_HOME`. Other settings count for the plan just as they do for the step.
 
 ### If it stops halfway
 
 Homebrew gets 30 minutes for each tool. After that, or if Fleet is stopped, it can go on by itself. The step is then `unknown`. `fleet reconcile RUN` looks at the folders again, and says `failed` if the new version is still not there after an hour. If only a part of what the tool needs was changed, the report names that part. It stays, and the next plan goes on from there.
 
-If the new version is there, the step is `done`. But nobody compared what works before and after it, and the report says that. `brew linkage --test` tells it. Homebrew links a command last, so that can be missing. Then the report says so too.
+If the new version is there, the step is `done`. But nobody compared what works before and after it, and the report says that, with what was wrong when it stopped. `brew linkage --test` tells it. Homebrew links a command last, so that can be missing. Then the report says so too.
 
 ### Update in JSON
 
@@ -150,7 +150,7 @@ The answer is a `fleet.proposal` or a `fleet.operation-report`, with the same ex
 ### What you cannot rely on
 
 - **That everything still works afterwards.** Something in the list of what stays can need the old version. `brew linkage` only sees that a library is gone, and not that a program does something else with a new one.
-- **That Fleet knows every service.** One that you start in another way than with `brew services` counts only while its program runs, and only if it was started from the folders of Homebrew. If you changed what a formula is linked to by hand, Fleet does not know that.
+- **That Fleet knows every service.** One that you start in another way than with `brew services` counts only while its program runs. Fleet knows that program by its name, so another program with the same name counts too. A script can run under the name of its language, and Fleet does not see that. If you changed what a formula is linked to by hand, Fleet does not know that.
 - **That nothing changes between the last look and the step.** If somebody gives `brew update` in that moment, Homebrew can install a newer version. The step is not `done` then, and the report says what is there.
 
 ## JSON

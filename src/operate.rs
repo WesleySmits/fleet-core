@@ -340,7 +340,13 @@ fn settle_one(
             continue;
         }
         // What it said about a part does not count any more.
-        let said = part.or_else(|| step.said.clone().filter(|_| !task.can_remark()));
+        let mut said = part.or_else(|| step.said.clone().filter(|_| !task.can_remark()));
+        // Done after all, but what was seen then can still be so, such as what broke.
+        if let (Some(said), Some(then), StepState::Done, true) =
+            (&mut said, &step.error, state, task.can_remark())
+        {
+            said.push_str(&format!(". What was wrong before: {then}"));
+        }
         let record = StepRecord::new(state, now, error);
         course.steps[index] = record.with_said(said).with_gone(gone);
         has_changed = true;
