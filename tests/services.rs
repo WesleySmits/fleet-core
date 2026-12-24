@@ -377,6 +377,35 @@ fn an_old_yes_does_not_count_for_a_list_that_needs_none() {
     assert_eq!(report(&out).outcome, Outcome::Done);
 }
 
+/// Another computer can get the same name, and have the same containers.
+#[test]
+fn a_yes_is_for_one_installation_of_fleet() {
+    let world = World::new();
+    let _docker = Docker::new(&world);
+    let ask = || {
+        let out = world.fleet(&stop(&["temporary", "--json"]));
+        let shown = String::from_utf8(out.stderr.clone()).unwrap();
+        assert!(shown.starts_with("Computer: "), "{shown}");
+        (code_in(&out), shown)
+    };
+    let first = ask();
+    assert_eq!(ask(), first);
+    let named = |number: u8| {
+        let identity = Identity {
+            target: "desk".parse().unwrap(),
+            owner: "alice".parse().unwrap(),
+            instance: InstanceId::from_random([number; 16]),
+        };
+        let path = world.root().join("identity.json");
+        fs::write(path, encode(&identity).unwrap()).unwrap();
+        ask()
+    };
+    let (one, other) = (named(1), named(2));
+    assert!(one.1.starts_with("Computer: desk, which is this one\n"));
+    assert_eq!(one.1, other.1);
+    assert!(one.0 != other.0 && one.0 != first.0);
+}
+
 #[test]
 fn another_computer_stops_its_own_containers() {
     let two = Two::new();

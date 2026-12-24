@@ -124,8 +124,8 @@ pub fn describe(plan: &Plan, is_stored: bool) -> Text {
         false => &after,
     };
     text += &(heading + after);
-    // All of this is about the plan itself. The same change gets another ID and digest
-    // each time that it is planned.
+    // All of this is about the plan itself. The same change gets another ID each time that
+    // it is planned.
     let run = &plan.run.as_str()[..8];
     let _ = write!(
         text,

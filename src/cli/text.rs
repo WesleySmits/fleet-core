@@ -3,16 +3,18 @@
 
 use std::fmt;
 
-use fleet::error::Error;
+use fleet::error::{Error, ErrorCode};
 use fleet::model::Digest;
+use serde::Serialize;
 
 use super::usage;
 
 /// The hexadecimal digits of a yes.
 const DIGITS: usize = 8;
 
-/// What is shown, and of that what a yes is bound to: everything that did not go in
-/// with [`Text::passing`]. If you are not sure about a part, bind it.
+/// What is shown, and what a yes is bound to: everything that did not go in with
+/// [`Text::passing`], and what [`Text::bind`] adds. If you are not sure about a part, bind
+/// it.
 #[derive(Clone, Debug, Default)]
 pub struct Text {
     shown: String,
@@ -32,6 +34,15 @@ impl Text {
     pub fn append(&mut self, other: &Self) {
         self.shown += &other.shown;
         self.bound += &other.bound;
+    }
+
+    /// Binds a yes to the whole of this without showing it. A text for people leaves things
+    /// out: it cuts what is long, and gives a number of files where others can have come.
+    pub fn bind(&mut self, whole: &impl Serialize) -> Result<(), Error> {
+        let whole = serde_json::to_string(whole);
+        self.bound += &whole.map_err(|e| Error::new(ErrorCode::Internal, e.to_string()))?;
+        self.bound += "\n";
+        Ok(())
     }
 
     pub fn shown(&self) -> &str {
@@ -113,6 +124,15 @@ mod tests {
         assert_ne!(yes, text("/b", "1 minute ago ").yes("do this"));
         assert_ne!(yes, one.yes("do that"));
         assert_eq!(yes.to_string().parse::<Yes>().unwrap(), yes);
+        // What nobody sees counts as much.
+        let with = |more: &str| {
+            let mut text = one.clone();
+            text.bind(&more).unwrap();
+            assert_eq!(text.shown(), one.shown());
+            text.yes("do this")
+        };
+        assert_eq!(with("a"), with("a"));
+        assert!(with("a") != with("b") && with("a") != yes);
     }
 
     #[test]

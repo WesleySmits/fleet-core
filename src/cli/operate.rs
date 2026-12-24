@@ -14,7 +14,7 @@ use fleet::measure::clock;
 use fleet::model::{
     Approval, FolderTask, FormulaChange, Millis, Moved, NamedSnapshot, OPERATION_MS, Operation,
     OperationReport, Outcome, Proposal, Recovery, Refused, RestoreTask, RunId, SaveTask,
-    StepRecord, StepState, TargetId, Task, UpdateTask, VolumeAt, Wish, WorktreeTask,
+    StepRecord, StepState, Target, TargetId, Task, UpdateTask, VolumeAt, Wish, WorktreeTask,
 };
 use fleet::operate::{self, Answered};
 use fleet::remote::{self, LIMIT};
@@ -76,7 +76,7 @@ pub fn carry_out_at(
     let mut line = Line::new(json);
     // Of a wish of which the rest goes on.
     let mut left_out = Vec::new();
-    let approve = |proposal: &Proposal, now: &dyn Fn() -> Millis| {
+    let mut approve = |proposal: &Proposal, on: (&str, &str), now: &dyn Fn() -> Millis| {
         let Some(operation) = &proposal.operation else {
             return Ok(None);
         };
@@ -84,13 +84,26 @@ pub fn carry_out_at(
             return Ok(None);
         }
         left_out.clone_from(&proposal.refused);
-        let title = title.to_owned() + &refused(&left_out);
-        approve(operation, title, now, how.yes.as_ref()).map(Some)
+        let text = question(operation, &left_out, on)?;
+        approve(operation, &text, now, how.yes.as_ref()).map(Some)
     };
     let answered = match spot {
-        Spot::Here(_) => here(root, wish, approve, &mut line),
+        Spot::Here(_) => {
+            let (name, id) = remote::this_computer(root)?;
+            let title = match title {
+                "" => format!("Computer: {name}, which is this one\n"),
+                title => title.to_owned(),
+            };
+            let approve = |proposal: &Proposal, now: &dyn Fn() -> Millis| {
+                approve(proposal, (&title, &id), now)
+            };
+            here(root, wish, approve, &mut line)
+        }
         Spot::There(desired, target, _) => {
             let heard = line.heard();
+            let approve = |proposal: &Proposal, there: &Target, now: &dyn Fn() -> Millis| {
+                approve(proposal, (title, there.instance.as_str()), now)
+            };
             remote::operate(root, desired, target, wish, LIMIT, approve, heard)
         }
     };
@@ -136,26 +149,62 @@ fn here(
 /// A yes that somebody gives is always checked, also if the list became one that needs none.
 fn approve(
     operation: &Operation,
-    title: String,
+    text: &Text,
     now: &dyn Fn() -> Millis,
     yes: Option<&Yes>,
 ) -> Result<Approval, Error> {
     let is_final = operation.body.recovery == Recovery::Irreversible;
     if is_final || yes.is_some() {
-        let mut text = Text::from(title);
-        text.append(&describe(operation));
         let what = match is_final {
             true => "do this. It cannot be undone",
             false => "do this",
         };
         // How far another computer was.
         terminal::start_line()?;
-        terminal::approve(&text, what, yes)?;
+        terminal::approve(text, what, yes)?;
     }
     Ok(match is_final {
         true => Approval::confirmed(operation, now()),
         false => Approval::new(operation, now()),
     })
+}
+
+/// What somebody says yes to. It is about one computer: how it is called at the top of the
+/// text, and its ID, because a name can move to another one.
+fn question(
+    operation: &Operation,
+    left_out: &[Refused],
+    (title, computer): (&str, &str),
+) -> Result<Text, Error> {
+    let mut text = Text::from(title.to_owned() + &refused(left_out));
+    text.append(&describe(operation));
+    let steps: Vec<_> = operation.body.steps.iter().map(lasting).collect();
+    text.bind(&(computer, left_out, steps))?;
+    Ok(text)
+}
+
+/// A task without what changes by itself while the task stays the same. A yes is bound to
+/// all the rest, also to what the text does not show, such as which files there are.
+fn lasting(task: &Task) -> Task {
+    let mut task = task.clone();
+    match &mut task {
+        Task::CleanFolder(task) => {
+            // The disk has an ID, and another number each time that it is connected.
+            (task.device, task.disk_bytes) = (0, 0);
+            (task.at_least_freed_bytes, task.snapshots) = (None, None);
+        }
+        Task::RemoveWorktree(task) => {
+            (task.device, task.disk_bytes) = (0, 0);
+            (task.at_least_freed_bytes, task.snapshots) = (None, None);
+        }
+        Task::UpdateTool(task) => task.listed_at_ms = 0,
+        Task::StopContainer(_)
+        | Task::DeleteSnapshot(_)
+        | Task::ThinSnapshots(_)
+        | Task::SaveWorktree(_)
+        | Task::RestoreWorktree(_) => {}
+    }
+    task
 }
 
 /// `fleet inspect` for an operation. `None` if this is not the ID of one.
@@ -505,14 +554,15 @@ fn describe_save(task: &SaveTask) -> Text {
 
 /// `now` is the clock of the computer that has the backup.
 fn describe_restore(task: &RestoreTask, now: Millis) -> Text {
-    let text = format!(
-        "    Backup: {}, saved {}\n    From:   {}\n{}    Nothing is staged again.\n",
-        task.backup,
-        since(now, task.saved_at_ms),
+    let mut text = Text::from(format!("    Backup: {}, saved ", task.backup));
+    text.append(&Text::passing(since(now, task.saved_at_ms)));
+    let _ = write!(
+        text,
+        "\n    From:   {}\n{}    Nothing is staged again.\n",
         quoted(&task.folder),
         moved(&task.moved)
     );
-    text.into()
+    text
 }
 
 fn moved(moved: &Moved) -> String {
@@ -687,9 +737,15 @@ fn told(state: StepState) -> &'static str {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::{BTreeMap, BTreeSet};
+
+    use fleet::disk::Category;
     use fleet::model::{
-        CheckoutId, Course, Digest, OperationBody, SnapshotTask, ThinTask, UnsavedKind,
+        CheckoutId, ContainerTask, Course, Digest, OperationBody, SnapshotTask, ThinTask,
+        UnsavedKind,
     };
+    use serde::Serialize;
+    use serde_json::Value;
 
     use super::*;
 
@@ -701,19 +757,75 @@ mod tests {
         describe(&Operation::new(run, OperationBody::new(at, vec![task])).unwrap())
     }
 
-    fn question(task: Task) -> String {
+    fn question_of(task: Task) -> String {
         asked(1, 1, task).shown().to_owned()
     }
 
-    /// What was measured and how long ago something was says nothing about what is lost.
-    #[test]
-    fn a_yes_holds_while_only_time_goes_by() {
-        const DAY: Millis = 24 * 60 * 60 * 1000;
-        let now = 100 * DAY;
-        let folder = FolderTask {
+    fn yes(at: Millis, task: Task, left_out: &[Refused], computer: (&str, &str)) -> Yes {
+        let operation = Operation {
+            run: RunId::from_random([at as u8; 16]),
+            digest: Digest::of(b""),
+            body: OperationBody::new(at, vec![task]),
+        };
+        let text = question(&operation, left_out, computer).unwrap();
+        text.yes("do this")
+    }
+
+    /// Each value in a document, with the place where it is.
+    fn values(at: &str, value: &Value, all: &mut BTreeMap<String, String>) {
+        let mut go_on = |name: &str, value| values(&format!("{at}/{name}"), value, all);
+        match value {
+            Value::Object(fields) => fields.iter().for_each(|(name, value)| go_on(name, value)),
+            Value::Array(list) if !list.is_empty() => {
+                let list = list.iter().enumerate();
+                list.for_each(|(index, value)| go_on(&index.to_string(), value));
+            }
+            value => drop(all.insert(at.into(), value.to_string())),
+        }
+    }
+
+    type Changes<'a, T> = &'a [fn(&mut T)];
+
+    /// A yes holds after each of the changes that go by themselves, and after none of the
+    /// others. Together they have to be about every field that there is.
+    fn check<T: Clone + Serialize>(
+        task: T,
+        step: fn(T) -> Task,
+        [others, passing]: [Changes<'_, T>; 2],
+    ) {
+        let yes = |task: &T| yes(1, step(task.clone()), &[], ("", ""));
+        let fields = |task: &T| {
+            let mut all = BTreeMap::new();
+            values("", &serde_json::to_value(task).unwrap(), &mut all);
+            all
+        };
+        let (first, before) = (yes(&task), fields(&task));
+        let mut left: BTreeSet<_> = before.keys().collect();
+        let others = others.iter().map(|change| (change, false));
+        for (change, holds) in others.chain(passing.iter().map(|change| (change, true))) {
+            let mut now = task.clone();
+            change(&mut now);
+            let after = fields(&now);
+            let changed: Vec<_> = before
+                .keys()
+                .filter(|at| after.get(*at) != before.get(*at))
+                .collect();
+            assert!(!changed.is_empty());
+            assert_eq!(yes(&now) == first, holds, "{changed:?}");
+            changed.iter().for_each(|at| _ = left.remove(at));
+        }
+        assert!(left.is_empty(), "does a yes hold after these? {left:?}");
+    }
+
+    fn other() -> Digest {
+        Digest::of(b"other")
+    }
+
+    fn folder() -> FolderTask {
+        FolderTask {
             path: "/a/target".into(),
             asked: "/a/target".into(),
-            category: fleet::disk::Category::RustTarget,
+            category: Category::RustTarget,
             way_back: WayBack::Rebuild,
             volume: UUID.into(),
             device: 1,
@@ -721,69 +833,323 @@ mod tests {
             disk_bytes: 4096,
             at_least_freed_bytes: Some(4096),
             snapshots: Some(0),
-            changed_at_ms: now - DAY,
+            changed_at_ms: 5,
             files: 3,
             folders: 1,
             contents: Digest::of(b""),
-        };
-        let yes = |at, task: &FolderTask| {
-            let text = asked(at as u8, at, Task::CleanFolder(task.clone()));
-            text.yes("do this")
-        };
-        let mut later = folder.clone();
-        (later.disk_bytes, later.at_least_freed_bytes) = (8192, None);
-        later.snapshots = Some(2);
-        assert_eq!(yes(now, &folder), yes(now + DAY, &later));
-        (later.files, later.contents) = (4, Digest::of(b"a"));
-        assert_ne!(yes(now, &folder), yes(now, &later));
+        }
+    }
 
-        let change = |to: &str| FormulaChange {
-            formula: "jq".parse().unwrap(),
-            from: Some("1".parse().unwrap()),
-            to: to.parse().unwrap(),
+    #[test]
+    fn a_yes_to_deleting_is_for_exactly_the_files_that_were_there() {
+        let others: Changes<'_, FolderTask> = &[
+            |one| one.path = "/b/target".into(),
+            |one| one.asked = "/b/target".into(),
+            |one| one.category = Category::NodeModules,
+            |one| one.way_back = WayBack::Download,
+            |one| one.volume = "other".into(),
+            |one| one.inode = 9,
+            |one| one.changed_at_ms = 9,
+            |one| one.files = 9,
+            |one| one.folders = 9,
+            // The same counts, and other files.
+            |one| one.contents = other(),
+        ];
+        let passing: Changes<'_, FolderTask> = &[
+            |one| one.device = 9,
+            |one| one.disk_bytes = 9,
+            |one| one.at_least_freed_bytes = None,
+            |one| one.snapshots = Some(9),
+        ];
+        check(folder(), Task::CleanFolder, [others, passing]);
+
+        let worktree = WorktreeTask {
+            worktree: CheckoutId::of("/a/pay"),
+            path: "/a/pay".into(),
+            project_name: "shop".into(),
+            branch: Some("pay".into()),
+            head: "a".repeat(40),
+            git_dir: "/shop/.git".into(),
+            own_dir: "/shop/.git/worktrees/pay".into(),
+            own_inode: 1,
+            git_changed_at_ms: 2,
+            volume: UUID.into(),
+            device: 3,
+            inode: 4,
+            files: 5,
+            folders: 6,
+            disk_bytes: 7,
+            at_least_freed_bytes: Some(7),
+            snapshots: Some(0),
+            last_change_ms: 8,
+            contents: Digest::of(b""),
+            has_other_users: true,
         };
+        let others: Changes<'_, WorktreeTask> = &[
+            |one| one.worktree = CheckoutId::of("/b/pay"),
+            |one| one.path = "/b/pay".into(),
+            |one| one.project_name = "other".into(),
+            |one| one.branch = None,
+            |one| one.head = "b".repeat(40),
+            |one| one.git_dir = "/other/.git".into(),
+            |one| one.own_dir = "/shop/.git/worktrees/other".into(),
+            |one| one.own_inode = 9,
+            |one| one.git_changed_at_ms = 9,
+            |one| one.volume = "other".into(),
+            |one| one.inode = 9,
+            |one| one.files = 9,
+            |one| one.folders = 9,
+            |one| one.last_change_ms = 9,
+            |one| one.contents = other(),
+            |one| one.has_other_users = false,
+        ];
+        let passing: Changes<'_, WorktreeTask> = &[
+            |one| one.device = 9,
+            |one| one.disk_bytes = 9,
+            |one| one.at_least_freed_bytes = None,
+            |one| one.snapshots = Some(9),
+        ];
+        check(worktree, Task::RemoveWorktree, [others, passing]);
+    }
+
+    #[test]
+    fn a_yes_to_moving_work_is_for_exactly_that_work() {
+        let mut moved = Moved::default();
+        moved.add("a", UnsavedKind::New, Some(1));
+        let save = SaveTask {
+            worktree: CheckoutId::of("/a/pay"),
+            path: "/a/pay".into(),
+            git_dir: "/shop/.git".into(),
+            branch: Some("pay".into()),
+            head: Some("a".repeat(40)),
+            moved: moved.clone(),
+            staged: 0,
+            contents: Digest::of(b""),
+        };
+        let others: Changes<'_, SaveTask> = &[
+            |one| one.worktree = CheckoutId::of("/b/pay"),
+            |one| one.path = "/b/pay".into(),
+            |one| one.git_dir = "/other/.git".into(),
+            |one| one.branch = None,
+            // The text shows the first 12 only.
+            |one| one.head = Some("a".repeat(39) + "b"),
+            |one| one.moved.changed = 9,
+            |one| one.moved.deleted = 9,
+            |one| one.moved.new = 9,
+            |one| one.moved.ignored = 9,
+            |one| one.moved.disk_bytes = 9,
+            |one| one.moved.first = vec!["b".into()],
+            |one| one.staged = 1,
+            |one| one.contents = other(),
+        ];
+        check(save, Task::SaveWorktree, [others, &[]]);
+
+        let restore = RestoreTask {
+            backup: RunId::from_random([1; 16]),
+            saved_at_ms: 1,
+            folder: "/shop/.git/fleet-backups/1".into(),
+            path: "/a/pay".into(),
+            moved,
+            contents: Digest::of(b""),
+        };
+        let others: Changes<'_, RestoreTask> = &[
+            |one| one.backup = RunId::from_random([2; 16]),
+            |one| one.saved_at_ms = 0,
+            |one| one.folder = "/other".into(),
+            |one| one.path = "/b/pay".into(),
+            |one| one.moved.changed = 9,
+            |one| one.moved.deleted = 9,
+            |one| one.moved.new = 9,
+            |one| one.moved.ignored = 9,
+            |one| one.moved.disk_bytes = 9,
+            |one| one.moved.first.clear(),
+            |one| one.contents = other(),
+        ];
+        check(restore, Task::RestoreWorktree, [others, &[]]);
+    }
+
+    fn data() -> VolumeAt {
+        VolumeAt {
+            uuid: "00000000-0000-4000-8000-000000000005".into(),
+            mount_point: "/System/Volumes/Data".into(),
+            device: "disk3s5".into(),
+        }
+    }
+
+    #[test]
+    fn a_yes_is_for_one_container_these_snapshots_and_these_versions() {
+        let container = ContainerTask {
+            endpoint: "unix:///run/docker.sock".into(),
+            engine: "one".into(),
+            id: "a".repeat(64),
+            name: "web".into(),
+            image: "example/web:1".into(),
+            is_removed: true,
+            restart: "no".into(),
+            patience_s: 10,
+        };
+        let others: Changes<'_, ContainerTask> = &[
+            |one| one.endpoint = "unix:///other.sock".into(),
+            |one| one.engine = "other".into(),
+            |one| one.id = "b".repeat(64),
+            |one| one.name = "other".into(),
+            |one| one.image = "example/web:2".into(),
+            |one| one.is_removed = false,
+            |one| one.restart = "on-failure".into(),
+            |one| one.patience_s = 0,
+        ];
+        check(container, Task::StopContainer, [others, &[]]);
+
+        let snapshot = SnapshotTask {
+            volume: data(),
+            uuid: UUID.into(),
+            name: NAME.into(),
+            moment: Some("2026-01-05 14:30:12".into()),
+        };
+        let others: Changes<'_, SnapshotTask> = &[
+            |one| one.volume.uuid = UUID.into(),
+            |one| one.volume.mount_point = "/other".into(),
+            |one| one.volume.device = "disk9s5".into(),
+            |one| one.uuid = "other".into(),
+            |one| one.name = "other".into(),
+            |one| one.moment = None,
+        ];
+        check(snapshot, Task::DeleteSnapshot, [others, &[]]);
+
+        let named = NamedSnapshot {
+            uuid: UUID.into(),
+            name: NAME.into(),
+        };
+        let thin = ThinTask {
+            volume: data(),
+            bytes: 1,
+            snapshots: vec![named.clone()],
+        };
+        let others: Changes<'_, ThinTask> = &[
+            |one| one.volume.uuid = UUID.into(),
+            |one| one.volume.mount_point = "/other".into(),
+            |one| one.volume.device = "disk9s5".into(),
+            |one| one.bytes = 2,
+            |one| one.snapshots[0].uuid = "other".into(),
+            |one| one.snapshots[0].name = "other".into(),
+        ];
+        check(thin.clone(), Task::ThinSnapshots, [others, &[]]);
+        let mut more = thin.clone();
+        more.snapshots.push(named);
+        let of = |task| yes(1, Task::ThinSnapshots(task), &[], ("", ""));
+        assert_ne!(of(thin), of(more));
+
         let update = UpdateTask {
             formula: "jq".parse().unwrap(),
             command: "jq".parse().unwrap(),
-            changes: vec![change("2")],
+            changes: vec![FormulaChange {
+                formula: "jq".parse().unwrap(),
+                from: Some("1".parse().unwrap()),
+                to: "2".parse().unwrap(),
+            }],
+            can_break: vec!["php".into()],
+            stay: vec!["ruby".into()],
+            listed_at_ms: 1,
+        };
+        let others: Changes<'_, UpdateTask> = &[
+            |one| one.formula = "yq".parse().unwrap(),
+            |one| one.command = "yq".parse().unwrap(),
+            |one| one.changes[0].formula = "yq".parse().unwrap(),
+            |one| one.changes[0].from = None,
+            |one| one.changes[0].to = "3".parse().unwrap(),
+            |one| one.can_break.clear(),
+            |one| one.stay.clear(),
+        ];
+        check(
+            update,
+            Task::UpdateTool,
+            [others, &[|one| one.listed_at_ms = 0]],
+        );
+    }
+
+    #[test]
+    fn a_yes_is_for_one_computer_and_for_what_is_left_out() {
+        const DAY: Millis = 24 * 60 * 60 * 1000;
+        let left_out = |what: &str, why: &str| {
+            let error = Error::new(ErrorCode::NotPermitted, why);
+            let what = what.to_owned();
+            [Refused { what, error }]
+        };
+        let yes = |at, left_out: &[Refused], title: &str, id: &str| {
+            yes(at, Task::CleanFolder(folder()), left_out, (title, id))
+        };
+        let first = yes(DAY, &left_out("a", "no"), "Target: laptop\n", "1");
+        for (other, holds) in [
+            // Another plan, and "1 day ago" is "2 days ago" now.
+            (
+                yes(2 * DAY, &left_out("a", "no"), "Target: laptop\n", "1"),
+                true,
+            ),
+            (
+                yes(DAY, &left_out("b", "no"), "Target: laptop\n", "1"),
+                false,
+            ),
+            (
+                yes(DAY, &left_out("a", "why"), "Target: laptop\n", "1"),
+                false,
+            ),
+            (yes(DAY, &[], "Target: laptop\n", "1"), false),
+            (yes(DAY, &left_out("a", "no"), "Target: desk\n", "1"), false),
+            (
+                yes(DAY, &left_out("a", "no"), "Target: laptop\n", "2"),
+                false,
+            ),
+        ] {
+            assert_eq!(other == first, holds);
+        }
+    }
+
+    /// The text for a person has an end somewhere. What is after that counts too.
+    #[test]
+    fn a_yes_is_for_a_whole_path_however_long_it_is() {
+        let at = |end: &str| {
+            let path = format!("/{}/{end}/target", "a".repeat(2000));
+            let task = |path: &str| {
+                Task::CleanFolder(FolderTask {
+                    path: path.into(),
+                    asked: path.into(),
+                    ..folder()
+                })
+            };
+            (question_of(task(&path)), yes(1, task(&path), &[], ("", "")))
+        };
+        let (one, other) = (at("a"), at("b"));
+        assert_eq!(one.0, other.0);
+        assert_ne!(one.1, other.1);
+    }
+
+    #[test]
+    fn it_says_that_the_list_of_versions_is_old_only_if_it_is() {
+        const DAY: Millis = 24 * 60 * 60 * 1000;
+        let change = FormulaChange {
+            formula: "jq".parse().unwrap(),
+            from: None,
+            to: "2".parse().unwrap(),
+        };
+        let update = Task::UpdateTool(UpdateTask {
+            formula: "jq".parse().unwrap(),
+            command: "jq".parse().unwrap(),
+            changes: vec![change],
             can_break: vec![],
             stay: vec![],
-            listed_at_ms: now,
+            listed_at_ms: DAY,
+        });
+        let is_old = |at| {
+            let text = asked(1, at, update.clone());
+            text.shown().contains("brew update")
         };
-        let yes = |at, task: &UpdateTask| {
-            let text = asked(1, at, Task::UpdateTool(task.clone()));
-            (text.yes("do this"), text.shown().contains("brew update"))
-        };
-        let (first, is_old) = yes(now, &update);
-        assert!(!is_old);
-        // The list got old, and that alone is only good to know.
-        assert_eq!(yes(now + 30 * DAY, &update), (first.clone(), true));
-        for change in [
-            UpdateTask {
-                changes: vec![change("3")],
-                ..update.clone()
-            },
-            UpdateTask {
-                can_break: vec!["php".into()],
-                ..update.clone()
-            },
-            UpdateTask {
-                stay: vec!["php".into()],
-                ..update.clone()
-            },
-        ] {
-            assert_ne!(yes(now, &change).0, first, "{change:?}");
-        }
+        assert!(!is_old(DAY) && is_old(31 * DAY));
     }
 
     /// A person says yes to this text, and nothing brings a snapshot back.
     #[test]
     fn the_question_names_every_snapshot_that_can_go() {
-        let volume = VolumeAt {
-            uuid: "00000000-0000-4000-8000-000000000005".into(),
-            mount_point: "/System/Volumes/Data".into(),
-            device: "disk3s5".into(),
-        };
+        let volume = data();
         let (uuid, name) = (UUID.to_owned(), NAME.to_owned());
         let thin = Task::ThinSnapshots(ThinTask {
             volume: volume.clone(),
@@ -793,7 +1159,7 @@ mod tests {
                 name: name.clone(),
             }],
         });
-        let text = question(thin.clone());
+        let text = question_of(thin.clone());
         let (_, last) = text.split_once("THIS CANNOT BE UNDONE").unwrap();
         assert!(last.contains(UUID) && last.contains(NAME), "{text}");
         for part in ["macOS itself chooses", "20000000000 bytes", "disk3s5"] {
@@ -801,7 +1167,7 @@ mod tests {
         }
         assert!(!text.contains("tmutil said"));
 
-        let text = question(Task::DeleteSnapshot(SnapshotTask {
+        let text = question_of(Task::DeleteSnapshot(SnapshotTask {
             volume,
             uuid,
             name,
@@ -863,11 +1229,7 @@ mod tests {
         let body = OperationBody::new(
             1,
             vec![Task::ThinSnapshots(ThinTask {
-                volume: VolumeAt {
-                    uuid: "00000000-0000-4000-8000-000000000005".into(),
-                    mount_point: "/System/Volumes/Data".into(),
-                    device: "disk3s5".into(),
-                },
+                volume: data(),
                 bytes: 1,
                 snapshots: vec![named('A'), named('B')],
             })],

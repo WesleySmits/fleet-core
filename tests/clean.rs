@@ -33,7 +33,9 @@ use std::process::{Command, Output};
 use fleet::contract::decode;
 use fleet::disk::Category;
 use fleet::error::ErrorCode;
-use fleet::model::{OperationReport, Outcome, Proposal, Recovery, StepState, Task};
+use fleet::model::{
+    Identity, InstanceId, OperationReport, Outcome, Proposal, Recovery, StepState, Task,
+};
 use image::Image;
 use repository::{commit, git};
 use route::{Two, perform, run};
@@ -759,10 +761,39 @@ fn a_yes_that_is_passed_on_is_for_what_was_there_then() {
     assert_eq!(error.code, ErrorCode::NotApproved);
     assert_eq!(kept(&home, &[]), all);
 
-    // It has another age and another size now, and is still the same folder.
-    let yes = code_in(&late);
-    write(&there.join("debug/deps/new"), 90_000);
-    age(&there);
+    // As many files and folders as before, but not the same ones, or not the same in them.
+    let mut yes = code_in(&late);
+    assert_eq!(code_in(&ask(&[])), yes);
+    let new = there.join("debug/deps/new");
+    let changes: [&dyn Fn(); 3] = [&|| write(&new, 90_000), &|| write(&new, 90_000), &|| {
+        fs::remove_file(&new).unwrap();
+        write(&there.join("debug/deps/another"), 90_000);
+    }];
+    for change in changes {
+        change();
+        age(&there);
+        let out = ask(&["--yes", &yes]);
+        let error: fleet::error::Error = decode(&out.stdout).unwrap();
+        assert_eq!(error.code, ErrorCode::NotApproved);
+        assert!(there.exists());
+        yes = code_in(&out);
+    }
+    // The same list on a computer with the same name, where Fleet was installed again.
+    let identity = fs::read(two.laptop.root().join("identity.json")).unwrap();
+    let identity: Identity = decode(&identity).unwrap();
+    let old = identity.instance.to_string();
+    let new = InstanceId::from_random([9; 16]).to_string();
+    for file in [
+        two.laptop.root().join("identity.json"),
+        two.desk.root().join("paired/laptop.json"),
+    ] {
+        let known = fs::read_to_string(&file).unwrap();
+        assert!(known.contains(&old), "{file:?}");
+        fs::write(&file, known.replace(&old, &new)).unwrap();
+    }
+    let out = ask(&["--yes", &yes]);
+    assert_ne!(code_in(&out), yes);
+    yes = code_in(&out);
     let done = ask(&["--yes", &yes]);
     let done: OperationReport = decode(&done.stdout).unwrap();
     assert_eq!(done.outcome, Outcome::Done);

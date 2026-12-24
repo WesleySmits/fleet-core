@@ -232,7 +232,7 @@ mod days_later {
     use image::Image;
     use repository::ask;
     use route::Two;
-    use terminal::{Done, Terminal, answered, each, quickly};
+    use terminal::{Done, Terminal, answered, code_in, each, quickly};
 
     const DELETING: &str = "before something is deleted";
     const FORGETTING: &str = "before Git forgets a worktree";
@@ -304,6 +304,31 @@ mod days_later {
         };
         let error = step.error.as_ref().map(|error| error.to_string());
         (step.state, error.unwrap_or_default())
+    }
+
+    /// What Git ignores is in no commit, and all of it goes.
+    #[test]
+    fn a_yes_that_is_passed_on_is_for_the_files_that_were_there_then() {
+        let shop = Shop::seen();
+        let ask = |more: &[&str]| {
+            let args = [&["--json"], more].concat();
+            let out = later(shop.removal(&[&shop.id()], &args)).output();
+            out.unwrap()
+        };
+        let yes = code_in(&ask(&[]));
+        assert_eq!(code_in(&ask(&[])), yes);
+        // As many files and bytes as before.
+        write(&shop.side.join("dist/app.js"), "mine\n");
+        let all = shop.all();
+        let late = ask(&["--yes", &yes]);
+        let error: fleet::error::Error = decode(&late.stdout).unwrap();
+        assert_eq!(error.code, ErrorCode::NotApproved);
+        same(&shop.all(), &all, "an old yes");
+        let rest = shop.rest();
+        let done = ask(&["--yes", &code_in(&late)]);
+        let done: OperationReport = decode(&done.stdout).unwrap();
+        assert_eq!(done.outcome, Outcome::Done);
+        shop.is_gone(&rest);
     }
 
     /// The backup is in the Git folder that all worktrees share.

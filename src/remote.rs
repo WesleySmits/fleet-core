@@ -13,6 +13,7 @@ use rustix::fs::{Access, access};
 use crate::contract::{decode, encode};
 use crate::error::{Error, ErrorCode};
 use crate::look::{Progress, Question, Seen};
+use crate::measure::about::boot;
 use crate::model::{
     Attempt, Code, Desired, Enrolment, Millis, Observation, Paired, Reading, Route, TargetId,
 };
@@ -99,6 +100,16 @@ fn keep(root: &Path, id: &TargetId, paired: &Paired) -> Result<(), Error> {
     // one can still be on its way, so the lock stays until the pairing is new.
     let _lock = status::forget(&store, id)?;
     store.replace(&path(id), &encode(paired)?)
+}
+
+/// The name of this computer for people, and what no other computer has: the ID of this
+/// installation, or as long as there is none, that of the time since the computer started.
+pub fn this_computer(root: &Path) -> Result<(TargetId, String), Error> {
+    let known = Store::open_existing(root)?.map(|store| read_identity(&store));
+    match known.transpose()?.flatten() {
+        Some(identity) => Ok((identity.target, identity.instance.to_string())),
+        None => Ok((name(root)?, boot()?)),
+    }
 }
 
 /// How this computer calls itself to another one: its name as a target, or else

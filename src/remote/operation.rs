@@ -11,7 +11,7 @@ use crate::contract::{decode, encode};
 use crate::error::{Error, ErrorCode};
 use crate::look::Progress;
 use crate::model::{
-    Approval, Desired, Millis, Operation, OperationReport, Proposal, RunId, SentOperation,
+    Approval, Desired, Millis, Operation, OperationReport, Proposal, RunId, SentOperation, Target,
     TargetId, Wish,
 };
 use crate::operate::{Answered, untold};
@@ -51,7 +51,7 @@ pub fn operate(
     id: &TargetId,
     wish: &Wish,
     limit: Duration,
-    approve: impl FnOnce(&Proposal, &dyn Fn() -> Millis) -> Result<Option<Approval>, Error>,
+    approve: impl FnOnce(&Proposal, &Target, &dyn Fn() -> Millis) -> Result<Option<Approval>, Error>,
     mut heard: impl FnMut(Progress),
 ) -> Result<Answered, Error> {
     let route = route(desired, id)?;
@@ -67,7 +67,7 @@ pub fn operate(
         connection.more_time();
         let proposal = talk.client.propose_operation(wish, &mut heard)?;
         check(talk, wish, &proposal)?;
-        let approval = approve(&proposal, &|| talk.now())?;
+        let approval = approve(&proposal, &talk.there.target, &|| talk.now())?;
         let (Some(operation), Some(approval)) = (&proposal.operation, approval) else {
             return Ok(Answered::Proposal(proposal));
         };

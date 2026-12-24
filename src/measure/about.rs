@@ -36,6 +36,11 @@ mod macos {
         sysctl_time(c"kern.boottime")
     }
 
+    /// Another one each time that the computer starts.
+    pub fn boot() -> Result<String, Error> {
+        sysctl_text(c"kern.bootsessionuuid")
+    }
+
     pub fn model() -> Result<String, Error> {
         sysctl_text(c"hw.model")
     }
@@ -89,6 +94,10 @@ mod linux {
 
     pub fn started_at_ms() -> Result<Millis, Error> {
         start_in(&read("/proc/stat")?)
+    }
+
+    pub fn boot() -> Result<String, Error> {
+        named("start", &read("/proc/sys/kernel/random/boot_id")?)
     }
 
     pub fn model() -> Result<String, Error> {
