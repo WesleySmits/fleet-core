@@ -628,6 +628,9 @@ fn a_pairing_taken_back_during_the_last_look_stops_the_step() {
     let out = two.fleet(&two.desk, &stop(&["web", "--target", "laptop", "--json"]));
     assert!(two.pairing().is_none(), "{out:?}");
     assert_eq!(docker.stops(), 0, "{out:?}");
+    // And who may not ask any more gets no report either.
+    let error: Error = decode(&out.stdout).unwrap();
+    assert_eq!(error.code, ErrorCode::NotPaired, "{out:?}");
 }
 
 #[test]

@@ -199,6 +199,10 @@ pub fn remote_name(url: &str) -> Option<String> {
     let is_plain = |text: &str| !text.is_empty() && !text.contains(char::is_control);
     let named = |host: &str, path: &str| {
         let path = path.split(['?', '#']).next().unwrap_or_default();
+        // Written wrongly, so a secret can be in any part of it.
+        if host.contains(['?', '#']) || path.contains('@') {
+            return None;
+        }
         let path = path.trim_matches('/');
         let path = path.strip_suffix(".git").unwrap_or(path);
         (is_plain(host) && is_plain(path)).then(|| format!("{host}/{path}"))
@@ -340,6 +344,8 @@ pub(crate) mod tests {
             ("ssh://git@[2001:db8::1]:22/shop", Some("2001:db8::1/shop")),
             ("work:shop", Some("work/shop")),
             ("https://token@example.com", None),
+            ("https://example.com?token=secret/shop", None),
+            ("alice:secret@example.com:shop.git", None),
             ("https://example.com/", None),
             ("ext::sh -c secret% %S", None),
             ("/srv/git/a:b.git", None),

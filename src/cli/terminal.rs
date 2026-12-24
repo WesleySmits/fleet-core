@@ -35,7 +35,8 @@ pub fn show(text: &str) -> Result<(), Error> {
 /// Shows the text and waits for a `yes`. An error if it is anything else.
 pub fn approve(text: &str, what: &str) -> Result<(), Error> {
     need_person()?;
-    show(&format!("{text}\n"))?;
+    // How far it was can still be on this line.
+    show(&format!("\r\x1b[K{text}\n"))?;
     // What was typed or pasted before the question is not an answer to it.
     tcflush(stdin(), QueueSelector::IFlush).map_err(failed)?;
     show(&format!(

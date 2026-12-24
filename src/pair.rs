@@ -6,7 +6,7 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-use crate::contract::{self, Message, decode, encode};
+use crate::contract::{self, Message, Version, decode, encode};
 use crate::error::{Error, ErrorCode};
 use crate::model::{
     Agreement, Change, Code, Enrolment, Exchange, Identity, MAX_TRIES, Millis, Nonce, OFFER_MS,
@@ -34,6 +34,8 @@ pub struct Offered {
 
 impl Message for Offered {
     const SCHEMA: &'static str = "fleet.pair-offered";
+    /// 1.1 added `changes` to the enrolment.
+    const VERSION: Version = Version { major: 1, minor: 1 };
 }
 
 /// The answer to `fleet pair revoke`: what was there and is gone now.

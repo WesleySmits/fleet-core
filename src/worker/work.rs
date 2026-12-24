@@ -15,7 +15,7 @@ use crate::inspect::{RunReport, inspect, report, untold};
 use crate::measure::clock;
 use crate::model::{
     Actor, Approval, Digest, Grant, Millis, Operation, Pairing, PairingId, Plan, Platform, RunId,
-    Task, Wanted, Wish,
+    StepState, Task, Wanted, Wish,
 };
 use crate::operate::{self, After, At, Found, Hands, Ready, Tell};
 use crate::pair;
@@ -136,7 +136,19 @@ impl Work<'_> {
             hands: System::new(home, self.root),
         };
         let report = operate::carry_out(&store, &hands, approval, &clock, tell)?;
-        Ok(Reply::Operation(Box::new(report)))
+        let run = &approval.run;
+        if pair::find(self.root, self.pairing)?.is_none() {
+            let steps = report.course.iter().flat_map(|course| &course.steps);
+            let mut states = steps.map(|step| step.state);
+            let not_begun = |state| matches!(state, StepState::Waiting | StepState::Blocked);
+            return Err(match states.all(not_begun) {
+                true => not_paired(),
+                false => operate::untold(run, &not_paired()),
+            });
+        }
+        let reply = Reply::Operation(Box::new(report));
+        contract::encode(&reply).map_err(|e| operate::untold(run, &e))?;
+        Ok(reply)
     }
 
     pub fn settle_operation(&self, home: Option<&Path>, run: &RunId) -> Result<Reply, Error> {
@@ -162,17 +174,23 @@ struct WhilePaired<'a> {
     hands: System<'a>,
 }
 
+impl WhilePaired<'_> {
+    fn is_paired(&self) -> Result<(), Error> {
+        let pairing = pair::find(self.work.root, self.work.pairing)?;
+        pairing.map(drop).ok_or_else(not_paired)
+    }
+}
+
 impl Hands for WhilePaired<'_> {
     fn find(&self, wish: &Wish, tell: &mut operate::Ask<'_>) -> Result<Found, Error> {
         self.hands.find(wish, tell)
     }
 
     fn check(&self, at: At<'_>, task: &Task, tell: &mut Tell<'_>) -> Result<Ready, Error> {
-        let is_paired = || pair::find(self.work.root, self.work.pairing)?.ok_or_else(not_paired);
-        is_paired()?;
+        self.is_paired()?;
         let ready = self.hands.check(at, task, tell)?;
         // That can take seconds if Docker is slow.
-        is_paired()?;
+        self.is_paired()?;
         Ok(ready)
     }
 
@@ -182,6 +200,8 @@ impl Hands for WhilePaired<'_> {
         task: &Task,
         tell: &mut Tell<'_>,
     ) -> Result<Option<String>, Error> {
+        // Fleet wrote down that this begins, and a disk can be slow too.
+        self.is_paired()?;
         self.hands.carry_out(at, task, tell)
     }
 

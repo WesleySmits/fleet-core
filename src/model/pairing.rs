@@ -314,6 +314,8 @@ pub struct Offer {
 
 impl Message for Offer {
     const SCHEMA: &'static str = "fleet.pair-offer";
+    /// 1.1 added `changes` to the enrolment.
+    const VERSION: Version = Version { major: 1, minor: 1 };
 }
 
 impl Offer {
@@ -394,6 +396,8 @@ pub struct Paired {
 
 impl Message for Paired {
     const SCHEMA: &'static str = "fleet.paired";
+    /// 1.1 added `changes` to the enrolment.
+    const VERSION: Version = Version { major: 1, minor: 1 };
 }
 
 #[cfg(test)]

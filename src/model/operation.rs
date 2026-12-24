@@ -125,8 +125,16 @@ impl Wish {
                 is_answered(&what.to_string(), Self::RemoveWorktrees { worktrees })
             }),
         };
+        let most = match self {
+            Self::StopContainers { containers } => containers.len(),
+            Self::DeleteSnapshots { snapshots } => snapshots.len(),
+            Self::CleanFolders { paths } => paths.len(),
+            Self::RemoveWorktrees { worktrees } => worktrees.len(),
+            _ => 1,
+        };
         let message = match is_whole {
-            _ if !steps.iter().all(|task| self.covers(task)) => {
+            // Two things with the name of one that was asked for are one too many.
+            _ if steps.len() > most || !steps.iter().all(|task| self.covers(task)) => {
                 "the computer there plans something else than it was asked"
             }
             true => return Ok(()),
@@ -861,6 +869,27 @@ mod tests {
         for other in [&["db"][..], &["example"], &["b"], &[""], &[]] {
             assert!(!covers(other), "{other:?}");
         }
+    }
+
+    #[test]
+    fn another_computer_cannot_plan_two_things_for_one_name() {
+        let [one, mut two] = [false, false].map(container);
+        let Task::StopContainer(step) = &mut two else {
+            panic!()
+        };
+        step.id = "b".repeat(64);
+        let wish = Wish::StopContainers {
+            containers: vec!["example-web".into()],
+        };
+        let check = |steps| {
+            wish.check(&Proposal {
+                operation: Some(operation(steps)),
+                refused: Vec::new(),
+            })
+        };
+        assert!(check(vec![one.clone()]).is_ok());
+        let error = check(vec![one, two]).unwrap_err();
+        assert_eq!(error.code, ErrorCode::InvalidMessage);
     }
 
     fn uuid(number: u8) -> String {

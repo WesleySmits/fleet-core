@@ -205,8 +205,8 @@ pub fn carry_out(
         _ => e,
     })?;
     let result = steps(store, hands, &operation, &mut course, clock, tell);
-    result.map_err(|e| untold(run, &e))?;
-    OperationReport::new(operation, Some(course))
+    let report = result.and_then(|()| OperationReport::new(operation, Some(course)));
+    report.map_err(|e| untold(run, &e))
 }
 
 fn steps(
@@ -287,7 +287,11 @@ pub fn settle(
     clock: &dyn Fn() -> Millis,
 ) -> Result<OperationReport, Error> {
     let _lock = alone(store)?;
-    settle_one(store, hands, run, clock)
+    // It can be written down and not be certain to last.
+    settle_one(store, hands, run, clock).map_err(|e| match e.code {
+        ErrorCode::NotDurable => untold(run, &e),
+        _ => e,
+    })
 }
 
 fn settle_one(
