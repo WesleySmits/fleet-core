@@ -1263,6 +1263,38 @@ mod interrupted {
         });
     }
 
+    /// The files are there, but the disk did not promise to keep them.
+    #[test]
+    fn a_flush_that_failed_is_told_although_it_is_done() {
+        for is_restore in [false, true] {
+            let told = std::sync::atomic::AtomicUsize::new(0);
+            let all: Vec<_> = (1..=60).collect();
+            each(&all, |&at: &usize| {
+                let shop = start();
+                let before = files(&shop.side);
+                let wish = match is_restore {
+                    true => restoring(&save(&shop)),
+                    false => saving(&shop),
+                };
+                let mut job = Job::command(&shop.world.path(""), &shop.world.root(), &wish);
+                let out = job.env("FLEET_FAIL_AT", at.to_string()).output().unwrap();
+                let has_failed = String::from_utf8_lossy(&out.stderr).contains("a flush failed");
+                let result = fs::read(result_of(&shop.world.root())).unwrap();
+                let what = format!("restore {is_restore} {at}");
+                if let Ok(report) = decode::<OperationReport>(&result) {
+                    let step = &report.course.unwrap().steps[0];
+                    if step.state == StepState::Done {
+                        assert_eq!(step.said.is_some(), has_failed, "{what}: {step:?}");
+                        let count = usize::from(has_failed);
+                        told.fetch_add(count, std::sync::atomic::Ordering::Relaxed);
+                    }
+                }
+                nothing_is_lost(&shop, &before, &what);
+            });
+            assert!(told.into_inner() > 0, "{is_restore}");
+        }
+    }
+
     /// Makes a file at each path that is free now, where one of these wants to be.
     fn occupy(shop: &Shop, before: &BTreeMap<String, Version>) -> usize {
         let mut folders = vec![shop.side.clone()];

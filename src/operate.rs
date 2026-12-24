@@ -240,6 +240,11 @@ fn steps(
                     }
                     (Err(e), _) => (None, Err(e)),
                 };
+                // What is there counts. But what went wrong on the way has to be told.
+                let said = match (&tried, &is_done) {
+                    (Err(e), Ok(true)) if task.can_remark() => Some(e.to_string()),
+                    _ => said,
+                };
                 let goes_on = task.goes_on_after(&tried);
                 let (state, error) = judge(Some(tried), is_done, goes_on);
                 let record = StepRecord::new(state, clock(), error);

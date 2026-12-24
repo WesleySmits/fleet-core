@@ -286,6 +286,12 @@ impl Task {
         }
     }
 
+    /// Whether a step of it can say something although it is done, such as that the disk
+    /// does not promise to keep it.
+    pub fn can_remark(&self) -> bool {
+        matches!(self, Self::SaveWorktree(_) | Self::RestoreWorktree(_))
+    }
+
     /// Whether a step of it can have this about what is gone, and these words after it
     /// ended well. Only one that lets macOS choose has both, once tried.
     fn can_have(&self, step: &StepRecord) -> bool {
@@ -297,7 +303,7 @@ impl Task {
             Self::ThinSnapshots(task) => task.snapshots.iter().any(|one| one.uuid == *uuid),
             _ => false,
         };
-        let can_say = matches!(self, Self::ThinSnapshots(_) | Self::SaveWorktree(_));
+        let can_say = matches!(self, Self::ThinSnapshots(_)) || self.can_remark();
         let once: BTreeSet<_> = step.gone.iter().collect();
         // One character more, for the sign that something was left out.
         let is_short = |said: &String| said.chars().count() <= MAX_ERROR + 1;
@@ -538,7 +544,8 @@ pub struct StepRecord {
     pub gone: Vec<String>,
     /// What there is to say about a step that ended without an error. If macOS chose what
     /// to do, these are the words of its program, and nobody can tell more. After a save
-    /// it is what Git still calls changed.
+    /// it is what Git still calls changed. After a save or a restore it is also what went
+    /// wrong although the step is done.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub said: Option<String>,
 }
