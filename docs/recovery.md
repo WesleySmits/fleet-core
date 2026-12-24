@@ -92,7 +92,7 @@ The steps for a run with a damaged journal or plan:
 4. Run `fleet plan` for the skill. Where the run was halfway, it says `not-managed` and names the link, because the link and the record of who made it do not agree. Look at each one. If it leads into `releases/` and you do not need it, remove it.
 5. Run `fleet plan` and `fleet apply` again.
 
-This is safe because Fleet does not rely on the journal alone. It only touches a link if its text, the record of who made it and the files that it leads to agree. Without the journal it can refuse too much, but not overwrite something of yours.
+This is safe because Fleet does not rely on the journal alone. It only touches a link if its text, the record of who made it and the files that it leads to agree, or if you asked to [take it over](sync.md#take-over-links-that-something-else-made). Without the journal it can refuse too much, but not overwrite something of yours.
 
 ## What you cannot rely on
 

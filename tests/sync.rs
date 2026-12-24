@@ -360,6 +360,49 @@ fn only_a_link_is_taken_over() {
     assert_eq!(links(&world)[1].as_deref(), Some("own-skill"));
 }
 
+#[test]
+fn a_link_of_another_installation_is_never_taken_over() {
+    let world = one();
+    let (_, synced) = sync(&world);
+    assert_eq!(outcomes(&synced), [Changed, Changed]);
+    let was = links(&world);
+
+    // The same configuration and folder, with a state folder of its own.
+    let other = world.path("private/second");
+    for args in [&["sync", "--json"][..], &["sync", "--take-over", "--json"]] {
+        let mut command = world.command(args);
+        let (exit, synced) = read(&command.env("FLEET_HOME", &other).output().unwrap());
+        assert_eq!((exit, outcomes(&synced)), (Some(5), vec![Refused, Refused]));
+        let why = synced.computers[0].skills[0].reason.as_ref().unwrap();
+        assert!(!why.to_string().contains("--take-over"), "{why}");
+        assert_eq!(links(&world), was);
+    }
+
+    // Also if it is written in another way.
+    let tree = was[0]
+        .as_ref()
+        .unwrap()
+        .rsplit('/')
+        .next()
+        .unwrap()
+        .to_owned();
+    let link = world.skill("format-note");
+    for text in [
+        format!("/gone/releases/{tree}"),
+        format!("../releases//./{}/", tree.to_uppercase()),
+        format!("/gone/releases/{tree}/TEXT.md"),
+    ] {
+        fs::remove_file(&link).unwrap();
+        symlink(&text, &link).unwrap();
+        let (exit, synced) = read(&world.fleet(&["sync", "--take-over", "--json"]));
+        assert_eq!(
+            (exit, outcomes(&synced)),
+            (Some(5), vec![Refused, Unchanged])
+        );
+        assert_eq!(links(&world)[0], Some(text));
+    }
+}
+
 /// Somebody changes the link after it was taken over, or before that is undone.
 #[test]
 fn an_undo_of_a_take_over_leaves_a_newer_link_alone() {

@@ -32,7 +32,7 @@ A changed skill comes in the place of the old one. A second `sync` right after i
 
 ## Look first
 
-`fleet sync --dry-run` says what would change on every computer and changes nothing there. It does bring `fleet.lock` in line, because that is what it looks at, and it keeps the plans that it made. Nobody carries those out by themselves.
+`fleet sync --dry-run` says what would change on every computer and changes no skill there. It does bring `fleet.lock` in line, because that is what it looks at, and it keeps the plans that it made. Nobody carries those out by themselves.
 
 ## Take over links that something else made
 
@@ -46,7 +46,7 @@ A program that placed your skills before can have left links in the folder. Flee
 With `--take-over`, Fleet puts its own link there. **Look first with `--take-over --dry-run`:** that names each link that would go, and where it leads. What a link leads to is never read, changed or removed.
 
 - [`fleet rollback`](#undo-it) puts back exactly the same link. If what it led to is gone by then, the link leads to nothing.
-- Only links are taken over. A file or a folder that Fleet did not make always stays, and so does the link of another installation of Fleet.
+- Only links are taken over. A file or a folder that Fleet did not make always stays, and so does the link of another installation of Fleet: one that goes through a release, `releases/` and 64 hexadecimal digits. If that installation is gone, remove such a link yourself.
 - Only for skills that the configuration asks for. All other links stay as they are.
 - **The other program does not know about it** and can put its own link back. Tell it to leave the skill alone first. If it did put one back, `sync` refuses that skill again, so you do find out.
 
@@ -63,7 +63,7 @@ Everything else is the same as with `apply`. Each skill is a run of its own, wit
 - **The configuration has a problem,** such as a mistake in a name. No skill is placed anywhere, and the report is that of `fleet config pin`. The lock file can have been updated for other skills.
 - **`fleet.lock` cannot be updated,** for example because you saved it at that moment (`busy`). No skill is placed either. Run `fleet sync` again.
 - **Something that Fleet did not make is in the way.** It stays, unless it is a link and you ask to [take it over](#take-over-links-that-something-else-made). That skill is `refused` with the path and the reason, and all others go on.
-- **Something comes in the way during a run.** That skill is `conflict`. What is not of Fleet stays, but a part of what the run did can stay too. `fleet inspect RUN` says what.
+- **Something comes in the way during a run.** That skill is `conflict`. What is not of Fleet stays, but a part of what the run did can stay too, and a link that the run took over can be gone. `fleet inspect RUN` says what it left, and where that link led.
 - **A computer is off.** That is an `error` at that computer. All computers are done at the same time, so the others do not wait for it.
 - **The connection breaks after a run was allowed to start.** That skill is `unknown`, with the ID of its run, and nothing more is tried on that computer. `fleet inspect RUN` tells how it ended, [once there is a connection](remote.md#when-the-connection-is-lost).
 - **An earlier run on a computer is not finished.** Nothing is tried there. The error names the command that solves it, [`fleet reconcile RUN`](recovery.md#after-an-interruption).

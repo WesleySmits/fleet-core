@@ -553,6 +553,9 @@ const LIES: &[Lie] = {
                 });
             });
         }),
+        ("a link that it replaces", First, InvalidMessage, |r| {
+            replan(r, |body| body.changes[0].foreign = Some("/theirs".into()));
+        }),
         ("a link twice", First, InvalidMessage, |r| {
             replan(r, |body| body.changes.push(body.changes[0].clone()));
         }),

@@ -54,7 +54,7 @@ Without asking on the target again, the controller may:
 
 - measure processor, memory and disk use, and [look at what is on the computer](readers.md)
 - read what earlier runs did, see [`fleet inspect`](apply.md)
-- carry out plans that the owner allows on the controller, with a `yes` or with [the configuration](sync.md#the-configuration-is-the-permission), only in the folders of the offer. See [what a controller can change](worker.md#what-a-controller-can-change). Leave out `--product` if you do not want that; the configuration then has no products for this target either
+- carry out plans that the owner allows on the controller, with a `yes` or with [the configuration](sync.md#the-configuration-is-the-permission), only in the folders of the offer. With [`--take-over`](sync.md#take-over-links-that-something-else-made) such a plan can also replace a symbolic link there that Fleet did not make. See [what a controller can change](worker.md#what-a-controller-can-change). Leave out `--product` if you do not want that; the configuration then has no products for this target either
 
 **Other changes need a permission of their own.** With `--allow-changes` the controller may also:
 

@@ -2,6 +2,8 @@
 //! rules for people.
 
 use std::collections::BTreeMap;
+use std::ffi::OsStr;
+use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
@@ -275,6 +277,18 @@ pub fn release_path(releases: &str, tree: &Digest) -> String {
     format!("{releases}/{}", tree.hex())
 }
 
+/// Whether a text goes through a release, as the links of any installation of Fleet do.
+fn leads_to_a_release(to: &str) -> bool {
+    // A Mac finds a folder in capitals too.
+    let to = to.to_ascii_lowercase();
+    let is_tree = |name: &str| format!("sha256:{name}").parse::<Digest>().is_ok();
+    let parts = Path::new(&to).components().map(|part| part.as_os_str());
+    let next = parts.clone().skip(1).filter_map(OsStr::to_str);
+    parts
+        .zip(next)
+        .any(|(folder, name)| folder == "releases" && is_tree(name))
+}
+
 /// What is on disk for one plan or question. Nothing in it was judged yet.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Observed {
@@ -336,6 +350,13 @@ impl Observed {
                 let message = "a link that Fleet did not make leads to a path that is not UTF-8";
                 Err(Error::new(ErrorCode::NotManaged, message))
             }
+            Place::Link(to) if leads_to_a_release(to) => {
+                let message = format!(
+                    "the link leads to {to:?}, which looks like a release of another \
+                     installation of Fleet"
+                );
+                Err(Error::new(ErrorCode::ForeignOwner, message))
+            }
             Place::Link(to) => Ok(Some(to)),
             _ => Ok(None),
         }
@@ -392,10 +413,7 @@ impl Observed {
             Place::Folder => return unknown("a folder that Fleet did not make is in the way"),
             Place::Other => return unknown("something that Fleet did not make is in the way"),
             Place::Link(to) if self.is_foreign(link) => {
-                return unknown(&format!(
-                    "a link that Fleet did not make leads to {to:?}; 'fleet sync --take-over' \
-                     replaces it"
-                ));
+                return unknown(&format!("a link that Fleet did not make leads to {to:?}"));
             }
             Place::Link(to) => Some(to),
         };
@@ -447,7 +465,13 @@ pub fn decide(
         };
         let found = foreign.and_then(|foreign| match foreign {
             Some(_) => Ok((None, foreign)),
-            None => Ok((observed.managed(&name, identity)?, None)),
+            None => match observed.managed(&name, identity) {
+                Err(e) if matches!(observed.foreign(&name, identity), Ok(Some(_))) => {
+                    let message = format!("{e}; 'fleet sync --take-over' replaces it");
+                    Err(Error::new(e.code, message))
+                }
+                managed => Ok((managed?, None)),
+            },
         });
         let (before, foreign) = match found {
             Ok((record, foreign)) => (record.map(|record| &record.package), foreign),

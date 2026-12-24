@@ -63,7 +63,8 @@ fn offer(mut args: Parser) -> Result<Reply, Error> {
     let plans = match folders.is_empty() {
         true => String::new(),
         false => format!(
-            "  - carry out plans that {owner} approves over there, in exactly these folders:\n{}",
+            "  - carry out plans that {owner} approves over there, in exactly these folders. That \
+             can also replace a link there that Fleet did not make:\n{}",
             listed(&enrolment)
         ),
     };
