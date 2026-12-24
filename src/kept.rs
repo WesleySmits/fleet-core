@@ -69,6 +69,7 @@ impl Swap<'_> {
         if link::look(self.dir, self.name, None, Some(self.link)).map_err(failed)? == Held::Other {
             return Err(failed(Errno::EXIST));
         }
+        crash::point("after looking where something goes back to");
         let mut moved = self.exchange();
         if moved == Err(Errno::NOENT) {
             let flags = RenameFlags::NOREPLACE;

@@ -23,7 +23,9 @@ use crate::model::{
     TakeOver, TargetId, kept_folder, kept_path, reserved,
 };
 use crate::overview::allow_many_files;
-use crate::plan::{self, Answer, Ask, Places, is_here, propose, random, real_root, subject};
+use crate::plan::{
+    self, Answer, Ask, Places, SourcePlaces, is_here, propose_beside, random, real_root, subject,
+};
 use crate::remote::{self, Ended, Finished};
 use crate::rollback;
 use crate::store::{ADVICE, STORE_LOCK, Store, unfinished};
@@ -240,6 +242,9 @@ pub fn sync(
         let mut asks = jobs.iter().flat_map(|(_, asks)| asks);
         asks.try_for_each(|ask| plan::asked(desired, ask).map(|_| ()))?;
     }
+    let looks = wish.take_over != TakeOver::Nothing;
+    let places = looks.then(|| SourcePlaces::find(desired, Path::new(sources)));
+    let places = places.transpose()?;
     at_once(store, jobs, tell, |id, asks, log, skills| {
         let told = |ask: &Ask, ended| skills.push(Skill::new(ask, ended));
         if plan::target(desired, id)?.route.is_some() {
@@ -261,7 +266,8 @@ pub fn sync(
         }
         let propose = |ask: &Ask| {
             let about = subject(store, desired, sources, ask)?;
-            propose(root, &about.desired, about.sources, ask.clone(), clock)
+            let (ask, places) = (ask.clone(), places.as_ref());
+            propose_beside(root, &about.desired, about.sources, ask, places, clock)
         };
         let start = |ask: &Ask, run: &RunId| log.add(ask, run, false);
         each(

@@ -186,6 +186,116 @@ fn a_folder_that_differs_in_anything_stays() {
     assert!(keeps_nothing(&world));
 }
 
+/// A second place is the same folder as the first one, or in it, or around it.
+#[test]
+fn a_source_of_the_configuration_stays() {
+    type Setup = fn(&World) -> PathBuf;
+    let cases: [(&str, Setup); 5] = [
+        ("the source", |w| w.path("src")),
+        ("a link above it", |w| {
+            symlink(w.path(""), w.path("elsewhere")).unwrap();
+            w.path("elsewhere/src")
+        }),
+        ("another spelling", |w| {
+            // Where the disk does not have it, this is the first case again.
+            let other = w.path("SRC");
+            if other.exists() { other } else { w.path("src") }
+        }),
+        ("a source around it", |w| {
+            let below = w.path("src/format-note/below");
+            fs::create_dir(&below).unwrap();
+            fs::rename(w.skill("other"), below.join("other")).unwrap();
+            below
+        }),
+        ("a source in it", |w| {
+            for to in [w.path("src/other/inner"), w.skill("other/inner")] {
+                fs::create_dir(&to).unwrap();
+                fs::write(to.join("SKILL.md"), "inner").unwrap();
+            }
+            let lock = fs::read_to_string(w.path("fleet.lock")).unwrap();
+            let lock = lock.replace("\"src/format-note\"", "\"skills/other/inner\"");
+            fs::write(w.path("fleet.lock"), lock).unwrap();
+            w.path("skills")
+        }),
+    ];
+    for (what, setup) in cases {
+        let world = World::new();
+        world.pin_alone("1.0.0");
+        same_folder(&world, "other");
+        let skills = setup(&world);
+        let from = world.path("skills");
+        world.configure(&[
+            ("example/format-note", "example/other"),
+            (from.to_str().unwrap(), skills.to_str().unwrap()),
+        ]);
+        let place = skills.join("other");
+        let was = everything(&place);
+        for way in ["--same", "--take-over"] {
+            let (exit, synced) = read(&world.fleet(&["sync", way, "--json"]));
+            assert_eq!(
+                (exit, outcomes(&synced)),
+                (Some(5), vec![Refused]),
+                "{what}"
+            );
+            let why = reason(&synced, 0);
+            assert_eq!(why.code, ErrorCode::NotManaged);
+            assert!(
+                why.to_string().contains("source of your config"),
+                "{what}: {why}"
+            );
+            assert_eq!(everything(&place), was, "{what}");
+        }
+        assert!(keeps_nothing(&world));
+        let (exit, synced) = sync(&world);
+        assert_eq!(
+            (exit, outcomes(&synced)),
+            (Some(5), vec![Refused]),
+            "{what}"
+        );
+        let why = reason(&synced, 0).to_string();
+        assert!(
+            why.ends_with("a folder that Fleet did not make is in the way"),
+            "{why}"
+        );
+        let checked = world.fleet(&["config", "check"]);
+        assert_eq!(checked.status.code(), Some(0), "{what}: {checked:?}");
+    }
+
+    // Of a link that leads there, only the link goes.
+    let world = one();
+    symlink("../src/other", world.skill("other")).unwrap();
+    let was = everything(&world.path("src/other"));
+    let (exit, synced) = same(&world);
+    assert_eq!((exit, outcomes(&synced)), (Some(0), vec![Changed, Changed]));
+    assert_eq!(everything(&world.path("src/other")), was);
+}
+
+#[test]
+fn a_part_of_the_instructions_stays() {
+    let world = instructed();
+    let place = home(&world, 1);
+    fs::write(&place, "Be kind.\n").unwrap();
+    let config = fs::read_to_string(world.path("fleet.toml")).unwrap();
+    let parts = "[\"texts/general.md\", \"texts/codex.md\"]";
+    assert!(config.contains(parts));
+    let config = config.replace(parts, "[\"home/codex/AGENTS.md\"]");
+    fs::write(world.path("fleet.toml"), config).unwrap();
+    let was = everything(&place);
+    for way in ["--same", "--take-over"] {
+        let (exit, synced) = read(&world.fleet(&["sync", way, "--json"]));
+        assert_eq!(
+            (exit, outcomes(&synced)[2]),
+            (Some(5), Refused),
+            "{synced:?}"
+        );
+        let why = reason(&synced, 2).to_string();
+        assert!(why.contains("source of your config"), "{why}");
+        assert_eq!(everything(&place), was);
+    }
+    assert!(keeps_nothing(&world));
+    assert_eq!(outcomes(&sync(&world).1)[2], Refused);
+}
+
 /// The system does not move a folder that nobody may write in.
 #[test]
 fn a_read_only_folder_stays() {
@@ -197,6 +307,8 @@ fn a_read_only_folder_stays() {
     let (exit, synced) = same(&world);
     assert_eq!((exit, outcomes(&synced)), (Some(5), vec![Changed, Refused]));
     assert_eq!(reason(&synced, 1).code, ErrorCode::NotPermitted);
+    // It was not even tried.
+    assert_eq!(synced.computers[0].skills[1].run, None);
     assert_eq!(everything(&place), was);
     chmod(&place, 0o755);
 }
@@ -333,6 +445,81 @@ fn what_is_kept_outlives_updates_and_a_removal() {
     assert_eq!(sync(&world).0, Some(5));
 }
 
+/// What is kept can have another inode after a backup, and its plan can be gone.
+#[test]
+fn a_removal_names_what_is_kept_whatever_happened_to_it() {
+    let world = one();
+    let second = world.path("second");
+    fs::create_dir(&second).unwrap();
+    let product = format!("[targets.desk.products.second]\nskills = {second:?}\n");
+    let product = ("[profiles.work]", &*(product + "\n[profiles.work]"));
+    world.configure(&[BOTH, product]);
+    same_folder(&world, "other");
+    let copy = |from: &Path, to: &Path| {
+        let copied = Command::new("/bin/cp").arg("-Rp").args([from, to]).status();
+        assert!(copied.unwrap().success());
+    };
+    copy(&world.skill("other"), &second.join("other"));
+    let (exit, synced) = same(&world);
+    assert_eq!((exit, kept(&synced).len()), (Some(0), 2));
+    let there = kept(&synced);
+    let away = world.path("away");
+    for path in &there {
+        fs::rename(path, &away).unwrap();
+        copy(&away, path);
+        fs::remove_dir_all(&away).unwrap();
+    }
+    world.configure(&[product, NONE]);
+    let named = || {
+        let (exit, looked) =
+            read(&world.fleet(&["remove", "example/other", "--dry-run", "--json"]));
+        assert_eq!(exit, Some(0));
+        let skills = looked.computers[0].skills.iter();
+        skills.map(|s| s.still_kept.clone()).collect::<Vec<_>>()
+    };
+    let [first, other] = [0, 1].map(|n| there[n].to_str().unwrap().to_owned());
+    // Each names its own.
+    assert_eq!(named(), [vec![first.clone()], vec![other.clone()]]);
+    // Without the plan nobody knows of which one it was.
+    let run = there[0].parent().unwrap().file_name().unwrap().to_str();
+    fs::remove_file(world.root().join(format!("plans/{}.json", run.unwrap()))).unwrap();
+    let mut both = vec![first.clone(), other];
+    both.sort();
+    assert_eq!(named(), [vec![first.clone()], both.clone()]);
+    // A link is only something of Fleet that stayed behind.
+    fs::remove_dir_all(&there[1]).unwrap();
+    symlink("nowhere", &there[1]).unwrap();
+    assert_eq!(named(), [vec![first.clone()], vec![first]]);
+}
+
+/// Some editors save a file by putting a new one in its place.
+#[test]
+fn a_kept_file_that_was_replaced_is_for_the_user_to_put_back() {
+    let world = instructed();
+    let place = home(&world, 0);
+    fs::write(&place, all_say("Be kind.")[0].as_ref().unwrap()).unwrap();
+    let (_, synced) = same(&world);
+    let there = kept(&synced).remove(0);
+    let new = there.with_extension("new");
+    fs::write(&new, "edited").unwrap();
+    fs::rename(&new, &there).unwrap();
+    let (exit, back) = undo(&world, &synced.id);
+    assert_eq!(exit, Some(5));
+    let skills = &back.computers[0].skills;
+    let why = skills
+        .iter()
+        .find_map(|s| s.reason.as_ref())
+        .unwrap()
+        .to_string();
+    assert!(why.contains(there.to_str().unwrap()), "{why}");
+    assert!(
+        why.contains("another file or folder") && why.contains("yourself"),
+        "{why}"
+    );
+    assert_eq!(fs::read_to_string(&there).unwrap(), "edited");
+    assert!(place.is_symlink());
+}
+
 /// Something new has the name, or what was kept is gone.
 #[test]
 fn an_undo_overwrites_nothing_and_says_where_the_folder_is() {
@@ -363,7 +550,7 @@ fn an_undo_overwrites_nothing_and_says_where_the_folder_is() {
     fs::rename(&there, &away).unwrap();
     is_refused("not in");
     fs::create_dir(&there).unwrap();
-    is_refused("not in");
+    is_refused("another file or folder");
     assert_eq!(terminal::link_text(&place), Some(link));
     fs::remove_dir(&there).unwrap();
     fs::rename(&away, &there).unwrap();
@@ -479,6 +666,8 @@ fn a_folder_on_another_disk_stays() {
         let why = reason(&synced, 1);
         assert_eq!(why.code, ErrorCode::UnsafeStorage);
         assert!(why.to_string().contains("another disk"), "{why}");
+        // It was not even tried.
+        assert_eq!(synced.computers[0].skills[1].run, None);
         assert_eq!(everything(&place), was);
     }
     assert!(keeps_nothing(&world));

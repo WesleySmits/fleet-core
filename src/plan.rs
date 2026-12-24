@@ -2,7 +2,7 @@
 //! and stores the result. Nothing here writes outside the state folder.
 
 use std::borrow::Cow;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::io::{self, Read as _};
 use std::ops::Not;
@@ -97,6 +97,19 @@ pub fn propose(
     ask: Ask,
     clock: impl FnOnce() -> Millis,
 ) -> Result<Answer, Error> {
+    propose_beside(root, desired, sources, ask, None, clock)
+}
+
+/// The same, but it never takes over what is at `places`. On another computer than that of
+/// the configuration there are none.
+pub(crate) fn propose_beside(
+    root: &Path,
+    desired: &Desired,
+    sources: Option<&str>,
+    ask: Ask,
+    places: Option<&SourcePlaces>,
+    clock: impl FnOnce() -> Millis,
+) -> Result<Answer, Error> {
     let target = target(desired, &ask.target)?;
     let (product, folder) = asked(desired, &ask)?;
     let skill = &ask.skill;
@@ -124,7 +137,10 @@ pub fn propose(
     } else {
         let packages = desired.closure(skill)?;
         let links: Vec<_> = packages.iter().map(|p| (p.link(), Some(*p))).collect();
-        let observed = observe(store.as_ref(), root, folder, &links, ask.may())?;
+        let mut observed = observe(store.as_ref(), root, folder, &links, ask.may())?;
+        if let Some(places) = places {
+            places.spare(&mut observed)?;
+        }
         decide(desired, &identity, product, skill, &observed, ask.may())?
     };
     let answer = |outcome| Answer {
@@ -619,6 +635,63 @@ impl Places {
             }
         }
     }
+}
+
+/// Where the sources of the configuration are: the folders of the skills and the parts of
+/// the instructions. By device and inode, because one place can have several paths.
+pub(crate) struct SourcePlaces {
+    sources: BTreeSet<(u64, u64)>,
+    /// Every folder with a source somewhere in it.
+    above: BTreeSet<(u64, u64)>,
+}
+
+impl SourcePlaces {
+    /// `folder` is that of the lock file.
+    pub fn find(desired: &Desired, folder: &Path) -> Result<Self, Error> {
+        let skills = desired.packages.values().map(|package| &package.source);
+        let texts = desired
+            .targets
+            .values()
+            .flat_map(|t| t.instructions.values());
+        let (mut sources, mut above) = (BTreeSet::new(), BTreeSet::new());
+        for source in skills.chain(texts.flat_map(|text| &text.parts)) {
+            let ids = std::fs::canonicalize(folder.join(source.as_str())).and_then(|p| ids(&p));
+            let mut ids = ids.map_err(|e| failed(source.as_str(), e))?.into_iter();
+            sources.extend(ids.next());
+            above.extend(ids);
+        }
+        Ok(Self { sources, above })
+    }
+
+    /// Makes sure that nothing is taken over that is a source, has one in it or is in one:
+    /// the next sync would find a link of Fleet there instead. A link that leads to a
+    /// source is no problem, because only the link goes.
+    fn spare(&self, observed: &mut Observed) -> Result<(), Error> {
+        let Ok(folder) = &observed.folder else {
+            return Ok(());
+        };
+        for (name, link) in &mut observed.links {
+            let is_item = matches!(link.place, Place::File(_) | Place::Folder(_));
+            if !is_item || link.same != Some(Ok(())) {
+                continue;
+            }
+            let path = folder.at(name);
+            let ids = ids(Path::new(&path)).map_err(|e| failed(&path, e))?;
+            if self.above.contains(&ids[0]) || ids.iter().any(|id| self.sources.contains(id)) {
+                let message = "it is a source of your configuration, or has one in it or is in \
+                               one, so it has to stay; keep your sources in another folder than \
+                               the one where they are placed";
+                link.same = Some(Err(Error::new(ErrorCode::NotManaged, message)));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// The device and inode of this path without symbolic links, and of each folder above it.
+fn ids(path: &Path) -> io::Result<Vec<(u64, u64)>> {
+    let found = path.ancestors().map(std::fs::metadata);
+    found.map(|f| f.map(|f| (f.dev(), f.ino()))).collect()
 }
 
 /// The path without symbolic links, also of a folder that does not exist yet:

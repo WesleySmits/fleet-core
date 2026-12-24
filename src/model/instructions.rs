@@ -19,6 +19,8 @@ pub struct Instructions {
     /// The absolute path under which the program looks for it.
     pub file: String,
     pub text: String,
+    /// The files with the text, relative to the folder of the lock file.
+    pub parts: Vec<RelativePath>,
 }
 
 impl fmt::Debug for Instructions {
@@ -101,7 +103,8 @@ mod tests {
     #[test]
     fn the_text_is_never_shown() {
         let (file, text) = ("/a/AGENTS.md".to_owned(), "private words".to_owned());
-        let instructions = Instructions { file, text };
+        let parts = Vec::new();
+        let instructions = Instructions { file, text, parts };
         let package = instructions.package(&"alice".parse().unwrap()).unwrap();
         package.check().unwrap();
         for shown in [format!("{instructions:?}"), format!("{package:?}")] {

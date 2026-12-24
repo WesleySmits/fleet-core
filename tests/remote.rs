@@ -499,6 +499,32 @@ fn a_plan_to_remove_a_skill_is_believed_only_if_it_does_just_that() {
     assert_eq!(error.unwrap_err().code, ErrorCode::InvalidMessage);
 }
 
+/// What an earlier run took over is only for a rollback.
+#[test]
+fn an_install_can_only_take_over_what_is_there_now() {
+    let two = Two::new();
+    two.pair();
+    let look = two.desk.fleet(&["sync", "--dry-run"]);
+    assert_eq!(look.status.code(), Some(0), "{look:?}");
+    let plan = two.laptop.plans().remove(0);
+    let (there, desired) = (two.paired().unwrap().enrolment, two.desired());
+    let (product, skill) = ("codex".parse().unwrap(), SKILL.parse().unwrap());
+    let check = |run, may| {
+        let mut body = plan.body.clone();
+        body.changes[0].kept = Some(Kept { run, inode: 1 });
+        let plan = Plan::new(plan.run.clone(), plan.created_at_ms, None, body).unwrap();
+        let now = fleet::measure::clock();
+        let checked = there.check_install(&plan, &desired, &product, &skill, may, now);
+        checked.map_err(|e| e.code)
+    };
+    let refused = Err(ErrorCode::InvalidMessage);
+    for may in [TakeOver::Same, TakeOver::Links] {
+        assert_eq!(check(None, may), Ok(()));
+        assert_eq!(check(Some(other_run()), may), refused);
+    }
+    assert_eq!(check(None, TakeOver::Nothing), refused);
+}
+
 /// The other computer could put instructions in another place than was agreed on.
 #[test]
 fn a_plan_for_instructions_is_believed_only_for_the_file_that_was_agreed_on() {
@@ -512,6 +538,7 @@ fn a_plan_for_instructions_is_believed_only_for_the_file_that_was_agreed_on() {
     let instructions = Instructions {
         file: "/Users/example/.codex/AGENTS.md".into(),
         text: "Be kind.\n".into(),
+        parts: Vec::new(),
     };
     let package = instructions.package(&plan.body.owner).unwrap();
     let (skill, name, tree) = (package.name.clone(), package.link(), package.tree.clone());
@@ -555,7 +582,9 @@ fn a_plan_for_instructions_is_believed_only_for_the_file_that_was_agreed_on() {
 fn instructions(body: &PlanBody) -> PlanBody {
     let file = format!("{}/AGENTS.md", body.folder.path);
     let text = "Be kind.\n".into();
-    let package = Instructions { file, text }.package(&body.owner).unwrap();
+    let parts = Vec::new();
+    let instructions = Instructions { file, text, parts };
+    let package = instructions.package(&body.owner).unwrap();
     let mut body = body.clone();
     body.skill = package.name.clone();
     body.changes[0].name = package.link();

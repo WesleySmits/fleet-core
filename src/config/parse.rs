@@ -447,7 +447,8 @@ fn wanted(
     let extra = extra.map(|(product, own)| (product, own.into_keys().collect()));
     let instructions = target.instructions.into_iter().map(|(product, draft)| {
         let (file, text) = (draft.file.value, draft.text?);
-        Some((product, Instructions { file, text }))
+        let parts = draft.parts.into_iter().map(|part| part.value).collect();
+        Some((product, Instructions { file, text, parts }))
     });
     let value = DesiredTarget {
         platform: target.platform?.value,

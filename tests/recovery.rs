@@ -1929,13 +1929,14 @@ mod interrupted {
     /// Something new got the name. That stays, and the folder stays where it is kept.
     #[test]
     fn nothing_is_overwritten_when_a_folder_goes_back() {
-        for is_moved in [false, true] {
+        let looks = "before giving something back";
+        let looked = "after looking where something goes back to";
+        for (step, is_moved) in [(looks, false), (looked, false), (looks, true)] {
             let case = Case::new(Kind::GiveSame);
             let run = case.plan.body.changes[1].kept.clone().unwrap().run.unwrap();
             let there = case.world.root().join(format!("kept/{run}/other"));
             let (was, place) = (item(&there), case.world.skill("other"));
             assert_eq!(was, case.folder);
-            let step = "before giving something back";
             let report = if is_moved {
                 // Fleet was killed right after it moved both.
                 kill_when(&case, |name, _| name == step);
@@ -1953,7 +1954,8 @@ mod interrupted {
                 });
                 done.report()
             };
-            let state = match is_moved {
+            // It was in the wrong place for a moment, or was not touched.
+            let state = match is_moved || step == looked {
                 true => RunState::Conflict,
                 false => RunState::RolledBack,
             };
@@ -1965,6 +1967,62 @@ mod interrupted {
             let told = place.to_str().unwrap().to_owned();
             assert!(report.left_alone.paths.contains(&told), "{report:?}");
             assert_eq!(case.now()[0], case.before[0]);
+        }
+    }
+
+    /// The name was taken between the plan and the first step.
+    #[test]
+    fn a_rollback_that_cannot_start_says_where_the_folder_is() {
+        let case = Case::new(Kind::GiveSame);
+        let run = case.plan.body.changes[1].kept.clone().unwrap().run.unwrap();
+        let there = case.world.root().join(format!("kept/{run}/other"));
+        let place = act(&case.world, &case.plan, Act::File(2)).unwrap();
+        let report = quick(&case.world, &case.plan, &[]).end().report();
+        assert_eq!(report.state, Some(RunState::Abandoned), "{report:?}");
+        let why = report.reason.unwrap().to_string();
+        assert!(why.contains(there.to_str().unwrap()), "{why}");
+        assert_eq!(fs::read(&place).unwrap(), MINE.as_bytes());
+        assert_eq!(item(&there), case.folder);
+    }
+
+    /// After the switch, before the run is committed: the folder was taken out of the state
+    /// folder, or something new got the name.
+    #[test]
+    fn a_run_does_not_commit_if_the_folder_or_the_link_is_gone() {
+        for is_taken in [true, false] {
+            let case = Case::new(Kind::Same);
+            let there = case.world.root().join("kept").join(case.plan.run.as_str());
+            let there = there.join("other");
+            let (bin, place) = (case.world.path("bin"), case.world.skill("other"));
+            let mut turns = 0;
+            let done = case.watch(|_, history| {
+                let is_switched = history.is_some_and(|h| h.run().state == RunState::Verifying);
+                if !is_switched || turns > 0 {
+                    return;
+                }
+                turns += 1;
+                match is_taken {
+                    true => fs::rename(&there, &bin).unwrap(),
+                    false => drop(act(&case.world, &case.plan, Act::File(1))),
+                }
+            });
+            let report = done.report();
+            assert_eq!(
+                (turns, report.state),
+                (1, Some(RunState::Conflict)),
+                "{report:?}"
+            );
+            let why = report.reason.as_ref().unwrap().to_string();
+            let told = there.to_str().unwrap().to_owned();
+            let is_told = report.left_alone.paths.contains(&told);
+            if is_taken {
+                assert!(why.contains("not in the state folder any more"), "{why}");
+                assert_eq!((is_told, item(&bin)), (false, case.folder.clone()));
+            } else {
+                assert!(is_told && why.contains(&told), "{report:?}");
+                assert_eq!(fs::read(&place).unwrap(), MINE.as_bytes());
+                assert_eq!(item(&there), case.folder);
+            }
         }
     }
 

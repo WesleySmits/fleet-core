@@ -421,6 +421,11 @@ impl<'a> Work<'a> {
             match found {
                 Ok(run) => previous.push(run),
                 Err(reason) => {
+                    // Afterwards an undo follows, and that says where it ends up.
+                    let reason = match (changed, side) {
+                        (Some(change), Direction::Back) => self.name_kept(change, reason),
+                        _ => reason,
+                    };
                     let path = self.path(name.as_str());
                     reasons.push(Error::new(reason.code, format!("{path}: {reason}")));
                     left.push(path);
@@ -533,14 +538,24 @@ impl<'a> Work<'a> {
         });
         flush(folder)?;
         flush(&place)?;
-        Ok(done.map_err(|mut failed| {
-            if link::has(&place, change.name.as_str(), &Side::Kept(kept.inode)) == Ok(true) {
-                let path = self.kept_path(change, kept);
-                let message = format!("{}; what was there before stays in {path}", failed.reason);
-                failed.reason = Error::new(failed.reason.code, message);
-            }
-            failed
+        Ok(done.map_err(|failed| Failed {
+            reason: self.name_kept(change, failed.reason),
+            ..failed
         }))
+    }
+
+    /// Adds where the folder or file of the user is, if it is in the state folder.
+    fn name_kept(&self, change: &LinkChange, reason: Error) -> Error {
+        let is_there = |kept: &&Kept| {
+            let run = self.keeper(kept);
+            rollback::is_kept(self.store, run, &change.name, kept.inode) == Ok(true)
+        };
+        let Some(kept) = change.kept.as_ref().filter(is_there) else {
+            return reason;
+        };
+        let path = self.kept_path(change, kept);
+        let message = format!("{reason}; what was there before stays in {path}");
+        Error::new(reason.code, message)
     }
 
     /// Whether what was moved to the state folder is what had to be. Between the last

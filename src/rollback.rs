@@ -4,6 +4,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
+use rustix::fs::{AtFlags, FileType, statat};
+
 use crate::apply::stored;
 use crate::contract::{decode, encode};
 use crate::error::{Error, ErrorCode};
@@ -136,7 +138,17 @@ fn look(store: &Store, root: &Path, done: &Plan, identity: &Identity) -> Result<
                     .then_some(())
                     .ok_or_else(|| {
                         let path = kept_path(&observed.releases, run, &change.name);
-                        let message = format!("what this run took over is not in {path} any more");
+                        // Some programs save a file by putting a new one in its place.
+                        let message = match has_item(store, run, &change.name) {
+                            true => format!(
+                                "what is in {path} now is another file or folder than this run \
+                                 took over; to have it back, remove the link of Fleet and move \
+                                 it back yourself"
+                            ),
+                            false => {
+                                format!("what this run took over is not in {path} any more")
+                            }
+                        };
                         Error::new(ErrorCode::NotManaged, message)
                     }),
             );
@@ -160,21 +172,33 @@ pub(crate) fn is_kept(
         .map_err(|e| Error::new(ErrorCode::Internal, format!("kept/{run}/{name}: {e}")))
 }
 
-/// The full paths of everything that Fleet took over under this name and still keeps.
-/// This only tells people, so a plan that cannot be read is no reason to stop.
-fn still_kept(store: &Store, folder: &str, name: &LinkName) -> Result<Vec<String>, Error> {
+/// Whether the state folder has a file or folder of this run under the name, whatever its
+/// inode is now. Only for telling people.
+fn has_item(store: &Store, run: &RunId, name: &LinkName) -> bool {
+    let kept = store.kept(run).ok().flatten();
+    let found = kept.map(|dir| statat(&dir, name.as_str(), AtFlags::SYMLINK_NOFOLLOW));
+    let found = found.and_then(Result::ok);
+    found.is_some_and(|stat| FileType::from_raw_mode(stat.st_mode) != FileType::Symlink)
+}
+
+/// The full paths of everything that is kept under this name, except what a run took from
+/// another folder. This only tells people, so without a plan that says so it counts too.
+fn still_kept(
+    store: &Store,
+    releases: &str,
+    folder: &str,
+    name: &LinkName,
+) -> Result<Vec<String>, Error> {
     let runs = store
         .list("kept")?
         .into_iter()
         .filter_map(|run| run.parse().ok());
-    let path = |run: RunId| {
-        let body = stored(store, &run, Millis::MAX).ok()?.0.body;
-        let mut changes = body.changes.iter();
-        let kept = changes.find(|change| change.name == *name)?.takes()?;
-        let is_there = body.folder.path == folder && is_kept(store, &run, name, kept.inode).ok()?;
-        is_there.then(|| kept_path(&body.releases, &run, name))
+    let is_from_here = |run: &RunId| {
+        let plan = stored(store, run, Millis::MAX);
+        plan.map_or(true, |(plan, _)| plan.body.folder.path == folder)
     };
-    Ok(runs.filter_map(path).collect())
+    let kept = runs.filter(|run| has_item(store, run, name) && is_from_here(run));
+    Ok(kept.map(|run| kept_path(releases, &run, name)).collect())
 }
 
 /// What removing this skill would change. See [`decide_removal`].
@@ -190,12 +214,14 @@ pub(crate) fn remove(
     let mut names = vec![(skill.link(), None)];
     // The records have the real path. Without one, there is a refusal below.
     let real = std::fs::canonicalize(folder).ok();
-    let mut kept = Vec::new();
-    if let (Some(store), Some(real)) = (store, real.as_deref().and_then(Path::to_str)) {
+    let known = store.zip(real.as_deref().and_then(Path::to_str));
+    if let Some((store, real)) = known {
         add_recorded(store, real, &mut names)?;
-        kept = still_kept(store, real, &skill.link())?;
     }
     let observed = observe(store, root, folder, &names, TakeOver::Nothing)?;
+    let kept =
+        known.map(|(store, real)| still_kept(store, &observed.releases, real, &skill.link()));
+    let kept = kept.transpose()?.unwrap_or_default();
     Ok(decide_removal(
         identity, product, skill, files, &observed, kept,
     ))

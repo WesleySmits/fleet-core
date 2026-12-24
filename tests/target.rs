@@ -622,6 +622,7 @@ fn text_for(name: &str) -> (Ask, Wanted) {
     let instructions = Instructions {
         file: format!("/Users/example/{name}"),
         text: "Be kind.\n".into(),
+        parts: Vec::new(),
     };
     let package = instructions.package(&owner).unwrap();
     let ask = Ask {
