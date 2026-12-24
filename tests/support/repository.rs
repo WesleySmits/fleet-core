@@ -30,8 +30,16 @@ pub fn ask(folder: &Path, args: &[&str]) -> Output {
     ] {
         command.env(name, value);
     }
-    let command = command.args(["-c", "init.defaultBranch=main", "-C"]);
-    command.arg(folder).args(args).output().unwrap()
+    // Git tidies up in the background after some commands. That would change files while a
+    // test checks that nobody does.
+    for setting in [
+        "init.defaultBranch=main",
+        "maintenance.auto=false",
+        "gc.auto=0",
+    ] {
+        command.args(["-c", setting]);
+    }
+    command.arg("-C").arg(folder).args(args).output().unwrap()
 }
 
 /// What Git answered, without the last line ending.

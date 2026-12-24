@@ -41,7 +41,7 @@ jobs:
       - run: cargo clippy --locked --all-targets
       - run: cargo clippy --locked --all-targets --features crash-test
       - run: ci/sshd.sh
-      - run: cargo test --locked
+      - run: cargo test --locked --no-fail-fast
       - name: Data is flushed in the right order
         run: |
           sudo apt-get install -qq -y strace >/dev/null
@@ -77,4 +77,4 @@ jobs:
           persist-credentials: false
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: ci/sshd.sh
-      - run: cargo test --locked --features crash-test
+      - run: cargo test --locked --no-fail-fast --features crash-test
