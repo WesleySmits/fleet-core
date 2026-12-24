@@ -1191,6 +1191,7 @@ fn desired() -> Desired {
         owner: "alice".parse().unwrap(),
         targets: BTreeMap::new(),
         packages: packages.map(|p| (p.name.clone(), p)).into(),
+        tools: Vec::new(),
     }
 }
 

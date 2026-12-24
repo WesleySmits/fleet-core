@@ -9,7 +9,7 @@ const MAX_NAME: usize = 63;
 
 /// Lowercase ASCII letters, digits and single hyphens. This leaves no room for
 /// path separators, shell characters, or two names that only look different.
-fn is_name(text: &str) -> bool {
+pub(super) fn is_name(text: &str) -> bool {
     !text.is_empty()
         && text.len() <= MAX_NAME
         && text.split('-').all(|part| {

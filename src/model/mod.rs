@@ -3,6 +3,7 @@
 
 mod backup;
 mod desired;
+mod devtool;
 mod digest;
 mod folder;
 mod grant;
@@ -33,6 +34,7 @@ pub mod worktree;
 pub use backup::{ABOUT, BackupRecord, Committed, Form, MAX_SAVED, Manifest, SavedEntry, clash};
 pub use desired::{Desired, DesiredTarget, Platform, Route, Selection, Wanted};
 pub(crate) use desired::{link_clashes, walk};
+pub use devtool::{CommandName, DevTool, Formula, MAX_TOOLS, ToolName, check_tools};
 pub use digest::Digest;
 pub use folder::FolderTask;
 pub use grant::{

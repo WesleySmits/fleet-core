@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
-use super::{Digest, OwnerId, Package, PackageName, ProductId, TargetId};
+use super::{DevTool, Digest, OwnerId, Package, PackageName, ProductId, TargetId};
 use crate::error::{Error, ErrorCode};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -66,6 +66,8 @@ pub struct Desired {
     pub profiles: BTreeMap<String, BTreeSet<PackageName>>,
     pub targets: BTreeMap<TargetId, DesiredTarget>,
     pub packages: BTreeMap<PackageName, Package>,
+    /// The same for every target, by name.
+    pub tools: Vec<DevTool>,
 }
 
 impl Desired {
@@ -172,6 +174,7 @@ impl Wanted {
             profiles: BTreeMap::new(),
             targets: [(id.clone(), target)].into(),
             packages: packages.collect(),
+            tools: Vec::new(),
         };
         let closure = desired.closure(skill)?;
         if closure.len() != count {

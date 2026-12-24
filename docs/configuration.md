@@ -1,6 +1,6 @@
 # Configuration
 
-Two files say what the owner wants. `fleet.toml` says which skills go to which computer. `fleet.lock`, always in the same folder, says exactly which files those skills consist of. [`examples/local`](../examples/local) is a small working example.
+Two files say what the owner wants. `fleet.toml` says which skills go to which computer, and which development tools belong on all of them. `fleet.lock`, always in the same folder, says exactly which files those skills consist of. [`examples/local`](../examples/local) is a small working example.
 
 ```sh
 fleet config check [--config PATH] [--json]
@@ -103,6 +103,18 @@ projects = ["/Users/example/Projects", "/Volumes/Example/work"]     # absolute; 
 
 User, port, address and key belong in your SSH configuration, not here. The paths of the skills folders are those on that computer.
 
+### Development tools
+
+The tools that belong on every computer, for [`fleet tools`](tools.md). They are the same for every target and play no part in installing skills:
+
+```toml
+[tools.gh]                      # lowercase letters, digits and hyphens
+
+[tools.python]
+formula = "python@3.13"         # of Homebrew; may be left out if it is the same as the name
+command = "python3"             # what you type; may be left out if it is the same as the name
+```
+
 ## fleet.lock
 
 This shows one package. A real file also needs the pin of `example/other`.
@@ -125,13 +137,14 @@ size = 123
 executable = false
 ```
 
-Lists and tables may be left out when they are empty, and so may `ssh_config`, the `projects` of a target and the `profiles` of a product. All other fields are required, and unknown fields are refused.
+Lists and tables may be left out when they are empty, and so may `ssh_config`, the `projects` of a target, the `profiles` of a product, and the `formula` and `command` of a tool. All other fields are required, and unknown fields are refused.
 
 ## Rules
 
 - **Paths in the lock** consist of ASCII letters, digits, `.`, `_`, `-` and `/`, without `..` or empty parts. No part of a source or pinned file may be a symbolic link.
 - **Names in the lock** are written exactly as on disk, including upper and lower case. A Mac would find `skill.md` for `SKILL.md`, but another computer would not.
 - **`ssh`** consists of ASCII letters, digits, `.`, `_` and `-`, and does not start with `-`. **`fleet`** is an absolute path of the same characters and `/`. The shell on the other computer sees it, so it can hold nothing that a shell takes for more than a word. Both have at most 255 characters.
+- **A `formula`** is one of Homebrew itself: no tap, no cask and no path. Like a `command`, it starts with a lowercase letter or digit, and has only those, `@`, `.`, `_`, `+` and `-`, at most 100.
 - **A target that is this computer** cannot have `ssh`, `fleet` or `ssh_config`.
 - **A repeated entry** in `profiles`, `skills` or `requires` is refused.
 - **Skills folders** of two products on one target may not be the same, or differ only in upper and lower case.
@@ -143,7 +156,7 @@ Lists and tables may be left out when they are empty, and so may `ssh_config`, t
 | What | At most |
 |---|---|
 | `fleet.toml` and `fleet.lock`, each | 512 KiB, and 20,000 of the characters `.`, `[` and `{` together |
-| Targets | 100 |
+| Targets, and tools | 100 each |
 | Entries in one `requires` or `projects`, and products of one target | 20 |
 | Entries in any other list, and profiles and packages | 1,000 |
 | All files of one package together | 64 MiB |

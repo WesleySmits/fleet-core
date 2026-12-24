@@ -7,9 +7,9 @@ use super::reader::{At, Reader, Table, flag, number, quote, text};
 use super::{File, Problem};
 use crate::error::{Error, ErrorCode, printable};
 use crate::model::{
-    Desired, DesiredTarget, Digest, MAX_PACKAGE_BYTES, OwnerId, Package, PackageFile, PackageName,
-    Platform, ProductId, RelativePath, ResourceKind, Route, SKILL_FILE, Selection, TargetId,
-    is_label, link_clashes, path_clashes, tree_digest, walk,
+    Desired, DesiredTarget, DevTool, Digest, MAX_PACKAGE_BYTES, OwnerId, Package, PackageFile,
+    PackageName, Platform, ProductId, RelativePath, ResourceKind, Route, SKILL_FILE, Selection,
+    TargetId, is_label, link_clashes, path_clashes, tree_digest, walk,
 };
 
 /// `fleet.toml` as far as it could be read. Whatever is missing was reported.
@@ -17,6 +17,7 @@ pub struct Config {
     digest: Digest,
     owner: Option<At<OwnerId>>,
     targets: Vec<TargetDraft>,
+    tools: Vec<DevTool>,
     /// The skills of each profile, with their lines.
     pub profiles: BTreeMap<String, BTreeMap<PackageName, u32>>,
 }
@@ -66,12 +67,31 @@ pub fn config(content: &str, problems: &mut Vec<Problem>) -> Option<Config> {
     for (name, table) in tables.unwrap_or_default() {
         targets.push(target(&mut reader, &name, table, &profiles));
     }
+    let tables = reader.named_tables(&mut root, "tools").unwrap_or_default();
+    let tools = tables.into_iter();
+    let tools = tools.filter_map(|(name, table)| tool(&mut reader, &name, table));
+    let tools = tools.collect();
     reader.finish(root);
     Some(Config {
         digest: Digest::of(content.as_bytes()),
         owner,
         targets,
+        tools,
         profiles,
+    })
+}
+
+/// Only what differs from the name has to be there.
+fn tool(reader: &mut Reader<'_>, name: &str, mut table: Table<'_>) -> Option<DevTool> {
+    let id = reader.accept(&quote(name), table.line, name.parse());
+    let formula = reader.optional(&mut table, "formula", text(str::parse));
+    let command = reader.optional(&mut table, "command", text(str::parse));
+    reader.finish(table);
+    Some(DevTool {
+        name: id?.value,
+        // Every name of a tool can be one of these too.
+        formula: formula?.map_or_else(|| name.parse().ok(), |given| Some(given.value))?,
+        command: command?.map_or_else(|| name.parse().ok(), |given| Some(given.value))?,
     })
 }
 
@@ -360,6 +380,7 @@ pub fn combine(config: Config, lock: Lock, problems: &mut Vec<Problem>) -> Optio
         profiles: profiles.collect(),
         targets,
         packages: packages.collect::<Option<_>>()?,
+        tools: config.tools,
     })
 }
 

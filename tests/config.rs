@@ -241,6 +241,41 @@ fn a_target_can_say_where_its_projects_are() {
     }
 }
 
+#[test]
+fn a_tool_only_says_what_differs_from_its_name() {
+    let with = |tools: &str| folder(&format!("{CONFIG}{tools}"), &lock());
+    let desired = |tools: &str| check(with(tools).path()).1.expect(tools);
+    assert_eq!(desired("").tools, []);
+    let tools = "[tools.python]\nformula = \"python@3.13\"\ncommand = \"python3\"\n[tools.gh]\n";
+    let tools = desired(tools).tools.into_iter();
+    let tools: Vec<_> = tools
+        .map(|tool| {
+            [
+                tool.name.into(),
+                tool.formula.into(),
+                String::from(tool.command),
+            ]
+        })
+        .collect();
+    assert_eq!(tools, [["gh"; 3], ["python", "python@3.13", "python3"]]);
+
+    for (code, wrong) in [
+        (ErrorCode::InvalidValue, "[tools.Gh]"),
+        (ErrorCode::InvalidValue, "[tools.\"node@24\"]"),
+        (
+            ErrorCode::InvalidValue,
+            "[tools.gh]\nformula = \"example/tap/gh\"",
+        ),
+        (ErrorCode::InvalidValue, "[tools.gh]\nformula = \"--cask\""),
+        (ErrorCode::InvalidValue, "[tools.gh]\ncommand = \"../gh\""),
+        (ErrorCode::UnknownField, "[tools.gh]\nversion = \"2\""),
+    ] {
+        let found = problems(with(wrong).path());
+        let codes: Vec<_> = found.into_iter().map(|(_, _, code)| code).collect();
+        assert_eq!(codes, [code], "{wrong}");
+    }
+}
+
 /// What stands here gets to `ssh` and to the shell of another computer.
 #[test]
 fn a_route_can_hold_no_option_and_nothing_that_a_shell_takes_for_more() {
@@ -531,6 +566,13 @@ fn lists_and_tables_have_a_limit() {
     let empty = "schema = 1\n";
     assert_eq!(found(&(config.to_owned() + &targets(100)), empty), []);
     assert_eq!(found(&(config.to_owned() + &targets(101)), empty), refused);
+
+    let tools = |count| -> String {
+        let tools = (0..count).map(|n| format!("[tools.t{n}]\n"));
+        config.to_owned() + &tools.collect::<String>()
+    };
+    assert_eq!(found(&tools(100), empty), []);
+    assert_eq!(found(&tools(101), empty), refused);
 
     let products = |count| -> String {
         let product = |n| format!("[targets.t0.products.p{n}]\nskills = \"/p{n}\"\n");

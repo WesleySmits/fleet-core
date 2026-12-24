@@ -8,6 +8,7 @@ use toml::de::{DeTable, DeValue};
 
 use super::{File, Problem};
 use crate::error::{Error, ErrorCode};
+use crate::model::MAX_TOOLS;
 
 pub struct At<T> {
     pub value: T,
@@ -34,6 +35,7 @@ const SCHEMA: u64 = 1;
 pub fn max_entries(name: &str) -> usize {
     match name {
         "targets" => 100,
+        "tools" => MAX_TOOLS,
         "requires" | "products" | "projects" => 20,
         _ => 1000,
     }
