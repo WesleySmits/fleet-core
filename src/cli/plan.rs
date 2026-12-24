@@ -94,7 +94,7 @@ pub fn describe(plan: &Plan, is_stored: bool) -> String {
         quoted(&body.folder.path)
     );
     for change in &body.changes {
-        let side = |tree| side(body, &change.name, tree);
+        let side = |tree| side(body, &change.name, tree, change.foreign.as_deref());
         let (now, then) = (side(&change.before), side(&change.after));
         let _ = writeln!(text, "  {}\n    now:  {now}\n    then: {then}", change.name);
     }
@@ -154,9 +154,17 @@ pub fn purpose(body: &PlanBody) -> String {
     }
 }
 
-pub fn side(body: &PlanBody, name: &LinkName, tree: &Option<Digest>) -> String {
+/// `foreign` is the link that Fleet did not make, if one side is that.
+pub fn side(
+    body: &PlanBody,
+    name: &LinkName,
+    tree: &Option<Digest>,
+    foreign: Option<&str>,
+) -> String {
     let Some(tree) = tree else {
-        return "nothing".into();
+        return foreign.map_or("nothing".into(), |to| {
+            format!("a link that Fleet did not make, to {}", quoted(to))
+        });
     };
     let package = body.package(name, tree);
     package.map_or_else(|| tree.to_string(), ask::package)

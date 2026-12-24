@@ -13,11 +13,13 @@ use serde::{Deserialize, Serialize};
 
 use crate::apply::{carry_out, reconcile, stored};
 use crate::config::PinnedPackage;
-use crate::contract::{Message, decode, encode};
+use crate::contract::{Message, Version, decode, encode};
 use crate::error::{Error, ErrorCode};
 use crate::inspect::untold;
 use crate::measure::clock;
-use crate::model::{Desired, Millis, PackageName, ProductId, RunId, RunState, TargetId};
+use crate::model::{
+    Desired, LinkChange, Millis, PackageName, Plan, ProductId, RunId, RunState, TargetId,
+};
 use crate::overview::allow_many_files;
 use crate::plan::{self, Answer, Ask, is_here, propose, random};
 use crate::remote::{self, Ended, Finished};
@@ -45,6 +47,8 @@ pub struct Synced {
 
 impl Message for Synced {
     const SCHEMA: &'static str = "fleet.sync";
+    /// 1.1 added `planned` and `taken_over`.
+    const VERSION: Version = Version { major: 1, minor: 1 };
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -68,6 +72,17 @@ pub struct Skill {
     pub run: Option<RunId>,
     /// Why it was refused, or why nobody knows how it ended.
     pub reason: Option<Error>,
+    /// The links that Fleet did not make and that this replaces. An undo puts them back.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub taken_over: Vec<TakenOver>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TakenOver {
+    pub path: String,
+    /// What the link says.
+    pub to: String,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -76,6 +91,8 @@ pub enum Outcome {
     /// It was right already.
     Unchanged,
     Changed,
+    /// Somebody only wanted to know. This is what would change.
+    Planned,
     /// It is not as it should be. Fleet changed nothing, or put everything back.
     Refused,
     /// Something of somebody else came in the way during the run. That was left
@@ -96,7 +113,7 @@ impl Synced {
                 .skills
                 .iter()
                 .map(move |skill| match skill.outcome {
-                    Outcome::Unchanged | Outcome::Changed => 0,
+                    Outcome::Unchanged | Outcome::Changed | Outcome::Planned => 0,
                     Outcome::Refused | Outcome::Conflict => 5,
                     Outcome::Unknown => unknown,
                 });
@@ -119,6 +136,8 @@ pub struct Made {
 
 impl Message for Made {
     const SCHEMA: &'static str = "fleet.sync-record";
+    /// 1.1 added `take_over` to a question.
+    const VERSION: Version = Version { major: 1, minor: 1 };
 }
 
 fn path(id: &RunId) -> String {
@@ -135,17 +154,30 @@ pub fn made(store: &Store, id: &RunId) -> Result<Option<Made>, Error> {
     })
 }
 
-/// Places everything that the configuration asks for, on all targets or only on
-/// this one. `sources` is the folder of the lock file. The caller has [`LOCK`] since
-/// before it read the configuration.
+/// What somebody wants of a [`sync`].
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Wish<'a> {
+    /// `None` for all targets.
+    pub only: Option<&'a TargetId>,
+    /// Also replaces links that Fleet did not make.
+    pub take_over: bool,
+    /// Makes the plans and carries out none.
+    pub is_dry_run: bool,
+}
+
+/// Places everything that the configuration asks for. `sources` is the folder of the
+/// lock file. The caller has [`LOCK`] since before it read the configuration.
 pub fn sync(
     root: &Path,
     store: &Store,
     desired: &Desired,
     sources: &str,
-    only: Option<&TargetId>,
+    wish: Wish,
     tell: Tell,
 ) -> Result<Synced, Error> {
+    let Wish {
+        only, is_dry_run, ..
+    } = wish;
     if let Some(id) = only {
         plan::target(desired, id)?;
     }
@@ -164,6 +196,7 @@ pub fn sync(
                 target: id.clone(),
                 product: Some(product.clone()),
                 skill: skill.clone(),
+                take_over: wish.take_over,
             };
             let selected = desired.selected(target, [product]);
             selected.keys().map(ask).collect::<Vec<_>>()
@@ -177,6 +210,7 @@ pub fn sync(
         let told = |ask: &Ask, ended| skills.push(Skill::new(ask, ended));
         if plan::target(desired, id)?.route.is_some() {
             let start = |ask: &Ask, run: &RunId| log.add(ask, run, true);
+            let start = (!is_dry_run).then_some(start);
             return remote::install_all(store, desired, sources, id, asks, start, told);
         }
         is_here(root, desired, id)?;
@@ -190,7 +224,14 @@ pub fn sync(
         }
         let propose = |ask: &Ask| propose(root, desired, Some(sources), ask.clone(), clock);
         let start = |ask: &Ask, run: &RunId| log.add(ask, run, false);
-        each(store, root, asks, propose, start, told)
+        each(
+            store,
+            root,
+            asks,
+            propose,
+            (!is_dry_run).then_some(start),
+            told,
+        )
     })
 }
 
@@ -228,7 +269,7 @@ pub fn undo(
         };
         let start = |(ask, _): &(Ask, RunId), run: &RunId| log.add(ask, run, false);
         let told = |(ask, _): &(Ask, RunId), ended| skills.push(Skill::new(ask, ended));
-        each(store, root, runs, propose, start, told)
+        each(store, root, runs, propose, Some(start), told)
     })?;
     answer.undo_first = in_the_way(store, id, &answer);
     Ok(answer)
@@ -351,13 +392,13 @@ pub fn patiently<T>(store: &Store, work: impl Fn() -> Result<T, Error>) -> Resul
     })
 }
 
-/// The same as `remote::each`, on this computer.
+/// The same as `remote::each`, on this computer. Without `start` it carries out nothing.
 fn each<T>(
     store: &Store,
     root: &Path,
     items: &[T],
     propose: impl Fn(&T) -> Result<Answer, Error>,
-    start: impl Fn(&T, &RunId) -> Result<(), Error>,
+    start: Option<impl Fn(&T, &RunId) -> Result<(), Error>>,
     mut told: impl FnMut(&T, Ended),
 ) -> Result<(), Error> {
     for item in items {
@@ -370,6 +411,9 @@ fn each<T>(
             _ => None,
         };
         let ended = answer.and_then(|answer| {
+            let Some(start) = &start else {
+                return Ok(Finished::Not(answer));
+            };
             run.iter().try_for_each(|run| start(item, run))?;
             carry_out(store, root, answer)
         });
@@ -387,6 +431,7 @@ fn each<T>(
 
 impl Skill {
     fn new(ask: &Ask, (run, result): Ended) -> Self {
+        let mut taken_over = Vec::new();
         let (outcome, run, reason) = match result {
             Err(e) if e.code == ErrorCode::OutcomeUnknown => (Outcome::Unknown, run, Some(e)),
             Err(e) => (Outcome::Refused, None, Some(e)),
@@ -397,13 +442,20 @@ impl Skill {
                     let all = all.collect::<Vec<_>>().join("; ");
                     (Outcome::Refused, None, Some(Error::new(code, all)))
                 }
-                _ => (Outcome::Unchanged, None, None),
+                plan::Outcome::Planned(plan) => {
+                    taken_over = taken(&plan);
+                    (Outcome::Planned, None, None)
+                }
+                plan::Outcome::Unchanged(_) => (Outcome::Unchanged, None, None),
             },
             Ok(Finished::Run(done)) => {
                 let (state, reason) = (done.report.state, done.report.reason);
                 let run = done.report.run;
                 match state {
-                    Some(RunState::Committed) => (Outcome::Changed, Some(run), None),
+                    Some(RunState::Committed) => {
+                        taken_over = taken(&done.plan);
+                        (Outcome::Changed, Some(run), None)
+                    }
                     Some(RunState::Conflict) => {
                         let (code, why) = reason.map_or_else(
                             || (ErrorCode::NotManaged, "something was in the way".to_owned()),
@@ -430,6 +482,16 @@ impl Skill {
             outcome,
             run,
             reason,
+            taken_over,
         }
     }
+}
+
+fn taken(plan: &Plan) -> Vec<TakenOver> {
+    let folder = &plan.body.folder;
+    let taken = |change: &LinkChange| {
+        let (path, to) = (folder.at(&change.name), change.taken()?.to_owned());
+        Some(TakenOver { path, to })
+    };
+    plan.body.changes.iter().filter_map(taken).collect()
 }

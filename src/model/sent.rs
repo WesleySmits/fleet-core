@@ -7,7 +7,7 @@ use super::{
     Desired, Enrolment, Folder, Identity, IntactLink, LinkChange, Millis, Package, PackageName,
     Plan, PlanAction, PlanBody, ProductId, Route,
 };
-use crate::contract::Message;
+use crate::contract::{Message, Version};
 use crate::error::{Error, ErrorCode};
 
 /// A plan that another computer keeps too, and the way to that computer. Stored
@@ -22,6 +22,8 @@ pub struct Sent {
 
 impl Message for Sent {
     const SCHEMA: &'static str = "fleet.sent-plan";
+    /// 1.1 added `foreign` to a change.
+    const VERSION: Version = Version { major: 1, minor: 1 };
 }
 
 impl Enrolment {
@@ -34,13 +36,15 @@ impl Enrolment {
     }
 
     /// Refuses a plan that does anything else than install this skill, exactly as
-    /// it is pinned here. `now` is the clock there.
+    /// it is pinned here. It can only replace what Fleet did not make if somebody asked
+    /// to `take_over`. `now` is the clock there.
     pub fn check_install(
         &self,
         plan: &Plan,
         desired: &Desired,
         product: &ProductId,
         skill: &PackageName,
+        take_over: bool,
         now: Millis,
     ) -> Result<(), Error> {
         let found = &plan.body;
@@ -63,6 +67,7 @@ impl Enrolment {
                 name,
                 before: change.before.clone(),
                 after: Some(tree),
+                foreign: change.taken().filter(|_| take_over).map(Into::into),
             });
         }
         let expected = PlanBody {
@@ -85,11 +90,7 @@ impl Enrolment {
     /// Refuses a plan that does anything else than undo all of this run.
     pub fn check_rollback(&self, plan: &Plan, done: &Plan, now: Millis) -> Result<(), Error> {
         let (found, done_body) = (&plan.body, &done.body);
-        let changes = done_body.changes.iter().rev().map(|change| LinkChange {
-            name: change.name.clone(),
-            before: change.after.clone(),
-            after: change.before.clone(),
-        });
+        let changes = done_body.changes.iter().rev().map(LinkChange::reversed);
         let expected = PlanBody {
             action: PlanAction::Rollback {
                 reverses: done.run.clone(),

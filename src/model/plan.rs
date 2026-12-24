@@ -9,7 +9,7 @@ use super::{
     Desired, Digest, InstanceId, LinkName, Millis, OwnerId, Package, PackageName, ProductId, RunId,
     Target, TargetId,
 };
-use crate::contract::{self, Message};
+use crate::contract::{self, Message, Version};
 use crate::error::{Error, ErrorCode};
 
 /// How long a plan can be carried out after it was made.
@@ -78,13 +78,43 @@ impl Folder {
 }
 
 /// One link in the folder. A tree stands for a link to exactly
-/// [`release_path`], `None` for no link.
+/// [`release_path`], `None` for no link, or for the link in `foreign`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LinkChange {
     pub name: LinkName,
     pub before: Option<Digest>,
     pub after: Option<Digest>,
+    /// The text of a link that Fleet did not make, in the place of the side without a
+    /// tree: Fleet takes it over, or puts it back. It is left out if there is none, so
+    /// that a plan from before this existed keeps its digest.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub foreign: Option<String>,
+}
+
+impl LinkChange {
+    /// What undoes it.
+    pub fn reversed(&self) -> Self {
+        Self {
+            name: self.name.clone(),
+            before: self.after.clone(),
+            after: self.before.clone(),
+            foreign: self.foreign.clone(),
+        }
+    }
+
+    /// The text of the link before and after, `None` for no link.
+    pub fn texts(&self, releases: &str) -> [Option<String>; 2] {
+        [&self.before, &self.after].map(|tree| match tree {
+            Some(tree) => Some(release_path(releases, tree)),
+            None => self.foreign.clone(),
+        })
+    }
+
+    /// The link that Fleet did not make, if this takes it away.
+    pub fn taken(&self) -> Option<&str> {
+        self.foreign.as_deref().filter(|_| self.before.is_none())
+    }
 }
 
 /// A link that is right already.
@@ -125,6 +155,8 @@ pub struct PlanBody {
 
 impl Message for PlanBody {
     const SCHEMA: &'static str = "fleet.plan-body";
+    /// 1.1 added `foreign` to a change.
+    const VERSION: Version = Version { major: 1, minor: 1 };
 }
 
 impl PlanBody {
@@ -162,6 +194,8 @@ pub struct Plan {
 
 impl Message for Plan {
     const SCHEMA: &'static str = "fleet.plan";
+    /// 1.1 added `foreign` to a change.
+    const VERSION: Version = Version { major: 1, minor: 1 };
 }
 
 impl Plan {
@@ -289,6 +323,58 @@ pub struct Refusal {
 }
 
 impl Observed {
+    /// The text of a link that Fleet did not make and could take over, or `None` if there
+    /// is no such link. An error says why it has to be left alone.
+    pub fn foreign(&self, name: &LinkName, identity: &Identity) -> Result<Option<&str>, Error> {
+        let Some(link) = self.links.get(name).filter(|link| self.is_foreign(link)) else {
+            return Ok(None);
+        };
+        self.known(name, link, identity)?;
+        match &link.place {
+            // It has to be possible to put back the same.
+            Place::Link(to) if to.contains(char::REPLACEMENT_CHARACTER) => {
+                let message = "a link that Fleet did not make leads to a path that is not UTF-8";
+                Err(Error::new(ErrorCode::NotManaged, message))
+            }
+            Place::Link(to) => Ok(Some(to)),
+            _ => Ok(None),
+        }
+    }
+
+    fn is_foreign(&self, link: &ObservedLink) -> bool {
+        matches!(&link.place, Place::Link(to) if !to.starts_with(&format!("{}/", self.releases)))
+    }
+
+    /// What Fleet knows about this path, if that is about a link of ours.
+    fn known<'a>(
+        &self,
+        name: &LinkName,
+        link: &'a ObservedLink,
+        identity: &Identity,
+    ) -> Result<Option<&'a Recorded>, Error> {
+        let unknown = |why: &str| Err(Error::new(ErrorCode::NotManaged, why));
+        let folder = self.folder.as_ref().map_err(|e| e.reason.clone())?;
+        let recorded = link.recorded.as_ref().map_err(Error::clone)?.as_ref();
+        let Some(Recorded { record, .. }) = recorded else {
+            return Ok(None);
+        };
+        if record.owner != identity.owner || record.target != identity.target() {
+            let by = &record.target;
+            let message = format!(
+                "it is managed for {} by the installation {} of {}",
+                record.owner, by.instance, by.id
+            );
+            return Err(Error::new(ErrorCode::ForeignOwner, message));
+        }
+        if record.path != folder.at(name) {
+            return unknown("Fleet's record of it is about another path");
+        }
+        if record.package.name.link() != *name {
+            return unknown("Fleet's record of it is about a skill with another name");
+        }
+        Ok(recorded)
+    }
+
     /// The record of a link that is provably ours, or `None` if the name is
     /// free. An error says why the name has to be left alone.
     pub fn managed(
@@ -297,7 +383,7 @@ impl Observed {
         identity: &Identity,
     ) -> Result<Option<&OwnerRecord>, Error> {
         let unknown = |why: &str| Err(Error::new(ErrorCode::NotManaged, why));
-        let folder = self.folder.as_ref().map_err(|e| e.reason.clone())?;
+        self.folder.as_ref().map_err(|e| e.reason.clone())?;
         let not_looked = || Error::new(ErrorCode::Internal, "nobody looked what is there");
         let link = self.links.get(name).ok_or_else(not_looked)?;
         let to = match &link.place {
@@ -305,29 +391,15 @@ impl Observed {
             Place::File => return unknown("a file that Fleet did not make is in the way"),
             Place::Folder => return unknown("a folder that Fleet did not make is in the way"),
             Place::Other => return unknown("something that Fleet did not make is in the way"),
-            Place::Link(to) if !to.starts_with(&format!("{}/", self.releases)) => {
-                return unknown(&format!("a link that Fleet did not make leads to {to:?}"));
+            Place::Link(to) if self.is_foreign(link) => {
+                return unknown(&format!(
+                    "a link that Fleet did not make leads to {to:?}; 'fleet sync --take-over' \
+                     replaces it"
+                ));
             }
             Place::Link(to) => Some(to),
         };
-        let recorded = link.recorded.as_ref().map_err(Error::clone)?.as_ref();
-        if let Some(Recorded { record, .. }) = recorded {
-            if record.owner != identity.owner || record.target != identity.target() {
-                let by = &record.target;
-                let message = format!(
-                    "it is managed for {} by the installation {} of {}",
-                    record.owner, by.instance, by.id
-                );
-                return Err(Error::new(ErrorCode::ForeignOwner, message));
-            }
-            if record.path != folder.at(name) {
-                return unknown("Fleet's record of it is about another path");
-            }
-            if record.package.name.link() != *name {
-                return unknown("Fleet's record of it is about a skill with another name");
-            }
-        }
-        match (to, recorded) {
+        match (to, self.known(name, link, identity)?) {
             // With a record, somebody removed the link. The name is free.
             (None, _) => Ok(None),
             (Some(_), None) => unknown("it leads to a release, but Fleet has no record of it"),
@@ -351,13 +423,15 @@ pub enum Decision {
     Change(Box<PlanBody>),
 }
 
-/// What has to change to install one skill, or why that cannot be done.
+/// What has to change to install one skill, or why that cannot be done. A link that
+/// Fleet did not make is only replaced if `take_over`.
 pub fn decide(
     desired: &Desired,
     identity: &Identity,
     product: &ProductId,
     skill: &PackageName,
     observed: &Observed,
+    take_over: bool,
 ) -> Result<Decision, Error> {
     let folder = match &observed.folder {
         Ok(folder) => folder,
@@ -367,8 +441,16 @@ pub fn decide(
     let (mut relies_on, mut installed_as) = (Vec::new(), Vec::new());
     for package in desired.closure(skill)? {
         let name = package.name.link();
-        let before = match observed.managed(&name, identity) {
-            Ok(record) => record.map(|record| &record.package),
+        let foreign = match take_over {
+            true => observed.foreign(&name, identity),
+            false => Ok(None),
+        };
+        let found = foreign.and_then(|foreign| match foreign {
+            Some(_) => Ok((None, foreign)),
+            None => Ok((observed.managed(&name, identity)?, None)),
+        });
+        let (before, foreign) = match found {
+            Ok((record, foreign)) => (record.map(|record| &record.package), foreign),
             Err(reason) => {
                 let path = folder.at(&name);
                 refused.push(Refusal { path, reason });
@@ -395,6 +477,7 @@ pub fn decide(
             name,
             before: before.map(|before| before.tree.clone()),
             after: Some(package.tree.clone()),
+            foreign: foreign.map(Into::into),
         });
         packages.extend(before.cloned().map(Package::sorted));
         packages.push(package.clone().sorted());

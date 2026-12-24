@@ -97,9 +97,11 @@ Commands:
                                   Show processor, memory and disk use; --refresh measures first
   status --all [--config PATH] [--refresh]
                                   The same for this computer and all targets at once
-  sync [--target ID] [--config PATH]
+  sync [--target ID] [--config PATH] [--take-over] [--dry-run]
                                   Make every computer as the configuration says, without a
-                                  question. It gives the ID that 'rollback' undoes it with
+                                  question. It gives the ID that 'rollback' undoes it with.
+                                  --take-over also replaces links that Fleet did not make,
+                                  --dry-run only shows what would change
   tools [--target ID] [--config PATH]
                                   Show which tools of your configuration Homebrew has, which
                                   are missing or outdated, and what else has the same command

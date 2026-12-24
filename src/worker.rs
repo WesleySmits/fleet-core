@@ -141,8 +141,8 @@ pub struct Opening {
 
 impl Message for Request {
     const SCHEMA: &'static str = "fleet.request";
-    /// 1.1: `look`, and four about operations.
-    /// 1.2: the question `tools`.
+    /// 1.1: `look`, and four about operations. 1.2: the question `tools`, and `take_over`
+    /// in a question.
     const VERSION: Version = Version { major: 1, minor: 2 };
 }
 
@@ -179,8 +179,8 @@ pub enum Reply {
 
 impl Message for Reply {
     const SCHEMA: &'static str = "fleet.reply";
-    /// 1.1: `progress`, `seen`, `proposed` and `operation`, and two error codes.
-    /// 1.2: the answer `tools`.
+    /// 1.1: `progress`, `seen`, `proposed` and `operation`, and two error codes. 1.2:
+    /// the answer `tools`, and `foreign` in a plan and a report.
     const VERSION: Version = Version { major: 1, minor: 2 };
 }
 

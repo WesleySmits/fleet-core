@@ -48,7 +48,7 @@ pub fn text(plan: &Plan, report: &RunReport, route: Option<&Route>) -> String {
     }
     let _ = writeln!(text, "\nSkills folder: {}", quoted(&report.folder));
     for link in &report.links {
-        let side = |tree| plan::side(&plan.body, &link.name, tree);
+        let side = |tree| plan::side(&plan.body, &link.name, tree, link.foreign.as_deref());
         let _ = writeln!(
             text,
             "  {}\n    before:  {}\n    planned: {}\n    journal: {}",

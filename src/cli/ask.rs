@@ -59,6 +59,7 @@ pub fn run(
         target,
         product,
         skill,
+        take_over: false,
     };
     let mut reply = answer(&state_root(|name| var_os(name))?, &checked, desired, ask)?;
     let used = quoted(&checked.report.config);

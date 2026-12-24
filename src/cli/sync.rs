@@ -3,10 +3,10 @@ use std::fmt::Write as _;
 use std::io::{self, Write as _};
 
 use fleet::config::pin;
-use fleet::error::{Error, ErrorCode};
+use fleet::error::{Error, ErrorCode, quoted};
 use fleet::model::RunId;
 use fleet::store::{Lock, Store, state_root};
-use fleet::sync::{Computer, LOCK, Outcome, Skill, Synced, sync};
+use fleet::sync::{Computer, LOCK, Outcome, Skill, Synced, TakenOver, Wish, sync};
 use lexopt::{Arg, ValueExt as _};
 
 use super::{Lost, Reply, config, once, usage};
@@ -15,12 +15,15 @@ use super::{Lost, Reply, config, once, usage};
 /// places what the configuration asks for without a question.
 pub fn run(mut args: lexopt::Parser) -> Result<Reply, Error> {
     let (mut target, mut option) = (None, None);
+    let (mut take_over, mut is_dry_run) = (false, false);
     while let Some(arg) = args.next().map_err(usage)? {
         match arg {
             Arg::Long("target") => {
                 let value = args.value().map_err(usage)?;
                 once(&mut target, "--target", value.parse().map_err(usage)?)?;
             }
+            Arg::Long("take-over") => take_over = true,
+            Arg::Long("dry-run") => is_dry_run = true,
             Arg::Long("config") => once(&mut option, "--config", args.value().map_err(usage)?)?,
             other => return Err(usage(other.unexpected())),
         }
@@ -43,7 +46,12 @@ pub fn run(mut args: lexopt::Parser) -> Result<Reply, Error> {
             short(id)
         ))
     };
-    let synced = sync(&root, &store, desired, &sources, target.as_ref(), &tell);
+    let wish = Wish {
+        only: target.as_ref(),
+        take_over,
+        is_dry_run,
+    };
+    let synced = sync(&root, &store, desired, &sources, wish, &tell);
     let mut synced = synced.map_err(|e| match pinned.packages[..] {
         [] => e,
         _ => Error::new(e.code, format!("{e}; before that, fleet.lock was updated")),
@@ -105,10 +113,14 @@ pub fn reply(synced: &Synced, is_undo: bool) -> Result<Reply, Error> {
     }
     let mut skills = synced.computers.iter().flat_map(|c| &c.skills);
     let has_conflict = skills.clone().any(|s| s.outcome == Outcome::Conflict);
+    let is_dry_run = skills.clone().any(|s| s.outcome == Outcome::Planned);
     text += &match (&synced.id, synced.exit_code()) {
         (Some(id), _) => format!("To undo all of this{place}: fleet rollback {}\n", short(id)),
         // A part of it can still be there.
         (None, _) if has_conflict => String::new(),
+        (None, _) if is_dry_run => {
+            format!("This only looked. Nothing was changed{place}.\n")
+        }
         (None, 0) if is_undo => "Everything is as it was before. Nothing was changed.\n".into(),
         (None, 0) => {
             format!("Everything is as the configuration says. Nothing was changed{place}.\n")
@@ -133,6 +145,7 @@ fn block(computer: &Computer, is_undo: bool) -> String {
             Outcome::Unchanged => continue,
             Outcome::Changed if is_undo => "put back",
             Outcome::Changed => "placed",
+            Outcome::Planned => "would place",
             Outcome::Refused => "refused",
             Outcome::Conflict => "conflict",
             Outcome::Unknown => "unknown",
@@ -144,6 +157,10 @@ fn block(computer: &Computer, is_undo: bool) -> String {
             let _ = write!(text, "{run}\n    {}: {reason}", reason.code);
         }
         text.push('\n');
+        for TakenOver { path, to } in &skill.taken_over {
+            let (path, to) = (quoted(path), quoted(to));
+            let _ = writeln!(text, "    in the place of the link {path} to {to}");
+        }
     }
     let is_right = |skill: &&Skill| skill.outcome == Outcome::Unchanged;
     let right = computer.skills.iter().filter(is_right).count();

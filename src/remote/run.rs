@@ -158,7 +158,7 @@ pub fn rollback(
 
 /// Installs all of these on one computer without a question, because the
 /// configuration asks for them. `start` is called before a run can start, and
-/// prevents that with an error. `told` hears how each ended. An error is about the
+/// prevents that with an error. Without it, this only makes the plans. `told` hears how each ended. An error is about the
 /// computer: nothing was done for those that `told` did not hear about.
 pub fn install_all(
     store: &Store,
@@ -166,7 +166,7 @@ pub fn install_all(
     sources: &str,
     id: &TargetId,
     asks: &[Ask],
-    start: impl Fn(&Ask, &RunId) -> Result<(), Error>,
+    start: Option<impl Fn(&Ask, &RunId) -> Result<(), Error>>,
     told: impl FnMut(&Ask, Ended),
 ) -> Result<(), Error> {
     let route = route(desired, id)?;
@@ -213,7 +213,7 @@ pub fn rollback_all<T>(
     };
     let start = |(one, _): &(&T, Sent), run: &RunId| start(one, run);
     let told = |(one, _): &(&T, Sent), ended| told(one, ended);
-    each(store, route, &paired, &known, propose, start, told)
+    each(store, route, &paired, &known, propose, Some(start), told)
 }
 
 fn gone(run: &RunId) -> Error {
@@ -229,7 +229,7 @@ fn each<T>(
     paired: &Paired,
     mut left: &[T],
     propose: impl Fn(&mut Talk, &T) -> Result<Answer, Error>,
-    start: impl Fn(&T, &RunId) -> Result<(), Error>,
+    start: Option<impl Fn(&T, &RunId) -> Result<(), Error>>,
     mut told: impl FnMut(&T, Ended),
 ) -> Result<(), Error> {
     let mut has_waited = false;
@@ -239,6 +239,9 @@ fn each<T>(
             while let [one, rest @ ..] = left {
                 run = None;
                 let done = propose(talk, one).and_then(|answer| {
+                    let Some(start) = &start else {
+                        return Ok(Finished::Not(answer));
+                    };
                     let approve = |plan: &Plan, clock: &dyn Fn() -> Millis| granted(plan, clock());
                     talk.finish(answer, approve, |plan| {
                         run = Some(plan.run.clone());
@@ -408,8 +411,9 @@ impl Talk<'_> {
         match &mut answer.outcome {
             Outcome::Planned(plan) => {
                 let now = self.now();
+                let (skill, take_over) = (&ask.skill, ask.take_over);
                 self.there
-                    .check_install(plan, desired, product, &ask.skill, now)?;
+                    .check_install(plan, desired, product, skill, take_over, now)?;
                 self.is_new(&plan.run)?;
                 plan.sources = Some(sources.into());
             }

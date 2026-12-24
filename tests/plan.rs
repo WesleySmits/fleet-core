@@ -1203,14 +1203,14 @@ fn folder() -> Folder {
     }
 }
 
-fn judge(desired: &Desired, links: [(&str, ObservedLink); 2]) -> Decision {
+fn judge(desired: &Desired, links: [(&str, ObservedLink); 2], take_over: bool) -> Decision {
     let observed = Observed {
         folder: Ok(folder()),
         releases: RELEASES.into(),
         links: links.map(|(name, l)| (name.parse().unwrap(), l)).into(),
     };
     let (product, skill) = ("codex".parse().unwrap(), SKILL.parse().unwrap());
-    decide(desired, &identity(), &product, &skill, &observed).unwrap()
+    decide(desired, &identity(), &product, &skill, &observed, take_over).unwrap()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1218,6 +1218,8 @@ enum Verdict {
     Add,
     Keep,
     Replace,
+    /// A link of somebody else, which is refused unless somebody asked to take it over.
+    Take,
     Refuse,
 }
 
@@ -1272,6 +1274,11 @@ fn combinations(name: &str) -> Vec<(ObservedLink, Verdict)> {
                         (Place::Absent, Some(_), _) if blocked.is_none() => Verdict::Add,
                         (_, Some("2"), true) => Verdict::Keep,
                         (_, _, true) if blocked.is_none() => Verdict::Replace,
+                        (Place::Link(to), Some(_), _)
+                            if blocked.is_none() && !to.starts_with(&format!("{RELEASES}/")) =>
+                        {
+                            Verdict::Take
+                        }
                         _ => Verdict::Refuse,
                     };
                     let recorded = |record| Recorded {
@@ -1302,13 +1309,14 @@ fn the_decision_follows_the_rules_for_every_combination() {
             Verdict::Add,
             Verdict::Keep,
             Verdict::Replace,
+            Verdict::Take,
             Verdict::Refuse,
         ];
         let of = |kind| all.iter().filter(move |(_, v)| *v == kind).take(2).cloned();
         kinds.into_iter().flat_map(of).collect::<Vec<_>>()
     };
     let (few_notes, few_others) = (some(&notes), some(&others));
-    assert_eq!((few_notes.len(), few_others.len()), (7, 7));
+    assert_eq!((few_notes.len(), few_others.len()), (9, 9));
     let pairs = notes
         .iter()
         .flat_map(|n| few_others.iter().map(move |o| (n, o)));
@@ -1319,9 +1327,14 @@ fn the_decision_follows_the_rules_for_every_combination() {
     );
 
     let mut seen = Vec::new();
-    for (note, other) in pairs {
+    let pairs = pairs.flat_map(|pair| [(pair, false), (pair, true)]);
+    for ((note, other), take_over) in pairs {
         let links = [("format-note", note.0.clone()), ("other", other.0.clone())];
-        let decision = judge(&desired, links);
+        let decision = judge(&desired, links, take_over);
+        let [note, other] = [note, other].map(|(link, verdict)| match verdict {
+            Verdict::Take if !take_over => (link, Verdict::Refuse),
+            verdict => (link, *verdict),
+        });
         // The required package comes first.
         let expected = [("other", other.1), ("format-note", note.1)];
         let of = |wanted: &[Verdict]| {
@@ -1329,7 +1342,7 @@ fn the_decision_follows_the_rules_for_every_combination() {
             names.map(|(name, _)| *name).collect::<Vec<_>>()
         };
         let refused = of(&[Verdict::Refuse]);
-        let changed = of(&[Verdict::Add, Verdict::Replace]);
+        let changed = of(&[Verdict::Add, Verdict::Replace, Verdict::Take]);
         match &decision {
             Decision::Refused(refusals) => assert_eq!(refusals.len(), refused.len()),
             Decision::Unchanged(_) => assert!(refused.is_empty() && changed.is_empty()),
@@ -1340,8 +1353,10 @@ fn the_decision_follows_the_rules_for_every_combination() {
                 let kept = body.relies_on.iter().map(|link| link.name.as_str());
                 assert_eq!(kept.collect::<Vec<_>>(), of(&[Verdict::Keep]));
                 for change in &body.changes {
-                    let is_new = of(&[Verdict::Add]).contains(&change.name.as_str());
+                    let is = |verdict| of(&[verdict]).contains(&change.name.as_str());
+                    let is_new = is(Verdict::Add) || is(Verdict::Take);
                     assert_eq!(change.before.is_none(), is_new);
+                    assert_eq!(change.foreign.is_some(), is(Verdict::Take));
                     assert_ne!(change.before, change.after);
                     let trees = change.before.iter().chain(&change.after);
                     assert!(
@@ -1361,7 +1376,7 @@ fn the_decision_follows_the_rules_for_every_combination() {
     }
     seen.sort_by_key(|pair| format!("{pair:?}"));
     seen.dedup();
-    assert_eq!(seen.len(), 16);
+    assert_eq!(seen.len(), 25);
 }
 
 #[test]
@@ -1376,7 +1391,7 @@ fn a_folder_that_cannot_be_used_decides_alone() {
         links: BTreeMap::new(),
     };
     let (product, skill) = ("codex".parse().unwrap(), SKILL.parse().unwrap());
-    let decision = decide(&desired(), &identity(), &product, &skill, &observed);
+    let decision = decide(&desired(), &identity(), &product, &skill, &observed, true);
     assert_eq!(decision, Ok(Decision::Refused(vec![refusal])));
 }
 
@@ -1386,7 +1401,7 @@ fn body(desired: &Desired) -> PlanBody {
         let mut found = all.filter(|(_, verdict)| *verdict == Verdict::Add);
         (name, found.next().unwrap().0)
     };
-    match judge(desired, [add("format-note"), add("other")]) {
+    match judge(desired, [add("format-note"), add("other")], false) {
         Decision::Change(body) => *body,
         other => panic!("{other:?}"),
     }
@@ -1450,7 +1465,7 @@ fn the_order_of_files_does_not_matter() {
 
 #[test]
 fn everything_that_matters_changes_the_digest() {
-    let changes: [fn(&mut PlanBody); 27] = [
+    let changes: [fn(&mut PlanBody); 28] = [
         |b| {
             b.action = PlanAction::Rollback {
                 reverses: RunId::from_random([1; 16]),
@@ -1476,6 +1491,7 @@ fn everything_that_matters_changes_the_digest() {
         |b| b.changes[0].before = Some(Digest::of(b"x")),
         |b| b.changes[0].after = Some(Digest::of(b"x")),
         |b| b.changes[0].after = None,
+        |b| b.changes[0].foreign = Some("/elsewhere".into()),
         |b| b.changes.reverse(),
         |b| b.relies_on.clear(),
         |b| b.relies_on[0].name = "x".parse().unwrap(),

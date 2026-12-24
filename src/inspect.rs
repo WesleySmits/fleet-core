@@ -1,17 +1,18 @@
 //! What a run did according to its journal and plan, and what is there now.
 //! Only reads.
 
+use std::ffi::OsStr;
 use std::io::ErrorKind;
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
 use crate::apply::{probe_names, stored, temporary_name};
-use crate::contract::Message;
+use crate::contract::{Message, Version};
 use crate::error::{Error, ErrorCode};
 use crate::model::{
     ChangeState, Digest, History, LeftAlone, LinkChange, LinkName, Millis, Plan, PlanAction, RunId,
-    RunState, Target, release_path,
+    RunState, Target,
 };
 use crate::store::Store;
 
@@ -45,6 +46,8 @@ pub struct RunReport {
 
 impl Message for RunReport {
     const SCHEMA: &'static str = "fleet.run-report";
+    /// 1.1 added `foreign` to a link.
+    const VERSION: Version = Version { major: 1, minor: 1 };
 }
 
 impl RunReport {
@@ -82,6 +85,10 @@ pub struct LinkReport {
     /// The release that the link leads to, `None` for no link.
     pub before: Option<Digest>,
     pub after: Option<Digest>,
+    /// The link that Fleet did not make on the side without a release. It is left out
+    /// if there is none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub foreign: Option<String>,
     /// What the journal proves about this change.
     pub change: ChangeState,
     /// Only `inspect` and `reconcile` look.
@@ -154,6 +161,7 @@ fn tell(plan: &Plan, history: Option<&History>) -> RunReport {
         name: change.name.clone(),
         before: change.before.clone(),
         after: change.after.clone(),
+        foreign: change.foreign.clone(),
         change: history.map_or(ChangeState::NotStarted, |history| history.change(number)),
         now: None,
     });
@@ -185,21 +193,20 @@ fn look(store: &Store, plan: &Plan, change: &LinkChange) -> Now {
         Err(e) if e.kind() == ErrorKind::InvalidInput => return Now::SomethingElse,
         Err(_) => return Now::Unreadable,
     };
-    for (side, now) in [
-        (&change.after, Now::AsAfter),
-        (&change.before, Now::AsBefore),
+    let [before, after] = change.texts(&body.releases);
+    for (side, text, now) in [
+        (&change.after, after, Now::AsAfter),
+        (&change.before, before, Now::AsBefore),
     ] {
-        match (side, &found) {
-            (None, None) => return now,
-            (Some(tree), Some(link))
-                if link.as_os_str() == release_path(&body.releases, tree).as_str() =>
-            {
-                let package = body.package(&change.name, tree);
-                let intact = package.is_some_and(|p| store.verify_release(tree, &p.files).is_ok());
-                return if intact { now } else { Now::Modified };
-            }
-            _ => {}
+        if found.as_deref().map(Path::as_os_str) != text.as_deref().map(OsStr::new) {
+            continue;
         }
+        let Some(tree) = side else {
+            return now;
+        };
+        let package = body.package(&change.name, tree);
+        let intact = package.is_some_and(|p| store.verify_release(tree, &p.files).is_ok());
+        return if intact { now } else { Now::Modified };
     }
     match found {
         None => Now::Nothing,

@@ -63,6 +63,7 @@ fn ask() -> Ask {
         target: id(),
         product: None,
         skill: SKILL.parse().unwrap(),
+        take_over: false,
     }
 }
 
@@ -548,6 +549,7 @@ const LIES: &[Lie] = {
                     name,
                     before,
                     after,
+                    foreign: None,
                 });
             });
         }),

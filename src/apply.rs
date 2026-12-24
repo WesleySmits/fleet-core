@@ -358,7 +358,7 @@ impl<'a> Work<'a> {
         let body = &self.plan.body;
         let changes = body.changes.iter().map(|change| match side {
             Direction::Forward => (&change.name, change.after.as_ref(), Some(change)),
-            Direction::Back => (&change.name, change.before.as_ref(), None),
+            Direction::Back => (&change.name, change.before.as_ref(), Some(change)),
         });
         let relies_on = body.relies_on.iter();
         let relies_on = relies_on.map(|link| (&link.name, Some(&link.tree), None));
@@ -376,11 +376,19 @@ impl<'a> Work<'a> {
         }
         let (mut previous, mut reasons, mut left) = (Vec::new(), Vec::new(), Vec::new());
         for (name, tree, changed) in expected {
-            let found = match changed {
-                Some(change) => self.check_changed(&observed, change).map(|()| None),
-                None => observed.managed(name, self.identity).and_then(|record| {
+            let differs = || outdated("it is not as it was when the plan was made");
+            let foreign = changed.and_then(LinkChange::taken);
+            let found = match (changed, side) {
+                (Some(change), Direction::Forward) => {
+                    self.check_changed(&observed, change).map(|()| None)
+                }
+                _ if foreign.is_some() => match observed.foreign(name, self.identity) {
+                    Ok(found) if found != foreign => Err(differs()),
+                    found => found.map(|_| None),
+                },
+                _ => observed.managed(name, self.identity).and_then(|record| {
                     if record.map(|r| &r.package.tree) != tree {
-                        return Err(outdated("it is not as it was when the plan was made"));
+                        return Err(differs());
                     }
                     Ok(record.map(|r| r.run.clone()))
                 }),
@@ -412,7 +420,8 @@ impl<'a> Work<'a> {
     /// Whether this link was changed, and the releases on both sides are intact.
     /// The records of owners say nothing about it yet.
     fn check_changed(&self, observed: &Observed, change: &LinkChange) -> Result<(), Error> {
-        let place = self.link(&change.after).map_or(Place::Absent, Place::Link);
+        let [_, after] = self.texts(change);
+        let place = after.map_or(Place::Absent, Place::Link);
         if observed.links[&change.name].place != place {
             let message = "it is not what this run left there";
             return Err(Error::new(ErrorCode::NotManaged, message));
@@ -455,8 +464,7 @@ impl<'a> Work<'a> {
         step: Step,
         change: &LinkChange,
     ) -> Result<Result<(), Failed>, Stopped> {
-        let (from, to) = sides(change, step.direction);
-        if let Some(tree) = from
+        if let (Some(tree), _) = sides(change, step.direction)
             && let Err(reason) = self.check_release(change, tree)
         {
             let is_stuck = false;
@@ -464,7 +472,7 @@ impl<'a> Work<'a> {
         }
         let name = change.name.as_str();
         let spare = temporary_name(&self.plan.run, step.change);
-        let (from, to) = (self.link(from), self.link(to));
+        let (from, to) = self.sides(change, step.direction);
         let made = link::change(folder, name, &spare, from.as_deref(), to.as_deref());
         // Also after a failure, because names can have moved and come back.
         flush(folder)?;
@@ -503,7 +511,8 @@ impl<'a> Work<'a> {
         for (number, change) in self.changes() {
             let is_undone = self.history().change(number) == ChangeState::Undone;
             let name = change.name.as_str();
-            match link::holds(folder, name, self.link(&change.before).as_deref()) {
+            let [before, _] = self.texts(change);
+            match link::holds(folder, name, before.as_deref()) {
                 Ok(true) => {}
                 other => {
                     left.push(self.path(name));
@@ -516,9 +525,8 @@ impl<'a> Work<'a> {
                 left.push(self.path(&spare));
             }
             // An edit after the last look, in a release without a link now.
-            let is_edited = self
-                .link(&change.after)
-                .is_some_and(|l| edited.contains(&l));
+            let after = change.after.as_ref().map(|tree| self.release(tree));
+            let is_edited = after.is_some_and(|release| edited.contains(&release));
             stuck.extend((is_undone && is_edited).then_some(ErrorCode::ModifiedRelease));
         }
         for link in &self.plan.body.relies_on {
@@ -578,9 +586,9 @@ impl<'a> Work<'a> {
         {
             let name = change.name.as_str();
             let state = self.history().change(number);
-            let new = self.link(&change.after);
+            let [old, new] = self.texts(change);
             let is_new = || new.is_some() && link::holds(folder, name, new.as_deref()) == Ok(true);
-            let is_old = || link::holds(folder, name, self.link(&change.before).as_deref());
+            let is_old = || link::holds(folder, name, old.as_deref());
             let was_written = || match read_owner(self.store, &self.path(name)) {
                 Ok(Some(record)) => record.run == self.plan.run,
                 // Without a new link, this run removed it.
@@ -688,8 +696,18 @@ impl<'a> Work<'a> {
         format!("{}/{name}", self.plan.body.folder.path)
     }
 
-    fn link(&self, tree: &Option<Digest>) -> Option<String> {
-        tree.as_ref().map(|tree| self.release(tree))
+    /// What the link says before and after this change.
+    fn texts(&self, change: &LinkChange) -> [Option<String>; 2] {
+        change.texts(&self.plan.body.releases)
+    }
+
+    /// The same for one step: what it starts from and what it makes.
+    fn sides(&self, change: &LinkChange, step: Direction) -> (Option<String>, Option<String>) {
+        let [before, after] = self.texts(change);
+        match step {
+            Direction::Forward => (before, after),
+            Direction::Back => (after, before),
+        }
     }
 
     fn release(&self, tree: &Digest) -> String {

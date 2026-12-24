@@ -338,6 +338,7 @@ fn ask() -> Ask {
         target: "desk".parse().unwrap(),
         product: None,
         skill: "example/other".parse().unwrap(),
+        take_over: false,
     }
 }
 

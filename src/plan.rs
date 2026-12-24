@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{self, Read as _};
+use std::ops::Not;
 use std::os::fd::OwnedFd;
 use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
@@ -13,7 +14,7 @@ use rustix::io::Errno;
 use serde::{Deserialize, Serialize};
 
 use crate::config;
-use crate::contract::{Message, decode, encode};
+use crate::contract::{Message, Version, decode, encode};
 use crate::error::{Error, ErrorCode};
 use crate::model::{
     Decision, Desired, DesiredTarget, Digest, Folder, Identity, InstanceId, LinkName, Millis,
@@ -33,6 +34,10 @@ pub struct Ask {
     /// Only this product. A plan needs exactly one.
     pub product: Option<ProductId>,
     pub skill: PackageName,
+    /// Also where there is a link that Fleet did not make. It is left out if not, as in
+    /// every question from before this existed.
+    #[serde(default, skip_serializing_if = "Not::not")]
+    pub take_over: bool,
 }
 
 /// The answer to `fleet plan`.
@@ -47,6 +52,8 @@ pub struct Answer {
 
 impl Message for Answer {
     const SCHEMA: &'static str = "fleet.plan-answer";
+    /// 1.1 added `foreign` to a change.
+    const VERSION: Version = Version { major: 1, minor: 1 };
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -92,7 +99,7 @@ pub fn propose(
         skill: skill.clone(),
         outcome,
     };
-    let body = match decide(desired, &identity, product, skill, &observed)? {
+    let body = match decide(desired, &identity, product, skill, &observed, ask.take_over)? {
         Decision::Unchanged(installed_as) => return Ok(answer(Outcome::Unchanged(installed_as))),
         Decision::Refused(refusals) => return Ok(answer(Outcome::Refused(refusals))),
         Decision::Change(body) => body,

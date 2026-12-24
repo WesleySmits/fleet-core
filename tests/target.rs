@@ -99,6 +99,7 @@ fn ask() -> Ask {
         target: "desk".parse().unwrap(),
         product: Some("codex".parse().unwrap()),
         skill: SKILL.parse().unwrap(),
+        take_over: false,
     }
 }
 

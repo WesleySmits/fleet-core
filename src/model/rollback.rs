@@ -36,6 +36,9 @@ pub fn reverse(
         return Ok(Decision::Refused(vec![Refusal { path, reason }]));
     }
     let is_before = |change: &LinkChange| match &change.before {
+        None if change.foreign.is_some() => {
+            observed.foreign(&change.name, identity) == Ok(change.foreign.as_deref())
+        }
         None => observed.links[&change.name].place == Place::Absent,
         Some(tree) => matches!(observed.managed(&change.name, identity),
             Ok(Some(record)) if record.package.tree == *tree),
@@ -47,12 +50,13 @@ pub fn reverse(
     let mut refused = Vec::new();
     let mut refuse = |path, reason| refused.push(Refusal { path, reason });
     for change in &body.changes {
-        if let Err(reason) = is_after(
-            run,
-            change,
-            observed.managed(&change.name, identity),
-            makers,
-        ) {
+        let foreign = change.foreign.as_deref().filter(|_| change.after.is_none());
+        let found = match foreign {
+            Some(_) if observed.foreign(&change.name, identity) == Ok(foreign) => Ok(None),
+            Some(_) => Err(outdated("it is not what this run left there".into())),
+            None => observed.managed(&change.name, identity),
+        };
+        if let Err(reason) = is_after(run, change, found, makers) {
             refuse(folder.at(&change.name), reason);
         }
         if let (Some(tree), Some(reason)) = (&change.before, &observed.links[&change.name].blocked)
@@ -116,11 +120,7 @@ pub fn reverse(
         return Ok(Decision::Refused(refused));
     }
 
-    let changes = body.changes.iter().rev().map(|change| LinkChange {
-        name: change.name.clone(),
-        before: change.after.clone(),
-        after: change.before.clone(),
-    });
+    let changes = body.changes.iter().rev().map(LinkChange::reversed);
     Ok(Decision::Change(Box::new(PlanBody {
         action: PlanAction::Rollback {
             reverses: run.run.clone(),

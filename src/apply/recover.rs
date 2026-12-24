@@ -254,8 +254,8 @@ impl Work<'_> {
     ) -> Result<Result<bool, Failed>, Stopped> {
         let name = change.name.as_str();
         let spare = &temporary_name(&self.plan.run, step.change);
-        let (from_tree, to_tree) = sides(change, step.direction);
-        let (from, to) = (self.link(from_tree), self.link(to_tree));
+        let (_, to_tree) = sides(change, step.direction);
+        let (from, to) = self.sides(change, step.direction);
         let (from, to) = (from.as_deref(), to.as_deref());
         let held = |name| link::look(folder, name, from, to).map_err(|e| (name, e));
         let (at_name, at_spare) = match (held(name), held(spare)) {
