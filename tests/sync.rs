@@ -18,8 +18,8 @@ mod world;
 
 use std::fs;
 use std::io::{self, BufRead, Write};
-use std::os::unix::fs::symlink;
-use std::path::Path;
+use std::os::unix::fs::{PermissionsExt, symlink};
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::thread;
 use std::time::Duration;
@@ -35,7 +35,7 @@ use fleet::plan::{self, Answer};
 use fleet::sync::{LOCK, Outcome, Synced};
 use fleet::worker::Reply;
 use route::*;
-use talk::{answers, next, reply};
+use talk::{answers, next, offer_args, reply, stored_offer};
 use terminal::{bystanders, bystanders_now, claimed, names};
 use world::*;
 
@@ -1165,4 +1165,366 @@ fn a_conflict_is_told_with_what_shows_it() {
     let end = format!("; 'fleet inspect {run}' says what it left\n");
     assert!(text.ends_with(&end), "{text}");
     assert_eq!(fs::read_to_string(&mine).unwrap(), "mine");
+}
+
+/// Three programs that each read their instructions under a name of their own.
+const PROGRAMS: [(&str, &str); 3] = [
+    ("claude", "CLAUDE.md"),
+    ("codex", "AGENTS.md"),
+    ("gemini", "GEMINI.md"),
+];
+
+/// Where the program on this computer reads its instructions.
+fn home(world: &World, program: usize) -> PathBuf {
+    let (product, name) = PROGRAMS[program];
+    world.path("home").join(product).join(name)
+}
+
+/// The part for all of them, and one for this program.
+fn write_parts(world: &World, general: &str) {
+    fs::create_dir_all(world.path("texts")).unwrap();
+    fs::write(world.path("texts/general.md"), format!("{general}\n\n")).unwrap();
+    for (product, _) in PROGRAMS {
+        let own = world.path("texts").join(format!("{product}.md"));
+        fs::write(own, format!("Only for {product}.\n")).unwrap();
+    }
+}
+
+/// The programs of this target with instructions. Only `codex` has a skill.
+fn programs(target: &str, world: &World) -> String {
+    let mut text = String::new();
+    for (number, (product, _)) in PROGRAMS.into_iter().enumerate() {
+        let file = home(world, number);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let mut skills = world.path("home").join(product).join("skills");
+        if product == "codex" {
+            skills = world.path("skills");
+            text += &format!("[targets.{target}.products.codex]\nprofiles = [\"work\"]\n");
+        } else {
+            fs::create_dir_all(&skills).unwrap();
+            text += &format!("[targets.{target}.products.{product}]\n");
+        }
+        text += &format!(
+            "skills = {skills:?}\n[targets.{target}.products.{product}.instructions]\n\
+             file = {file:?}\nparts = [\"texts/general.md\", \"texts/{product}.md\"]\n"
+        );
+    }
+    text
+}
+
+fn instructed() -> World {
+    let world = World::new();
+    world.pin_alone("1.0.0");
+    write_parts(&world, "Be kind.");
+    configure_programs(&world);
+    world
+}
+
+fn configure_programs(world: &World) {
+    let text = format!(
+        "schema = 1\nowner = \"alice\"\n[targets.desk]\nplatform = \"{}\"\n\
+         transport = \"local\"\n{}[profiles.work]\nskills = [\"{SKILL}\"]\n",
+        fleet::version::platform(),
+        programs("desk", world)
+    );
+    fs::write(world.path("fleet.toml"), text).unwrap();
+}
+
+/// What each program reads now.
+fn read_by_programs(world: &World) -> [Option<String>; 3] {
+    [0, 1, 2].map(|program| fs::read_to_string(home(world, program)).ok())
+}
+
+fn all_say(general: &str) -> [Option<String>; 3] {
+    PROGRAMS.map(|(product, _)| Some(format!("{general}\n\nOnly for {product}.\n")))
+}
+
+#[test]
+fn each_program_gets_its_own_instructions_and_an_undo_brings_the_old_ones_back() {
+    let world = instructed();
+    let out = world.fleet(&["sync"]);
+    let expected = "desk\n  placed: alice/instructions for claude\n  \
+                    placed: example/format-note for codex\n  \
+                    placed: alice/instructions for codex\n  \
+                    placed: alice/instructions for gemini\nTo undo";
+    assert!(stdout(&out).starts_with(expected), "{out:?}");
+    assert_eq!(read_by_programs(&world), all_say("Be kind."));
+    // A link to one read-only file, which has a folder of its own.
+    let release = home(&world, 1).canonicalize().unwrap();
+    assert!(release.starts_with(world.root().join("releases")));
+    assert_eq!(names(release.parent().unwrap()), ["AGENTS.md"]);
+    let mode = fs::metadata(&release).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o444);
+
+    let before = snapshot(&world.path("home"));
+    let (exit, again) = sync(&world);
+    assert_eq!((exit, outcomes(&again)), (Some(0), vec![Unchanged; 4]));
+    assert_eq!((again.id, snapshot(&world.path("home"))), (None, before));
+
+    // Only the part that all of them have.
+    write_parts(&world, "Be brief.");
+    let (exit, second) = sync(&world);
+    let expected = vec![Changed, Unchanged, Changed, Changed];
+    assert_eq!((exit, outcomes(&second)), (Some(0), expected));
+    assert_eq!(read_by_programs(&world), all_say("Be brief."));
+
+    // The text of now is no part of what an undo needs.
+    fs::remove_dir_all(world.path("texts")).unwrap();
+    let (exit, back) = undo(&world, &second.id);
+    assert_eq!((exit, outcomes(&back)), (Some(0), vec![Changed; 3]));
+    assert_eq!(read_by_programs(&world), all_say("Be kind."));
+    let (exit, _) = undo(&world, &back.id);
+    assert_eq!(exit, Some(0));
+    assert_eq!(read_by_programs(&world), all_say("Be brief."));
+}
+
+/// Instructions can be private.
+#[test]
+fn the_text_of_instructions_is_only_where_contents_are() {
+    let world = instructed();
+    write_parts(&world, "PRIVATE");
+    symlink("nowhere", home(&world, 0)).unwrap();
+    let mut said = Vec::new();
+    for args in [
+        &["sync", "--dry-run"][..],
+        &["sync"],
+        &["sync", "--take-over"],
+        &["config", "check"],
+    ] {
+        let (text, out) = world.both(args);
+        said.extend([text.into_bytes(), out.stdout, out.stderr]);
+    }
+    assert!(said.iter().all(|said| !terminal::contains(said, "PRIVATE")));
+    let holds = |folder: &Path| {
+        let all = Command::new("/usr/bin/grep")
+            .args(["-rl", "PRIVATE"])
+            .arg(folder)
+            .output();
+        let all = String::from_utf8(all.unwrap().stdout).unwrap();
+        all.lines().map(PathBuf::from).collect::<Vec<_>>()
+    };
+    let (objects, releases) = (world.root().join("objects"), world.root().join("releases"));
+    let found = holds(&world.root());
+    assert_eq!(found.len(), 6, "{found:?}");
+    assert!(
+        found
+            .iter()
+            .all(|f| f.starts_with(&objects) || f.starts_with(&releases))
+    );
+}
+
+#[test]
+fn links_to_instructions_are_taken_over_and_come_back_as_they_were() {
+    let world = instructed();
+    fs::write(world.path("home/own.md"), "mine").unwrap();
+    let own = world.path("home/own.md");
+    let before = ["../own.md", own.to_str().unwrap(), "../nowhere.md"];
+    for (program, text) in before.into_iter().enumerate() {
+        symlink(text, home(&world, program)).unwrap();
+    }
+    let was = snapshot(&world.path("home"));
+    let (exit, synced) = sync(&world);
+    let expected = vec![Refused, Changed, Refused, Refused];
+    assert_eq!((exit, outcomes(&synced)), (Some(5), expected));
+    assert_eq!(snapshot(&world.path("home")), was);
+
+    let (exit, synced) = read(&world.fleet(&["sync", "--take-over", "--json"]));
+    let expected = vec![Changed, Unchanged, Changed, Changed];
+    assert_eq!((exit, outcomes(&synced)), (Some(0), expected));
+    let paths = [0, 1, 2].map(|program| home(&world, program));
+    let told = paths.iter().map(|path| path.to_str().unwrap()).zip(before);
+    assert_eq!(taken(&synced), told.collect::<Vec<_>>());
+    assert_eq!(read_by_programs(&world), all_say("Be kind."));
+
+    let (exit, back) = undo(&world, &synced.id);
+    assert_eq!((exit, outcomes(&back)), (Some(0), vec![Changed; 3]));
+    let now = paths.each_ref().map(|path| terminal::link_text(path));
+    assert_eq!(now, before.map(|text| Some(text.into())));
+    assert_eq!(fs::read_to_string(&own).unwrap(), "mine");
+}
+
+/// Before the first sync, and after it: an editor often puts a new file in the place of
+/// a link.
+#[test]
+fn instructions_that_somebody_wrote_there_stay() {
+    let world = instructed();
+    fs::write(home(&world, 0), "mine").unwrap();
+    fs::create_dir(home(&world, 1)).unwrap();
+    let refused = |expected: &[Outcome], codes: &[ErrorCode]| {
+        let (exit, synced) = read(&world.fleet(&["sync", "--take-over", "--json"]));
+        assert_eq!((exit, outcomes(&synced)), (Some(5), expected.to_vec()));
+        let skills = synced.computers.iter().flat_map(|c| &c.skills);
+        let reasons = skills.filter_map(|skill| skill.reason.as_ref());
+        assert_eq!(reasons.map(|e| e.code).collect::<Vec<_>>(), codes);
+    };
+    let not_managed = ErrorCode::NotManaged;
+    refused(
+        &[Refused, Changed, Refused, Changed],
+        &[not_managed, not_managed],
+    );
+    assert_eq!(fs::read_to_string(home(&world, 0)).unwrap(), "mine");
+    assert_eq!(names(&home(&world, 1)), [""; 0]);
+
+    fs::remove_file(home(&world, 2)).unwrap();
+    fs::write(home(&world, 2), "mine too").unwrap();
+    // This one is behind a link of Fleet, and was made writable for it.
+    fs::remove_dir(home(&world, 1)).unwrap();
+    refused(
+        &[Refused, Unchanged, Changed, Refused],
+        &[not_managed, not_managed],
+    );
+    let release = home(&world, 1).canonicalize().unwrap();
+    chmod(&release, 0o644);
+    fs::write(&release, "edited").unwrap();
+    write_parts(&world, "Be brief.");
+    refused(
+        &[Refused, Unchanged, Refused, Refused],
+        &[not_managed, ErrorCode::ModifiedRelease, not_managed],
+    );
+    let expected = ["mine", "edited", "mine too"].map(|text| Some(text.into()));
+    assert_eq!(read_by_programs(&world), expected);
+}
+
+/// At every step: the old text or the new one, and a next sync finishes the work.
+#[cfg(feature = "crash-test")]
+#[test]
+fn new_instructions_that_were_interrupted_anywhere_are_settled() {
+    let kills = std::sync::atomic::AtomicUsize::new(0);
+    terminal::each(&[1, 2, 3, 4, 5, 6], |first| {
+        for at in (*first..).step_by(6) {
+            let world = instructed();
+            let sync = |at: usize| {
+                let mut command = world.command(&["sync"]);
+                command.env("FLEET_CRASH_AT", at.to_string());
+                command.env("FLEET_NO_FLUSH", "1").status().unwrap()
+            };
+            assert!(sync(usize::MAX).success());
+            fs::write(world.path("texts/codex.md"), "New.").unwrap();
+            let is_done = sync(at).success();
+            let now = fs::read_to_string(home(&world, 1)).unwrap();
+            let texts = ["Only for codex.", "New."].map(|own| format!("Be kind.\n\n{own}\n"));
+            assert!(texts.contains(&now), "{at}: {now:?}");
+            if is_done {
+                return;
+            }
+            kills.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            if let Some(run) = world.store().unsettled_run().unwrap() {
+                let out = world.fleet(&["reconcile", run.as_str()]);
+                assert_eq!(out.status.code(), Some(0), "{at}: {out:?}");
+            }
+            assert!(sync(usize::MAX).success(), "{at}");
+            assert_eq!(fs::read_to_string(home(&world, 1)).unwrap(), texts[1]);
+        }
+    });
+    let kills = kills.into_inner();
+    assert!(kills > 40, "{kills}");
+}
+
+/// Offers and accepts a pairing with these instruction files on the laptop.
+fn pair_for(two: &Two, files: &[(&str, &Path)]) {
+    let mut args = offer_args(&two.laptop);
+    for (product, _) in PROGRAMS
+        .into_iter()
+        .filter(|(product, _)| *product != "codex")
+    {
+        let folder = two.laptop.path("home").join(product).join("skills");
+        args.extend([
+            "--product".into(),
+            format!("{product}={}", folder.display()),
+        ]);
+    }
+    for (product, file) in files {
+        args.extend([
+            "--instructions".into(),
+            format!("{product}={}", file.display()),
+        ]);
+    }
+    let args: Vec<_> = args.iter().map(String::as_str).collect();
+    let done = two.typed(&two.laptop, &args, "yes\n");
+    assert_eq!(done.exit, Some(0), "{done:?}");
+    for (product, file) in files {
+        let line = format!("      {product}: {file:?}\r\n");
+        assert!(done.screen.contains(&line), "{line} {}", done.screen);
+    }
+    let asks = done.screen.contains("the general instructions");
+    assert_eq!(asks, !files.is_empty(), "{}", done.screen);
+    let code = stored_offer(&two.laptop).unwrap().code;
+    two.hide(code.shown());
+    two.accept(&code).unwrap();
+}
+
+#[test]
+fn another_computer_only_gets_the_instructions_that_it_agreed_to() {
+    let two = Two::new();
+    two.desk.pin_alone("1.0.0");
+    write_parts(&two.desk, "Be kind.");
+    let products = programs("laptop", &two.laptop);
+    let config = fs::read_to_string(two.desk.path("fleet.toml")).unwrap();
+    let start = config.find("profiles = [\"work\"]\n\n[targets").unwrap();
+    let end = config.find("[profiles.work]").unwrap();
+    let config = [&config[..start], &products, &config[end..]].concat();
+    fs::write(two.desk.path("fleet.toml"), &config).unwrap();
+
+    // A pairing from before this existed: the skills arrive all the same.
+    pair_for(&two, &[]);
+    let (exit, synced) = sync(&two.desk);
+    let of = |synced: &Synced, outcome| {
+        let skills = synced.computers[0].skills.iter();
+        let these = skills.filter(|skill| skill.outcome == outcome);
+        let mut these: Vec<_> = these
+            .map(|s| (s.product.to_string(), s.skill.to_string()))
+            .collect();
+        these.sort();
+        these
+    };
+    let text = |product: &str| (product.to_owned(), "alice/instructions".to_owned());
+    let skill = || ("codex".to_owned(), SKILL.to_owned());
+    assert_eq!(exit, Some(5), "{synced:?}");
+    assert_eq!(of(&synced, Changed), [skill()]);
+    assert_eq!(
+        of(&synced, Refused),
+        ["claude", "codex", "gemini"].map(text)
+    );
+    let reasons = synced.computers[0]
+        .skills
+        .iter()
+        .filter_map(|s| s.reason.as_ref());
+    for reason in reasons {
+        assert_eq!(reason.code, ErrorCode::NotPermitted, "{reason}");
+        let text = reason.to_string();
+        assert!(
+            text.contains("--instructions") && text.contains("fleet pair accept laptop"),
+            "{text}"
+        );
+    }
+    assert_eq!(read_by_programs(&two.laptop), [None, None, None]);
+
+    // Two of the three, and one of those is another file than the configuration has.
+    let elsewhere = two.laptop.path("home/AGENTS.md");
+    let first = home(&two.laptop, 0);
+    pair_for(&two, &[("claude", &first), ("codex", &elsewhere)]);
+    let (exit, synced) = sync(&two.desk);
+    assert_eq!(exit, Some(5), "{synced:?}");
+    assert_eq!(of(&synced, Changed), [text("claude")]);
+    assert_eq!(of(&synced, Refused), ["codex", "gemini"].map(text));
+    assert!(!elsewhere.exists());
+
+    // All of them. The source can be gone by the time that it is needed there.
+    let files = [0, 1, 2].map(|program| home(&two.laptop, program));
+    let files: Vec<_> = PROGRAMS
+        .iter()
+        .map(|(p, _)| *p)
+        .zip(files.iter().map(PathBuf::as_path))
+        .collect();
+    pair_for(&two, &files);
+    let (exit, _) = sync(&two.desk);
+    assert_eq!(exit, Some(0));
+    assert_eq!(read_by_programs(&two.laptop), all_say("Be kind."));
+    write_parts(&two.desk, "Be brief.");
+    let (exit, second) = sync(&two.desk);
+    assert_eq!((exit, of(&second, Changed).len()), (Some(0), 3));
+    assert_eq!(read_by_programs(&two.laptop), all_say("Be brief."));
+    let (exit, _) = undo(&two.desk, &second.id);
+    assert_eq!(exit, Some(0));
+    assert_eq!(read_by_programs(&two.laptop), all_say("Be kind."));
 }

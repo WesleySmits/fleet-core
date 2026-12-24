@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use fleet::config::{Change, ChosenBy, File, Location, MAX_FILE_BYTES, PinReport, Report, load};
 use fleet::contract::decode;
 use fleet::error::{Error, ErrorCode};
-use fleet::model::{Desired, Digest, MAX_PACKAGE_BYTES, Platform, Route};
+use fleet::model::{Desired, Digest, MAX_INSTRUCTIONS_BYTES, MAX_PACKAGE_BYTES, Platform, Route};
 use tempfile::TempDir;
 
 const CONFIG: &str = r#"schema = 1
@@ -720,6 +720,257 @@ fn two_products_cannot_share_a_skills_folder() {
         let conflict = ErrorCode::NameConflict;
         expect(File::Config, conflict, &[(from, &to, "# same")]);
     }
+}
+
+/// The general instructions of `codex`, in the place of the first profile.
+const INSTRUCTIONS: &str = r#"[targets.desk.products.codex.instructions]
+file = "/Users/example/.codex/AGENTS.md"
+parts = [
+  "texts/general.md", # first
+  "texts/codex.md", # second
+]
+
+[profiles.work]"#;
+
+fn instructed() -> String {
+    replaced(CONFIG, "[profiles.work]", INSTRUCTIONS)
+}
+
+/// The folder with the parts in it.
+fn with_texts(config: &str) -> TempDir {
+    let dir = folder(config, &lock());
+    let texts = dir.path().join("texts");
+    fs::create_dir(&texts).unwrap();
+    for (name, text) in [("general.md", "General.\n\n"), ("codex.md", "\nCodex.")] {
+        fs::write(texts.join(name), text).unwrap();
+    }
+    dir
+}
+
+#[test]
+fn instructions_are_the_parts_in_the_order_of_the_list() {
+    let text = |config: &str| {
+        let desired = check(with_texts(config).path()).1.expect("no problems");
+        let instructions = &desired.targets[&"desk".parse().unwrap()].instructions;
+        assert_eq!(instructions.len(), 1);
+        let found = &instructions[&"codex".parse().unwrap()];
+        assert_eq!(found.file, "/Users/example/.codex/AGENTS.md");
+        found.text.clone()
+    };
+    assert_eq!(text(&instructed()), "General.\n\n\nCodex.\n");
+    // Not in the order of the alphabet, which the other is not either.
+    let turned = instructed().replace("texts/general.md\", # first", "texts/x\",");
+    let turned = turned.replace("texts/codex.md", "texts/general.md");
+    let turned = turned.replace("texts/x", "texts/codex.md");
+    assert_eq!(text(&turned), "\nCodex.\n\nGeneral.\n");
+    let none = check(folder(CONFIG, &lock()).path()).1.unwrap();
+    assert!(none.targets.values().all(|t| t.instructions.is_empty()));
+}
+
+/// Each of these is one problem, on the line that holds the marker.
+#[test]
+fn instructions_that_cannot_be_placed_are_refused() {
+    use ErrorCode::*;
+    let second = "\"texts/codex.md\", # second";
+    let file = "file = \"/Users/example/.codex/AGENTS.md\"";
+    let named = |name: &str| format!("file = \"{name}\"");
+    let table = "[targets.desk.products.codex.instructions]";
+    let other = |file: &str| {
+        format!(
+            "[targets.desk.products.other]\nskills = \"/Users/example/other\"\n\
+             [targets.desk.products.other.instructions]\nfile = \"{file}\" # same\n\
+             parts = [\"texts/general.md\"]\n\n[profiles.work]"
+        )
+    };
+    let cases = [
+        (
+            second,
+            "\"../codex.md\", # second".into(),
+            UnsafePath,
+            "# second",
+        ),
+        (
+            second,
+            "\"/texts/codex.md\", # second".into(),
+            UnsafePath,
+            "# second",
+        ),
+        (
+            second,
+            "\"texts/none.md\", # second".into(),
+            MissingFile,
+            "# second",
+        ),
+        (
+            second,
+            "\"texts\", # second".into(),
+            InvalidValue,
+            "# second",
+        ),
+        (
+            second,
+            "\"texts/link.md\", # second".into(),
+            UnsafePath,
+            "# second",
+        ),
+        (
+            second,
+            "\"away/codex.md\", # second".into(),
+            UnsafePath,
+            "# second",
+        ),
+        (
+            second,
+            "\"texts/latin.md\", # second".into(),
+            InvalidSyntax,
+            "# second",
+        ),
+        (
+            second,
+            "\"texts/empty.md\", # second".into(),
+            InvalidValue,
+            "# second",
+        ),
+        (
+            second,
+            "\"texts/general.md\", # second".into(),
+            InvalidValue,
+            "# second",
+        ),
+        (second, "5, # second".into(), InvalidValue, "# second"),
+        (
+            "parts = [",
+            "extra = 1\nparts = [".into(),
+            UnknownField,
+            "extra",
+        ),
+        (file, "".into(), MissingField, table),
+        (file, named(".codex/AGENTS.md"), UnsafePath, "file ="),
+        (
+            file,
+            named("/Users/example/../AGENTS.md"),
+            UnsafePath,
+            "file =",
+        ),
+        (file, named("/AGENTS.md"), InvalidValue, "file ="),
+        (
+            file,
+            named("/Users/example/agents.md"),
+            InvalidValue,
+            "file =",
+        ),
+        (
+            file,
+            named("/Users/example/AGENTS.txt"),
+            InvalidValue,
+            "file =",
+        ),
+        (
+            file,
+            named("/Users/example/config.toml"),
+            InvalidValue,
+            "file =",
+        ),
+        (
+            "[profiles.work]",
+            other("/Users/example/.codex/AGENTS.md"),
+            NameConflict,
+            "# same",
+        ),
+        (
+            "[profiles.work]",
+            other("/Users/example/.CODEX/AGENTS.md"),
+            NameConflict,
+            "# same",
+        ),
+    ];
+    for (from, to, code, marker) in cases {
+        let config = replaced(&instructed(), from, &to);
+        let dir = with_texts(&config);
+        let texts = dir.path().join("texts");
+        fs::write(texts.join("latin.md"), b"caf\xe9 private").unwrap();
+        fs::write(texts.join("empty.md"), " \n\t\n").unwrap();
+        symlink("codex.md", texts.join("link.md")).unwrap();
+        symlink("texts", dir.path().join("away")).unwrap();
+        let found = check(dir.path()).0.problems;
+        let [problem] = &found[..] else {
+            panic!("{from} -> {to}: {found:?}")
+        };
+        let line = Some(line_of(&config, marker));
+        assert_eq!(
+            (problem.file, problem.line, problem.code),
+            (File::Config, line, code),
+            "{from} -> {to}: {problem:?}"
+        );
+        assert!(!format!("{problem:?}").contains("private"), "{problem:?}");
+    }
+    // Two programs may have files of the same name in folders of their own.
+    let config = replaced(
+        &instructed(),
+        "[profiles.work]",
+        &other("/Users/example/other/AGENTS.md"),
+    );
+    assert_eq!(problems(with_texts(&config).path()), []);
+}
+
+#[test]
+fn instructions_have_a_number_of_parts_and_a_size() {
+    let listed = |parts: &[String]| {
+        let parts = format!("parts = [{}]", parts.join(", "));
+        let (start, rest) = INSTRUCTIONS.split_once("parts = [").unwrap();
+        let (_, end) = rest.split_once("]").unwrap();
+        replaced(CONFIG, "[profiles.work]", &format!("{start}{parts}{end}"))
+    };
+    let found = |parts: &[String], size: usize| {
+        let dir = with_texts(&listed(parts));
+        for number in 1..=21 {
+            let file = dir.path().join(format!("texts/{number}.md"));
+            fs::write(file, "x".repeat(size)).unwrap();
+        }
+        let found = check(dir.path()).0.problems.into_iter();
+        found.map(|p| p.code).collect::<Vec<_>>()
+    };
+    let named = |count: usize| -> Vec<_> {
+        let names = (1..=count).map(|number| format!("\"texts/{number}.md\""));
+        names.collect()
+    };
+    assert_eq!(found(&named(20), 1), []);
+    assert_eq!(found(&named(21), 1), [ErrorCode::InvalidValue]);
+    assert_eq!(found(&[], 1), [ErrorCode::MissingField]);
+    // Two parts, the empty line between them and the end of the last line.
+    let half = (MAX_INSTRUCTIONS_BYTES as usize - 4) / 2;
+    assert_eq!(found(&named(2), half), []);
+    assert_eq!(found(&named(2), half + 1), [ErrorCode::MessageTooLarge]);
+    assert_eq!(found(&named(1), 2 * half + 5), [ErrorCode::MessageTooLarge]);
+}
+
+/// Otherwise nobody could tell which of the two is meant.
+#[test]
+fn no_skill_has_the_name_of_the_instructions() {
+    let taken = |text: &str| text.replace("example/other", "alice/instructions");
+    let config = replaced(
+        CONFIG,
+        "  \"example/format-note\",\n",
+        "  \"example/format-note\",\n  \"alice/instructions\",\n",
+    );
+    let line = |text: &str| line_of(text, "\"alice/instructions\"");
+    let conflict = ErrorCode::NameConflict;
+    let lock = taken(&lock());
+    let pin = line_of(&lock, "name = \"alice/instructions\"") - 1;
+    let found = problems(folder(CONFIG, &lock).path());
+    assert_eq!(found, [(File::Lock, Some(pin), conflict)]);
+    let found = problems(folder(&config, &lock).path());
+    let expected = [
+        (File::Config, Some(line(&config)), conflict),
+        (File::Lock, Some(pin), conflict),
+    ];
+    assert_eq!(found, expected);
+    // Those of another owner are a skill like any other.
+    let theirs = |text: &str| text.replace("alice/instructions", "bob/instructions");
+    assert_eq!(
+        problems(folder(&theirs(&config), &theirs(&lock)).path()),
+        []
+    );
 }
 
 #[test]
