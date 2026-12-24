@@ -306,6 +306,48 @@ mod days_later {
         (step.state, error.unwrap_or_default())
     }
 
+    /// The backup is in the Git folder that all worktrees share.
+    #[test]
+    fn a_backup_stays_and_fits_again_after_its_worktree_was_removed() {
+        let shop = Shop::seen();
+        shop.look("worktrees");
+        let run = |args: &[&str]| {
+            let out = later(shop.world.command(args)).output().unwrap();
+            assert!(out.status.success(), "{args:?}: {out:?}");
+            decode::<OperationReport>(&out.stdout).unwrap()
+        };
+        write(&shop.side.join("work"), "more work\n");
+        write(&shop.side.join("notes/a"), "notes\n");
+        fs::remove_file(shop.side.join("package.json")).unwrap();
+        let mine = |path: &str| fs::read(shop.side.join(path)).ok();
+        let paths = ["work", "notes/a", "package.json", "deep/er/one"];
+        let before = paths.map(mine);
+        // It stays as long as it has this.
+        assert_ne!(
+            later(shop.dry_run()).output().unwrap().status.code(),
+            Some(0)
+        );
+        assert!(shop.side.exists());
+        let id = shop.id();
+        let saved = run(&["worktrees", "save", id.as_str(), "--json"]);
+        let backup = saved.course.unwrap().run;
+        let folder = shop.main.join(".git/fleet-saved").join(backup.as_str());
+        assert!(folder.join("files/notes/a").exists());
+        assert_ne!(paths.map(mine), before);
+
+        let rest = shop.rest();
+        let (state, why) = ended(&report(&shop.removed()));
+        assert_eq!(state, StepState::Done, "{why}");
+        shop.is_gone(&rest);
+        git(
+            &shop.main,
+            &["worktree", "add", "--quiet", text(&shop.side), "side"],
+        );
+        let restored = run(&["worktrees", "restore", backup.as_str(), "--json"]);
+        assert_eq!(restored.outcome, Outcome::Done);
+        assert_eq!(paths.map(mine), before);
+    }
+
     #[test]
     fn it_removes_what_was_named_and_nothing_around_it() {
         let shop = Shop::seen();
