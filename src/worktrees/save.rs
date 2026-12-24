@@ -256,41 +256,7 @@ fn can_move(seen: &Gathered, folder: &Path) -> Result<(), Error> {
         );
         return refuse(ErrorCode::MessageTooLarge, message);
     }
-    let mut files = BTreeSet::new();
-    for piece in &seen.pieces {
-        let path = &piece.unsaved.path;
-        if piece.unsaved.staged == Staged::Other {
-            if piece.stamp.is_none() {
-                let message = format!(
-                    "{} is staged or announced, and is gone from the folder. A backup has no room \
-                     for what only Git has; commit it, or bring it back with 'git \
-                     checkout-index' and its path",
-                    shown(path)
-                );
-                return refuse(ErrorCode::NotPermitted, message);
-            }
-            let message = format!(
-                "{} is staged, and has other contents in the folder. A backup has room for one of \
-                 these; commit the staged one, or take the one in the folder with 'git add'",
-                shown(path)
-            );
-            return refuse(ErrorCode::NotPermitted, message);
-        }
-        if let Some(version) = &piece.change.committed
-            && form(&version.mode).is_none()
-        {
-            let message = format!("Fleet does not know how to put {} back", shown(path));
-            return refuse(ErrorCode::NotPermitted, message);
-        }
-        let only_name = piece.stamp.filter(|stamp| !stamp.has_other_names());
-        if only_name.is_some_and(|stamp| !files.insert(stamp.file())) {
-            let message = format!(
-                "{} is there under two names that this disk takes for the same one",
-                shown(path)
-            );
-            return refuse(ErrorCode::NameConflict, message);
-        }
-    }
+    fits_a_backup(&seen.pieces, folder)?;
     if let Some((above, below)) = clash(seen.pieces.iter().map(|one| &*one.unsaved.path)) {
         let message = format!(
             "{} and {} cannot both be there. One of them is in the commit, and the other came in \
@@ -319,6 +285,48 @@ fn can_move(seen: &Gathered, folder: &Path) -> Result<(), Error> {
             let message = format!(
                 "for Git {} is gone, but this disk still finds it, by a name with other capitals \
                  or accents. Give it the old name back, or commit the new one",
+                shown(path)
+            );
+            return refuse(ErrorCode::NameConflict, message);
+        }
+    }
+    Ok(())
+}
+
+/// A backup has one version of each file, and all of it has to go back later.
+fn fits_a_backup(pieces: &[Piece], folder: &Path) -> Result<(), Error> {
+    let refuse = |code, message: String| Err(Error::new(code, message));
+    let shown = |path: &str| super::changes::shown(folder, path);
+    let mut files = BTreeSet::new();
+    for piece in pieces {
+        let path = &piece.unsaved.path;
+        if piece.unsaved.staged == Staged::Other {
+            if piece.stamp.is_none() {
+                let message = format!(
+                    "{} is staged or announced, and is gone from the folder. A backup has no room \
+                     for what only Git has; commit it, or bring it back with 'git \
+                     checkout-index' and its path",
+                    shown(path)
+                );
+                return refuse(ErrorCode::NotPermitted, message);
+            }
+            let message = format!(
+                "{} is staged, and has other contents in the folder. A backup has room for one of \
+                 these; commit the staged one, or take the one in the folder with 'git add'",
+                shown(path)
+            );
+            return refuse(ErrorCode::NotPermitted, message);
+        }
+        if let Some(version) = &piece.change.committed
+            && form(&version.mode).is_none()
+        {
+            let message = format!("Fleet does not know how to put {} back", shown(path));
+            return refuse(ErrorCode::NotPermitted, message);
+        }
+        let only_name = piece.stamp.filter(|stamp| !stamp.has_other_names());
+        if only_name.is_some_and(|stamp| !files.insert(stamp.file())) {
+            let message = format!(
+                "{} is there under two names that this disk takes for the same one",
                 shown(path)
             );
             return refuse(ErrorCode::NameConflict, message);

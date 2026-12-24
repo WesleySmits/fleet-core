@@ -272,17 +272,8 @@ pub fn judge(facts: &Facts, now_ms: Millis) -> Verdict {
     let is_quiet_known = tasks.is_some() && processes.is_some() && last_change_ms.is_some();
     found.when(!is_quiet_known, Reason::ActivityUnknown);
 
-    if let Some(Changes {
-        changed,
-        staged,
-        untracked,
-        conflicted,
-    }) = changes
-    {
-        found.when(*changed > 0, Reason::Uncommitted);
-        found.when(*staged > 0, Reason::Staged);
-        found.when(*untracked > 0, Reason::Untracked);
-        found.when(*conflicted > 0, Reason::Conflicted);
+    if let Some(changes) = changes {
+        found.add_changes(changes);
     }
     let is_halfway = matches!(operation, Some(Halfway::In(_)));
     found.when(is_halfway, Reason::OperationInProgress);
@@ -326,6 +317,20 @@ impl Reasons {
         if is_so {
             self.add(reason);
         }
+    }
+
+    /// Takes them apart without `..`, like [`judge`] does.
+    fn add_changes(&mut self, changes: &Changes) {
+        let Changes {
+            changed,
+            staged,
+            untracked,
+            conflicted,
+        } = changes;
+        self.when(*changed > 0, Reason::Uncommitted);
+        self.when(*staged > 0, Reason::Staged);
+        self.when(*untracked > 0, Reason::Untracked);
+        self.when(*conflicted > 0, Reason::Conflicted);
     }
 
     fn verdict(self) -> Verdict {

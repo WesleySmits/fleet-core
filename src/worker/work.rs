@@ -17,7 +17,7 @@ use crate::model::{
     Actor, Approval, Digest, Grant, Millis, Operation, Pairing, PairingId, Plan, Platform, RunId,
     StepState, Task, Wanted, Wish,
 };
-use crate::operate::{self, After, At, Found, Hands, Ready, Tell};
+use crate::operate::{self, After, Found, Hands, Ready, Tell};
 use crate::pair;
 use crate::plan::{self, Ask, Outcome};
 use crate::rollback;
@@ -187,9 +187,9 @@ impl Hands for WhilePaired<'_> {
         self.hands.find(wish, tell)
     }
 
-    fn check(&self, at: At<'_>, task: &Task, tell: &mut Tell<'_>) -> Result<Ready, Error> {
+    fn check(&self, run: &RunId, task: &Task, tell: &mut Tell<'_>) -> Result<Ready, Error> {
         self.is_paired()?;
-        let ready = self.hands.check(at, task, tell)?;
+        let ready = self.hands.check(run, task, tell)?;
         // That can take seconds if Docker is slow.
         self.is_paired()?;
         Ok(ready)
@@ -197,17 +197,17 @@ impl Hands for WhilePaired<'_> {
 
     fn carry_out(
         &self,
-        at: At<'_>,
+        run: &RunId,
         task: &Task,
         tell: &mut Tell<'_>,
     ) -> Result<Option<String>, Error> {
         // Fleet wrote down that this begins, and a disk can be slow too.
         self.is_paired()?;
-        self.hands.carry_out(at, task, tell)
+        self.hands.carry_out(run, task, tell)
     }
 
-    fn is_done(&self, at: At<'_>, task: &Task, ended_well: bool) -> Result<After, Error> {
-        self.hands.is_done(at, task, ended_well)
+    fn is_done(&self, run: &RunId, task: &Task, ended_well: bool) -> Result<After, Error> {
+        self.hands.is_done(run, task, ended_well)
     }
 }
 

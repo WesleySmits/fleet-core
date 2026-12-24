@@ -102,7 +102,12 @@ impl Wish {
         let steps = proposal.operation.iter().flat_map(|o| &o.body.steps);
         let steps: Vec<_> = steps.collect();
         // A name that is refused can fit more than one of the others, so it counts for none.
-        let is_open = |what: &str| !proposal.refused.iter().any(|r| r.what == what);
+        // Only snapshots go by a name that can be written in two ways.
+        let is_same = |one: &str, other: &str| match self {
+            Self::DeleteSnapshots { .. } => one.eq_ignore_ascii_case(other),
+            _ => one == other,
+        };
+        let is_open = |what: &str| !proposal.refused.iter().any(|r| is_same(&r.what, what));
         let open = |all: &[String], wish: fn(Vec<String>) -> Self| {
             let all = all.iter().filter(|what| is_open(what));
             all.map(|what| wish(vec![what.clone()])).collect()
@@ -124,9 +129,13 @@ impl Wish {
             }
             Self::ThinSnapshots { .. }
             | Self::SaveWorktree { .. }
-            | Self::RestoreWorktree { .. } => match proposal.refused.is_empty() {
-                true => vec![self.clone()],
-                false => Vec::new(),
+            | Self::RestoreWorktree { .. } => match proposal.refused.len() {
+                0 => vec![self.clone()],
+                1 => Vec::new(),
+                _ => {
+                    let message = "the computer there refuses more than it was asked";
+                    return Err(Error::new(ErrorCode::InvalidMessage, message));
+                }
             },
         };
         let count = |one: &Self| steps.iter().filter(|task| one.covers(task)).count();
@@ -923,6 +932,47 @@ mod tests {
 
     fn uuid(number: u8) -> String {
         format!("00000000-0000-4000-8000-00000000000{number}")
+    }
+
+    #[test]
+    fn another_computer_refuses_a_part_only_once_and_by_any_spelling_of_a_uuid() {
+        let check = |wish: &Wish, refused: &[&str], steps: Vec<Task>| {
+            let refused = refused.iter().map(|name| Refused {
+                what: name.to_string(),
+                error: Error::new(ErrorCode::InvalidValue, "example"),
+            });
+            let proposal = Proposal {
+                operation: (!steps.is_empty()).then(|| operation(steps)),
+                refused: refused.collect(),
+            };
+            wish.check(&proposal).is_ok()
+        };
+        let room = Wish::ThinSnapshots { bytes: 1 };
+        let step = || vec![thin(DATA, &[1])];
+        assert!(check(&room, &[], step()) && check(&room, &["1 bytes"], vec![]));
+        for (refused, steps) in [
+            (&[][..], vec![]),
+            (&["1 bytes"], step()),
+            (&["1 bytes", "1 bytes"], vec![]),
+        ] {
+            assert!(!check(&room, refused, steps), "{refused:?}");
+        }
+
+        let (upper, lower) = ("0000000A-0000-4000-8000-000000000001", uuid(2));
+        let snapshots = vec![upper.to_owned(), lower.clone()];
+        let both = Wish::DeleteSnapshots { snapshots };
+        let task = |uuid: &str| {
+            Task::DeleteSnapshot(SnapshotTask {
+                volume: volume(5, DATA),
+                uuid: uuid.to_ascii_lowercase(),
+                name: NAME.into(),
+                moment: None,
+            })
+        };
+        assert!(check(&both, &[], vec![task(upper), task(&lower)]));
+        let refused = upper.to_ascii_lowercase();
+        assert!(check(&both, &[&refused], vec![task(&lower)]));
+        assert!(!check(&both, &[&refused], vec![task(upper), task(&lower)]));
     }
 
     fn volume(number: u8, mount_point: &str) -> VolumeAt {

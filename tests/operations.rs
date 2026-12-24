@@ -13,9 +13,7 @@ use std::path::{Path, PathBuf};
 use fleet::contract::{Message, decode, encode};
 use fleet::error::{Error, ErrorCode};
 use fleet::model::*;
-use fleet::operate::{
-    After, Ask, At, Found, Hands, Ready, Tell, carry_out, propose, report, settle,
-};
+use fleet::operate::{After, Ask, Found, Hands, Ready, Tell, carry_out, propose, report, settle};
 use fleet::store::Store;
 use support::{code, empty_store};
 
@@ -81,7 +79,7 @@ impl Hands for Files {
         Ok(found)
     }
 
-    fn check(&self, _: At<'_>, task: &Task, _: &mut Tell<'_>) -> Result<Ready, Error> {
+    fn check(&self, _: &RunId, task: &Task, _: &mut Tell<'_>) -> Result<Ready, Error> {
         let Task::StopContainer(container) = task else {
             panic!()
         };
@@ -96,7 +94,7 @@ impl Hands for Files {
 
     fn carry_out(
         &self,
-        at: At<'_>,
+        run: &RunId,
         task: &Task,
         _: &mut Tell<'_>,
     ) -> Result<Option<String>, Error> {
@@ -109,7 +107,7 @@ impl Hands for Files {
             .append(true)
             .open(self.folder.join("log"))
             .unwrap();
-        writeln!(log, "{} {} {}", at.run, at.number, task.name).unwrap();
+        writeln!(log, "{run} {}", task.name).unwrap();
         if task.name.starts_with("slow") {
             return Err(Error::new(ErrorCode::TimedOut, "it takes long"));
         }
@@ -120,7 +118,7 @@ impl Hands for Files {
         Ok(None)
     }
 
-    fn is_done(&self, _: At<'_>, task: &Task, _: bool) -> Result<After, Error> {
+    fn is_done(&self, _: &RunId, task: &Task, _: bool) -> Result<After, Error> {
         self.look(task).map(|runs| After::from(!runs))
     }
 }
@@ -244,9 +242,9 @@ fn each_step_stands_alone_and_is_read_back() {
     );
     let run = &operation.run;
     let log = [
-        format!("{run} 1 one"),
-        format!("{run} 3 stuck"),
-        format!("{run} 5 last"),
+        format!("{run} one"),
+        format!("{run} stuck"),
+        format!("{run} last"),
     ];
     assert_eq!(files.log(), log);
     assert_eq!(report(&store, run).unwrap(), done);

@@ -85,10 +85,12 @@ Read [the contracts](docs/contracts.md) first, and [how Fleet stores its state](
 
 ```sh
 cargo fmt --check && cargo clippy --all-targets && cargo test --features crash-test
-ci/scan.sh && ci/deps.sh
+ci/scan.sh && ci/deps.sh && ci/quality.sh
 ```
 
 GitHub checks a pull request to `main` on Linux only. `ci/macos.sh` runs all tests on a Mac.
+
+`ci/quality.sh` refuses unused code, functions of more than 100 lines, and functions that are written twice. The first time it installs `cargo-dupes` in the `target` folder.
 
 `ci/scan.sh` reads the whole Git history and refuses home folders, email addresses, keys and private network addresses. Use `example` names in code, tests and commits.
 

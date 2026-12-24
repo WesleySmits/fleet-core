@@ -228,45 +228,7 @@ pub fn gather(
     let is_ignored = |path: &Path| ignored.contains_key(path);
     paths.extend(ignored.clone());
 
-    // Git only says that the file is gone, and nothing about what came for it. Unless the
-    // index has something in there: then Git looks at each file in it.
-    let is_known = |change: &Change| change.is_staged || change.staged.is_some();
-    let has_known_below = |path: &Path| {
-        let after = (Bound::Excluded(path), Bound::Unbounded);
-        let below = paths.range::<Path, _>(after);
-        let mut below = below.take_while(|(one, _)| one.starts_with(path));
-        below.any(|(_, change)| is_known(change))
-    };
-    let mut replaced = BTreeSet::new();
-    for (path, _) in paths.iter().filter(|(_, change)| change.is_gone) {
-        let is_name = path.to_str().is_some_and(is_inside);
-        // What is in a new folder is told with that.
-        let mut above = path.ancestors().skip(1);
-        let is_told = above.any(|above| paths.get(above).is_some_and(|change| change.is_new));
-        if !is_name || is_told || has_known_below(path) {
-            continue;
-        }
-        match in_its_place(folder, path)? {
-            InPlace::Nothing => {}
-            InPlace::Same => drop(replaced.insert(path.clone())),
-            InPlace::Other(real) => {
-                let mut around = real.ancestors().skip(1);
-                let is_new = |one: &Change| one.is_new;
-                if paths.contains_key(&real) || around.any(|one| paths.get(one).is_some_and(is_new))
-                {
-                    continue;
-                }
-                let message = format!(
-                    "{} is gone, but {} came in its place, which is the same name for this disk. \
-                     Git says nothing about that one",
-                    quoted(&path.to_string_lossy()),
-                    quoted(&real.to_string_lossy())
-                );
-                problems.push(Error::new(ErrorCode::NameConflict, message));
-            }
-        }
-    }
-
+    let replaced = replaced(folder, &paths, &mut problems)?;
     let (mut pieces, mut unnamed) = (Vec::<Piece>::new(), 0);
     for (path, mut change) in paths {
         let is_from_git = change.committed.is_some() || change.staged.is_some();
@@ -307,6 +269,53 @@ pub fn gather(
         hidden,
         problems,
     })
+}
+
+/// The files that are gone for Git, while something else has their place now.
+fn replaced(
+    folder: &Path,
+    paths: &BTreeMap<PathBuf, Change>,
+    problems: &mut Vec<Error>,
+) -> Result<BTreeSet<PathBuf>, Error> {
+    // Git only says that the file is gone, and nothing about what came for it. Unless the
+    // index has something in there: then Git looks at each file in it.
+    let is_known = |change: &Change| change.is_staged || change.staged.is_some();
+    let has_known_below = |path: &Path| {
+        let after = (Bound::Excluded(path), Bound::Unbounded);
+        let below = paths.range::<Path, _>(after);
+        let mut below = below.take_while(|(one, _)| one.starts_with(path));
+        below.any(|(_, change)| is_known(change))
+    };
+    let mut replaced = BTreeSet::new();
+    for (path, _) in paths.iter().filter(|(_, change)| change.is_gone) {
+        let is_name = path.to_str().is_some_and(is_inside);
+        // What is in a new folder is told with that.
+        let mut above = path.ancestors().skip(1);
+        let is_told = above.any(|above| paths.get(above).is_some_and(|change| change.is_new));
+        if !is_name || is_told || has_known_below(path) {
+            continue;
+        }
+        match in_its_place(folder, path)? {
+            InPlace::Nothing => {}
+            InPlace::Same => drop(replaced.insert(path.clone())),
+            InPlace::Other(real) => {
+                let mut around = real.ancestors().skip(1);
+                let is_new = |one: &Change| one.is_new;
+                if paths.contains_key(&real) || around.any(|one| paths.get(one).is_some_and(is_new))
+                {
+                    continue;
+                }
+                let message = format!(
+                    "{} is gone, but {} came in its place, which is the same name for this disk. \
+                     Git says nothing about that one",
+                    quoted(&path.to_string_lossy()),
+                    quoted(&real.to_string_lossy())
+                );
+                problems.push(Error::new(ErrorCode::NameConflict, message));
+            }
+        }
+    }
+    Ok(replaced)
 }
 
 /// Files with a password or key in a folder that can be made again.

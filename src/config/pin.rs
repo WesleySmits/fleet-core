@@ -17,8 +17,8 @@ use toml::de::{DeTable, DeValue};
 
 use super::reader::{flag, max_entries, number};
 use super::{
-    Checked, File, LOCK_FILE, Location, Problem, Reason, Report, check, check_size, look, parse,
-    read, read_config, read_text, unreadable,
+    Checked, Desired, File, LOCK_FILE, Location, Problem, Reason, Report, check, check_size, look,
+    parse, read, read_config, read_text, unreadable,
 };
 use crate::contract::Message;
 use crate::error::{Error, ErrorCode};
@@ -162,27 +162,7 @@ pub fn pin(location: &Location) -> Result<Pinned, Error> {
     }
 
     let (new, lines) = edits.apply();
-    let before = problems.len();
-    let desired = match check_size(new.as_bytes()) {
-        Ok(()) => check(folder, Some(config), Some(&new), &mut problems),
-        Err((code, reason)) => {
-            let message = format!("with the new files, this file {reason}");
-            problems.push(Problem::new(File::Lock, None, code, message));
-            None
-        }
-    };
-    let mut is_worse = false;
-    for problem in &mut problems[before..] {
-        is_worse |= problem.file == File::Lock;
-        for (name, hint) in &unpinned {
-            if problem.code == ErrorCode::MissingPin && problem.message.starts_with(name) {
-                problem.message += hint;
-            }
-        }
-        if let (File::Lock, Some(line)) = (problem.file, &mut problem.line) {
-            *line = lines.get(*line as usize - 1).copied().unwrap_or(*line);
-        }
-    }
+    let (desired, is_worse) = recheck(folder, config, (&new, &lines), &unpinned, &mut problems);
     if is_worse {
         return stopped(problems);
     }
@@ -196,6 +176,39 @@ pub fn pin(location: &Location) -> Result<Pinned, Error> {
         packages,
         checked: Checked::new(location, problems, desired),
     })
+}
+
+/// What the check says with the new files. Also whether that is a problem of the lock
+/// file itself. `new` is its text, with for each line the number that it had before.
+fn recheck(
+    folder: &Path,
+    config: parse::Config,
+    (new, lines): (&str, &[u32]),
+    unpinned: &[(String, String)],
+    problems: &mut Vec<Problem>,
+) -> (Option<Desired>, bool) {
+    let before = problems.len();
+    let desired = match check_size(new.as_bytes()) {
+        Ok(()) => check(folder, Some(config), Some(new), problems),
+        Err((code, reason)) => {
+            let message = format!("with the new files, this file {reason}");
+            problems.push(Problem::new(File::Lock, None, code, message));
+            None
+        }
+    };
+    let mut is_worse = false;
+    for problem in &mut problems[before..] {
+        is_worse |= problem.file == File::Lock;
+        for (name, hint) in unpinned {
+            if problem.code == ErrorCode::MissingPin && problem.message.starts_with(name) {
+                problem.message += hint;
+            }
+        }
+        if let (File::Lock, Some(line)) = (problem.file, &mut problem.line) {
+            *line = lines.get(*line as usize - 1).copied().unwrap_or(*line);
+        }
+    }
+    (desired, is_worse)
 }
 
 fn is_missing(path: &Path) -> bool {

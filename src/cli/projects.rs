@@ -14,7 +14,7 @@ use fleet::projects::prefer::{Shown, stored};
 use fleet::store::state_root;
 use lexopt::{Arg, ValueExt as _};
 
-use super::look::{Place, look, since, state};
+use super::look::{Place, fit, look, since, state};
 use super::status::sentence;
 use super::{Reply, config, prefer, usage};
 
@@ -326,22 +326,3 @@ const REASONS: [(Attention, &str); 10] = [
     (Attention::FolderMissing, "missing"),
     (Attention::Unreadable, "unread"),
 ];
-
-/// Exactly this wide, and with a sign if something is gone.
-fn fit(text: &str, width: usize) -> String {
-    match text.chars().count() > width {
-        true => text.chars().take(width - 1).chain(['…']).collect(),
-        false => format!("{text:<width$}"),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::fit;
-
-    #[test]
-    fn a_text_that_is_too_long_shows_that() {
-        assert_eq!(fit("één", 4), "één ");
-        assert_eq!(fit("één twee", 4), "één…");
-    }
-}

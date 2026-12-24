@@ -8,8 +8,8 @@ use crate::docker::{Container, Docker};
 use crate::error::{Error, ErrorCode, quoted};
 use crate::look::{Here, Progress};
 use crate::measure;
-use crate::model::{ContainerTask, MAX_STEPS, Millis, Refused, Task, Wish, is_id_of};
-use crate::operate::{After, Ask, At, Found, Hands, Ready, Tell};
+use crate::model::{ContainerTask, MAX_STEPS, Millis, Refused, RunId, Task, Wish, is_id_of};
+use crate::operate::{After, Ask, Found, Hands, Ready, Tell};
 use crate::snapshots::Disks;
 use crate::worktrees::{remove, restore, save};
 
@@ -76,7 +76,7 @@ impl Hands for System<'_> {
         }
     }
 
-    fn check(&self, _: At<'_>, task: &Task, tell: &mut Tell<'_>) -> Result<Ready, Error> {
+    fn check(&self, _: &RunId, task: &Task, tell: &mut Tell<'_>) -> Result<Ready, Error> {
         match task {
             Task::StopContainer(planned) => {
                 let docker = self.docker(planned)?;
@@ -117,7 +117,7 @@ impl Hands for System<'_> {
 
     fn carry_out(
         &self,
-        at: At<'_>,
+        run: &RunId,
         task: &Task,
         tell: &mut Tell<'_>,
     ) -> Result<Option<String>, Error> {
@@ -152,7 +152,7 @@ impl Hands for System<'_> {
                 _ => Err(outdated("nobody looked at this worktree first")),
             },
             Task::SaveWorktree(planned) => match self.held.take() {
-                Some(Held::Save(held)) => save::save(&self.here(), *held, at.run, planned, tell),
+                Some(Held::Save(held)) => save::save(&self.here(), *held, run, planned, tell),
                 _ => Err(outdated("nobody looked at this worktree first")),
             },
             Task::RestoreWorktree(_) => match self.held.take() {
@@ -162,7 +162,7 @@ impl Hands for System<'_> {
         }
     }
 
-    fn is_done(&self, at: At<'_>, task: &Task, ended_well: bool) -> Result<After, Error> {
+    fn is_done(&self, run: &RunId, task: &Task, ended_well: bool) -> Result<After, Error> {
         match task {
             Task::StopContainer(planned) => {
                 let container = self.docker(planned)?.container(&planned.id)?;
@@ -172,7 +172,7 @@ impl Hands for System<'_> {
             Task::ThinSnapshots(planned) => self.disks.is_thinned(planned, ended_well),
             Task::CleanFolder(planned) => clean::is_gone(planned).map(After::from),
             Task::RemoveWorktree(planned) => remove::is_done(planned),
-            Task::SaveWorktree(planned) => save::is_saved(at.run, planned),
+            Task::SaveWorktree(planned) => save::is_saved(run, planned),
             Task::RestoreWorktree(planned) => restore::is_restored(planned).map(After::from),
         }
     }

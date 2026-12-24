@@ -40,6 +40,7 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets
       - run: cargo clippy --locked --all-targets --features crash-test
+      - run: ci/quality.sh
       - run: ci/sshd.sh
       - run: cargo test --locked --no-fail-fast
       - name: Data is flushed in the right order

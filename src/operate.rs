@@ -36,15 +36,6 @@ pub struct Found {
     pub refused: Vec<Refused>,
 }
 
-/// Which step of which operation it is. Together they never come twice, so a name
-/// can be made of them that is known before the step begins.
-#[derive(Clone, Copy, Debug)]
-pub struct At<'a> {
-    pub run: &'a RunId,
-    /// Counts from 1.
-    pub number: u32,
-}
-
 pub enum Ready {
     Yes,
     /// There is nothing to do any more.
@@ -67,21 +58,21 @@ pub trait Hands {
     /// Looks again, directly before the step. An error means that it is not what
     /// was planned any more, or that nobody can tell, and then nothing is done.
     /// This can take long too.
-    fn check(&self, at: At<'_>, task: &Task, tell: &mut Tell<'_>) -> Result<Ready, Error>;
+    fn check(&self, run: &RunId, task: &Task, tell: &mut Tell<'_>) -> Result<Ready, Error>;
 
     /// Takes the step. It has to protect itself against what changes at the same
     /// moment. If a step takes long, it tells something at least every ten seconds.
     /// What it gives is for [`StepRecord::said`].
     fn carry_out(
         &self,
-        at: At<'_>,
+        run: &RunId,
         task: &Task,
         tell: &mut Tell<'_>,
     ) -> Result<Option<String>, Error>;
 
     /// Whether the step is done, by looking. It changes nothing. `ended_well` is
     /// `false` too if nobody knows how the attempt ended.
-    fn is_done(&self, at: At<'_>, task: &Task, ended_well: bool) -> Result<After, Error>;
+    fn is_done(&self, run: &RunId, task: &Task, ended_well: bool) -> Result<After, Error>;
 }
 
 /// What is there after a step.
@@ -218,22 +209,21 @@ fn steps(
     tell: &mut Tell<'_>,
 ) -> Result<(), Error> {
     for (index, task) in operation.body.steps.iter().enumerate() {
-        let at = at(operation, index);
         tell(Progress {
             items: index as u64,
             ..Progress::default()
         });
-        let record = match hands.check(at, task, tell) {
+        let record = match hands.check(&operation.run, task, tell) {
             Ok(Ready::Already) => StepRecord::new(StepState::Already, clock(), None),
             Err(e) => StepRecord::new(StepState::Blocked, clock(), Some(e)),
             Ok(Ready::Yes) => {
                 course.steps[index] = StepRecord::new(StepState::Started, clock(), None);
                 save(store, course)?;
                 crash::point("before a step of an operation");
-                let ended = hands.carry_out(at, task, tell);
+                let ended = hands.carry_out(&operation.run, task, tell);
                 crash::point("after a step of an operation");
                 tell(Progress::default());
-                let mut after = hands.is_done(at, task, ended.is_ok());
+                let mut after = hands.is_done(&operation.run, task, ended.is_ok());
                 let left = after.as_mut().ok().and_then(|after| after.left.take());
                 let part = after.as_mut().ok().and_then(|after| after.part.take());
                 let (is_done, gone) = looked(after);
@@ -259,13 +249,6 @@ fn steps(
         save(store, course)?;
     }
     end(store, course, clock())
-}
-
-fn at(operation: &Operation, index: usize) -> At<'_> {
-    At {
-        run: &operation.run,
-        number: index as u32 + 1,
-    }
 }
 
 fn save(store: &Store, course: &Course) -> Result<(), Error> {
@@ -318,7 +301,7 @@ fn settle_one(
             continue;
         }
         let mut tried = step.error.clone().map(Err);
-        let after = hands.is_done(at(&operation, index), task, step.said.is_some());
+        let after = hands.is_done(&operation.run, task, step.said.is_some());
         // Nothing else goes on with a step that Fleet does itself. So the same command does
         // the rest, if the step knows nothing better.
         let is_own = task.goes_on_ms() == 0;
