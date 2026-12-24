@@ -133,7 +133,9 @@ fn is_after(
     let found = found?;
     let maker = makers.get(&change.name).cloned().transpose()?;
     match (found, &change.after, maker) {
-        (None, Some(_), _) => Err(outdated("the link was removed".into())),
+        (None, Some(_), _) => Err(outdated(
+            "the link was removed; if 'fleet remove' did that, undo that first".into(),
+        )),
         (None, None, None) => Ok(()),
         (Some(record), Some(tree), Some(maker))
             if maker.run == run.run && record.package.tree == *tree =>

@@ -39,10 +39,10 @@ fleet remove PUBLISHER/NAME [--target ID] [--dry-run] [--config PATH] [--json]
 1. Take the skill out of the profiles in `fleet.toml`.
 2. Run `fleet remove example/format-note`.
 
-That takes the link of this one skill away from every product on every computer in the configuration, or only on `--target`. It asks nothing, and [`fleet rollback`](#undo-it) puts it back everywhere.
+That takes the link of this one skill away from every product on every computer in the configuration, or only on `--target`. It asks nothing, and [`fleet rollback`](#undo-it) puts it back everywhere. What the skill requires has to be there then, as Fleet placed it.
 
-- **While a profile still asks for it,** nothing is removed anywhere (`still-required`): the next `sync` would place it again.
-- **While another skill that Fleet placed there requires it,** it stays on that computer, and the answer names that skill. What the removed skill itself required stays too. Remove those one by one, each before what it requires.
+- **While a profile still asks for it,** nothing is removed at all (`still-required`): the next `sync` would place it again.
+- **Where another skill that Fleet placed requires it,** it stays in that folder and the answer names that skill. From the other folders and computers it does go. What the removed skill itself required stays too. Remove those one by one, each before what it requires.
 - **Only what Fleet placed goes.** A file, folder or link of somebody else with the same name stays, and is `refused` as `not-managed`, so that you know it is still there. A skill of which the files were edited on that computer stays as well (`modified-release`).
 - **Nothing is deleted next to `fleet.toml`.** To throw the skill away for good, delete its folder there together with its block in `fleet.lock`. Fleet also keeps the files in its own state folder, because the undo needs them.
 - **A program that is running** can have read the skill already. It is gone in a new session.
@@ -111,7 +111,7 @@ It does not touch `fleet.lock` or the folders of your skills. So **the next `syn
 
 **If the undo itself is stopped halfway,** give the same command again, with the same ID. Standard error says that too.
 
-If a later `sync` changed the same skill, that one has to be undone first. The answer gives its ID.
+If a later `sync` changed the same skill, that one has to be undone first. The answer gives its ID. It cannot do that for a later `fleet remove`: then it says that the link was removed, and `remove` told the ID.
 
 ## For programs
 

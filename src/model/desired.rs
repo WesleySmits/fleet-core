@@ -165,12 +165,11 @@ impl Wanted {
         }
         let packages = self.packages.into_iter().map(|p| (p.name.clone(), p));
         let skills = (!remove).then(|| (skill.clone(), BTreeSet::new()));
-        let skills = skills.into_iter();
         let target = DesiredTarget {
             platform,
             route: None,
             products,
-            skills: skills.collect(),
+            skills: skills.into_iter().collect(),
             extra: BTreeMap::new(),
             projects: Vec::new(),
         };

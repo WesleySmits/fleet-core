@@ -108,10 +108,10 @@ pub fn describe(plan: &Plan, is_stored: bool) -> String {
         PlanAction::Install => {
             let sources = plan.sources.as_deref().map(quoted);
             let sources = sources.unwrap_or_else(|| "on the computer that asked for this".into());
-            format!("Folder with the sources: {sources}\nNew packages")
+            format!("\nFolder with the sources: {sources}\nNew packages:\n")
         }
-        PlanAction::Remove => "New packages".into(),
-        PlanAction::Rollback { .. } => "Packages that come back".into(),
+        PlanAction::Remove => String::new(),
+        PlanAction::Rollback { .. } => "\nPackages that come back:\n".into(),
     };
     let how = match is_stored {
         true => format!(", with 'fleet apply {}'", &plan.run.as_str()[..8]),
@@ -122,8 +122,11 @@ pub fn describe(plan: &Plan, is_stored: bool) -> String {
         body.package(&change.name, tree)
     });
     let after: String = after.map(contents).collect();
-    let after = if after.is_empty() { "  none\n" } else { &after };
-    let _ = write!(text, "\n{heading}:\n{after}");
+    let after = match after.is_empty() && !heading.is_empty() {
+        true => "  none\n",
+        false => &after,
+    };
+    text += &(heading + after);
     let _ = write!(
         text,
         "\nOwner: {owner}\n\

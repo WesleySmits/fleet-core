@@ -159,7 +159,7 @@ pub struct PlanBody {
 
 impl Message for PlanBody {
     const SCHEMA: &'static str = "fleet.plan-body";
-    /// 1.1 added `foreign` to a change.
+    /// 1.1 added `foreign` to a change, and the action `remove`.
     const VERSION: Version = Version { major: 1, minor: 1 };
 }
 
@@ -198,7 +198,7 @@ pub struct Plan {
 
 impl Message for Plan {
     const SCHEMA: &'static str = "fleet.plan";
-    /// 1.1 added `foreign` to a change.
+    /// 1.1 added `foreign` to a change, and the action `remove`.
     const VERSION: Version = Version { major: 1, minor: 1 };
 }
 
@@ -362,16 +362,6 @@ impl Observed {
             Place::Link(to) => Ok(Some(to)),
             _ => Ok(None),
         }
-    }
-
-    /// Whether there is something that is no link to a release of ours.
-    fn is_others(&self, name: &LinkName) -> bool {
-        let is_others = |link: &ObservedLink| match &link.place {
-            Place::Absent => false,
-            Place::Link(_) => self.is_foreign(link),
-            _ => true,
-        };
-        self.links.get(name).is_some_and(is_others)
     }
 
     /// The packages that Fleet installed here, by the name of their link. One of which
@@ -573,10 +563,6 @@ pub fn decide_removal(
     let package = match observed.managed(&name, identity) {
         Ok(Some(record)) if record.package.name == *skill => &record.package,
         Ok(_) => return Decision::Unchanged(Vec::new()),
-        Err(_) if observed.is_others(&name) => {
-            let message = "Fleet did not make this, so it stays";
-            return refuse(Error::new(ErrorCode::NotManaged, message));
-        }
         Err(reason) => return refuse(reason),
     };
     let others = observed.installed().filter(|(link, _)| **link != name);
