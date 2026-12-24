@@ -47,6 +47,21 @@ impl Config {
         let targets = self.targets.iter_mut();
         targets.flat_map(|target| target.instructions.values_mut())
     }
+
+    /// The names of the profiles of this target: those for all its products, and those of
+    /// one product only.
+    pub fn profiles_of(&self, id: &TargetId) -> (Vec<&str>, BTreeMap<&ProductId, Vec<&str>>) {
+        fn names(profiles: &BTreeMap<String, u32>) -> Vec<&str> {
+            profiles.keys().map(String::as_str).collect()
+        }
+        let is_it = |target: &&TargetDraft| target.id.as_ref().is_some_and(|at| at.value == *id);
+        let Some(target) = self.targets.iter().find(is_it) else {
+            return Default::default();
+        };
+        let extra = target.extra.iter();
+        let extra = extra.map(|(product, own)| (product, names(own)));
+        (names(&target.profiles), extra.collect())
+    }
 }
 
 /// `fleet.lock` as far as it could be read. Whatever is missing was reported.
@@ -489,7 +504,7 @@ fn is_plain(text: &str, also: &[u8]) -> bool {
 
 /// A name or alias that `ssh` knows, also with a user. Neither can be an option or hold
 /// anything that a shell takes for more, because `ssh` can pass both on to one.
-fn host(text: &str) -> Result<String, Error> {
+pub fn host(text: &str) -> Result<String, Error> {
     let is_name = |part: &str| is_plain(part, b"") && !part.is_empty() && !part.starts_with('-');
     if text.len() <= 255 && text.splitn(2, '@').all(is_name) {
         return Ok(text.to_owned());
@@ -501,7 +516,7 @@ fn host(text: &str) -> Result<String, Error> {
 }
 
 /// The shell of the other computer gets this path without quotes.
-fn remote_program(text: &str) -> Result<String, Error> {
+pub fn remote_program(text: &str) -> Result<String, Error> {
     if is_plain(text, b"/") {
         return absolute_path(text);
     }
@@ -511,7 +526,7 @@ fn remote_program(text: &str) -> Result<String, Error> {
 
 /// Home folders can have any name, so this refuses only what has no single
 /// clear meaning. The target decides whether the folder can be used.
-fn absolute_path(text: &str) -> Result<String, Error> {
+pub fn absolute_path(text: &str) -> Result<String, Error> {
     let clear = text.strip_prefix('/').is_some_and(|rest| {
         rest.split('/').all(|part| !matches!(part, "" | "." | "..")) && printable(text) == text
     });

@@ -4,6 +4,7 @@
 //! finds and reads the two files, and looks whether pinned files exist. `pin`
 //! brings the lock file in line with the source folders.
 
+mod extend;
 mod parse;
 mod pin;
 mod reader;
@@ -15,6 +16,8 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+pub use self::extend::{Draft, Drafted, Entry, extend};
+pub use self::parse::{absolute_path, host, remote_program};
 pub use self::pin::{Change, PinReport, Pinned, PinnedPackage, pin};
 use self::reader::At;
 use crate::contract::Message;
@@ -182,7 +185,16 @@ pub fn load(location: &Location) -> Checked {
 
 fn read_config(location: &Location, problems: &mut Vec<Problem>) -> Option<parse::Config> {
     let text = read(File::Config, Path::new(&location.path), problems)?;
-    let mut config = parse::config(&text, problems)?;
+    config_in(location, &text, problems)
+}
+
+/// As if this was the text of the configuration file.
+fn config_in(
+    location: &Location,
+    text: &str,
+    problems: &mut Vec<Problem>,
+) -> Option<parse::Config> {
+    let mut config = parse::config(text, problems)?;
     read_instructions(location.folder(), &mut config, problems);
     Some(config)
 }

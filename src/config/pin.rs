@@ -217,7 +217,12 @@ fn is_missing(path: &Path) -> bool {
 }
 
 /// `old` is what the file held when it was read, or nothing if it is new.
-fn write(location: &Location, path: &Path, old: Option<&str>, new: &str) -> Result<(), Error> {
+pub(super) fn write(
+    location: &Location,
+    path: &Path,
+    old: Option<&str>,
+    new: &str,
+) -> Result<(), Error> {
     let failed = |e| Error::new(ErrorCode::Internal, format!("{}: {e}", path.display()));
     let (real, like, flags) = if old.is_some() {
         // Renaming would replace a symbolic link instead of its file.
@@ -383,13 +388,13 @@ fn end_of(value: &Value<'_>) -> usize {
 }
 
 /// Pieces of a text to be replaced.
-struct Edits<'t> {
+pub(super) struct Edits<'t> {
     text: &'t str,
-    list: Vec<(Range<usize>, String)>,
+    pub list: Vec<(Range<usize>, String)>,
 }
 
 impl<'t> Edits<'t> {
-    fn new(text: &'t str) -> Self {
+    pub fn new(text: &'t str) -> Self {
         let list = Vec::new();
         Self { text, list }
     }
@@ -501,7 +506,7 @@ impl<'t> Edits<'t> {
     }
 
     /// The new text, and for each of its lines the old line it comes from.
-    fn apply(mut self) -> (String, Vec<u32>) {
+    pub fn apply(mut self) -> (String, Vec<u32>) {
         self.list.sort_by_key(|(range, _)| (range.start, range.end));
         let end = self.text.len();
         let is_windows = self.text.contains("\r\n");
