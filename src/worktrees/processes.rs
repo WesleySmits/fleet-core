@@ -247,6 +247,9 @@ mod system {
                         Err(e) if is_gone(&e) => {}
                         Ok(status) if has_ended(&status) => {}
                         Ok(status) if is_of(&status, user) == Some(false) => others += 1,
+                        // Before it begins with its own work, a program looks for a moment
+                        // like the one that started it. So not at the first look.
+                        Ok(status) if round > 0 && is_of_login(&folder, &status, user) => {}
                         // Its own, or nobody knows of whom.
                         _ => unread.push(folder),
                     },
@@ -291,6 +294,37 @@ mod system {
         // First the one who started it, then the one whose rights it has.
         let owner = value(status, "Uid")?.split_whitespace().nth(1)?;
         Some(owner.parse::<u32>().ok()? == user)
+    }
+
+    /// Whether it is a part of the login itself. These guard their memory, so without this
+    /// all worktrees would stay on most computers. They work in no folder.
+    fn is_of_login(folder: &Path, status: &str, user: u32) -> bool {
+        let read = |path: &Path| fs::read_to_string(path).unwrap_or_default();
+        if is_manager(status, &read(&folder.join("cgroup")), user) {
+            return true;
+        }
+        let parent = value(status, "PPid").unwrap_or_default();
+        // For root the parts of `sshd` look the same. And the first program of the system
+        // takes over what lost the one that started it.
+        user != 0
+            && parent != "1"
+            && is_ssh(status, &read(&folder.with_file_name(parent).join("status")))
+    }
+
+    /// The `systemd` that runs for each user who is logged in, or its helper that waits for
+    /// the end of the login. Every unit that it starts has another group than this one.
+    pub fn is_manager(status: &str, cgroup: &str, user: u32) -> bool {
+        let group = format!("/user@{user}.service/init.scope");
+        matches!(value(status, "Name"), Some("systemd" | "(sd-pam)"))
+            && cgroup.lines().any(|line| line.ends_with(&group))
+    }
+
+    /// The part of `sshd` that has the rights of the user and carries the connection. Only
+    /// that one is started by the part of root. What it starts itself is not meant here,
+    /// also not if that has the same name, such as the one for files.
+    pub fn is_ssh(status: &str, parent: &str) -> bool {
+        let is_sshd = |status| matches!(value(status, "Name"), Some("sshd" | "sshd-session"));
+        is_sshd(status) && is_sshd(parent) && is_of(parent, 0) == Some(true)
     }
 
     fn program(folder: &Path) -> std::io::Result<Vec<PathBuf>> {
@@ -370,6 +404,51 @@ mod tests {
         assert!(!system::has_ended(""));
     }
 
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn only_the_manager_of_the_login_may_guard_its_memory() {
+        let is_manager = |name: &str, group: &str| {
+            let group = format!("0::/user.slice/user-1000.slice/user@1000.service/{group}\n");
+            system::is_manager(&format!("Name:\t{name}\n"), &group, 1000)
+        };
+        assert!(is_manager("systemd", "init.scope"));
+        assert!(is_manager("(sd-pam)", "init.scope"));
+        assert!(!is_manager("ssh-agent", "init.scope"));
+        assert!(!is_manager("systemd", "app.slice/work.service"));
+        assert!(!is_manager("systemd", "app.slice/init.scope"));
+        let of = |group, user| system::is_manager("Name:\tsystemd\n", group, user);
+        let old = "2:cpu:/\n1:name=systemd:/user.slice/user-7.slice/user@7.service/init.scope\n";
+        assert!(of(old, 7));
+        assert!(!of(old, 1000) && !of("", 7));
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn only_the_sshd_that_root_started_may_guard_its_memory() {
+        let status = |name: &str, user| format!("Name:\t{name}\nUid:\t{user}\t{user}\t0\t0\n");
+        let is_ssh = |name, parent: &str| system::is_ssh(&status(name, 1000), parent);
+        assert!(is_ssh("sshd", &status("sshd", 0)));
+        assert!(is_ssh("sshd-session", &status("sshd-session", 0)));
+        assert!(!is_ssh("ssh-agent", &status("sshd", 0)));
+        assert!(!is_ssh("sshd", &status("sshd", 1000)));
+        assert!(!is_ssh("sshd", &status("systemd", 0)));
+        assert!(!is_ssh("sshd", ""));
+    }
+
+    /// Those of this user that guard their memory, to know why the test below fails.
+    #[cfg(target_os = "linux")]
+    fn guarded() -> Vec<String> {
+        let all = std::fs::read_dir("/proc").unwrap().flatten();
+        let read = |folder: &Path, name| std::fs::read_to_string(folder.join(name));
+        let user = rustix::process::geteuid().as_raw();
+        all.map(|entry| entry.path())
+            .filter(|folder| std::fs::read_link(folder.join("cwd")).is_err())
+            .filter_map(|folder| Some((read(&folder, "status").ok()?, read(&folder, "cgroup"))))
+            .filter(|(status, _)| system::is_of(status, user) != Some(false))
+            .map(|(status, group)| format!("{:?} {group:?}", status.lines().next()))
+            .collect()
+    }
+
     /// It has no memory any more, and for a moment that looks like a guarded one.
     #[test]
     #[cfg(target_os = "linux")]
@@ -389,7 +468,7 @@ mod tests {
                 .collect();
             stop.store(true, std::sync::atomic::Ordering::Relaxed);
             let missed = looks.iter().filter(|seen| !seen.as_ref().unwrap().is_whole);
-            assert_eq!(missed.count(), 0);
+            assert_eq!(missed.count(), 0, "{:?}", guarded());
         });
     }
 

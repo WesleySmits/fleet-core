@@ -130,7 +130,7 @@ The time of a file is when its contents or its settings changed. So a file that 
 
 On a Mac Fleet asks `ps` and `lsof`, and on Linux it reads `/proc`. It keeps only how many programs work in each worktree: not their names, and not what they were started with.
 
-**Your own programs.** If one of them does not show what it uses, it can be in any worktree. Then all of them stay, as `activity-unknown`. On Linux this is so for each program that guards its memory, such as `ssh-agent`. A program counts as yours if it has your rights, whoever started it.
+**Your own programs.** If one of them does not show what it uses, it can be in any worktree. Then all of them stay, as `activity-unknown`. On Linux this is so for each program that guards its memory, such as `ssh-agent`. Only what belongs to the login itself does not count, because it works in no folder: your `systemd` with its helper `(sd-pam)`, and the `sshd` of your connection. A program counts as yours if it has your rights, whoever started it.
 
 **The programs of other users.** A Mac tells only root what these have open, and Linux too. This does not keep a worktree, because then none could ever go. So Fleet says it each time: in a line under the list, in the problems of `processes`, and as `has_other_users: false` in the facts of each worktree. If a program of another user changes something, that file has a new time. If it only reads, or waits, nothing shows it.
 
