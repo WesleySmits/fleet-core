@@ -403,7 +403,7 @@ fn the_plan_says_exactly_what_would_change() {
         r#"Configuration: {:?}
 Plan to install example/format-note for codex on desk
 
-Skills folder: {:?}
+Folder: {:?}
   other
     now:  nothing
     then: example/other, tree {other}, version "2.0.0"
@@ -995,7 +995,7 @@ fn a_plan_is_for_one_product_and_explain_for_all_of_them() {
     );
     assert!(!world.root().exists());
     let (shown, out) = world.both(&with("second"));
-    assert!(shown.contains(&format!("Skills folder: {folder:?}\n")) && !shown.contains('\u{1b}'));
+    assert!(shown.contains(&format!("Folder: {folder:?}\n")) && !shown.contains('\u{1b}'));
     let answer: Answer = decode(&out.stdout).unwrap();
     let Outcome::Planned(plan) = answer.outcome else {
         panic!("not planned");

@@ -1718,7 +1718,7 @@ fn the_text_says_what_happened_and_what_is_there() {
              Outcome: committed. Every link was changed and read back\n\
              Last step: 0 s ago\n\
              \n\
-             Skills folder: {:?}\n\
+             Folder: {:?}\n\
              \x20 other\n\
              \x20   before:  nothing\n\
              \x20   planned: example/other, tree {}, version \"2.0.0\"\n\

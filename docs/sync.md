@@ -64,6 +64,7 @@ They are placed like a skill: `AGENTS.md` becomes a symbolic link to a read-only
 - **Your own file stays.** If there is an `AGENTS.md` that is not a link, Fleet refuses it and changes nothing. Put its text in a part, move the file away and run `sync` again.
 - **Edit the parts, not the placed file.** Some editors put a new file in the place of the link. That one is yours from then on, and `sync` refuses to replace it. If somebody changes the read-only copy itself, `sync` says `modified-release` and leaves that alone too.
 - **`sync` does not take them away,** not even after you take them out of the configuration, and `fleet remove` is only for skills. [`fleet rollback`](#undo-it) with the ID of the `sync` that placed them does.
+- **`fleet explain` and `fleet plan` do not know about them yet.** To look first, use `fleet sync --dry-run`.
 - **Fleet shows no text of them**, not in answers and not in errors. The text is in [the state folder](storage.md) of each computer that gets it and of the one where you run `sync`, where only you can read it. Older texts stay there too, so do not put a password in them.
 
 ## Look first

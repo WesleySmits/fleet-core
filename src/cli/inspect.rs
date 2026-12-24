@@ -46,7 +46,7 @@ pub fn text(plan: &Plan, report: &RunReport, route: Option<&Route>) -> String {
         let age = clock().checked_sub(at);
         let _ = writeln!(text, "Last step: {}", status::ago(age));
     }
-    let _ = writeln!(text, "\nSkills folder: {}", quoted(&report.folder));
+    let _ = writeln!(text, "\nFolder: {}", quoted(&report.folder));
     for link in &report.links {
         let side = |tree| plan::side(&plan.body, &link.name, tree, link.foreign.as_deref());
         let _ = writeln!(

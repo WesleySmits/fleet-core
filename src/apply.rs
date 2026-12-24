@@ -19,8 +19,8 @@ use crate::measure::clock;
 use crate::model::{
     Action, Actor, ChangeState, Digest, Direction, Event, Folder, Grant, History, Identity,
     IntactLink, LeftAlone, LinkChange, Millis, Observed, OwnerRecord, Package, Place, Plan,
-    PlanAction, Prepared, Request, Resource, ResourceKind, Run, RunId, RunState, StateChange, Step,
-    authorize, link_to, release_path,
+    PlanAction, Prepared, Request, Resource, Run, RunId, RunState, StateChange, Step, authorize,
+    link_to, release_path,
 };
 use crate::plan::{
     Answer, IDENTITY, Outcome, observe, open_folder, owner_path, plan_path, read_identity,
@@ -111,10 +111,6 @@ pub fn apply(
         let resource = Resource {
             owner: identity.owner.clone(),
             target: identity.target(),
-            kind: match change.name.is_instructions() {
-                true => ResourceKind::Instructions,
-                false => ResourceKind::Skill,
-            },
             path: body.folder.at(&change.name),
         };
         let request = Request {

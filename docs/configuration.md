@@ -162,9 +162,9 @@ Lists and tables may be left out when they are empty, and so may `ssh_config`, t
 - **A target that is this computer** cannot have `ssh`, `fleet` or `ssh_config`.
 - **A repeated entry** in `profiles`, `skills` or `requires` is refused.
 - **Skills folders** of two products on one target may not be the same, or differ only in upper and lower case.
-- **The `file` of instructions** has a name of upper case letters and `.md`, and is not directly in `/`. Two products of one target may not have the same one, also not if only upper and lower case differ.
-- **The `parts` of instructions** are paths like those in the lock, relative to the folder of `fleet.toml`. Each is a UTF-8 text that is not empty.
-- **`<owner>/instructions`**, such as `alice/instructions`, is the name of the general instructions. No skill can have it.
+- **The `file` of instructions** has a name of upper case letters and `.md`, and is not directly in `/`. Two products of one target may not have the same one, also not if only upper and lower case differ. `fleet sync` also refuses one file under two paths, for example through a symbolic link. Only the disk knows that, so this check does not say it.
+- **The `parts` of instructions** are paths like those in the lock, relative to the folder of `fleet.toml`. Each is a UTF-8 text that is not empty. A byte order mark at the start is left out.
+- **`<owner>/instructions`**, such as `alice/instructions`, is the name of the general instructions. No skill can have it, also if you have no general instructions. If you already have a skill with that name, give it another one in `fleet.toml` and `fleet.lock`.
 - **Files in one package** may not differ only in upper and lower case.
 - **Two packages on one target** may not have the same name from different publishers if both go to the same product, because they would get the same link. This includes packages that are only required by another.
 

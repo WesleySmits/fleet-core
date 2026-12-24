@@ -36,7 +36,6 @@ pub enum ResourceKind {
 pub struct Resource {
     pub owner: OwnerId,
     pub target: Target,
-    pub kind: ResourceKind,
     /// The absolute path on the target.
     pub path: String,
 }
@@ -146,7 +145,6 @@ mod tests {
         Resource {
             owner: "alice".parse().unwrap(),
             target: target("desk", 1),
-            kind: ResourceKind::Skill,
             path: "/skills/format-note".into(),
         }
     }

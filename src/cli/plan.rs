@@ -89,16 +89,8 @@ pub fn refused(what: &str, refusals: &[Refusal]) -> String {
 pub fn describe(plan: &Plan, is_stored: bool) -> String {
     let body = &plan.body;
     let mut text = format!(
-        "Plan to {}\n\n{}: {}\n",
+        "Plan to {}\n\nFolder: {}\n",
         purpose(body),
-        match body
-            .changes
-            .iter()
-            .any(|change| change.name.is_instructions())
-        {
-            true => "Folder",
-            false => "Skills folder",
-        },
         quoted(&body.folder.path)
     );
     for change in &body.changes {

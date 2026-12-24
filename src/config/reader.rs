@@ -169,7 +169,7 @@ impl<'p> Reader<'p> {
     }
 
     /// Different names, each with its line.
-    pub fn names<T: Ord + Display>(
+    pub fn names<T: Clone + Ord + Display>(
         &mut self,
         table: &mut Table<'_>,
         name: &str,
@@ -177,11 +177,11 @@ impl<'p> Reader<'p> {
     ) -> BTreeMap<T, u32> {
         let elements = self.elements(table, name).unwrap_or_default();
         let names = self.distinct(name, elements, convert).into_iter();
-        names.map(|(name, (_, line))| (name, line)).collect()
+        names.map(|name| (name.value, name.line)).collect()
     }
 
     /// At least one name, in the order of the list. `None` if any was refused.
-    pub fn list<T: Ord + Display>(
+    pub fn list<T: Clone + Ord + Display>(
         &mut self,
         table: &mut Table<'_>,
         name: &str,
@@ -194,31 +194,28 @@ impl<'p> Reader<'p> {
             self.problem(table.line, ErrorCode::MissingField, message);
         }
         let names = self.distinct(name, elements, convert);
-        let mut names: Vec<_> = names.into_iter().collect();
-        names.sort_by_key(|(_, (position, _))| *position);
-        let names = names.into_iter();
-        let names: Vec<_> = names.map(|(value, (_, line))| At { value, line }).collect();
         (count > 0 && names.len() == count).then_some(names)
     }
 
-    /// Each with its position and line.
-    fn distinct<T: Ord + Display>(
+    /// In the order of the list.
+    fn distinct<T: Clone + Ord + Display>(
         &mut self,
         name: &str,
         elements: Vec<At<DeValue<'_>>>,
         convert: impl Fn(&DeValue<'_>) -> Result<T, Error>,
-    ) -> BTreeMap<T, (usize, u32)> {
-        let mut names = BTreeMap::new();
-        for (position, At { value, line }) in elements.into_iter().enumerate() {
+    ) -> Vec<At<T>> {
+        let (mut names, mut lines) = (Vec::new(), BTreeMap::new());
+        for At { value, line } in elements {
             let Some(At { value, .. }) = self.accept(name, line, convert(&value)) else {
                 continue;
             };
-            if let Some((_, first)) = names.get(&value) {
+            if let Some(first) = lines.get(&value) {
                 let value = quote(&value.to_string());
                 let message = format!("{name}: {value} is already listed on line {first}");
                 self.problem(line, ErrorCode::InvalidValue, message);
             } else {
-                names.insert(value, (position, line));
+                lines.insert(value.clone(), line);
+                names.push(At { value, line });
             }
         }
         names
