@@ -102,13 +102,17 @@ desk
 
 **Fleet deletes and copies nothing.** It moves the folder as a whole to [its state folder](storage.md#what-is-in-it), in the same moment as the link gets the name. Nothing is left in the skills folder that a program could take for a second skill. After the move Fleet compares once more. If somebody edited the folder in between, it goes back and the skill is a `conflict`.
 
-- [`fleet rollback`](#undo-it) moves the same folder back, with its times, permissions, extended attributes and `.DS_Store`. What you changed in the kept folder comes back too.
+- [`fleet rollback`](#undo-it) moves the same folder back, with its times, permissions, extended attributes and `.DS_Store`. What you changed inside the kept folder comes back too.
 - **An undo overwrites nothing.** If something new has the name, the folder stays kept and the answer says where it is.
+- **A kept instruction file that you edit may not come back by itself.** Many editors save by putting a new file in the place of the old one. Fleet does not take that for the file that it moved, and refuses the undo. The answer names the place. Remove the link and move the file back yourself.
+- **A source of your configuration always stays,** also with `--take-over`. If your skills folder is the folder with your sources, or a part of your instructions is the file that the program reads, Fleet refuses that one. So does a folder with a source in it, or one inside a source. Otherwise the next `sync` would find a link where the source was. Keep your sources in another folder. Fleet only knows the sources of the configuration that you use, on the computer where you run `sync`. It does not see that another computer has the same folder through a network disk.
+- **A program that has a file open during the move** keeps writing in the kept original. The new place does not get that text.
+- **Hard links are separated.** If `AGENTS.md` and `CLAUDE.md` are one file with two names, only the name that Fleet takes over becomes a link, and an edit through the other one no longer counts for both. Fleet does not say so.
 - An update of the skill, and an undo of only that update, do not touch what is kept. Fleet never throws it away. If you are sure that you do not need it, you can delete it yourself. The `sync` that took it over can then not be undone.
 - **A link that Fleet did not make** is replaced only if it leads to exactly the same. Fleet reads that when it makes the plan, and does not change or keep it: only the link goes. Any other link stays. [`--take-over`](#take-over-links-that-something-else-made) replaces those too, and does everything that `--same` does.
 - **The state folder has to be on the same disk.** Otherwise the folder cannot be moved in one moment, so it stays (`unsafe-storage`). A folder that you may not write in stays as well (`not-permitted`).
-- Fleet knows the kept folder by its number on the disk (its inode). After you restored the state folder from a backup, that is another one. Then Fleet refuses to put it back, and you have to move it yourself. The answer names the place.
-- [A paired computer](pairing.md) with an older Fleet refuses `--same` with `unsupported-version` and changes nothing.
+- Fleet knows the kept folder by its number on the disk (its inode). After you restored the state folder from a backup, that is another one. Then Fleet refuses to put it back, and you have to move it yourself. The answer names the place, and `fleet remove` still names it too.
+- [A paired computer](pairing.md) with an older Fleet refuses `--same` with `unsupported-version` and changes nothing. The other way round, an older Fleet that asks a newer one for `--take-over` stops at the first skill of which such a folder is there, also with `unsupported-version`. That folder stays, and the skills after it on that computer do not get their turn. Update the older one.
 
 ## The configuration is the permission
 
