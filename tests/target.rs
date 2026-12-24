@@ -576,24 +576,180 @@ fn a_controller_can_do_nothing_about_another_folder() {
     assert_eq!(apply(&world, &run.run).exit, Some(0));
     world.pin("2.0.0");
     let next = world.planned();
-    let before = (world.state(), snapshot(&world.path("more")));
     for plan in [&run, &next] {
-        type Try = fn(&mut Talk, &World, &Plan) -> Result<(), Error>;
-        let tries: [Try; 5] = [
-            |talk, _, plan| talk.client.missing(&plan.run).map(drop),
-            |talk, world, plan| talk.send(world, &plan.run, vec![]),
-            |talk, _, plan| talk.client.apply(&plan.run, &grant(plan)).map(drop),
-            |talk, _, plan| talk.client.reconcile(&plan.run).map(drop),
-            |talk, _, plan| talk.client.propose_rollback(&plan.run).map(drop),
-        ];
-        for (number, attempt) in tries.iter().enumerate() {
-            let mut talk = Talk::new(&world, &known);
-            let error = attempt(&mut talk, &world, plan).unwrap_err();
-            assert_eq!(error.code, ErrorCode::NotPermitted, "{number}: {error}");
-            talk.end();
-        }
-        assert_eq!((world.state(), snapshot(&world.path("more"))), before);
+        nothing_can_be_done(&world, &known, plan, "more");
     }
+}
+
+/// Not with a plan of the person there either, which is about this folder.
+fn nothing_can_be_done(world: &World, known: &Paired, plan: &Plan, folder: &str) {
+    type Try = fn(&mut Talk, &World, &Plan) -> Result<(), Error>;
+    let tries: [Try; 5] = [
+        |talk, _, plan| talk.client.missing(&plan.run).map(drop),
+        |talk, world, plan| talk.send(world, &plan.run, vec![]),
+        |talk, _, plan| talk.client.apply(&plan.run, &grant(plan)).map(drop),
+        |talk, _, plan| talk.client.reconcile(&plan.run).map(drop),
+        |talk, _, plan| talk.client.propose_rollback(&plan.run).map(drop),
+    ];
+    let before = (world.state(), snapshot(&world.path(folder)));
+    for (number, attempt) in tries.iter().enumerate() {
+        let mut talk = Talk::new(world, known);
+        let error = attempt(&mut talk, world, plan).unwrap_err();
+        assert_eq!(error.code, ErrorCode::NotPermitted, "{number}: {error}");
+        talk.end();
+        assert_eq!((world.state(), snapshot(&world.path(folder))), before);
+    }
+}
+
+/// A pairing for this folder with skills, and this instruction file.
+fn agreed(world: &World, skills: Option<&str>, file: Option<&str>) -> Paired {
+    let map = |path: Option<&str>| {
+        let path = path.map(|path| world.path(path).to_str().unwrap().to_owned());
+        let codex: ProductId = "codex".parse().unwrap();
+        path.map(|path| (codex, path)).into_iter().collect()
+    };
+    let (target, owner) = ("desk".parse().unwrap(), "alice".parse().unwrap());
+    let (folders, files) = (map(skills), map(file));
+    let enrolment = pair::prepare(&world.root(), &target, &owner, &folders, &files, &[]);
+    let offer = pair::offer(&world.root(), enrolment.unwrap(), clock).unwrap();
+    accepted(world, &offer.code).unwrap()
+}
+
+/// What a controller wants for `codex` if this is the file in its configuration.
+fn text_for(name: &str) -> (Ask, Wanted) {
+    let owner: OwnerId = "alice".parse().unwrap();
+    let instructions = Instructions {
+        file: format!("/Users/example/{name}"),
+        text: "Be kind.\n".into(),
+    };
+    let package = instructions.package(&owner).unwrap();
+    let ask = Ask {
+        skill: package.name.clone(),
+        ..ask()
+    };
+    let wanted = Wanted {
+        owner,
+        config: Digest::of(b"config"),
+        lock: Digest::of(b"lock"),
+        packages: vec![package],
+    };
+    (ask, wanted)
+}
+
+/// Being allowed to place one file is no permission for anything else in that folder,
+/// and neither is a folder for skills one for instructions.
+#[test]
+fn a_controller_can_place_exactly_the_instruction_file_that_was_agreed_on() {
+    let world = World::new();
+    fs::create_dir(world.path("home")).unwrap();
+    let file = "home/AGENTS.md";
+    let refused = |known: &Paired, (ask, wanted): (Ask, Wanted), code: ErrorCode, what: &str| {
+        let before = (
+            world.state(),
+            snapshot(&world.path("home")),
+            world.untouched(),
+        );
+        let mut talk = Talk::new(&world, known);
+        let error = talk.client.propose(ask, wanted).unwrap_err();
+        assert_eq!(error.code, code, "{what}: {error}");
+        talk.end();
+        let now = (
+            world.state(),
+            snapshot(&world.path("home")),
+            world.untouched(),
+        );
+        assert_eq!(now, before, "{what}");
+    };
+    use ErrorCode::*;
+    let known = agreed(&world, Some("skills"), None);
+    refused(&known, text_for("AGENTS.md"), NotPermitted, "only skills");
+    let known = agreed(&world, None, Some(file));
+    let skill = || (ask(), wanted(&world));
+    refused(&known, skill(), InvalidValue, "only instructions");
+
+    let known = agreed(&world, Some("skills"), Some(file));
+    refused(&known, text_for("CLAUDE.md"), NotPermitted, "another name");
+    for (what, product) in [("another program", Some("claude")), ("no program", None)] {
+        let (mut ask, wanted) = text_for("AGENTS.md");
+        ask.product = product.map(|product| product.parse().unwrap());
+        refused(&known, (ask, wanted), NotPermitted, what);
+    }
+    let (ask, mut both) = text_for("AGENTS.md");
+    both.packages.extend(wanted(&world).packages);
+    refused(&known, (ask, both), InvalidValue, "skills as well");
+    let (ask, mut runs) = text_for("AGENTS.md");
+    runs.packages[0].files[0].executable = true;
+    runs.packages[0].tree = tree_digest(&runs.packages[0].files).unwrap();
+    refused(&known, (ask, runs), InvalidValue, "a program");
+    let (ask, mut two) = text_for("AGENTS.md");
+    let more = PackageFile {
+        path: "MORE.md".parse().unwrap(),
+        ..two.packages[0].files[0].clone()
+    };
+    two.packages[0].files.push(more);
+    two.packages[0].tree = tree_digest(&two.packages[0].files).unwrap();
+    refused(&known, (ask, two), InvalidValue, "two files");
+    let (ask, mut disguised) = text_for("AGENTS.md");
+    disguised.packages[0].kind = ResourceKind::Skill;
+    refused(&known, (ask, disguised), MissingFile, "as a skill");
+    let (ask, mut disguised) = skill();
+    for package in &mut disguised.packages {
+        package.kind = ResourceKind::Instructions;
+    }
+    refused(&known, (ask, disguised), NotPermitted, "a skill as this");
+
+    // Where it goes is what was agreed on, not what the controller has.
+    let mut talk = Talk::new(&world, &known);
+    let (ask, wanted) = text_for("AGENTS.md");
+    let answer = talk.client.propose(ask, wanted).unwrap();
+    let Outcome::Planned(plan) = answer.outcome else {
+        panic!("{answer:?}")
+    };
+    let home = world.path("home");
+    assert_eq!(plan.body.folder.path, home.to_str().unwrap());
+    let missing = talk.client.missing(&plan.run).unwrap();
+    let read = |_: &Digest| Ok(b"Be kind.\n".to_vec());
+    talk.client.send(&plan.run, missing, read, || {}).unwrap();
+    let (_, report) = talk.client.apply(&plan.run, &grant(&plan)).unwrap();
+    assert_eq!(report.state, Some(RunState::Committed));
+    talk.end();
+    assert_eq!(names(&home), ["AGENTS.md"]);
+    let text = fs::read_to_string(world.path(file)).unwrap();
+    assert_eq!(text, "Be kind.\n");
+    // The same pairing still places skills, and those go to their own folder.
+    Talk::new(&world, &known).install(&world);
+    assert_eq!(names(&home), ["AGENTS.md"]);
+}
+
+/// The person there may place both in one folder. A controller only has what it was
+/// let in for.
+#[test]
+fn a_plan_there_gives_a_controller_no_other_folder_for_skills_or_instructions() {
+    let world = World::new();
+    fs::create_dir(world.path("home")).unwrap();
+    let known = agreed(&world, Some("skills"), Some("home/AGENTS.md"));
+    let (skills, home) = (world.path("skills"), world.path("home"));
+    let (skills, home) = (skills.to_str().unwrap(), home.to_str().unwrap());
+
+    // Instructions next to the skills.
+    fs::write(world.path("text.md"), "Be kind.").unwrap();
+    let file = format!(
+        "[targets.desk.products.codex.instructions]\nfile = \"{skills}/AGENTS.md\"\n\
+         parts = [\"text.md\"]\n\n[profiles.work]"
+    );
+    world.configure(&[("[profiles.work]", &file)]);
+    let out = world.fleet(&["sync"]);
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    let runs = world.store().runs().unwrap();
+    let plans = runs.iter().map(|run| world.plan(run).unwrap().unwrap());
+    let is_text = |plan: &Plan| plan.body.skill.as_str() == "alice/instructions";
+    let plan = plans.into_iter().find(is_text).unwrap();
+    nothing_can_be_done(&world, &known, &plan, "skills");
+
+    // A skill next to the instructions.
+    world.configure(&[(skills, home)]);
+    let plan = world.planned();
+    nothing_can_be_done(&world, &known, &plan, "home");
 }
 
 /// Both can happen at the same time on one computer, and what the controller

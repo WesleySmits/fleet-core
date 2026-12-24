@@ -35,7 +35,7 @@ The worker opens no port and uses no network. It starts no other program, except
 
 `propose` and all requests after it in the table are for changes, except `inspect-operation`. The first six of them are about skills. The worker trusts nothing in them:
 
-- **Where something goes** is only in the pairing. A request names a product, and the worker takes the folder that you offered for it. A run about another folder, for example one that you made on this computer yourself, is refused with `not-permitted`.
+- **Where something goes** is only in the pairing. A request names a product, and the worker takes the folder that you offered for it. For general instructions that is the file that you offered, so the folder of that file with exactly that name: no other name there, no skill there, and no instructions in a skills folder. A run about another folder, for example one that you made on this computer yourself, is refused with `not-permitted`.
 - **What is wanted** has to be one skill with everything it requires and nothing else, or the name of one skill to remove. It is checked like a lock file: paths, sizes, digests and names.
 - **A link that Fleet did not make** is replaced only if the request asks to [take it over](sync.md#take-over-links-that-something-else-made), only in that folder and only where a skill of the request goes. A file or folder of yours stays in any case.
 - **Contents** are taken only if the plan of that run names them and they are not here yet. The plan says how large they are, at most 64 MiB for one package. They are stored only if their digest is right. Fleet starts nothing that is in a package.

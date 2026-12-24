@@ -938,7 +938,7 @@ fn instructions_have_a_number_of_parts_and_a_size() {
     assert_eq!(found(&named(21), 1), [ErrorCode::InvalidValue]);
     assert_eq!(found(&[], 1), [ErrorCode::MissingField]);
     // Two parts, the empty line between them and the end of the last line.
-    let half = (MAX_INSTRUCTIONS_BYTES as usize - 4) / 2;
+    let half = (MAX_INSTRUCTIONS_BYTES - 4) / 2;
     assert_eq!(found(&named(2), half), []);
     assert_eq!(found(&named(2), half + 1), [ErrorCode::MessageTooLarge]);
     assert_eq!(found(&named(1), 2 * half + 5), [ErrorCode::MessageTooLarge]);

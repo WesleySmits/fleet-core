@@ -698,6 +698,23 @@ mod tests {
         assert!(!works(offer(1000, 999, 5), 1000));
     }
 
+    /// Every pairing that exists was made without them.
+    #[test]
+    fn a_pairing_without_instructions_is_what_it_was_before_they_existed() {
+        let text = String::from_utf8(contract::encode(&enrolment()).unwrap()).unwrap();
+        assert!(!text.contains("instructions"), "{text}");
+        let old = text.replace("\"minor\":2", "\"minor\":0");
+        assert_ne!(old, text);
+        let read: Enrolment = contract::decode(old.as_bytes()).unwrap();
+        assert_eq!(read, enrolment());
+        assert_eq!(contract::digest(&read), contract::digest(&enrolment()));
+        // One that has them is about something else, so a proof of it is too.
+        let mut more = enrolment();
+        let file = "/Users/example/.codex/AGENTS.md".to_owned();
+        more.instructions.insert("codex".parse().unwrap(), file);
+        assert_ne!(contract::digest(&more), contract::digest(&read));
+    }
+
     #[test]
     fn an_enrolment_has_to_be_exactly_what_is_configured() {
         let desired = DesiredTarget {

@@ -411,32 +411,9 @@ pub fn combine(config: Config, lock: Lock, problems: &mut Vec<Problem>) -> Optio
     if !problems.is_empty() {
         return None;
     }
-    let mut targets = BTreeMap::new();
-    for target in config.targets {
-        let mut skills = Selection::new();
-        for profile in target.profiles.keys() {
-            for name in config.profiles.get(profile)?.keys() {
-                let profiles = skills.entry(name.clone()).or_default();
-                profiles.insert(profile.clone());
-            }
-        }
-        let extra = target.extra.into_iter();
-        let extra = extra.map(|(product, own)| (product, own.into_keys().collect()));
-        let instructions = target.instructions.into_iter().map(|(product, draft)| {
-            let (file, text) = (draft.file.value, draft.text?);
-            Some((product, Instructions { file, text }))
-        });
-        let value = DesiredTarget {
-            platform: target.platform?.value,
-            route: target.route?,
-            products: target.products,
-            instructions: instructions.collect::<Option<_>>()?,
-            skills,
-            extra: extra.collect(),
-            projects: target.projects,
-        };
-        targets.insert(target.id?.value, value);
-    }
+    let targets = config.targets.into_iter();
+    let targets = targets.map(|target| wanted(target, &config.profiles));
+    let targets = targets.collect::<Option<_>>()?;
     let packages = lock.pins.into_iter().map(|pin| {
         let package = pin.package?;
         Some((package.name.clone(), package))
@@ -452,6 +429,36 @@ pub fn combine(config: Config, lock: Lock, problems: &mut Vec<Problem>) -> Optio
         packages: packages.collect::<Option<_>>()?,
         tools: config.tools,
     })
+}
+
+/// `None` if a part of it had a problem.
+fn wanted(
+    target: TargetDraft,
+    profiles: &BTreeMap<String, BTreeMap<PackageName, u32>>,
+) -> Option<(TargetId, DesiredTarget)> {
+    let mut skills = Selection::new();
+    for profile in target.profiles.keys() {
+        for name in profiles.get(profile)?.keys() {
+            let profiles = skills.entry(name.clone()).or_default();
+            profiles.insert(profile.clone());
+        }
+    }
+    let extra = target.extra.into_iter();
+    let extra = extra.map(|(product, own)| (product, own.into_keys().collect()));
+    let instructions = target.instructions.into_iter().map(|(product, draft)| {
+        let (file, text) = (draft.file.value, draft.text?);
+        Some((product, Instructions { file, text }))
+    });
+    let value = DesiredTarget {
+        platform: target.platform?.value,
+        route: target.route?,
+        products: target.products,
+        instructions: instructions.collect::<Option<_>>()?,
+        skills,
+        extra: extra.collect(),
+        projects: target.projects,
+    };
+    Some((target.id?.value, value))
 }
 
 fn one_of<T: Copy>(options: &[(&str, T)]) -> impl Fn(&str) -> Result<T, Error> {

@@ -31,6 +31,8 @@ Put a skill in the `skills` folder next to `fleet.toml` and name it there, or ed
 target/release/fleet sync
 ```
 
+`fleet sync` also places [general instructions for AI agents](docs/sync.md#general-instructions). You keep one text next to `fleet.toml`, with a part for one program or computer where you want that, and each program gets it under the name that it reads: `CLAUDE.md`, `AGENTS.md` or `GEMINI.md`.
+
 ## Look first, one skill at a time
 
 `fleet plan` shows what would change to install a skill, and `fleet explain` says why a skill is or is not there. Neither changes a skills folder. `fleet apply` shows [the plan](docs/plan.md) again, asks for a `yes` and [carries it out](docs/apply.md). `fleet inspect` says what a run did and what is there now. [`fleet rollback`](docs/recovery.md) puts back what a run changed, and `fleet reconcile` finishes a run that was interrupted.

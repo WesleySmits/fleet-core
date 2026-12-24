@@ -29,7 +29,7 @@ skills = "/home/example/.codex/skills"
    fleet pair offer --target laptop --owner alice --product codex=/home/example/.codex/skills
    ```
 
-   Give the same name, owner and folders as the configuration has. Add `--allow-changes` if the controller may also make [other changes than skills](#what-the-target-allows) here. Fleet shows what the controller may do from then on and asks for a `yes`. Then it shows a code of 20 letters and digits.
+   Give the same name, owner and folders as the configuration has. If the controller may also place [general instructions](sync.md#general-instructions), name each file: `--instructions codex=/home/example/.codex/AGENTS.md`. Add `--allow-changes` if the controller may also make [other changes than skills](#what-the-target-allows) here. Fleet shows what the controller may do from then on and asks for a `yes`. Then it shows a code of 20 letters and digits.
 
 2. On the **controller**, in a terminal, within ten minutes:
 
@@ -46,7 +46,7 @@ skills = "/home/example/.codex/skills"
    fleet status --target laptop              # shows the stored answer and its age, without a connection
    ```
 
-If a skills folder on the target is behind a symbolic link, Fleet offers the real path. Use that path in the configuration.
+If a skills folder on the target, or the folder of an instruction file, is behind a symbolic link, Fleet offers the real path. Use that path in the configuration.
 
 ## What the target allows
 
@@ -55,6 +55,9 @@ Without asking on the target again, the controller may:
 - measure processor, memory and disk use, and [look at what is on the computer](readers.md)
 - read what earlier runs did, see [`fleet inspect`](apply.md)
 - carry out plans that the owner allows on the controller, with a `yes` or with [the configuration](sync.md#the-configuration-is-the-permission), only in the folders of the offer. With [`--take-over`](sync.md#take-over-links-that-something-else-made) such a plan can also replace a symbolic link there that Fleet did not make. See [what a controller can change](worker.md#what-a-controller-can-change). Leave out `--product` if you do not want that; the configuration then has no products for this target either
+- place general instructions in the same way, only in exactly the files of the offer. Without `--instructions` there are none
+
+A folder with an instruction file is not a folder for skills: being allowed to place `~/.codex/AGENTS.md` allows no other file or link in `~/.codex`. The offer shows each file before you type `yes`. **A pairing from before this existed allows no instructions.** Skills still arrive, and each instruction file is refused with `not-permitted` and what to run. Offer again with everything that the pairing had, and `--instructions`.
 
 **Other changes need a permission of their own.** With `--allow-changes` the controller may also:
 
@@ -87,7 +90,7 @@ What stays on the controller is useless for a connection: `paired/laptop.json`, 
 | Where | File | Contents |
 |---|---|---|
 | Target | `offer.json` | The open offer with its code. Gone after a right code, five wrong ones or `revoke`. An expired one stays until the next offer or `revoke`, and is refused, as long as the clock is not set back |
-| Target | `pairing.json` | The controller, a secret, the user, the folders and the other changes that it allows |
+| Target | `pairing.json` | The controller, a secret, the user, the folders, the instruction files and the other changes that it allows |
 | Controller | `paired/<target>.json` | What the target said about itself, and the same secret |
 
 Only you can read these files (mode 0600). Fleet changes nothing in `~/.ssh`, opens no port and installs no service.
@@ -131,7 +134,7 @@ Only you can read these files (mode 0600). Fleet changes nothing in `~/.ssh`, op
 | `not-reachable` | 5 | See whether `ssh laptop` works without a question |
 | `invalid-message` | 3 | Something else than Fleet answered. Look at the path in `fleet`, and for a login script that prints a text |
 | `no-offer` | 4 | There is no offer, it has expired, or it was used. Make a new one |
-| `not-permitted` | 4 | The code is wrong, or the folders differ from the configuration. The message says which |
+| `not-permitted` | 4 | The code is wrong, or the folders differ from the configuration. The message says which. An instruction file that differs is only refused by [`sync`](sync.md#general-instructions) |
 | `not-paired` | 4 | Pair again. Somebody ran `revoke`, or paired the target with another controller |
 | `wrong-target`, `foreign-owner` | 4 | The computer there is not the one in the configuration |
 | `outcome-unknown` | 6 | Make a new offer |

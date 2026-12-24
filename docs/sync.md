@@ -49,6 +49,23 @@ That takes the link of this one skill away from every product on every computer 
 
 The answer looks like that of `sync`, with the same exit codes.
 
+## General instructions
+
+`sync` also places the general instructions of each program that has them in [the configuration](configuration.md#general-instructions), after its skills. Edit a part, run `fleet sync`, and every program on every computer has the new text:
+
+```text
+desk
+  placed: alice/instructions for claude
+  placed: alice/instructions for codex
+```
+
+They are placed like a skill: `AGENTS.md` becomes a symbolic link to a read-only copy that Fleet keeps. So looking first, taking over a link and undoing work in the same way. Another computer needs a pairing that [names the file](pairing.md#pair).
+
+- **Your own file stays.** If there is an `AGENTS.md` that is not a link, Fleet refuses it and changes nothing. Put its text in a part, move the file away and run `sync` again.
+- **Edit the parts, not the placed file.** Some editors put a new file in the place of the link. That one is yours from then on, and `sync` refuses to replace it. If somebody changes the read-only copy itself, `sync` says `modified-release` and leaves that alone too.
+- **`sync` does not take them away,** not even after you take them out of the configuration, and `fleet remove` is only for skills. [`fleet rollback`](#undo-it) with the ID of the `sync` that placed them does.
+- **Fleet shows no text of them**, not in answers and not in errors. The text is in [the state folder](storage.md) of each computer that gets it and of the one where you run `sync`, where only you can read it. Older texts stay there too, so do not put a password in them.
+
 ## Look first
 
 `fleet sync --dry-run` says what would change on every computer and changes no skill there. It does bring `fleet.lock` in line, because that is what it looks at, and it keeps the plans that it made. Nobody carries those out by themselves.
@@ -66,12 +83,12 @@ With `--take-over`, Fleet puts its own link there. **Look first with `--take-ove
 
 - [`fleet rollback`](#undo-it) puts back exactly the same link. If what it led to is gone by then, the link leads to nothing.
 - Only links are taken over. A file or a folder that Fleet did not make always stays, and so does the link of another installation of Fleet: one that goes through a release, `releases/` and 64 hexadecimal digits. If that installation is gone, remove such a link yourself.
-- Only for skills that the configuration asks for. All other links stay as they are.
+- Only for skills and instructions that the configuration asks for. All other links stay as they are.
 - **The other program does not know about it** and can put its own link back. Tell it to leave the skill alone first. If it did put one back, `sync` refuses that skill again, so you do find out.
 
 ## The configuration is the permission
 
-For [`fleet apply`](apply.md) somebody reads the plan and types `yes`. For `sync`, what is in `fleet.toml` and in the folders of the skills next to it is the `yes`. So **whoever can write there decides what is placed on all your computers.** Every file in the folder of a skill goes along, except `.DS_Store`, so keep notes and secrets out of it. Keep all of it where only you can write, and look at a change that somebody else made before you run `sync`. An agent that follows a skill does what is in it.
+For [`fleet apply`](apply.md) somebody reads the plan and types `yes`. For `sync`, what is in `fleet.toml`, in the folders of the skills next to it and in the parts of the instructions is the `yes`. So **whoever can write there decides what is placed on all your computers.** Every file in the folder of a skill goes along, except `.DS_Store`, so keep notes and secrets out of it. Keep all of it where only you can write, and look at a change that somebody else made before you run `sync`. An agent that follows a skill does what is in it, and general instructions count in every session.
 
 That is also why Fleet never picks up a configuration from the folder where you happen to be. A repository that you cloned could then bring its own skills to your computers. [Where Fleet looks](configuration.md) is fixed, unless you name another file yourself with `--config` or `FLEET_CONFIG`.
 
@@ -105,7 +122,7 @@ fleet rollback 65e814b7
 
 With the ID of a `sync` or a `remove`, `rollback` [undoes](recovery.md#undo-a-run) every run that it made, on all computers, the newest first. If one is refused, the others go on. The answer looks like that of `sync` and has the same exit codes, and what it changed can be undone in the same way.
 
-It does not touch `fleet.lock` or the folders of your skills. So **the next `sync` places the new text again**, unless you put the folder of the skill back too, or take a new skill out of `fleet.toml`.
+It does not touch `fleet.lock`, the folders of your skills or the parts of your instructions. So **the next `sync` places the new text again**, unless you put those back too, or take a new skill out of `fleet.toml`.
 
 **If a `sync` is stopped halfway,** for example with Ctrl-C, this works too. The ID is on standard error before the first run starts, and each run is written down before it starts. If a run was not finished, `rollback` names the `fleet reconcile RUN` that has to come first. A run that never started is taken back, so that it cannot start later either, and counts as `unchanged`.
 
@@ -121,13 +138,15 @@ If a later `sync` changed the same skill, that one has to be undone first. The a
 |---|---|
 | `target` | Its name in the configuration |
 | `error` | Why nothing was done there, or nothing more after `skills`. `null` if all had their turn |
-| `skills` | For each: `product`, `skill`, `outcome`, `run` and `reason`, and `taken_over` with the `path` and the old text (`to`) of each link that Fleet did not make and replaced. It is left out if there are none |
+| `skills` | For each skill, and for instructions under the name `<owner>/instructions`: `product`, `skill`, `outcome`, `run` and `reason`, and `taken_over` with the `path` and the old text (`to`) of each link that Fleet did not make and replaced. It is left out if there are none |
 | `not_tried` | How many skills are missing in `skills` |
 
 `outcome` is `unchanged`, `changed`, `refused`, `conflict` or `unknown`, and with `--dry-run` `planned` instead of `changed`. `run` is `null` if nothing was started, and `reason` is there for the last three. After `unknown`, `error` can be `null` while `not_tried` is not 0.
 
 ## What you cannot rely on
 
+- **A program that is already running.** Most read their instructions at the start of a session, so a new text counts from the next session. Fleet does not tell a program about it and does not check that it reads the file.
+- **An instruction file directly in the home folder**, or in another folder that has Fleet's state folder in it. Fleet refuses that, as it does for skills.
 - **Which computer this is, the first time.** If exactly one target with transport `local` could be this computer, it takes that name. So a new computer to which you copy the configuration of another one becomes that other one. Give it a target of its own first, and name it once with `--target`. If the configuration has several targets with transport `local` that could be this one, `sync` refuses them all. Name the right one once with `--target`. From then on this computer knows its name, and the others stay an error on it.
 - **A run that somebody starts at the other computer at the same moment.** `sync` waits two seconds, once, and can then report it as not finished, or refuse a skill as `outdated-plan`. The next `sync` finds out.
 - **All computers at once.** They change one after the other, and one that is off stays behind until the next `sync`.

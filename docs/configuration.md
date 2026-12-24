@@ -94,6 +94,20 @@ ssh_config = "/Users/example/ssh/work"      # may be left out: use this file, no
 profiles = ["work"]
 ```
 
+### General instructions
+
+Programs with an AI agent read a file with general instructions, each under a name of its own: `CLAUDE.md`, `AGENTS.md` or `GEMINI.md`. Keep the text in one place, next to `fleet.toml`, and [`fleet sync`](sync.md#general-instructions) places it for each program. A text can have parts, so that a program or a computer gets something of its own:
+
+```toml
+[targets.desk.products.codex.instructions]
+file = "/Users/example/.codex/AGENTS.md"    # absolute; where the program reads it
+parts = ["instructions/general.md", "instructions/codex.md", "instructions/desk.md"]
+```
+
+The parts are joined in this order, with one empty line between them. They are in no lock file: what the files say when `sync` begins is what is placed.
+
+### Projects
+
 To let [`fleet projects`](projects.md) look in other folders than `Projects` in the home folder, a target of either kind can name them. It plays no part in installing skills:
 
 ```toml
@@ -137,7 +151,7 @@ size = 123
 executable = false
 ```
 
-Lists and tables may be left out when they are empty, and so may `ssh_config`, the `projects` of a target, the `profiles` of a product, and the `formula` and `command` of a tool. All other fields are required, and unknown fields are refused.
+Lists and tables may be left out when they are empty, and so may `ssh_config`, the `projects` of a target, the `profiles` and `instructions` of a product, and the `formula` and `command` of a tool. All other fields are required, and unknown fields are refused.
 
 ## Rules
 
@@ -148,6 +162,9 @@ Lists and tables may be left out when they are empty, and so may `ssh_config`, t
 - **A target that is this computer** cannot have `ssh`, `fleet` or `ssh_config`.
 - **A repeated entry** in `profiles`, `skills` or `requires` is refused.
 - **Skills folders** of two products on one target may not be the same, or differ only in upper and lower case.
+- **The `file` of instructions** has a name of upper case letters and `.md`, and is not directly in `/`. Two products of one target may not have the same one, also not if only upper and lower case differ.
+- **The `parts` of instructions** are paths like those in the lock, relative to the folder of `fleet.toml`. Each is a UTF-8 text that is not empty.
+- **`<owner>/instructions`**, such as `alice/instructions`, is the name of the general instructions. No skill can have it.
 - **Files in one package** may not differ only in upper and lower case.
 - **Two packages on one target** may not have the same name from different publishers if both go to the same product, because they would get the same link. This includes packages that are only required by another.
 
@@ -157,9 +174,10 @@ Lists and tables may be left out when they are empty, and so may `ssh_config`, t
 |---|---|
 | `fleet.toml` and `fleet.lock`, each | 512 KiB, and 20,000 of the characters `.`, `[` and `{` together |
 | Targets, and tools | 100 each |
-| Entries in one `requires` or `projects`, and products of one target | 20 |
+| Entries in one `requires`, `projects` or `parts`, and products of one target | 20 |
 | Entries in any other list, and profiles and packages | 1,000 |
 | All files of one package together | 64 MiB |
+| The parts of one text with instructions together | 256 KiB |
 
 A lock file with 133 skills of 10 files each is about 230 KiB. The limits keep a check small, and done within seconds, even for a file that was made to be slow.
 
@@ -167,7 +185,7 @@ A lock file with 133 skills of 10 files each is about 230 KiB. The limits keep a
 
 It looks whether each pinned file exists, but does not open it. A file that no longer matches its digest is therefore not reported here. `fleet config pin` finds those and corrects the lock file.
 
-It does not look at the targets, so it cannot tell whether a skills folder exists.
+It does not look at the targets, so it cannot tell whether a skills folder, or the folder of an instruction file, exists.
 
 If a file is not valid TOML, only the first mistake in it is reported. If it has another schema version, only that is reported. Problems between the two files are reported only when both can be read. Fix those first and check again.
 
@@ -177,10 +195,10 @@ With `--json` the answer is a `fleet.config-check` document. Each problem has a 
 
 | Code | Meaning |
 |---|---|
-| `missing-file` | A configuration file, source or pinned file does not exist, or a skill has no `SKILL.md` |
+| `missing-file` | A configuration file, source, pinned file or part of the instructions does not exist, or a skill has no `SKILL.md` |
 | `unreadable` | The operating system refused to read a file or folder |
 | `message-too-large` | The file is too large or has too many tables |
-| `invalid-syntax`, `duplicate-key` | The file is not valid TOML |
+| `invalid-syntax`, `duplicate-key` | The file is not valid TOML, or a part of the instructions is not UTF-8 |
 | `unsupported-version` | This program does not know the schema version |
 | `unknown-field`, `missing-field`, `invalid-value` | A field is not as described above, or a list is too long |
 | `unknown-profile` | A target uses a profile that does not exist |
