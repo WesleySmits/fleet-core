@@ -36,6 +36,7 @@ pub mod status;
 pub mod store;
 pub mod sync;
 pub mod tool;
+pub mod tools;
 pub mod version;
 pub mod worker;
 pub mod worktrees;

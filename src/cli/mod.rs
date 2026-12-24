@@ -23,6 +23,7 @@ mod snapshots;
 mod status;
 mod sync;
 mod terminal;
+mod tools;
 mod version;
 mod worker;
 mod worktrees;
@@ -99,6 +100,9 @@ Commands:
   sync [--target ID] [--config PATH]
                                   Make every computer as the configuration says, without a
                                   question. It gives the ID that 'rollback' undoes it with
+  tools [--target ID] [--config PATH]
+                                  Show which tools of your configuration Homebrew has, which
+                                  are missing or outdated, and what else has the same command
   version                         Show the program version, protocol version and platform
   worker                          Answer another Fleet program over standard input and output.
                                   It has no --json: every answer is a document already
@@ -230,6 +234,7 @@ fn run(mut args: Vec<OsString>, json: bool) -> Result<Reply, Error> {
         Some("snapshots") => snapshots::run(args, json),
         Some("status") => status::run(args, json),
         Some("sync") => sync::run(args),
+        Some("tools") => tools::run(args, json),
         Some("version") => version::run(args),
         Some("worktrees") => worktrees::run(args, json),
         _ => Err(usage(format!(

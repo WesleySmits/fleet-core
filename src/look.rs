@@ -13,11 +13,12 @@ use serde::{Deserialize, Serialize};
 use crate::computer::{self, Computer};
 use crate::disk::{self, Disk};
 use crate::error::{Error, ErrorCode};
-use crate::model::{CheckoutId, Millis};
+use crate::model::{CheckoutId, DevTool, Millis};
 use crate::processes::{self, Processes};
 use crate::projects::{self, Projects};
 use crate::services::{self, Services};
 use crate::snapshots::{self, Disks, Snapshots};
+use crate::tools::{self, Brew, Tools};
 use crate::worktrees::backup::{self, Backups};
 use crate::worktrees::changes::{self, WorktreeChanges};
 use crate::worktrees::{self, Worktrees};
@@ -40,6 +41,8 @@ pub enum Question {
     Disk(disk::Ask),
     /// The snapshots of its volumes.
     Snapshots,
+    /// How it has these tools, which the owner wants everywhere.
+    Tools { tools: Vec<DevTool> },
     /// Which worktrees can go. If the projects are not known yet, `refresh` looks for
     /// them in these folders first.
     Worktrees { refresh: bool, roots: Vec<String> },
@@ -61,6 +64,7 @@ pub enum Seen {
     Projects(Projects),
     Disk(Disk),
     Snapshots(Snapshots),
+    Tools(Tools),
     Worktrees(Worktrees),
     WorktreeChanges(WorktreeChanges),
     Backups(Backups),
@@ -76,6 +80,7 @@ impl Seen {
                 | (Question::Projects { .. }, Self::Projects(_))
                 | (Question::Disk(_), Self::Disk(_))
                 | (Question::Snapshots, Self::Snapshots(_))
+                | (Question::Tools { .. }, Self::Tools(_))
                 | (Question::Worktrees { .. }, Self::Worktrees(_))
                 | (Question::WorktreeChanges { .. }, Self::WorktreeChanges(_))
                 | (Question::Backups, Self::Backups(_))
@@ -89,9 +94,12 @@ impl Question {
     /// it is, without an end.
     pub fn is_slow(&self) -> bool {
         match self {
-            Self::Computer | Self::Processes | Self::Services | Self::Snapshots | Self::Backups => {
-                false
-            }
+            Self::Computer
+            | Self::Processes
+            | Self::Services
+            | Self::Snapshots
+            | Self::Tools { .. }
+            | Self::Backups => false,
             // What is stored is there at once.
             Self::Projects { refresh, .. } | Self::Worktrees { refresh, .. } => *refresh,
             Self::Disk(ask) => ask.refresh,
@@ -143,6 +151,9 @@ pub fn answer(
         Question::Snapshots => {
             let seen = snapshots::read(&Disks::default(), here.clock);
             Ok(Seen::Snapshots(seen))
+        }
+        Question::Tools { tools } => {
+            tools::read(&Brew::default(), tools, here, tell).map(Seen::Tools)
         }
         Question::Worktrees { refresh, roots } => {
             worktrees::answer(here, *refresh, roots, tell).map(Seen::Worktrees)

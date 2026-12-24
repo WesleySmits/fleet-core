@@ -16,6 +16,7 @@ For programs that show or use what Fleet knows, such as a desktop app. Start `fl
 | `fleet processes --json`, or with `--target ID` | [`fleet.processes`](processes.md) | At once, on Linux after half a second. With `--target` at most a minute |
 | `fleet services --json`, or with `--target ID` | [`fleet.services`](services.md#services-in-json) | A few seconds. If Docker does not answer, at most half a minute |
 | `fleet snapshots --json`, or with `--target ID` | [`fleet.snapshots`](snapshots.md) | Mostly within a second, at most 25. With `--target` at most a minute |
+| `fleet tools --json`, or with `--target ID` | [`fleet.tools`](tools.md#json). Needs a configuration with tools | A second, at most half a minute. With `--target` at most a minute |
 | `fleet services stop NAME... --json`, or with `--target ID` | [`fleet.operation-report`](services.md#json), or `fleet.proposal` if nothing was done | As long as the containers need |
 | `fleet projects --json`, or with `--target ID` | [`fleet.projects`](projects.md): what is stored about the Git projects | At once. With `--target` at most a minute |
 | `fleet projects --refresh --json`, or with `--target ID` | [`fleet.projects`](projects.md), after looking | Seconds to minutes, without a limit |

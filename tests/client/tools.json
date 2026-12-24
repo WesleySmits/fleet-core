@@ -1,0 +1,60 @@
+{
+  "schema": "fleet.tools",
+  "version": {"major": 1, "minor": 0},
+  "data": {
+    "now_ms": 1767225600000,
+    "homebrew": {
+      "state": "complete",
+      "read_at_ms": 1767225599800,
+      "data": {"prefix": "/opt/homebrew", "updated_at_ms": 1767200000000},
+      "problems": []
+    },
+    "tools": {
+      "state": "partial",
+      "read_at_ms": 1767225599800,
+      "data": [
+        {
+          "name": "gh",
+          "formula": "gh",
+          "command": "gh",
+          "state": "outdated",
+          "installed": {"version": "2.90.0", "is_outdated": true, "is_pinned": false},
+          "newest": "2.91.0",
+          "found": {
+            "path": "/opt/homebrew/bin/gh",
+            "real_path": "/opt/homebrew/Cellar/gh/2.90.0/bin/gh",
+            "manager": {"homebrew": {"formula": "gh"}}
+          }
+        },
+        {
+          "name": "python",
+          "formula": "python@3.13",
+          "command": "python3",
+          "state": "elsewhere",
+          "installed": {"version": "3.13.2", "is_outdated": false, "is_pinned": true},
+          "newest": "3.13.2",
+          "found": {
+            "path": "/usr/bin/python3",
+            "real_path": "/usr/bin/python3",
+            "manager": "system"
+          }
+        },
+        {
+          "name": "typo",
+          "formula": "typo",
+          "command": "typo",
+          "state": "unknown",
+          "installed": null,
+          "newest": null,
+          "found": null
+        }
+      ],
+      "problems": [
+        {
+          "error": {"code": "internal", "message": "for people"},
+          "count": 1
+        }
+      ]
+    }
+  }
+}

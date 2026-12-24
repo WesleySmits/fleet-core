@@ -67,24 +67,37 @@ impl Place {
         self,
         work: impl FnOnce(&Path, Spot<'_>, &str) -> Result<Reply, Error>,
     ) -> Result<Reply, Error> {
+        if self.target.is_some() {
+            return self.find_with_config(|root, spot, title, _| work(root, spot, title));
+        }
+        if self.config.is_some() {
+            return Err(usage("--config is only for --target"));
+        }
         let root = state_root(|name| var_os(name))?;
-        let Some(target) = self.target else {
-            if self.config.is_some() {
-                return Err(usage("--config is only for --target"));
-            }
-            return work(&root, Spot::Here(None), "");
-        };
+        work(&root, Spot::Here(None), "")
+    }
+
+    /// The same for work that needs the configuration, also without `--target`.
+    pub fn find_with_config(
+        self,
+        work: impl FnOnce(&Path, Spot<'_>, &str, &Desired) -> Result<Reply, Error>,
+    ) -> Result<Reply, Error> {
+        let root = state_root(|name| var_os(name))?;
         let checked = config::load(self.config)?;
         let Some(desired) = &checked.desired else {
             return config::reply(&checked);
         };
+        let Some(target) = self.target else {
+            return work(&root, Spot::Here(None), "", desired);
+        };
         let title = format!("Target: {target}\n");
         let about = plan::target(desired, &target)?;
         if about.route.is_some() {
-            return work(&root, Spot::There(desired, &target, about), &title);
+            let there = Spot::There(desired, &target, about);
+            return work(&root, there, &title, desired);
         }
         plan::is_here(&root, desired, &target)?;
-        work(&root, Spot::Here(Some(about)), &title)
+        work(&root, Spot::Here(Some(about)), &title, desired)
     }
 }
 

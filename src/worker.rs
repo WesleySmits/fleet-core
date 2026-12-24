@@ -142,7 +142,8 @@ pub struct Opening {
 impl Message for Request {
     const SCHEMA: &'static str = "fleet.request";
     /// 1.1: `look`, and four about operations.
-    const VERSION: Version = Version { major: 1, minor: 1 };
+    /// 1.2: the question `tools`.
+    const VERSION: Version = Version { major: 1, minor: 2 };
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -179,7 +180,8 @@ pub enum Reply {
 impl Message for Reply {
     const SCHEMA: &'static str = "fleet.reply";
     /// 1.1: `progress`, `seen`, `proposed` and `operation`, and two error codes.
-    const VERSION: Version = Version { major: 1, minor: 1 };
+    /// 1.2: the answer `tools`.
+    const VERSION: Version = Version { major: 1, minor: 2 };
 }
 
 /// The texts come from the other side. Quote them before you show them.

@@ -1,6 +1,6 @@
 # Commands that look
 
-`fleet computer`, `fleet processes`, `fleet services`, `fleet projects`, `fleet disk` and `fleet snapshots` look at what is on a computer. They change nothing there. These rules are for them and for every command like it, and a new one has to keep them.
+`fleet computer`, `fleet processes`, `fleet services`, `fleet projects`, `fleet disk`, `fleet snapshots` and `fleet tools` look at what is on a computer. They change nothing there. These rules are for them and for every command like it, and a new one has to keep them.
 
 ## What could not be read
 
@@ -60,4 +60,5 @@ These are the programs:
 | `/usr/sbin/lsof`, on a Mac | [Which programs use a worktree](worktrees.md#programs) |
 | `/usr/bin/xcode-select`, on a Mac | Whether Git is there, without opening a window that offers to install it |
 | `/usr/sbin/diskutil` | [The snapshots of a Mac](snapshots.md#where-it-comes-from), also to remove one |
+| `/opt/homebrew/bin/brew` or `/usr/local/bin/brew` | [Development tools](tools.md#what-homebrew-knows) |
 | `/usr/bin/tmutil` | [Letting macOS remove snapshots](snapshots.md#let-macos-choose-free) |
