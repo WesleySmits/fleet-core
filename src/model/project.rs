@@ -219,8 +219,8 @@ pub fn remote_name(url: &str) -> Option<String> {
             None => host.split_at(host.find(':').unwrap_or(host.len())),
         };
         // Anything else than a number can be a password of which the host was forgotten.
-        let port = port.strip_prefix(':').unwrap_or(port);
-        if !port.bytes().all(|byte| byte.is_ascii_digit()) {
+        let is_number = |port: &str| !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit());
+        if !port.is_empty() && !port.strip_prefix(':').is_some_and(is_number) {
             return None;
         }
         return named(host, path);
@@ -355,6 +355,8 @@ pub(crate) mod tests {
             ("https://alice:sec/ret#x@example.com/shop", None),
             ("https://alice:secret/shop", None),
             ("ssh://[2001:db8::1]secret/shop", None),
+            ("ssh://[2001:db8::1]1234/shop", None),
+            ("https://secret:/shop", None),
             ("https://example.com/", None),
             ("ext::sh -c secret% %S", None),
             ("/srv/git/a:b.git", None),

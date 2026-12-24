@@ -101,39 +101,43 @@ impl Wish {
     pub fn check(&self, proposal: &Proposal) -> Result<(), Error> {
         let steps = proposal.operation.iter().flat_map(|o| &o.body.steps);
         let steps: Vec<_> = steps.collect();
-        let refused = |what: &str| proposal.refused.iter().any(|r| r.what == what);
-        // Two things with the name of one that was asked for are one too many.
-        let is_answered = |what: &String, one: Self| {
-            let count = steps.iter().filter(|task| one.covers(task)).count();
-            count == 1 || count == 0 && refused(what)
+        // A name that is refused can fit more than one of the others, so it counts for none.
+        let is_open = |what: &str| !proposal.refused.iter().any(|r| r.what == what);
+        let open = |all: &[String], wish: fn(Vec<String>) -> Self| {
+            let all = all.iter().filter(|what| is_open(what));
+            all.map(|what| wish(vec![what.clone()])).collect()
         };
-        let is_whole = match self {
-            Self::StopContainers { containers } => containers.iter().all(|what| {
-                let containers = vec![what.clone()];
-                is_answered(what, Self::StopContainers { containers })
-            }),
-            Self::DeleteSnapshots { snapshots } => snapshots.iter().all(|what| {
-                let snapshots = vec![what.clone()];
-                is_answered(what, Self::DeleteSnapshots { snapshots })
-            }),
+        let asked: Vec<Self> = match self {
+            Self::StopContainers { containers } => {
+                open(containers, |containers| Self::StopContainers { containers })
+            }
+            Self::DeleteSnapshots { snapshots } => {
+                open(snapshots, |snapshots| Self::DeleteSnapshots { snapshots })
+            }
+            Self::CleanFolders { paths } => open(paths, |paths| Self::CleanFolders { paths }),
+            Self::RemoveWorktrees { worktrees } => {
+                let all = worktrees.iter().filter(|one| is_open(one.as_str()));
+                let one = |one: &CheckoutId| Self::RemoveWorktrees {
+                    worktrees: vec![one.clone()],
+                };
+                all.map(one).collect()
+            }
             Self::ThinSnapshots { .. }
             | Self::SaveWorktree { .. }
-            | Self::RestoreWorktree { .. } => steps.len() + proposal.refused.len() == 1,
-            Self::CleanFolders { paths } => paths.iter().all(|what| {
-                let paths = vec![what.clone()];
-                is_answered(what, Self::CleanFolders { paths })
-            }),
-            Self::RemoveWorktrees { worktrees } => worktrees.iter().all(|what| {
-                let worktrees = vec![what.clone()];
-                is_answered(&what.to_string(), Self::RemoveWorktrees { worktrees })
-            }),
+            | Self::RestoreWorktree { .. } => match proposal.refused.is_empty() {
+                true => vec![self.clone()],
+                false => Vec::new(),
+            },
         };
-        let message = match is_whole {
-            _ if !steps.iter().all(|task| self.covers(task)) => {
-                "the computer there plans something else than it was asked"
-            }
-            true => return Ok(()),
-            false => "the computer there says nothing about a part of what it was asked",
+        let count = |one: &Self| steps.iter().filter(|task| one.covers(task)).count();
+        let is_asked = |task: &&Task| asked.iter().any(|one| one.covers(task));
+        // Two things with the name of one that was asked for are one too many.
+        let message = if !steps.iter().all(is_asked) || asked.iter().any(|one| count(one) > 1) {
+            "the computer there plans something else than it was asked"
+        } else if asked.iter().any(|one| count(one) == 0) {
+            "the computer there says nothing about a part of what it was asked"
+        } else {
+            return Ok(());
         };
         Err(Error::new(ErrorCode::InvalidMessage, message))
     }
@@ -884,9 +888,26 @@ mod tests {
                 refused: refused.collect(),
             };
             let checked = Wish::StopContainers { containers }.check(&proposal);
-            checked.map_err(|e| e.code)
+            checked.map_err(|e| e.to_string())
         };
         let (web, id) = ("example-web", "a".repeat(12));
+        let more = Err("the computer there plans something else than it was asked".to_owned());
+        let less = "the computer there says nothing about a part of what it was asked";
+        assert_eq!(
+            check(&[web, "db"], &[], vec![one.clone()]),
+            Err(less.into())
+        );
+        assert_eq!(check(&[web, "db"], &["db"], vec![one.clone()]), Ok(()));
+        assert_eq!(check(&[web], &[web], vec![one.clone()]), more);
+        // The short ID fits both, so that one is refused and the others are not.
+        let mut near = two.clone();
+        let Task::StopContainer(step) = &mut near else {
+            panic!()
+        };
+        step.id = format!("{id}{}", "b".repeat(52));
+        step.name = "db".into();
+        let proposed = check(&[web, "db", &id], &[&id], vec![one.clone(), near]);
+        assert_eq!(proposed, Ok(()));
         for names in [&[web][..], &[web, web], &[web, &id]] {
             assert_eq!(check(names, &[], vec![one.clone()]), Ok(()));
         }
@@ -896,8 +917,7 @@ mod tests {
             (&[web, web], &[]),
             (&[web, "db"], &["db"]),
         ] {
-            let checked = check(names, refused, both.clone());
-            assert_eq!(checked, Err(ErrorCode::InvalidMessage), "{names:?}");
+            assert_eq!(check(names, refused, both.clone()), more, "{names:?}");
         }
     }
 
