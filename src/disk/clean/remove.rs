@@ -38,11 +38,7 @@ struct Removal<'a, 'b> {
 }
 
 /// If it has to stop, `next` says what somebody can do with what is left then.
-pub fn remove(
-    held: Held,
-    next: impl FnOnce() -> &'static str,
-    tell: &mut Tell<'_>,
-) -> Result<(), Error> {
+pub fn remove(held: Held, next: impl FnOnce() -> String, tell: &mut Tell<'_>) -> Result<(), Error> {
     held.is_in_place()?;
     let mut removal = Removal {
         held: &held,

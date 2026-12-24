@@ -57,7 +57,7 @@ Git finds a changed file by its size and its times, and compares whole seconds. 
 
 A worktree that is on a disk that is away is `incomplete`, and not `folder-missing`. So is a folder that is no longer what Git means, for example because another repository is there now. A copy that was made without Git is not in the list.
 
-Git says nothing about a worktree of which its own notes in `.git/worktrees` are damaged. If Fleet finds more notes than Git tells about, or cannot read them, the list has a problem, and all worktrees of that repository are `incomplete`.
+Git says nothing about a worktree of which its own notes in `.git/worktrees` are damaged. If Fleet finds more notes than Git tells about, or cannot read them, the list has a problem, and all worktrees of that repository are `incomplete`. The problem says what you can do.
 
 ## Remove one
 
@@ -67,7 +67,7 @@ fleet worktrees remove 9c2b7a10d4e5 77ab01c2d3e4
 fleet worktrees remove 9c2b7a10d4e5 --target laptop
 ```
 
-**This cannot be undone.** The folder goes with everything in it, also what Git ignores, and so does what Git keeps for this one worktree, such as its log. **The branch stays**, with all its commits and its own log. So do stashes, the other worktrees and the main checkout.
+**This cannot be undone.** The folder goes with everything in it, also what Git ignores. A commit does not have everything of a file either: the tags and other extra attributes that macOS keeps with it go too. So does what Git keeps for this worktree alone: its log, its own settings (`config.worktree`), its own references, and a commit message that is not finished. **The branch stays**, with all its commits and its own log. So do stashes, the other worktrees and the main checkout.
 
 You see each one with its whole path, project, branch, commit and size, and then you have to type `yes`. No option leaves that out, so a program or a script cannot do this for you. `--dry-run` shows the same and removes nothing. You name each one: there is no option for all of them. Something that has to stay is refused with all its reasons, before any question, and then nothing is removed at all.
 
@@ -77,11 +77,13 @@ It is an [operation](operations.md) with one step for each worktree, at most 200
 
 1. It looks at the worktree completely, as in [the rules below](#when-one-can-go). It has to be one that can go, still.
 2. It lets Git read every file that Git follows, and compares that with the commit. Usually Git only looks whether the size and the times of a file changed, and then it does not know everything: a [filter](https://git-scm.com/docs/gitattributes#_filter) can have left something out before. Line endings do not count. For a file of Git LFS, Fleet compares the size and the SHA-256 with what the commit says about it. It does not look whether Git LFS still has that file.
-3. It reads the names and times of everything in the folder. All of it has to be as it was in the plan: the folder itself, the branch, the commit, what Git keeps for it, and each file and folder. A change that came during the first two steps shows here too.
+3. It reads the names and times of everything in the folder, and in what Git keeps for this worktree alone. All of it has to be as it was in the plan: the folder itself, the branch, the commit, what Git keeps for it, and each file and folder. A change that came during the first two steps shows here too.
 4. It deletes the files, and compares each one again directly before. The file `.git` goes last, so until then Git and Fleet still know the worktree.
-5. Only if the folder is gone, and Git still has it at the same commit and did nothing in it, Git forgets this one worktree.
+5. If the folder is gone, Fleet deletes what Git keeps for this one worktree, in `.git/worktrees`. That is only if its branch is still at the same commit, Git did nothing in it since step 3, and nothing that the rest of the repository needs is in it. Fleet compares each file again here too. With that, Git has forgotten the worktree.
 
-If one of the first three is not right, the step is `blocked`, says why, and nothing in the worktree has changed. Fleet starts no hook and no filter of the repository, and it never uses `--force` or `git worktree prune`.
+Fleet does not use `git worktree remove` for this. That command deletes the folder that is at the path at that moment, also if somebody just put another one there.
+
+If one of the first three is not right, the step is `blocked`, says why, and nothing in the worktree has changed. Fleet starts no hook and no filter of the repository, also not one from its settings.
 
 ### If it stops halfway
 
@@ -90,10 +92,15 @@ Something new or changed during the deletion stays, and Fleet stops there. The s
 | What is left | What to do |
 |---|---|
 | A part of the worktree | `git checkout-index -a -q` in it brings back every file of the commit that is gone. It leaves files alone that are there, so also what somebody just changed. `git restore .` would write over those. Packages and builds you make again. If you still want to remove it, wait until it is quiet for a day, and give the command again |
-| A folder without `.git` | All files that it had are gone, and something new came in. Keep that, delete the folder, and use `git worktree remove` in the project |
-| No folder, and Git still knows it | If you miss nothing, `git worktree remove` with the path, in the project, makes Git forget it. Somebody can have made a commit in it at the last moment without a branch. Git has that as long as it knows the worktree |
+| A folder without `.git` | It is no worktree any more. That file goes last, so mostly this is something new that came in. Keep what you need, delete the folder, and let Git forget it as in the next row |
+| No folder, and Git still knows it | If you miss nothing, `git worktree prune` in the project makes Git forget it. Look first with `git worktree prune -n`: Git forgets **every** worktree of the project of which the folder is not there, also one on a disk that is not connected now. Somebody can have made a commit in it at the last moment without a branch. Git has that as long as it knows the worktree. If it is locked, both do nothing and say nothing, so use `git worktree unlock` with its path first |
+| Something else at the same path | Somebody put a folder or a file there after the worktree was gone. Fleet leaves it alone. If it is the worktree from a backup, Git can have forgotten it, and then Git does not work in it. Your files are there |
 
-It is `done` if the folder is not on its disk any more and Git does not know it. If its disk is not connected, the step is `unknown`.
+`git worktree prune` never deletes a folder outside `.git`. Do not use `git worktree remove` here if something is at the path.
+
+If Fleet is stopped while it deletes what Git keeps, Git still lists the worktree as `prunable`, and the others stay as they are. Only at the very end a crash can leave an almost empty folder in `.git/worktrees` that Git does not name. Then all other worktrees of the project are `incomplete` until `git worktree prune`, and Fleet says so.
+
+It is `done` if the folder is not on its disk any more, Git does not know it, and nothing else is at the path. If its disk is not connected, the step is `unknown`, and `fleet reconcile RUN` tells more when it is back.
 
 ### What you cannot rely on
 
@@ -111,7 +118,7 @@ With `--json` you get the same documents as for [stopping a container](services.
 This is the newest of:
 
 - the times of all files and folders in it, also of those that Git ignores
-- what Git keeps for this worktree, such as its index and its log
+- what Git keeps for this worktree alone, such as its index, its log and its own references
 - the last commit
 - the last activity of a T3 Code task in it
 
@@ -218,7 +225,7 @@ Git can also tell which single commits have one with the same changes (`git cher
 
 ### Commits that only the worktree knows
 
-Commits on a branch stay when a worktree is removed. That is different for a worktree without a branch, and for commits that only the log of the worktree still has, for example after an interactive rebase. Fleet counts those that no branch, tag, stash or log of the branch has. The stash belongs to the whole repository, so it stays.
+Commits on a branch stay when a worktree is removed. That is different for a worktree without a branch, and for commits that only the log of the worktree still has, or its `ORIG_HEAD` or `REBASE_HEAD`, for example after an interactive rebase. Fleet counts those that no branch, tag, stash or log of the branch has. The stash belongs to the whole repository, so it stays.
 
 ### It changes nothing
 

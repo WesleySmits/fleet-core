@@ -340,7 +340,10 @@ fn describe_worktree(task: &WorktreeTask, now: Millis) -> String {
     ];
     let line = |(name, value): (&str, String)| format!("    {:<8} {value}\n", format!("{name}:"));
     let mut text: String = lines.into_iter().map(line).collect();
-    text += "    Everything in it goes, also what Git ignores, such as packages and builds.\n";
+    text += "    Everything in it goes: also what Git ignores, such as packages and builds, and what\n    \
+             a commit does not keep of a file, such as tags and other extra attributes.\n    \
+             What Git keeps for this worktree alone goes too: its log, its own settings, and a\n    \
+             commit message that is not finished.\n";
     if !task.has_other_users {
         text += "    Fleet cannot see whether a program of another user works in it.\n";
     }

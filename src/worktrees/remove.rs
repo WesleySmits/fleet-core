@@ -4,6 +4,10 @@
 //! The plan says when each file and folder in it changed. After the last verdict, all of
 //! that has to be the same still. So a change is seen too if it came while Fleet judged,
 //! behind the place where it was reading.
+//!
+//! Fleet also deletes what Git keeps for this one worktree, in the same way. No command of
+//! Git does that for a folder that is gone without looking at the path again, and
+//! `git worktree remove` deletes what it finds there.
 
 use std::fs;
 use std::io::ErrorKind;
@@ -15,12 +19,12 @@ use std::sync::atomic::AtomicBool;
 use super::look::{LIMIT, at, newest_of};
 use super::{FILE, Worktrees, contents, examine};
 use crate::crash;
-use crate::disk::clean::{self, Contents, Held, Places};
+use crate::disk::clean::{self, Contents, Places};
 use crate::error::{Error, ErrorCode, quoted};
-use crate::git::{self, Git};
+use crate::git::{self, Git, PRUNE};
 use crate::look::Here;
 use crate::model::worktree::{Paths, Reason, Verdict, Worktree};
-use crate::model::{CheckoutId, MAX_STEPS, Refused, Source, Task, WorktreeTask};
+use crate::model::{CheckoutId, Digest, MAX_STEPS, Refused, Source, Task, WorktreeTask};
 use crate::operate::{After, Ask, Found, Tell};
 use crate::projects;
 use crate::status::load;
@@ -28,18 +32,37 @@ use crate::store::Store;
 
 /// By this file Git and Fleet know the folder, so it goes last.
 const SIGN: &str = ".git";
+/// The same for what Git keeps for it. As long as this is there, Git says that it knows a
+/// worktree that is gone, and lists the others.
+const OWN_SIGN: &str = "gitdir";
 
 /// What somebody can do with a part of a worktree. It brings back what is gone, and never
 /// writes over a file that is there.
 const BRING_BACK: &str = "'git checkout-index -a -q' in the worktree brings back what is gone of \
                           the commit, and leaves all other files. Fleet stopped at";
 /// The same if Git does not see a worktree in the folder any more.
-const CLEAR: &str = "All files that it had are gone. Keep what is new in the folder, delete that, \
-                     and let Git forget it with 'git worktree remove' in the project";
-
+const CLEAR: &str = "Its file '.git' is gone, so it is no worktree any more. Keep what you need of \
+                     what is still in the folder, and delete that. Then 'git worktree prune' in the \
+                     project makes Git forget it. Fleet stopped at";
 /// The same if it is in another place.
 const MOVED: &str = "Somebody moved it. If it still has a file '.git' there, 'git checkout-index \
                      -a -q' in it brings back what is gone of the commit. Fleet stopped at";
+
+/// If something is at the path that is not the worktree. Fleet cannot know what it is, so
+/// this names no command.
+const TAKEN: &str = "its folder is gone, but something is at that path again. Fleet left that \
+                     alone, and Git still knows a worktree there. Look at what it is first";
+/// The same if Git knows nothing any more.
+const TAKEN_LATE: &str = "the worktree is gone and Git forgot it, but something is at that path \
+                          again. Fleet left that alone. Look at what it is";
+
+/// A worktree that can go and what Git keeps for it alone, both held open since then.
+pub struct Held {
+    folder: clean::Held,
+    own: clean::Held,
+    /// Of what is in `own`.
+    contents: Digest,
+}
 
 fn refuse<T>(code: ErrorCode, message: impl Into<String>) -> Result<T, Error> {
     Err(Error::new(code, message.into()))
@@ -79,11 +102,14 @@ pub fn find(here: &Here<'_>, ids: &[CheckoutId], tell: &mut Ask<'_>) -> Result<F
 fn plan(here: &Here<'_>, id: &CheckoutId, tell: &mut Ask<'_>) -> Result<WorktreeTask, Error> {
     let path = path_of(here, id)?;
     if at(Path::new(&path))?.is_none() {
-        let message = format!(
-            "its folder is gone. If 'git worktree list' in the project still has it and you miss \
-             nothing, 'git worktree remove' makes Git forget it: {}",
-            quoted(&path)
-        );
+        let is_around = Path::new(&path).parent().is_some_and(Path::is_dir);
+        let message = match is_around {
+            true => format!("{}: {}", forget_yourself(), quoted(&path)),
+            false => format!(
+                "it is not there, and neither is the folder around it; is its disk there? {}",
+                quoted(&path)
+            ),
+        };
         return refuse(ErrorCode::MissingFile, message);
     }
     let found = examine(here, Path::new(&path), tell)?;
@@ -93,8 +119,69 @@ fn plan(here: &Here<'_>, id: &CheckoutId, tell: &mut Ask<'_>) -> Result<Worktree
     }
     may_go(&found)?;
     contents::are_in(here, Path::new(&path), head(&found)?, tell)?;
-    let (contents, _) = clean::hold(places(here), Path::new(&path), SIGN, tell)?;
-    task(found, contents)
+    hold(here, Path::new(&path), found, tell).map(|(task, _)| task)
+}
+
+/// Takes hold of all that goes, and says how it is now.
+fn hold(
+    here: &Here<'_>,
+    path: &Path,
+    found: Worktree,
+    tell: &mut Ask<'_>,
+) -> Result<(WorktreeTask, Held), Error> {
+    let own = git::dirs(path)?.own;
+    let (contents, folder) = clean::hold(places(here), path, SIGN, tell)?;
+    let (kept, own) = hold_own(here, &own, tell)?;
+    let held = Held {
+        folder,
+        own,
+        contents: kept,
+    };
+    // This says when Git did something last, so it comes after both.
+    Ok((task(found, contents)?, held))
+}
+
+fn hold_own(
+    here: &Here<'_>,
+    own: &Path,
+    tell: &mut Ask<'_>,
+) -> Result<(Digest, clean::Held), Error> {
+    is_alone(own)?;
+    let held = clean::hold(places(here), own, OWN_SIGN, tell).map_err(|e| {
+        let message = format!("Fleet cannot delete what Git keeps for it: {e}");
+        Error::new(e.code, message)
+    });
+    held.map(|(contents, held)| (contents.contents, held))
+}
+
+/// An error if a link of the repository leads into this folder, so that more than this one
+/// worktree would lose something with it. Git follows such a link.
+fn is_alone(own: &Path) -> Result<(), Error> {
+    let real = |path: &Path| path.canonicalize().ok();
+    let all = own.parent().unwrap_or(own);
+    let mut others: Vec<_> = ["objects", "refs", "logs", "config", "packed-refs"]
+        .map(|name| all.with_file_name(name))
+        .into();
+    for other in fs::read_dir(all).map_err(|e| unread(all, &e))? {
+        others.push(other.map_err(|e| unread(all, &e))?.path());
+    }
+    let own_real = real(own).ok_or_else(|| {
+        let message = "what Git keeps for it cannot be found";
+        Error::new(ErrorCode::Unreadable, message)
+    })?;
+    let is_in = |other: &&PathBuf| {
+        *other != own && real(other).is_some_and(|other| other.starts_with(&own_real))
+    };
+    match others.iter().find(is_in) {
+        None => Ok(()),
+        Some(other) => {
+            let message = format!(
+                "something that the whole repository needs is in what Git keeps for it: {}",
+                quoted(&other.to_string_lossy())
+            );
+            refuse(ErrorCode::UnsafePath, message)
+        }
+    }
 }
 
 /// Where the checkout with this ID is, as far as somebody looked before. Nothing else of
@@ -171,6 +258,10 @@ fn head(found: &Worktree) -> Result<&str, Error> {
 
 fn task(found: Worktree, contents: Contents) -> Result<WorktreeTask, Error> {
     let dirs = git::dirs(Path::new(&found.path))?;
+    if dirs.own.parent() != Some(&dirs.shared.join("worktrees")) {
+        let message = "Git keeps what it knows of it in another place than Fleet expects";
+        return refuse(ErrorCode::UnsafePath, message);
+    }
     let own = fs::symlink_metadata(&dirs.own).map_err(|e| unread(&dirs.own, &e))?;
     let unknown = || Error::new(ErrorCode::Internal, "not all of it is known");
     Ok(WorktreeTask {
@@ -219,7 +310,7 @@ pub fn check(
         }
         return match is_known(planned)? {
             false => Ok(None),
-            true => refuse(ErrorCode::OutdatedPlan, forget_yourself(&planned.path)),
+            true => refuse(ErrorCode::OutdatedPlan, left(planned)),
         };
     }
     let mut tell = |progress| {
@@ -235,8 +326,8 @@ pub fn check(
     may_go(&found)?;
     contents::are_in(here, path, head(&found)?, &mut tell)?;
     crash::point("a worktree is judged");
-    let (contents, held) = clean::hold(places(here), path, SIGN, &mut tell)?;
-    match planned.difference(&task(found, contents)?) {
+    let (now, held) = hold(here, path, found, &mut tell)?;
+    match planned.difference(&now) {
         None => Ok(Some(held)),
         Some(what) => refuse(
             ErrorCode::OutdatedPlan,
@@ -245,51 +336,59 @@ pub fn check(
     }
 }
 
-/// Deletes the folder that was held, and then lets Git forget this one worktree.
-pub fn remove(held: Held, planned: &WorktreeTask, tell: &mut Tell<'_>) -> Result<(), Error> {
-    clean::remove_all(held, || next(planned), tell)?;
+/// Deletes the folder that was held, and then what Git keeps for it.
+pub fn remove(
+    here: &Here<'_>,
+    held: Held,
+    planned: &WorktreeTask,
+    tell: &mut Tell<'_>,
+) -> Result<(), Error> {
+    clean::remove_all(held.folder, || next(planned).into(), tell)?;
     crash::point("before Git forgets a worktree");
-    forget(planned).map_err(|e| {
-        let next = forget_yourself(&planned.path);
-        Error::new(e.code, format!("{e}. So Fleet stopped: {next}"))
-    })?;
+    // Somebody else can have done that by now, such as `git gc`.
+    if has_own(planned)? {
+        is_untouched(here, planned, &held.contents, tell).map_err(|e| {
+            let next = left(planned);
+            Error::new(e.code, format!("{e}. So Fleet stopped: {next}"))
+        })?;
+        clean::remove_all(held.own, || what_is_left(planned), tell)?;
+    }
     crash::point("after Git forgot a worktree");
     Ok(())
 }
 
-/// Only if nothing happened since the verdict, also not in what Git keeps for it: that
+/// An error if anything happened since the verdict, also in what Git keeps for it: that
 /// has the commits that no branch has.
-fn forget(planned: &WorktreeTask) -> Result<(), Error> {
-    let path = Path::new(&planned.path);
-    if at(path)?.is_some() || !is_away(planned)? {
-        let message = "the folder was moved, or something else came in its place";
-        return refuse(ErrorCode::OutdatedPlan, message);
-    }
+fn is_untouched(
+    here: &Here<'_>,
+    planned: &WorktreeTask,
+    before: &Digest,
+    tell: &mut Tell<'_>,
+) -> Result<(), Error> {
     let git = Git::find(Arc::new(AtomicBool::new(false)))?.within(LIMIT);
-    let shared = Path::new(&planned.git_dir);
-    let all = git.worktrees(shared)?.all;
-    let mut same = all.iter().filter(|one| real(&one.path) == path);
-    let (Some(one), None) = (same.next(), same.next()) else {
-        return refuse(ErrorCode::OutdatedPlan, "Git does not know it exactly once");
-    };
-    let head = one.head.as_deref().unwrap_or("no commit");
-    if head != planned.head || one.branch != planned.branch {
-        let message = format!("somebody used it in the meantime, and it is at {head} now");
-        return refuse(ErrorCode::OutdatedPlan, message);
+    if let Some(branch) = &planned.branch {
+        let head = git.commit_at(Path::new(&planned.git_dir), &format!("refs/heads/{branch}"))?;
+        if head.as_ref() != Some(&planned.head) {
+            let head = head.as_deref().unwrap_or("no commit");
+            let message = format!("its branch is at {head} now");
+            return refuse(ErrorCode::OutdatedPlan, message);
+        }
     }
-    if !is_known(planned)? || newest_of(Path::new(&planned.own_dir))? != planned.git_changed_at_ms {
+    let mut tell = |progress| {
+        tell(progress);
+        Ok(())
+    };
+    // This has the commit of a worktree without a branch too, its lock and its path.
+    let (now, _) = hold_own(here, Path::new(&planned.own_dir), &mut tell)?;
+    if now != *before {
         let message = "Git did something in it in the meantime";
         return refuse(ErrorCode::OutdatedPlan, message);
     }
-    git.forget(shared, &one.path)
-}
-
-/// Without a link in it, also if the folder itself is gone.
-fn real(path: &str) -> PathBuf {
-    let path = Path::new(path);
-    let above = path.parent().and_then(|above| above.canonicalize().ok());
-    let real = above.and_then(|above| Some(above.join(path.file_name()?)));
-    real.unwrap_or_else(|| path.into())
+    if at(Path::new(&planned.path))?.is_some() || !is_away(planned)? {
+        let message = "the folder was moved, or something else came in its place";
+        return refuse(ErrorCode::OutdatedPlan, message);
+    }
+    Ok(())
 }
 
 fn is_away(planned: &WorktreeTask) -> Result<bool, Error> {
@@ -302,11 +401,26 @@ fn is_known(planned: &WorktreeTask) -> Result<bool, Error> {
         let message = "its project is not there now, so nobody can tell whether Git still knows it";
         return refuse(ErrorCode::Unreadable, message);
     }
+    // A copy of it can have come back, and `git worktree repair` can have made a second one.
+    Ok(has_own(planned)?
+        || is_covered(Path::new(&planned.own_dir))
+        || git::is_registered(Path::new(&planned.git_dir), Path::new(&planned.path))?)
+}
+
+/// Whether the folder that Git keeps for it is still the one of the plan.
+fn has_own(planned: &WorktreeTask) -> Result<bool, Error> {
     match fs::symlink_metadata(&planned.own_dir) {
         Ok(own) => Ok(own.ino() == planned.own_inode),
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(false),
         Err(e) => Err(unread(Path::new(&planned.own_dir), &e)),
     }
+}
+
+/// Whether another disk is mounted over this folder. Nobody can see then what is below it.
+fn is_covered(folder: &Path) -> bool {
+    let disk = |path: &Path| fs::symlink_metadata(path).map(|now| now.dev());
+    let around = folder.parent().unwrap_or(folder);
+    disk(folder).is_ok_and(|own| disk(around).is_ok_and(|around| own != around))
 }
 
 /// What somebody can do if its folder is still there.
@@ -325,11 +439,9 @@ fn next(planned: &WorktreeTask) -> &'static str {
 /// Whether it is gone and Git knows that. If not, what is left and what to do about it.
 pub fn is_done(planned: &WorktreeTask) -> Result<After, Error> {
     let (is_away, is_known) = (is_away(planned)?, is_known(planned)?);
-    if is_away && !is_known {
-        return Ok(true.into());
-    }
     let left = match is_away {
-        true => forget_yourself(&planned.path),
+        true if !is_known && at(Path::new(&planned.path))?.is_none() => return Ok(true.into()),
+        true => left(planned),
         false => format!("{}: {}", next(planned), quoted(&planned.path)),
     };
     Ok(After {
@@ -338,10 +450,25 @@ pub fn is_done(planned: &WorktreeTask) -> Result<After, Error> {
     })
 }
 
-fn forget_yourself(path: &str) -> String {
-    format!(
-        "its folder is gone, and Git still knows it. If you miss nothing, this makes Git forget \
-         it: 'git worktree remove', in the project, with {}",
-        quoted(path)
-    )
+/// What somebody can do if its folder is gone, and not everything is as it should be.
+fn left(planned: &WorktreeTask) -> String {
+    format!("{}: {}", what_is_left(planned), quoted(&planned.path))
+}
+
+fn what_is_left(planned: &WorktreeTask) -> String {
+    match at(Path::new(&planned.path)) {
+        // Git does not forget one that is locked, and then says nothing.
+        Ok(None) if Path::new(&planned.own_dir).join("locked").exists() => format!(
+            "its folder is gone, and Git still knows it, because somebody locked it. If you miss \
+             nothing, first unlock it with 'git worktree unlock' and its path. Then {PRUNE}"
+        ),
+        Ok(None) => forget_yourself(),
+        _ if is_known(planned).unwrap_or(true) => TAKEN.into(),
+        _ => TAKEN_LATE.into(),
+    }
+}
+
+/// Somebody can have made a commit in it at the last moment.
+fn forget_yourself() -> String {
+    format!("its folder is gone, and Git still knows it. If you miss nothing: {PRUNE}")
 }

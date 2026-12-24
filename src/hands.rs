@@ -26,7 +26,12 @@ pub struct System<'a> {
     /// A test can look at a worktree as somebody will in a few days.
     pub clock: fn() -> Millis,
     /// What the last check found. The step that follows deletes only that.
-    held: RefCell<Option<clean::Held>>,
+    held: RefCell<Option<Held>>,
+}
+
+enum Held {
+    Folder(clean::Held),
+    Worktree(remove::Held),
 }
 
 impl<'a> System<'a> {
@@ -87,15 +92,11 @@ impl Hands for System<'_> {
             Task::ThinSnapshots(planned) => self.disks.check_thin(planned),
             Task::CleanFolder(planned) => {
                 let held = clean::check(self.places(), planned, tell)?;
-                let ready = held.as_ref().map_or(Ready::Already, |_| Ready::Yes);
-                self.held.replace(held);
-                Ok(ready)
+                Ok(self.hold(held.map(Held::Folder)))
             }
             Task::RemoveWorktree(planned) => {
                 let held = remove::check(&self.here(), planned, tell)?;
-                let ready = held.as_ref().map_or(Ready::Already, |_| Ready::Yes);
-                self.held.replace(held);
-                Ok(ready)
+                Ok(self.hold(held.map(Held::Worktree)))
             }
         }
     }
@@ -127,12 +128,14 @@ impl Hands for System<'_> {
                 self.disks.thin(planned, &mut || beat(at)).map(Some)
             }
             Task::CleanFolder(_) => match self.held.take() {
-                Some(held) => clean::remove(held, tell).map(|()| None),
-                None => Err(outdated("nobody looked at this folder first")),
+                Some(Held::Folder(held)) => clean::remove(held, tell).map(|()| None),
+                _ => Err(outdated("nobody looked at this folder first")),
             },
             Task::RemoveWorktree(planned) => match self.held.take() {
-                Some(held) => remove::remove(held, planned, tell).map(|()| None),
-                None => Err(outdated("nobody looked at this worktree first")),
+                Some(Held::Worktree(held)) => {
+                    remove::remove(&self.here(), held, planned, tell).map(|()| None)
+                }
+                _ => Err(outdated("nobody looked at this worktree first")),
             },
         }
     }
@@ -152,6 +155,13 @@ impl Hands for System<'_> {
 }
 
 impl System<'_> {
+    /// Keeps it for the step that follows. `None` if there is nothing left to do.
+    fn hold(&self, held: Option<Held>) -> Ready {
+        let ready = held.as_ref().map_or(Ready::Already, |_| Ready::Yes);
+        self.held.replace(held);
+        ready
+    }
+
     /// Only the Docker of the plan.
     fn docker(&self, planned: &ContainerTask) -> Result<Docker, Error> {
         let docker = Docker::find(self.home)?;

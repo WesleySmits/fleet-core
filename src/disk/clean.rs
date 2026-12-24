@@ -120,13 +120,13 @@ pub fn check(
 pub fn remove(held: Held, tell: &mut Tell<'_>) -> Result<(), Error> {
     let next = "Look at it; the same command deletes the rest, if nothing in it changed for 10 \
                 minutes";
-    remove::remove(held, || next, tell)
+    remove::remove(held, || next.into(), tell)
 }
 
 /// The same for a folder that somebody else judged. See [`remove::remove`].
 pub fn remove_all(
     held: Held,
-    next: impl FnOnce() -> &'static str,
+    next: impl FnOnce() -> String,
     tell: &mut Tell<'_>,
 ) -> Result<(), Error> {
     remove::remove(held, next, tell)

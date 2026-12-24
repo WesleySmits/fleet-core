@@ -73,6 +73,13 @@ const MAX_OUTPUT: usize = 8 * 1024 * 1024;
 /// The most names of ignored files, all together.
 const MAX_IGNORED: usize = 4 * 1024 * 1024;
 
+/// How somebody can let Git forget the worktrees that are gone. This never deletes a
+/// folder with files of a person, which `git worktree remove` does with whatever is at the
+/// path.
+pub const PRUNE: &str = "'git worktree prune -n' in the project shows what Git would forget, also \
+                         worktrees on a disk that is not connected, and 'git worktree prune' does \
+                         it";
+
 /// More filters than this in one repository are no filters.
 const MAX_FILTERS: usize = 100;
 
@@ -261,7 +268,7 @@ impl Git {
     /// stops the ones that are files: since 2.54 the settings can name others, and these
     /// have to be turned off one by one.
     pub fn without_hooks(&self, folder: &Path, args: &[&str]) -> Result<Tool, Error> {
-        let wanted = r"^hook\..*\.(command|event)$";
+        let wanted = r"^hook\.(.*\.)?(command|event)$";
         let named = ["config", "-z", "--name-only", "--get-regexp", wanted];
         let told = self.ask(folder, &named)?;
         let names = match told.code == Some(1) && told.output.is_empty() {
@@ -297,11 +304,13 @@ impl Git {
         Ok(found)
     }
 
-    /// Lets Git forget one worktree of which the folder is gone. Everything else stays,
-    /// such as its branch. `path` is as Git told it. Git refuses this for one that is
-    /// locked.
-    pub fn forget(&self, shared: &Path, path: &str) -> Result<(), Error> {
-        success(self.ask(shared, &["worktree", "remove", "--", path])?).map(drop)
+    /// The commit that a reference is at. `None` if there is no such reference.
+    pub fn commit_at(&self, folder: &Path, name: &str) -> Result<Option<String>, Error> {
+        let told = self.ask(folder, &["rev-parse", "--verify", "--quiet", name])?;
+        match told.code == Some(1) && told.output.is_empty() {
+            true => Ok(None),
+            false => Ok(commit(success(told)?.trim_ascii_end())),
+        }
     }
 
     pub fn settings(&self, folder: &Path) -> Result<Settings, Error> {
@@ -640,6 +649,30 @@ fn registered(shared: &Path) -> Result<BTreeSet<OsString>, Error> {
     Ok(found)
 }
 
+/// Whether Git keeps something for a linked checkout at this path, which is maybe not
+/// there. More than one can say the same path.
+pub fn is_registered(shared: &Path, path: &Path) -> Result<bool, Error> {
+    // Links in the folders around it do not count, and neither does how it is written.
+    let plain = |path: &Path| {
+        let around = path.parent()?.canonicalize().ok()?;
+        Some(around.join(path.file_name()?))
+    };
+    let wanted = plain(path);
+    for name in registered(shared)? {
+        let own = shared.join("worktrees").join(name);
+        let Some(file) = pointer(&own.join("gitdir"))? else {
+            continue;
+        };
+        // It can be a path from there.
+        let file = own.join(file);
+        let there = file.parent().unwrap_or(&file);
+        if there == path || wanted.is_some() && plain(there) == wanted {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// Git leaves out what it cannot read there, and does not say so. `before` is from
 /// before it was asked: only what was there all the time has to be in the answer.
 fn hidden(
@@ -649,7 +682,7 @@ fn hidden(
 ) -> Option<Error> {
     let known = before.and_then(|before| {
         let after = registered(shared)?;
-        Ok(before.intersection(&after).count())
+        Ok(before.intersection(&after).cloned().collect::<Vec<_>>())
     });
     // The first one is what the repository was made with.
     let listed = found.all.len() + found.unnamed as usize - 1;
@@ -658,15 +691,21 @@ fn hidden(
             e.code,
             format!("Git does not say which checkouts it left out: {e}"),
         )),
-        Ok(known) if known > listed => {
+        Ok(known) if known.len() > listed => {
+            let folder = shared.join("worktrees");
+            // Without this file nobody knows where the checkout is, or was.
+            let is_half = |name: &OsString| !folder.join(name).join("gitdir").exists();
             let message = format!(
-                "Git left out {} without saying so, because of what is in {}; 'git worktree \
-                 repair' in such a checkout can put that right",
-                match known - listed {
+                "Git left out {} without saying so, because of what is in {}; {}",
+                match known.len() - listed {
                     1 => "a checkout".into(),
                     more => format!("{more} checkouts"),
                 },
-                shared.join("worktrees").display()
+                folder.display(),
+                match known.iter().any(is_half) {
+                    true => PRUNE,
+                    false => "'git worktree repair' in such a checkout can put that right",
+                }
             );
             Some(Error::new(ErrorCode::Unreadable, message))
         }
@@ -751,13 +790,13 @@ fn settings(output: &[u8]) -> Settings {
     found
 }
 
-/// The names in settings like `hook.<name>.event`.
+/// The names in settings like `hook.<name>.event`. Git also starts one without a name.
 fn hooks(output: &[u8]) -> BTreeSet<OsString> {
     let keys = output.split(|b| *b == 0);
     let names = keys.filter_map(|key| {
         let name = key.strip_prefix(b"hook.")?;
         // It can hold dots of its own.
-        let end = name.iter().rposition(|b| *b == b'.')?;
+        let end = name.iter().rposition(|b| *b == b'.').unwrap_or(0);
         Some(OsStr::from_bytes(&name[..end]).into())
     });
     names.collect()
@@ -988,11 +1027,17 @@ mod tests {
         let git = Git::find(Arc::default()).unwrap();
         success(git.ask(&folder, &["init", "--quiet"]).unwrap()).unwrap();
         let ran = folder.join("ran");
-        let names = [&b"a=b.c"[..], b"", b"Upper case", b"\xff"];
+        let names = [
+            &b" \"a=b.c\""[..],
+            b" \"\"",
+            b"",
+            b" \"Upper case\"",
+            b" \"\xff\"",
+        ];
         let mut settings = Vec::new();
         for name in names {
             let quoted = ran.display();
-            settings.extend([b"[hook \"", name, b"\"]\n"].concat());
+            settings.extend([b"[hook", name, b"]\n"].concat());
             settings.extend(format!("command = \"touch '{quoted}'; :\"\n").bytes());
             // Also if the repository says that it has to run.
             settings.extend(b"event = post-index-change\nenabled = true\n");

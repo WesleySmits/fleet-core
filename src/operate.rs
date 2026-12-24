@@ -91,7 +91,7 @@ pub struct After {
     /// See [`StepRecord::gone`].
     pub gone: Vec<String>,
     /// If it is not done: what is left, and what somebody can do about it. This is told
-    /// if Fleet was stopped, because then no error says it.
+    /// if no error says it, or only one from when nobody could tell what is left.
     pub left: Option<String>,
 }
 
@@ -230,10 +230,15 @@ fn steps(
                 let ended = hands.carry_out(at, task, tell);
                 crash::point("after a step of an operation");
                 tell(Progress::default());
-                let (is_done, gone) = looked(hands.is_done(at, task, ended.is_ok()));
-                let (said, tried) = match ended {
-                    Ok(said) => (said, Ok(())),
-                    Err(e) => (None, Err(e)),
+                let mut after = hands.is_done(at, task, ended.is_ok());
+                let left = after.as_mut().ok().and_then(|after| after.left.take());
+                let (is_done, gone) = looked(after);
+                let (said, tried) = match (ended, left) {
+                    (Ok(said), None) => (said, Ok(())),
+                    (Ok(said), Some(left)) => {
+                        (said, Err(Error::new(ErrorCode::OutdatedPlan, left)))
+                    }
+                    (Err(e), _) => (None, Err(e)),
                 };
                 let goes_on = task.goes_on_after(&tried);
                 let (state, error) = judge(Some(tried), is_done, goes_on);
@@ -301,15 +306,14 @@ fn settle_one(
         }
         let mut tried = step.error.clone().map(Err);
         let after = hands.is_done(at(&operation, index), task, step.said.is_some());
-        if let (
-            None,
-            Ok(After {
-                left: Some(left), ..
-            }),
-        ) = (&tried, &after)
-        {
-            let message = format!("Fleet was stopped while it did this. {left}");
-            tried = Some(Err(Error::new(ErrorCode::Interrupted, message)));
+        let left = after.as_ref().ok().and_then(|after| after.left.as_ref());
+        if let Some(left) = left.filter(|_| !can_be_late) {
+            let what = match tried {
+                None => "Fleet was stopped while it did this",
+                Some(_) => "This was not finished",
+            };
+            let error = Error::new(ErrorCode::Interrupted, format!("{what}. {left}"));
+            tried = Some(Err(error));
         }
         let (is_done, gone) = looked(after);
         let now = clock();

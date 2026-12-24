@@ -869,6 +869,12 @@ fn a_worktree_that_git_leaves_out_is_told_and_keeps_the_others() {
             .to_string()
             .contains("left out a checkout")
     );
+    assert!(found.problems[0].to_string().contains("worktree repair"));
+    // Or if somebody stopped while the notes were deleted.
+    fs::remove_file(&file).unwrap();
+    let found = shop.examine(&side);
+    let told = found.problems[0].to_string();
+    assert!(told.contains("'git worktree prune -n'"), "{told}");
     fs::write(&file, before).unwrap();
 
     chmod(&all, 0);

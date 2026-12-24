@@ -47,6 +47,11 @@ const WORK: [&str; 7] = [
     "revert",
 ];
 
+/// Where Git keeps a commit from before it moved a checkout, also without a log. The
+/// others, such as `MERGE_HEAD`, are only there while something is not finished. What is
+/// in `FETCH_HEAD` came from somewhere else.
+const BEFORE: [&str; 2] = ["ORIG_HEAD", "REBASE_HEAD"];
+
 /// What a checkout has at this moment.
 #[derive(Clone, Copy, Debug)]
 pub struct Head<'a> {
@@ -274,10 +279,13 @@ impl Work<'_> {
     }
 
     /// How many commits only this checkout still knows, because it is detached, or
-    /// because of its own log. What the log of its branch holds stays.
+    /// because of its own log or of [`BEFORE`]. What the log of its branch holds stays.
     pub fn only_here(&self) -> Result<u32, Error> {
         let mut own: BTreeSet<_> = self.log("HEAD")?.into_iter().map(|(at, _)| at).collect();
         own.insert(self.head.commit.to_owned());
+        for name in BEFORE {
+            own.extend(self.git.commit_at(self.folder, name)?);
+        }
         let mut kept = BTreeSet::new();
         if let Some(branch) = self.head.branch {
             let log = self.log(&format!("refs/heads/{branch}"))?;

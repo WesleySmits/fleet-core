@@ -104,7 +104,7 @@ The app has to use its normal folder, `.t3` in your home folder.
 - **A folder where a disk used to be** counts as a disk that is not there, until there is a project in it. A disk that goes away while Fleet looks counts as not read.
 - **A linked checkout is only `missing` if its place is there.** If the folder around it is gone too, or its disk is not there, it stays as it was known, with `unread`.
 - **A linked checkout that was moved without Git** is `missing` at the old place. If the new place is in a folder where Fleet looks, it is there a second time, as `unread`. If not, Fleet cannot know the new place. `git worktree repair`, in the new place, puts that right.
-- **Git can leave out a checkout without saying so**, for example if a crash left an empty file in `.git/worktrees`. Fleet compares the list of Git with that folder. If there is more in it, or it cannot be read, the project says so, and the checkouts that were known stay with `unread`. `git worktree repair`, in the checkout that is not in the list, can put that right. Do not use `git worktree prune` before that: it makes Git forget the checkout.
+- **Git can leave out a checkout without saying so**, for example if a crash left an empty file in `.git/worktrees`. Fleet compares the list of Git with that folder. If there is more in it, or it cannot be read, the project says so, and the checkouts that were known stay with `unread`. The problem says which of two things helps. If the notes of Git still say where the checkout is, `git worktree repair`, in the checkout that is not in the list, can put that right; do not use `git worktree prune` before that, because it makes Git forget the checkout. If they do not say that any more, only `git worktree prune` helps. Look first with `git worktree prune -n`, because it also forgets checkouts on a disk that is not connected.
 - **A slow checkout does not hold up the others.** Four are read at the same moment, and each gets 10 seconds. After two of the same project gave no answer, the rest of that project is not tried this time.
 - **A list that is too long is cut, and says so.** About 1,500 checkouts fit. The main checkouts stay longest, then the ones that need attention, and then the newest.
 - **A stored result that is damaged** gives an error. The next `--refresh` replaces it and says that what was known before is gone.
@@ -115,7 +115,7 @@ Fleet uses `/usr/bin/git`, version 2.36 or newer. On a Mac that is part of the d
 
 A repository can hold settings that start programs. Fleet asks in a way that does not run them:
 
-- Hooks, the file system monitor and checks of signatures are off, and so are all filters.
+- Hooks, also those in the settings, the file system monitor and checks of signatures are off, and so are all filters.
 - Nothing is fetched, also not in a repository that leaves out contents until they are needed.
 - Git does not refresh its index file on the way.
 - Another history that somebody put in the place of the real one (`git replace`) does not count.

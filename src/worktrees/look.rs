@@ -29,6 +29,10 @@ use crate::store::Store;
 /// The most time that Git gets for all its questions about one worktree.
 pub const LIMIT: Duration = Duration::from_secs(30);
 
+/// What Git keeps for one worktree alone is small. With more than this it is something
+/// else.
+const MAX_OWN: usize = 10_000;
+
 /// What it takes to look.
 pub struct Look<'a> {
     pub git: Git,
@@ -452,25 +456,32 @@ fn below(folder: &str, listed: &disk::Listed) -> Paths {
     found
 }
 
-/// The newest file in the folder that Git keeps for one worktree, such as its index
-/// and its log.
+/// The newest file or folder in what Git keeps for one worktree, such as its index, its
+/// log and its own references.
 pub fn newest_of(own: &Path) -> Result<Millis, Error> {
-    let mut paths = vec![own.to_owned(), own.join("logs/HEAD")];
-    for entry in fs::read_dir(own).map_err(|e| cannot_read(own, &e))? {
-        let entry = entry.map_err(|e| cannot_read(own, &e))?;
-        // Git sets the time of this one when it only reads it, also for Fleet.
-        if !entry
-            .file_name()
-            .to_string_lossy()
-            .starts_with("sharedindex.")
-        {
-            paths.push(entry.path());
-        }
-    }
-    let mut newest = 0;
-    for path in paths {
-        if let Some(stat) = at(&path)? {
+    // The main checkout has the whole repository there.
+    let is_alone = at(&own.join("commondir"))?.is_some();
+    let mut newest = at(own)?.map_or(0, |stat| disk::active_at_ms(&stat));
+    let (mut folders, mut count) = (vec![own.to_owned()], 0);
+    while let Some(folder) = folders.pop() {
+        for entry in fs::read_dir(&folder).map_err(|e| cannot_read(&folder, &e))? {
+            let entry = entry.map_err(|e| cannot_read(&folder, &e))?;
+            let (name, path) = (entry.file_name(), entry.path());
+            count += 1;
+            if is_alone && count > MAX_OWN {
+                let message = format!("there is too much in {}", own.display());
+                return Err(Error::new(ErrorCode::MessageTooLarge, message));
+            }
+            // Git sets the time of this one when it only reads it, also for Fleet.
+            if name.to_string_lossy().starts_with("sharedindex.") {
+                continue;
+            }
+            let Some(stat) = at(&path)? else { continue };
             newest = newest.max(disk::active_at_ms(&stat));
+            // With submodules it has to stay anyway.
+            if is_alone && stat.is_dir() && name != "modules" {
+                folders.push(path);
+            }
         }
     }
     Ok(newest)

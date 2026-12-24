@@ -85,6 +85,9 @@ impl Shop {
         let shop = Self { world, main, side };
         shop.add("side", &shop.side);
         shop.add("other", &shop.world.path("other"));
+        // A folder with something that only counts here.
+        let own = ["update-ref", "refs/worktree/first", "HEAD"];
+        git(&shop.side, &own);
 
         // Three ways out of the worktree.
         let outside = shop.side.parent().unwrap().join("outside");
@@ -232,6 +235,7 @@ mod days_later {
     use terminal::{Done, Terminal, answered, each, quickly};
 
     const DELETING: &str = "before something is deleted";
+    const FORGETTING: &str = "before Git forgets a worktree";
 
     fn later(mut command: Command) -> Command {
         command.env("FLEET_DAYS_LATER", "3");
@@ -315,6 +319,12 @@ mod days_later {
         git(&shop.main, &["config", "core.hooksPath", text(&hooks)]);
         let monitor = hooks.join("monitor");
         git(&shop.main, &["config", "core.fsmonitor", text(&monitor)]);
+        for event in ["post-index-change", "reference-transaction"] {
+            let key = |last: &str| format!("hook.a={event}.{last}");
+            let touch = format!("touch '{}'; :", text(&shop.world.path("ran")));
+            git(&shop.main, &["config", &key("command"), &touch]);
+            git(&shop.main, &["config", &key("event"), event]);
+        }
         let head = git(&shop.main, &["rev-parse", "side"]);
         let (all, rest) = (shop.all(), shop.rest());
 
@@ -339,6 +349,8 @@ mod days_later {
             &head,
             "in 12 files and 7 folders",
             "at least",
+            "extra attributes",
+            "What Git keeps for this worktree alone",
             "another user",
             "Nothing was changed.",
         ] {
@@ -362,6 +374,10 @@ mod days_later {
         assert_eq!(git(&shop.main, &["rev-parse", "side"]), head);
         for setting in ["core.hooksPath", "core.fsmonitor"] {
             git(&shop.main, &["config", "--unset", setting]);
+        }
+        for event in ["post-index-change", "reference-transaction"] {
+            let section = format!("hook.a={event}");
+            git(&shop.main, &["config", "--remove-section", &section]);
         }
         let rest = shop.rest();
         let checked = ask(&shop.main, &["fsck", "--full", "--strict"]);
@@ -459,7 +475,7 @@ mod days_later {
         None
     }
 
-    const BEFORE: [Act; 22] = [
+    const BEFORE: [Act; 23] = [
         ("commit", "merged", |shop| {
             put(shop, "work");
             commit(&shop.side);
@@ -481,6 +497,9 @@ mod days_later {
         ("there and back", "Git did something", |shop| {
             does(shop, &["reset", "--quiet", "--hard", "HEAD~1"]);
             does(shop, &["reset", "--quiet", "--hard", "HEAD@{1}"])
+        }),
+        ("own reference", "Git did something", |shop| {
+            does(shop, &["update-ref", "refs/worktree/keep", "HEAD"])
         }),
         ("changed", "uncommitted", |shop| put(shop, "work")),
         ("untracked", "untracked", |shop| put(shop, "new")),
@@ -623,9 +642,15 @@ mod days_later {
         }
     }
 
+    /// Like [`does`], in what Git keeps for it, also if its folder is gone.
+    fn does_there(shop: &Shop, args: &[&str]) -> Guard {
+        git(&shop.own(), args);
+        None
+    }
+
     type During = (&'static str, fn(&Shop) -> Guard);
 
-    const DURING: [During; 10] = [
+    const DURING: [During; 11] = [
         ("new", |shop| put(shop, "new")),
         ("new below", |shop| {
             // Its folder can be gone already.
@@ -646,6 +671,10 @@ mod days_later {
             does(shop, &["checkout", "--quiet", "--detach"]);
             let empty = ["commit", "--quiet", "--allow-empty", "--message", "x"];
             does(shop, &empty)
+        }),
+        ("commit in a reference of its own", |shop| {
+            let made = git(&shop.own(), &["commit-tree", "HEAD^{tree}", "-m", "x"]);
+            does_there(shop, &["update-ref", "refs/worktree/keep", &made])
         }),
         ("lock", |shop| does(shop, &["worktree", "lock", "."])),
         ("moved", |shop| swap(shop, |_| {})),
@@ -669,6 +698,28 @@ mod days_later {
         all.skip_while(|(_, name)| name != from).collect()
     }
 
+    /// How often it comes at that point before the folder is gone.
+    fn in_the_folder() -> usize {
+        let all = points("a worktree is judged");
+        let in_it = all.iter().take_while(|(_, name)| name != FORGETTING);
+        in_it.filter(|(_, name)| name == DELETING).count()
+    }
+
+    /// Each point from when the folder is gone, as [`at_point`] wants it.
+    fn after_the_folder() -> Vec<(String, usize)> {
+        let (all, before) = (points(FORGETTING), in_the_folder());
+        let at = |(index, (_, name)): (usize, (usize, String))| match name == DELETING {
+            // The first one is that the folder is gone.
+            true => (name, before + index),
+            false => (name, 1),
+        };
+        let last = all
+            .iter()
+            .position(|(_, name)| name == "after Git forgot a worktree");
+        let all = all.into_iter().take(last.unwrap() + 1);
+        all.enumerate().map(at).collect()
+    }
+
     /// Does what Fleet says, and after that everything of the commit has to be there
     /// that nobody changed.
     fn bring_back(at: &Path) {
@@ -680,8 +731,7 @@ mod days_later {
 
     #[test]
     fn what_somebody_does_during_the_deletion_is_never_lost() {
-        let count = points("a worktree is judged");
-        let count = count.iter().filter(|(_, name)| name == DELETING).count();
+        let count = in_the_folder();
         let numbers = [1, count / 3, 2 * count / 3, count];
         let work: Vec<_> = (0..DURING.len())
             .flat_map(|act| numbers.map(|at| (act, at)))
@@ -692,10 +742,14 @@ mod days_later {
             let rest = shop.world.path("outside");
             let (outside, own) = (kept(&rest, &[]), shop.own());
             let (mut made, mut head) = (0, String::new());
+            // All that Git keeps for it alone.
+            let kept_there = || git(&own, &["for-each-ref", "refs/worktree"]);
+            let mut references = String::new();
             let done = at_point(&shop, DELETING, at, || {
                 act(&shop);
                 made = news(&shop);
                 head = git(&own, &["rev-parse", "HEAD"]);
+                references = kept_there();
             });
             let (state, error) = ended(&report(&done.unwrap()));
             println!("{name}: {state:?} {error}");
@@ -711,6 +765,7 @@ mod days_later {
             assert!(error.contains("so Fleet stopped") || error.contains("So Fleet stopped"));
             // Git still knows it, also a commit that only this worktree has.
             assert_eq!(git(&own, &["rev-parse", "HEAD"]), head, "{name}");
+            assert_eq!(kept_there(), references, "{name}");
             let aside = shop.world.path("aside");
             let is_moved = aside.is_dir();
             assert_eq!(
@@ -723,7 +778,7 @@ mod days_later {
                 bring_back(place);
                 assert_eq!(news(&shop), made, "{name}");
             } else if place.exists() {
-                assert!(error.contains("All files that it had are gone"), "{error}");
+                assert!(error.contains("'.git' is gone"), "{error}");
                 assert!(!place.join(".git").exists());
             } else {
                 assert!(error.contains("Git still knows it"), "{name}: {error}");
@@ -739,11 +794,30 @@ mod days_later {
         decode(&out.stdout).unwrap_or_else(|e| panic!("{e}: {out:?}"))
     }
 
+    /// The others are as before, or Fleet says how to put that right.
+    fn others_are_told(shop: &Shop) {
+        let list = git(&shop.main, &["worktree", "list", "--porcelain"]);
+        assert!(list.contains(text(&shop.world.path("other"))), "{list}");
+        let is_half = !shop.own().join("gitdir").exists();
+        assert_eq!(list.contains(text(&shop.side)), !is_half, "{list}");
+        let told = later(shop.world.command(&["worktrees", "--refresh", "--json"]));
+        let told = stdout(&{ told }.output().unwrap());
+        assert_eq!(told.contains("worktree prune -n"), is_half, "{told}");
+        let would = ask(&shop.main, &["worktree", "prune", "-n"]);
+        let would = String::from_utf8(would.stderr).unwrap();
+        assert_eq!(would.lines().count(), 1, "{would}");
+    }
+
     #[test]
     fn after_a_crash_at_any_point_fleet_says_what_is_true_and_helps() {
         let mut points = points("before a step of an operation");
         // Some of all the files are enough.
-        points.retain(|(at, name)| name != DELETING || at % 3 == 0);
+        let gone = points
+            .iter()
+            .position(|(_, name)| name == FORGETTING)
+            .unwrap();
+        let gone = points[gone].0;
+        points.retain(|(at, name)| name != DELETING || at % 3 == 0 || *at > gone);
         let halfway = std::sync::atomic::AtomicUsize::new(0);
         each(&points, |(at, name)| {
             let shop = Shop::seen();
@@ -774,7 +848,9 @@ mod days_later {
                 assert_eq!(git(&shop.side, &["status", "--porcelain"]), "");
             } else if error.contains("Git still knows it") {
                 assert!(!shop.side.exists());
-                git(&shop.main, &["worktree", "remove", text(&shop.side)]);
+                assert!(!error.contains("worktree remove"), "{error}");
+                others_are_told(&shop);
+                git(&shop.main, &["worktree", "prune"]);
             } else if state == StepState::Failed {
                 panic!("{at} {name}: {error}");
             }
@@ -791,16 +867,183 @@ mod days_later {
     fn what_fleet_says_about_a_folder_without_its_git_file_is_true() {
         let shop = Shop::seen();
         let rest = shop.rest();
-        let count = points("a worktree is judged");
-        let count = count.iter().filter(|(_, name)| name == DELETING).count();
+        let count = in_the_folder();
         let new = || drop(put(&shop, "new"));
         let done = at_point(&shop, DELETING, count, new).unwrap();
         let (_, error) = ended(&report(&done));
-        assert!(error.contains("All files that it had are gone"), "{error}");
+        assert!(error.contains("'.git' is gone"), "{error}");
         assert_eq!(fs::read(shop.side.join("new")).unwrap(), NEW);
         fs::remove_dir_all(&shop.side).unwrap();
-        git(&shop.main, &["worktree", "remove", text(&shop.side)]);
+        git(&shop.main, &["worktree", "prune"]);
         shop.is_gone(&rest);
+    }
+
+    /// Somebody can put it back from a backup, at the worst moment.
+    #[test]
+    fn a_folder_that_comes_back_at_the_same_path_stays_and_is_told() {
+        each(&after_the_folder(), |(name, at)| {
+            let shop = Shop::seen();
+            let own = shop.own();
+            let mut back = Kept::new();
+            let done = at_point(&shop, name, *at, || {
+                put(&shop, ".env");
+                let git_file = format!("gitdir: {}\n", text(&own));
+                write(&shop.side.join(".git"), &git_file);
+                back = kept(&shop.side, &[]);
+            });
+            let (state, error) = ended(&report(&done.unwrap()));
+            println!("{name} {at}: {state:?} {error}");
+            assert_eq!(state, StepState::Failed, "{name} {at}: {error}");
+            assert!(error.contains("something is at that path again"), "{error}");
+            assert!(!error.contains("git worktree"), "{error}");
+            assert_eq!(error.contains("Git forgot it"), !own.exists(), "{error}");
+            same(&kept(&shop.side, &[]), &back, name);
+        });
+    }
+
+    #[test]
+    fn what_git_does_at_the_same_time_is_not_lost() {
+        type Does = (&'static str, fn(&Shop));
+        let all: [Does; 4] = [
+            ("prune", |shop| {
+                git(&shop.main, &["worktree", "prune"]);
+            }),
+            ("add", |shop| shop.add("third", &shop.world.path("third"))),
+            ("gc", |shop| drop(git(&shop.main, &["gc", "--quiet"]))),
+            ("repair", |shop| {
+                let other = shop.world.path("other");
+                git(&shop.main, &["worktree", "repair", text(&other)]);
+            }),
+        ];
+        let mut points = after_the_folder();
+        // Every other one of so many files is enough.
+        let count = points.len();
+        points = points.into_iter().step_by(2).collect();
+        assert!(count > 8);
+        let work: Vec<_> = (0..all.len())
+            .flat_map(|act| (0..points.len()).map(move |at| (act, at)))
+            .collect();
+        each(&work, |&(act, at)| {
+            let ((what, act), shop) = (all[act], Shop::seen());
+            let (point, number) = &points[at];
+            let head = git(&shop.main, &["rev-parse", "side"]);
+            let done = at_point(&shop, point, *number, || act(&shop)).unwrap();
+            let (state, error) = ended(&report(&done));
+            println!("{what} {point} {number}: {state:?} {error}");
+            if state != StepState::Done {
+                // Git can have changed what it keeps there.
+                assert_eq!((what, state), ("gc", StepState::Failed), "{error}");
+                assert!(error.contains("'git worktree prune'"), "{error}");
+                git(&shop.main, &["worktree", "prune"]);
+            }
+            assert!(!shop.side.exists() && !shop.own().exists());
+            assert_eq!(git(&shop.main, &["rev-parse", "side"]), head);
+            let checked = ask(&shop.main, &["fsck", "--full"]);
+            assert!(checked.status.success(), "{checked:?}");
+            let others = git(&shop.main, &["worktree", "list"]).lines().count();
+            assert_eq!(others, if what == "add" { 3 } else { 2 });
+            assert_eq!(
+                fs::read(shop.world.path("other/new")).unwrap(),
+                b"not merged\n"
+            );
+            if what == "add" {
+                assert_eq!(git(&shop.world.path("third"), &["status", "--short"]), "");
+            }
+        });
+    }
+
+    /// Git does not see that these are two folders.
+    #[test]
+    fn another_worktree_of_which_only_the_capitals_differ_stays() {
+        let shop = Shop::new();
+        let disk = shop.world.path("private/disk");
+        fs::create_dir(&disk).unwrap();
+        let _image = Image::of_kind(&shop.world, &disk, "Case-sensitive APFS");
+        let [first, second] = ["pay", "Pay"].map(|name| disk.join(name));
+        shop.add("pay", &first);
+        shop.add("other-pay", &disk.join("made"));
+        fs::rename(disk.join("made"), &second).unwrap();
+        git(&shop.main, &["worktree", "repair", text(&second)]);
+        write(&second.join(".env"), "password");
+        shop.look("projects");
+        shop.look("worktrees");
+        let before = kept(&second, &[]);
+        let id = CheckoutId::of(text(&first));
+        let done = answered(later(shop.removal(&[&id], &["--json"])), "yes\n");
+        assert_eq!(report(&done).outcome, Outcome::Done, "{}", done.text());
+        assert!(!first.exists());
+        same(&kept(&second, &[]), &before, "the other one");
+        assert_eq!(
+            git(&second, &["rev-parse", "--abbrev-ref", "HEAD"]),
+            "other-pay"
+        );
+    }
+
+    /// Git makes one character of a letter and its accent if somebody names the path, and
+    /// then it does not find a worktree of which its own notes have two.
+    #[test]
+    fn a_path_with_an_accent_can_go() {
+        let world = World::new();
+        let main = world.path("private/Projects/shop");
+        let side = world.path("cafe\u{301}/side");
+        fs::create_dir_all(&side).unwrap();
+        let shop = Shop::at(world, main, side);
+        let there = format!("{}/.git\n", text(&shop.side));
+        write(&shop.own().join("gitdir"), &there);
+        shop.look("projects");
+        let rest = shop.rest();
+        let done = shop.removed();
+        assert_eq!(report(&done).outcome, Outcome::Done, "{}", done.text());
+        shop.is_gone(&rest);
+    }
+
+    #[test]
+    fn it_is_only_done_if_git_knows_nothing_at_that_path() {
+        // Such as after a copy of the worktree and `git worktree repair` in it.
+        let shop = Shop::seen();
+        let copy = shop.own().with_file_name("copy");
+        let done = at_point(&shop, "after Git forgot a worktree", 1, || {
+            fs::create_dir(&copy).unwrap();
+            let there = format!("{}/.git\n", text(&shop.side));
+            write(&copy.join("gitdir"), &there);
+            write(&copy.join("commondir"), "../..\n");
+            let head = git(&shop.main, &["rev-parse", "side"]);
+            write(&copy.join("HEAD"), &format!("{head}\n"));
+        });
+        let (state, error) = ended(&report(&done.unwrap()));
+        assert_eq!(state, StepState::Failed, "{error}");
+        assert!(error.contains("Git still knows it"), "{error}");
+        git(&shop.main, &["worktree", "prune"]);
+        assert_eq!(ended(&reconciled(&shop)).0, StepState::Done);
+    }
+
+    #[test]
+    fn the_advice_for_a_locked_worktree_works() {
+        let shop = Shop::seen();
+        let last = in_the_folder();
+        let lock = || write(&shop.own().join("locked"), "");
+        let done = at_point(&shop, DELETING, last, lock);
+        let (state, error) = ended(&report(&done.unwrap()));
+        assert_eq!(state, StepState::Failed, "{error}");
+        assert!(error.contains("'git worktree unlock'"), "{error}");
+        assert!(!shop.side.exists() && shop.own().exists());
+        git(&shop.main, &["worktree", "unlock", text(&shop.side)]);
+        git(&shop.main, &["worktree", "prune"]);
+        assert!(!shop.own().exists());
+        assert_eq!(ended(&reconciled(&shop)).0, StepState::Done);
+    }
+
+    #[test]
+    fn what_the_whole_repository_needs_never_goes_with_it() {
+        let shop = Shop::seen();
+        let objects = shop.main.join(".git/objects");
+        fs::rename(&objects, shop.own().join("objects")).unwrap();
+        symlink(shop.own().join("objects"), &objects).unwrap();
+        let all = shop.all();
+        let (code, error) = refusal(shop.command());
+        assert_eq!(code, ErrorCode::UnsafePath, "{error}");
+        assert!(error.contains("the whole repository needs"), "{error}");
+        same(&shop.all(), &all, "objects");
     }
 
     #[test]
@@ -810,7 +1053,7 @@ mod days_later {
         let all = shop.all();
         let (code, error) = refusal(shop.command());
         assert_eq!(code, ErrorCode::MissingFile, "{error}");
-        assert!(error.contains("git worktree list"), "{error}");
+        assert!(error.contains("'git worktree prune -n'"), "{error}");
         same(&shop.all(), &all, "gone");
     }
 
@@ -839,6 +1082,8 @@ mod days_later {
         let _image = Image::attach(&shop.world, &disk);
         let (state, error) = ended(&reconciled(&shop));
         assert_eq!(state, StepState::Failed, "{error}");
+        assert!(error.contains("git checkout-index"), "{error}");
+        assert!(!error.contains("not connected"), "{error}");
         bring_back(&shop.side);
         let done = shop.removed();
         assert_eq!(report(&done).outcome, Outcome::Done, "{}", done.text());

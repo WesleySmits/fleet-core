@@ -517,6 +517,40 @@ fn commits_that_only_this_checkout_knows_are_counted() {
 }
 
 #[test]
+fn without_a_log_git_still_says_where_a_checkout_was_before() {
+    let three = three("main");
+    git(&three.shop, &["config", "core.logAllRefUpdates", "false"]);
+    let logs = three.shop.join(".git/logs");
+    let own = three.shop.join(".git/worktrees/side");
+    for logs in [logs, own.join("logs")] {
+        fs::remove_dir_all(logs).unwrap();
+    }
+    assert_eq!(three.only_here(), 0);
+    three.change(&three.side, 0, "one");
+    assert_eq!(three.only_here(), 0);
+    git(&three.side, &["reset", "--quiet", "--hard", "HEAD~1"]);
+    assert_eq!(three.only_here(), 1);
+    let last = git(&three.side, &["rev-parse", "ORIG_HEAD"]);
+    fs::rename(own.join("ORIG_HEAD"), own.join("REBASE_HEAD")).unwrap();
+    assert_eq!(three.only_here(), 1);
+    git(&three.shop, &["branch", "--quiet", "kept", &last]);
+    assert_eq!(three.only_here(), 0);
+}
+
+#[test]
+fn a_branch_that_was_rebased_has_nothing_that_only_its_checkout_knows() {
+    let three = three("main");
+    three.change(&three.side, 0, "one");
+    three.change(&three.origin, 35, "theirs");
+    git(&three.shop, &["fetch", "--quiet"]);
+    git(&three.side, &["rebase", "--quiet", "origin/main"]);
+    let before = git(&three.side, &["rev-parse", "ORIG_HEAD"]);
+    assert_ne!(before, git(&three.side, &["rev-parse", "HEAD"]));
+    // The log of the branch has the old commit.
+    assert_eq!(three.only_here(), 0);
+}
+
+#[test]
 fn a_scratch_folder_is_empty_and_belongs_to_one() {
     let world = World::new();
     let store = Store::open(&world.root()).unwrap();

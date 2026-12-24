@@ -48,7 +48,8 @@ impl Git {
         // A part of it would get another place, in the repository.
         let whole = ["-c", "core.splitIndex=false", "-c", "index.sparse=false"];
         let read = [&whole[..], &["read-tree", commit]].concat();
-        success(self.run(&own(self.tool(folder, &read).env("GIT_WORK_TREE", folder)))?)?;
+        let tool = self.without_hooks(folder, &read)?;
+        success(self.run(&own(tool.env("GIT_WORK_TREE", folder)))?)?;
 
         let status = [
             "status",
