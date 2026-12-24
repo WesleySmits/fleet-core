@@ -639,6 +639,55 @@ fn a_folder_in_the_place_of_a_file_comes_back_as_it_was() {
 }
 
 #[test]
+fn what_cannot_move_stays_and_the_rest_can_be_put_back() {
+    // Nothing keeps the administrator out.
+    if rustix::process::geteuid().is_root() {
+        return;
+    }
+    let shop = Shop::new();
+    for name in ["changed", "deep/er/one", "new/a", "staged"] {
+        shop.write(name, "new\n");
+    }
+    let mut stays = vec!["deep/er/one", "new/a"];
+    #[allow(unused_mut)]
+    let mut moves = 2;
+    let locked = [shop.at("deep/er"), shop.at("new")];
+    locked.iter().for_each(|path| chmod(path, 0o500));
+    let flag = |_flag: &str| {
+        #[cfg(target_os = "macos")]
+        {
+            let mut chflags = Command::new("/usr/bin/chflags");
+            let done = chflags.arg(_flag).arg(shop.at("staged")).status();
+            assert!(done.unwrap().success());
+        }
+    };
+    flag("uchg");
+    if cfg!(target_os = "macos") {
+        stays.push("staged");
+        moves = 1;
+    }
+    let before = files(&shop.side);
+    let (run, step) = step(ask(&shop, &saving(&shop)));
+    let now = files(&shop.side);
+    flag("nouchg");
+    assert_eq!(step.state, StepState::Failed, "{step:?}");
+    let error = step.error.unwrap().to_string();
+    let start = format!("{moves} of 4 changes are in the backup now");
+    assert!(error.contains(&start), "{error}");
+    assert!(
+        error.contains(&format!("worktrees restore {run}")),
+        "{error}"
+    );
+    for name in stays {
+        assert_eq!(now[name], before[name], "{name}");
+    }
+    assert_eq!(now["changed"].3, b"old\n");
+    done(ask(&shop, &restoring(&run)));
+    assert_eq!(files(&shop.side), before);
+    locked.iter().for_each(|path| chmod(path, 0o700));
+}
+
+#[test]
 fn a_program_that_works_in_it_keeps_it_as_it_is() {
     let shop = Shop::new();
     shop.write("new", "new\n");

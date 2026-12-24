@@ -339,6 +339,7 @@ pub fn save(
     let own = all.make_new(run.as_str())?;
     let save = Save {
         git: &git,
+        run,
         worktree: &held.folder,
         files: own.make(FILES)?,
         committed: own.make(COMMITTED)?,
@@ -357,6 +358,7 @@ pub fn save(
 
 struct Save<'a> {
     git: &'a Git,
+    run: &'a RunId,
     worktree: &'a Tree,
     own: Tree,
     files: Tree,
@@ -495,7 +497,7 @@ impl Save<'_> {
     /// cannot move does not hold up the others.
     fn go(&self, tell: &mut Tell<'_>) -> Result<Option<String>, Error> {
         let mut troubles = Vec::new();
-        let mut unstage = Vec::new();
+        let (mut unstage, mut moved) = (Vec::new(), 0);
         for (at, piece) in self.seen.pieces.iter().enumerate() {
             tell(Progress {
                 items: at as u64,
@@ -507,6 +509,7 @@ impl Save<'_> {
                 Ok(()) => {}
                 Err(e) => troubles.push(e),
             }
+            moved += usize::from(self.has_moved(piece));
         }
         let paths = self.seen.pieces.iter().map(|piece| &*piece.unsaved.path);
         for tree in [&self.files, &self.committed, self.worktree] {
@@ -519,8 +522,26 @@ impl Save<'_> {
         troubles.extend(self.unstage(&unstage).err());
         crash::point("after changing the index");
         match stop::together(troubles) {
+            // Only the start of a long text is kept, so what somebody can do comes first.
+            Some(e) if moved > 0 => {
+                let (all, run) = (self.seen.pieces.len(), self.run);
+                let message = format!(
+                    "{moved} of {all} changes are in the backup now. 'fleet worktrees saved' shows \
+                     where, and 'fleet worktrees restore {run}' puts them back. {e}"
+                );
+                Err(Error::new(e.code, message))
+            }
             Some(e) => Err(e),
             None => Ok(self.still_changed()),
+        }
+    }
+
+    /// Whether the backup has something of this one that a restore puts back.
+    fn has_moved(&self, piece: &Piece) -> bool {
+        let path = &*piece.unsaved.path;
+        match piece.stamp {
+            Some(_) => self.files.stat(path).is_ok_and(|there| there.is_some()),
+            None => self.committed.stat(path).is_ok_and(|there| there.is_none()),
         }
     }
 
