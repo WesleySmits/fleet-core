@@ -100,10 +100,11 @@ Commands:
   services stop NAME... [--target ID [--config PATH]] [--dry-run|--yes CODE]
                                   Stop these Docker containers, and no others
   share [--without NAME]... [--yes CODE] [--config PATH]
-                                  Begin here. Share the skills that your AI tools have already:
-                                  it writes the configuration and gives every tool all of them.
-                                  It shows them and asks first. The same again for a new skill.
-                                  --without leaves this skill out, this time
+                                  Begin here. Share the skills and general instructions that
+                                  your AI tools have already: it writes the configuration and
+                                  gives every tool all skills. It shows them and asks first. The
+                                  same again for a new skill. --without leaves this skill out,
+                                  this time
   snapshots [--target ID [--config PATH]]
                                   Show the snapshots of each volume of a Mac
   snapshots delete UUID... [--target ID [--config PATH]] [--dry-run|--yes CODE]

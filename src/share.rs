@@ -1,8 +1,9 @@
-//! Finds the skills that the AI tools on this computer have already, and puts them in the
-//! configuration, so that nobody has to write one. It never chooses between two versions
-//! of a skill. `docs/share.md` says what a user can rely on.
+//! Finds the skills and the general instructions that the AI tools on this computer have
+//! already, and puts them in the configuration, so that nobody has to write one. It never
+//! chooses between two versions of a skill. `docs/share.md` says what a user can rely on.
 
 mod find;
+mod texts;
 mod write;
 
 use std::borrow::Cow;
@@ -13,6 +14,8 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use self::find::Copy;
+pub use self::texts::NewText;
+use self::texts::Texts;
 pub use self::write::write;
 use crate::config::{self, Change, Checked, Line, Location, PinnedPackage, Scope, Setting};
 use crate::contract::Message;
@@ -63,15 +66,25 @@ pub enum Look {
 
 /// Everything that one `fleet share` would do. Two looks with the same answer are equal,
 /// also in what is in each file, so a yes to the one counts for the other.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, PartialEq, Serialize)]
 pub struct Found {
     /// The full path of the configuration.
     pub config: String,
     pub is_new: bool,
+    /// What this computer is called in it.
+    pub target: TargetId,
     pub tools: Vec<Tool>,
     /// Skills that the profile does not have yet.
     pub skills: Vec<Skill>,
-    /// Skills that the configuration asks for already, but that are not there.
+    /// Texts for the tools that have no instructions in the configuration yet.
+    pub texts: Vec<NewText>,
+    /// Whether all tools have the same text, or none.
+    pub is_one_text: bool,
+    /// The tools that get none, because the others do not all have the same.
+    pub without_text: Vec<ProductId>,
+    /// The digest of the instructions for each tool that gets them now.
+    pub text_digests: BTreeMap<ProductId, Digest>,
+    /// What the configuration asks for already, but what is not there.
     pub waiting: Vec<Waiting>,
     pub left_alone: Vec<LeftAlone>,
     /// Other computers with the same profile, which get the new skills too.
@@ -118,6 +131,26 @@ pub struct Skill {
     pub is_copied: bool,
 }
 
+/// The general instructions for one or more tools. What they say is not in any answer.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SharedText {
+    /// The files next to the configuration that make up this text.
+    pub parts: Vec<String>,
+    /// The full paths where it is now.
+    pub from: Vec<String>,
+    /// Where it really is, for each link that leads to another file than these. Edits there
+    /// do not count any more.
+    pub links: Vec<String>,
+    /// The tools that have it already, and those that get it.
+    pub had_by: Vec<ProductId>,
+    pub new_for: Vec<ProductId>,
+    pub sha256: Digest,
+    pub size: u64,
+    /// Whether these files are there already.
+    pub is_copied: bool,
+}
+
 /// Something that is not shared, or not where the configuration wants it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -150,6 +183,8 @@ pub struct Shared {
     pub tools: Vec<Tool>,
     /// Those that were not in the profile yet.
     pub skills: Vec<Skill>,
+    /// Those for tools that had none in the configuration yet.
+    pub instructions: Vec<SharedText>,
     pub left_alone: Vec<LeftAlone>,
     /// Whether the configuration asks for more than this, which `fleet sync` places.
     pub has_more: bool,
@@ -168,8 +203,9 @@ impl Found {
     /// Whether there is anything to say yes to.
     pub fn has_news(&self) -> bool {
         let has_new_tool = !self.is_new && self.tools.iter().any(|tool| tool.is_new);
+        let has_new_text = !self.texts.is_empty();
         let is_empty = self.skills.is_empty() && self.waiting.is_empty();
-        !is_empty || has_new_tool || self.halfway.is_some()
+        !is_empty || has_new_text || has_new_tool || self.halfway.is_some()
     }
 
     pub fn answer(self, sync: Option<Synced>) -> Shared {
@@ -177,6 +213,7 @@ impl Found {
             config: self.config,
             tools: self.tools,
             skills: self.skills,
+            instructions: self.texts.into_iter().map(|text| text.shown).collect(),
             left_alone: self.left_alone,
             has_more: self.has_more,
             add_by_hand: match self.edit {
@@ -210,6 +247,7 @@ pub fn look(here: &Here) -> Result<Look, Error> {
     let folders = tools.iter().map(|t| (t.name.clone(), t.skills.clone()));
     base.target_mut().products = folders.collect();
 
+    let mut texts = texts::choose(here, &mut base, &tools)?;
     let (mut skills, taken) = base.choose_all(here, &tools, &mut left_alone)?;
     let now = Now {
         here,
@@ -246,35 +284,48 @@ pub fn look(here: &Here) -> Result<Look, Error> {
                 reason,
             });
         }
-        if base.target().instructions.contains_key(&tool.name) {
-            let refused = base.refusals(&now, tool, &reserved(&base.desired.owner)?)?;
-            has_more |= refused.is_some_and(|all| all.is_empty());
+        let Some(wanted) = base.target().instructions.get(&tool.name) else {
+            continue;
+        };
+        let (_, link) = split(&wanted.file)?;
+        let name = reserved(&base.desired.owner)?;
+        let refused = base.refusals(&now, tool, &name)?;
+        let at = wanted.file.clone();
+        if texts.is_waiting(&mut base, &tool.name, &link, refused.as_deref()) {
+            waiting.push(Waiting::new(name, tool, at, &releases));
         }
     }
     Waiting::settle(&mut waiting);
     base.leave_out(here.without, &mut skills, &mut left_alone)?;
+    left_alone.append(&mut texts.left_alone);
     left_alone.sort_by(|a, b| a.what.cmp(&b.what));
     if skills.is_empty() {
         base.others.clear();
     }
+    let text_digests = base.text_digests(&texts, &waiting);
     let pins = base.pins(&skills, &waiting, &changed)?;
     has_more |= base.has_more(&changed, &pins);
     let is_repinned = |one: &PinnedPackage| pins.contains_key(&one.name);
     let repinned = changed.into_iter().filter(is_repinned);
-    let edit = base.edit(old, &tools, &skills);
+    let edit = base.edit(old, &tools, &skills, &texts);
     if let Edit::Write { new, .. } = &edit {
-        base.check(here, new, &pins, &skills)?;
+        base.check(here, new, &pins, (&skills, &texts))?;
     }
     let found = Found {
         config: here.location.path.clone(),
         is_new: base.is_new,
-        goals: base.goals(&tools, &skills, &waiting),
+        target: base.id.clone(),
+        goals: base.goals(&tools, &skills, &waiting, text_digests.keys())?,
         others: base.others,
         repinned: repinned.map(|one| one.name).collect(),
         pins,
         has_more,
         tools,
         skills,
+        texts: texts.new,
+        text_digests,
+        is_one_text: texts.is_one,
+        without_text: texts.without,
         waiting,
         left_alone,
         halfway: now.halfway.run,
@@ -332,6 +383,11 @@ impl Waiting {
             }
         }
     }
+}
+
+/// Where the configuration is, and all that belongs to it.
+fn folder_of<'a>(here: &Here<'a>) -> &'a Path {
+    here.location.folder()
 }
 
 /// All refusals of one skill in one folder as one, with the path of the first.
@@ -644,8 +700,12 @@ impl Base {
         changed: &[PinnedPackage],
     ) -> Result<BTreeMap<PackageName, Digest>, Error> {
         let mut pins = BTreeMap::new();
+        // Instructions have no pin.
+        let texts = reserved(&self.desired.owner)?;
+        let waiting = waiting.iter().map(|one| &one.name);
+        let waiting = waiting.filter(|name| **name != texts);
         let names = skills.iter().map(|skill| &skill.name);
-        for name in names.chain(waiting.iter().map(|one| &one.name)) {
+        for name in names.chain(waiting) {
             let packages = self.desired.closure(name)?.into_iter();
             pins.extend(packages.map(|package| (package.name.clone(), package.tree.clone())));
         }
@@ -653,6 +713,19 @@ impl Base {
         let added = added.filter_map(|one| self.desired.packages.get(&one.name));
         pins.extend(added.map(|package| (package.name.clone(), package.tree.clone())));
         Ok(pins)
+    }
+
+    /// What each tool gets whose instructions are new or not in their place yet.
+    fn text_digests(&self, texts: &Texts, waiting: &[Waiting]) -> BTreeMap<ProductId, Digest> {
+        let is_waiting = |tool: &ProductId| {
+            let mut waiting = waiting.iter().filter(|one| one.tool == *tool);
+            // Only instructions have a name without a package.
+            waiting.any(|one| !self.desired.packages.contains_key(&one.name))
+        };
+        let all = self.target().instructions.iter();
+        let all = all.filter(|(tool, _)| texts.parts(tool).is_some() || is_waiting(tool));
+        all.map(|(tool, text)| (tool.clone(), Digest::of(text.text.as_bytes())))
+            .collect()
     }
 
     /// Whether one of these changes is not pinned now, or is for another computer too.
@@ -666,7 +739,15 @@ impl Base {
         changed.iter().any(is_more)
     }
 
-    fn goals(&self, tools: &[Tool], skills: &[Skill], waiting: &[Waiting]) -> BTreeSet<Goal> {
+    fn goals<'a>(
+        &self,
+        tools: &[Tool],
+        skills: &[Skill],
+        waiting: &[Waiting],
+        texts: impl Iterator<Item = &'a ProductId>,
+    ) -> Result<BTreeSet<Goal>, Error> {
+        let name = reserved(&self.desired.owner)?;
+        let texts = texts.map(|tool| (self.id.clone(), tool.clone(), name.clone()));
         let waiting = waiting.iter();
         let waiting = waiting.map(|one| (self.id.clone(), one.tool.clone(), one.name.clone()));
         let here = tools.iter().map(|tool| (&self.id, &tool.name));
@@ -678,7 +759,7 @@ impl Base {
             let names = skills.iter().map(|skill| skill.name.clone());
             names.map(|name| (id.clone(), product.clone(), name))
         });
-        everywhere.chain(waiting).collect()
+        Ok(everywhere.chain(waiting).chain(texts).collect())
     }
 
     /// Refuses a new configuration that could not be used, while nobody said yes to it yet.
@@ -687,11 +768,13 @@ impl Base {
         here: &Here,
         new: &str,
         pins: &BTreeMap<PackageName, Digest>,
-        skills: &[Skill],
+        (skills, texts): (&[Skill], &Texts),
     ) -> Result<(), Error> {
+        let texts = texts::to_write(&texts.new)?;
         let scope = Scope {
             config: Some(new),
             only: Some(pins),
+            texts: Some(&texts),
             ..Scope::default()
         };
         let packages = skills.iter().filter(|skill| !skill.is_copied);
@@ -745,8 +828,8 @@ impl Base {
         })
     }
 
-    fn edit(&self, old: Option<String>, tools: &[Tool], skills: &[Skill]) -> Edit {
-        let lines = self.lines(tools, skills);
+    fn edit(&self, old: Option<String>, tools: &[Tool], skills: &[Skill], texts: &Texts) -> Edit {
+        let lines = self.lines(tools, skills, texts);
         if lines.is_empty() {
             return Edit::Nothing;
         }
@@ -765,7 +848,7 @@ impl Base {
     }
 
     /// What the configuration does not say yet.
-    fn lines(&self, tools: &[Tool], skills: &[Skill]) -> Vec<Line> {
+    fn lines(&self, tools: &[Tool], skills: &[Skill], texts: &Texts) -> Vec<Line> {
         let (id, profile) = (self.id.as_str(), &self.profile);
         let mut lines = Vec::new();
         let mut add = |table: &[&str], key, value| lines.push(Line::new(table, key, value));
@@ -778,9 +861,17 @@ impl Base {
             let profiles = Setting::List(vec![profile.clone()]);
             add(&["targets", id], "profiles", profiles);
         }
-        for tool in tools.iter().filter(|tool| tool.is_new) {
+        for tool in tools {
             let table = ["targets", id, "products", tool.name.as_str()];
-            add(&table, "skills", Setting::Text(tool.skills.clone()));
+            if tool.is_new {
+                add(&table, "skills", Setting::Text(tool.skills.clone()));
+            }
+            let wanted = self.target().instructions.get(&tool.name);
+            if let Some((parts, wanted)) = texts.parts(&tool.name).zip(wanted) {
+                let table = [&table[..], &[texts::FOLDER]].concat();
+                add(&table, "file", Setting::Text(wanted.file.clone()));
+                add(&table, "parts", Setting::List(parts.to_vec()));
+            }
         }
         if !skills.is_empty() {
             let names = skills.iter().map(|skill| skill.name.to_string());

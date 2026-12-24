@@ -6,7 +6,7 @@ use fleet::error::{Error, ErrorCode, quoted};
 use fleet::measure::clock;
 use fleet::model::TakeOver;
 use fleet::remote::this_computer;
-use fleet::share::{Edit, Found, Here, Look, Skill, Tool, known, look, write};
+use fleet::share::{Edit, Found, Here, Look, NewText, Skill, Tool, known, look, write};
 use fleet::store::{Store, state_root};
 use fleet::sync::{Synced, Wish, sync};
 use lexopt::{Arg, ValueExt as _};
@@ -119,11 +119,11 @@ fn reply(found: Found, synced: Synced) -> Result<Reply, Error> {
     let _ = write!(
         text,
         "  \
-         To change a skill, edit it in {} and run 'fleet sync'.\n  \
+         To change a skill or a text, edit it in {} and run 'fleet sync'.\n  \
          To share a new one, run 'fleet share' again.\n  \
          For another computer, run 'fleet add NAME'.\n  \
          Before that folder goes to Git or to anybody else, look for passwords in it.\n",
-        near(&format!("{config}/skills"))
+        near(config)
     );
     let reply = Reply::new(&found.answer(Some(synced)), text);
     let mut reply = reply.map_err(|e| done.lost.explain(e))?;
@@ -156,6 +156,9 @@ fn list(found: &Found) -> Text {
     for skill in &found.skills {
         text += &line(skill);
     }
+    if !found.texts.is_empty() {
+        text += &instructions(found);
+    }
     if !found.waiting.is_empty() {
         text += "\nThe configuration has these already, and they are placed too:\n";
     }
@@ -186,7 +189,7 @@ fn list(found: &Found) -> Text {
             "  Fleet brings fleet.lock in line with the files of {names}."
         );
     }
-    text += "  Every tool gets a link to the same skill. What was in that place is kept, and\n  \
+    text += "  Every tool gets links to these copies. What was in that place is kept, and\n  \
              'fleet rollback' puts it back. The ID for that comes at the end.\n";
     if found.has_more {
         text += "  'fleet sync' has more to do: the configuration also asks for something that is not\n  \
@@ -244,6 +247,39 @@ fn and(names: &[impl ToString]) -> String {
     }
 }
 
+/// The texts and who gets them, but not what they say.
+fn instructions(found: &Found) -> String {
+    let mut text = String::from("\nGeneral instructions");
+    text += match found.is_one_text {
+        true => ". Every tool gets this text:\n",
+        false => ". The tools do not have the same, so each keeps exactly its own text:\n",
+    };
+    for NewText { shown, .. } in &found.texts {
+        let parts: Vec<_> = shown.parts.iter().map(|part| quoted(part)).collect();
+        let from = (!shown.had_by.is_empty()).then(|| format!("from {}", and(&shown.had_by)));
+        let new = (!shown.new_for.is_empty()).then(|| format!("new for {}", and(&shown.new_for)));
+        let both: Vec<_> = from.into_iter().chain(new).collect();
+        let _ = writeln!(text, "  {}: {}", and(&parts), both.join("; "));
+        text += &links(&shown.links);
+    }
+    if !found.is_one_text {
+        let _ = writeln!(
+            text,
+            "  To make one of them later, name the same file under 'parts' for each tool in\n  \
+             {}, and run 'fleet sync'.",
+            near(&found.config)
+        );
+    }
+    if !found.without_text.is_empty() {
+        let _ = writeln!(
+            text,
+            "  Without a text, as now: {}",
+            and(&found.without_text)
+        );
+    }
+    text
+}
+
 /// What is written.
 fn copied(found: &Found) -> String {
     let new = found.skills.iter().filter(|skill| !skill.is_copied);
@@ -251,6 +287,8 @@ fn copied(found: &Found) -> String {
     let (count, bytes) = files.fold((0, 0), |(count, bytes), file| {
         (count + 1, bytes + file.size)
     });
+    let new = found.texts.iter().map(|text| text.shown.size);
+    let (count, bytes) = (count + new.len(), bytes + new.sum::<u64>());
     let config = near(&found.config);
     let word = if found.is_new { "makes" } else { "adds to" };
     if found.edit == Edit::Nothing {
@@ -260,8 +298,7 @@ fn copied(found: &Found) -> String {
         return format!("Fleet {word} {config}.");
     }
     format!(
-        "Fleet {word} {config}\n  and copies the skills to the folder \"skills\" next to it: \
-         {count} {}, {}.",
+        "Fleet {word} {config}\n  and puts copies of all this next to it: {count} {}, {}.",
         if count == 1 { "file" } else { "files" },
         size(bytes)
     )
@@ -329,6 +366,11 @@ fn by_hand(found: &Found, lines: &str) -> String {
     }
     for skill in new {
         let _ = writeln!(text, "  {}", quoted(&skill.from[0]));
+    }
+    for NewText { shown, .. } in found.texts.iter().filter(|text| !text.shown.is_copied) {
+        let (from, to) = (quoted(&shown.from[0]), folder(found));
+        let to = quoted(&format!("{to}/{}", shown.parts[0]));
+        let _ = writeln!(text, "\nCopy {from} to {to}.");
     }
     let _ = write!(
         text,

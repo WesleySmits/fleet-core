@@ -19,6 +19,8 @@ pub struct Known {
     pub moved_by: Option<&'static str>,
     pub skills: &'static str,
     pub instructions: &'static str,
+    /// Another file in that folder, which it reads instead if there is one.
+    pub read_first: Option<&'static str>,
 }
 
 impl Known {
@@ -61,6 +63,7 @@ pub const KNOWN: [Known; 3] = [
         moved_by: Some("CLAUDE_CONFIG_DIR"),
         skills: ".claude/skills",
         instructions: ".claude/CLAUDE.md",
+        read_first: None,
     },
     Known {
         name: "codex",
@@ -68,6 +71,7 @@ pub const KNOWN: [Known; 3] = [
         moved_by: Some("CODEX_HOME"),
         skills: ".agents/skills",
         instructions: ".codex/AGENTS.md",
+        read_first: Some("AGENTS.override.md"),
     },
     Known {
         name: "antigravity",
@@ -75,6 +79,7 @@ pub const KNOWN: [Known; 3] = [
         moved_by: None,
         skills: ".gemini/config/skills",
         instructions: ".gemini/GEMINI.md",
+        read_first: None,
     },
 ];
 

@@ -2,7 +2,7 @@
 
 Two files say what the owner wants. `fleet.toml` says which skills go to which computer, and which development tools belong on all of them. `fleet.lock`, always in the same folder, says exactly which files those skills consist of. [`examples/local`](../examples/local) is a small working example.
 
-You do not have to write them: [`fleet share`](share.md) makes both from the skills that your AI tools have already, and adds new skills to them later.
+You do not have to write them: [`fleet share`](share.md) makes both from the skills and instructions that your AI tools have already, and adds new ones later.
 
 ```sh
 fleet config check [--config PATH] [--json]
@@ -106,7 +106,7 @@ file = "/Users/example/.codex/AGENTS.md"    # absolute; where the program reads 
 parts = ["instructions/general.md", "instructions/codex.md", "instructions/desk.md"]
 ```
 
-The parts are joined in this order, with one empty line between them. They are in no lock file: what the files say when `sync` begins is what is placed.
+The parts are joined in this order, with one empty line between them and one line end at the end. One part alone is placed exactly as it is. They are in no lock file: what the files say when `sync` begins is what is placed.
 
 ### Projects
 

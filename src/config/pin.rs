@@ -141,6 +141,8 @@ pub(crate) struct Scope<'a> {
     /// Pins only these packages, and only if their files are exactly these. `None` for all
     /// as they are.
     pub only: Option<&'a BTreeMap<PackageName, Digest>>,
+    /// What will be in the parts of general instructions that are not there yet.
+    pub texts: Option<&'a BTreeMap<RelativePath, String>>,
     /// Whether it is a problem if there is no lock file, also if no skill needs it.
     pub needs_lock: bool,
 }

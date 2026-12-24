@@ -96,7 +96,7 @@ pub(super) fn looked(here: &Here<'_>) -> Result<Vec<(&'static Known, PathBuf)>, 
 }
 
 /// Whether these are one folder on this disk, also if it has two paths.
-fn is_one_place(one: &Path, other: &Path) -> bool {
+pub(super) fn is_one_place(one: &Path, other: &Path) -> bool {
     let place = |path| {
         let found = std::fs::metadata(path).ok()?;
         Some((found.dev(), found.ino()))
@@ -148,7 +148,7 @@ pub(super) fn can_be_made(path: &Path) -> Result<(), Errno> {
     may_change(above)
 }
 
-fn may_change(folder: &Path) -> Result<(), Errno> {
+pub(super) fn may_change(folder: &Path) -> Result<(), Errno> {
     fs::access(folder, Access::WRITE_OK | Access::EXEC_OK)
 }
 

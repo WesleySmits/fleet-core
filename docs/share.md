@@ -1,10 +1,10 @@
-# Share the skills that you have already
+# Share what your AI tools have already
 
 ```sh
 fleet share [--without NAME]... [--yes CODE] [--config PATH] [--json]
 ```
 
-Begin here. Fleet looks which AI tools are on this computer and which skills they have, shows you that, and asks one question. After your `yes` every tool has all of those skills, and you have [a configuration](configuration.md) without writing one. Run the same command again whenever you have a new skill.
+Begin here. Fleet looks which AI tools are on this computer and which skills and general instructions they have, shows you that, and asks one question. After your `yes` every tool has all of those skills, and you have [a configuration](configuration.md) without writing one. Run the same command again whenever you have a new skill.
 
 ```text
 AI tools on this computer:
@@ -15,6 +15,9 @@ New skills to share. Each goes to every tool above:
   alice/notes: from claude and codex
   alice/review: from claude; new for codex
 
+General instructions. Every tool gets this text:
+  "instructions/general.md": from claude; new for codex
+
 Left alone:
   deploy: the tools have different files under this name. Make them the same, or give one of them another name, and run 'fleet share' again
     "~/.claude/skills/deploy"
@@ -22,8 +25,8 @@ Left alone:
 
 What happens:
   Fleet makes "~/.config/fleet/fleet.toml"
-  and copies the skills to the folder "skills" next to it: 5 files, 12.3 KiB.
-  Every tool gets a link to the same skill. What was in that place is kept, and
+  and puts copies of all this next to it: 6 files, 14.1 KiB.
+  Every tool gets links to these copies. What was in that place is kept, and
   'fleet rollback' puts it back. The ID for that comes at the end.
 ```
 
@@ -31,11 +34,11 @@ An agent has no terminal to answer in. It shows you the list, and passes your ye
 
 ## Where it looks
 
-| Tool | Is here if there is | Skills |
-|---|---|---|
-| `claude` | `~/.claude` | `~/.claude/skills` |
-| `codex` | `~/.codex` | `~/.agents/skills` |
-| `antigravity` | `~/.gemini` | `~/.gemini/config/skills` |
+| Tool | Is here if there is | Skills | General instructions |
+|---|---|---|---|
+| `claude` | `~/.claude` | `~/.claude/skills` | `~/.claude/CLAUDE.md` |
+| `codex` | `~/.codex` | `~/.agents/skills` | `~/.codex/AGENTS.md` |
+| `antigravity` | `~/.gemini` | `~/.gemini/config/skills` | `~/.gemini/GEMINI.md` |
 
 `CLAUDE_CONFIG_DIR` and `CODEX_HOME` move the folder of their tool, if they are set. The skills of Codex stay in `~/.agents/skills`, because Codex looks there in both cases. Fleet writes the folders that it found in the configuration. A tool that is in the configuration already is used as it is there, under the name that it has there. Such a folder is about this computer only: [`fleet add`](pairing.md) uses the usual one on the other.
 
@@ -56,21 +59,33 @@ A skill is a folder with a `SKILL.md` in it, or a link to such a folder. A name 
 
 It starts nothing that is in a skill.
 
+## General instructions
+
+- **All the same, or only one tool has a text?** Then that is `instructions/general.md`, and every tool gets it.
+- **Different texts?** Then each tool keeps exactly its own, in a file with the name of the tool, such as `instructions/claude.md`. A tool without a text stays without one. Fleet never merges them. To make one of them later, name the same file under [`parts`](configuration.md#general-instructions) for each tool and run `fleet sync`.
+- **Left alone,** with the reason: an empty file, one that is not UTF-8 or is [too large](configuration.md#limits), and one that imports another file with `@` and a relative path. That path would not work from another folder. Write it in full or beginning with `~/`, and run `fleet share` again.
+- **Codex reads `AGENTS.override.md` instead of `AGENTS.md`** if there is one. Then Fleet leaves the instructions of Codex alone.
+- **A link to a file outside these tools** is shown in the list. From then on edits there do not count any more.
+- **Two tools with one skills folder,** because one of the folders is a link to the other, count as one tool. The second one is left alone, with its instructions.
+- **Tools that have instructions in the configuration** keep what is there.
+
+The list and the answers never show what a text says.
+
 ## What it changes
 
-Only what is in the list happens. If the configuration asks for more, such as general instructions, or a skill for another profile that you edited, the list says that `fleet sync` has more to do and leaves that alone.
+Only what is in the list happens. If the configuration asks for more, such as a skill for another profile that you edited, the list says that `fleet sync` has more to do and leaves that alone.
 
-1. It copies the skills to `skills` in the folder of the configuration, `~/.config/fleet` if you did not choose another one. Only you can read what it makes there.
+1. It copies the skills to `skills` and the texts to `instructions` in the folder of the configuration, `~/.config/fleet` if you did not choose another one. Only you can read what it makes there.
 2. It pins them in `fleet.lock` and writes `fleet.toml`. A skill that the configuration has without a pin is pinned too, because nothing can be placed as long as one is missing. The list names it. A new one has your user name as the owner, the name of this computer as the target and one profile, `shared`.
-3. It does what [`fleet sync --same`](sync.md#take-over-what-is-exactly-the-same) does, for the skills in the list. So your own folder, if it is exactly the same, makes place for a link and is kept. Computers with the same profile get the new skills as well, if they are [paired](pairing.md). The list names them.
+3. It does what [`fleet sync --same`](sync.md#take-over-what-is-exactly-the-same) does, for what is in the list. So your own folder or file, if it is exactly the same, makes place for a link and is kept. Computers with the same profile get the new skills as well, if they are [paired](pairing.md). The list names them. They do not get the instructions: those belong to one computer in the configuration.
 
 This takes a while with many skills, because each one is flushed to the disk for each tool. After every 50 it says how far it is.
 
-If you have a configuration, Fleet only adds to it: the skills to the profile that this computer has, and a tool that is not in it. Every other byte stays, also your comments. If it cannot do that safely because of how the file is written, it changes nothing, shows the lines to add and ends with exit code 3. A folder in `skills` with other files is never overwritten.
+If you have a configuration, Fleet only adds to it: the skills to the profile that this computer has, and a tool that is not in it. Every other byte stays, also your comments. If it cannot do that safely because of how the file is written, it changes nothing, shows the lines to add and ends with exit code 3. A folder in `skills` with other files is never overwritten, and a text gets a name that is free.
 
 **Stopped halfway?** Run it again. The old configuration is there or the new one, never half of one. A folder `.share-` with 16 letters and digits, or a file `.tmp-…`, can be left behind next to it. Nothing uses those any more, and Fleet does not remove them. You can.
 
-**Changed in the meantime?** If a skill or the configuration is not the same any more as in the list, Fleet stops before it changes anything (`not-approved`). Look again.
+**Changed in the meantime?** If a skill, a text or the configuration is not the same any more as in the list, Fleet stops before it changes anything (`not-approved`). Look again.
 
 ## Undo it
 
@@ -78,7 +93,7 @@ The end of the answer has the command, `fleet rollback ID`. It puts back exactly
 
 ## After that
 
-- To change a skill, edit it in `~/.config/fleet/skills` and run [`fleet sync`](sync.md). Do not edit what the tools have: that is a link to a read-only copy.
+- To change a skill or a text, edit it in `~/.config/fleet` and run [`fleet sync`](sync.md). Do not edit what the tools have: that is a link to a read-only copy.
 - For another computer, run [`fleet add NAME`](pairing.md).
 - **Before that folder goes to Git or to anybody else,** look for passwords in it. Fleet copies every file of a skill and does not look what it says.
 
@@ -96,6 +111,7 @@ The end of the answer has the command, `fleet rollback ID`. It puts back exactly
 - `config` is the path of the configuration.
 - `tools` has the `name` and the folder `skills` of each. `is_new` says that the configuration did not have it, and `is_missing` that its folder was not there.
 - `skills` are the new ones: `name`, the paths where it was found (`from`), the tools that had it (`had_by`) and that it was new for (`new_for`), its `files`, the places where a link led (`links`), and `is_copied` if the folder of the configuration had it already.
+- `instructions` are the texts for tools that had none in the configuration: the files `parts` in the folder of the configuration, `from`, `had_by`, `new_for`, `sha256`, `size`, where a link led (`links`), and `is_copied` if those files were there already.
 - `left_alone` has the name of each (`what`), its `paths` and the `reason`, which is an [error](contracts.md). A name can hold any character.
 - `has_more` says that the configuration asks for more than was in the list, which `fleet sync` places.
 - `add_by_hand` has the lines to add if Fleet could not do that, and is `null` otherwise.

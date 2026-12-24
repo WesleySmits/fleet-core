@@ -8,10 +8,12 @@ use std::path::{Path, PathBuf};
 use rustix::fs::{Mode, OFlags, RenameFlags, mkdirat, renameat_with};
 use rustix::io::Errno;
 
+use super::texts::{FOLDER, to_write};
 use super::{Edit, Found};
-use crate::config::{self, Location, Pinned, Scope};
+use crate::config::{self, LOCK_FILE, Location, Pinned, Scope};
 use crate::crash;
 use crate::error::{Error, ErrorCode};
+use crate::model::{Digest, ProductId};
 use crate::plan::random;
 use crate::store::{copy_files, dir, publish};
 
@@ -25,7 +27,7 @@ pub fn write(found: &Found, location: &Location) -> Result<Pinned, Error> {
         ..Scope::default()
     };
     let Edit::Write { old, new } = &found.edit else {
-        return config::pin_only(location, scope).and_then(usable);
+        return config::pin_only(location, scope).and_then(|pinned| usable(found, pinned));
     };
     let scope = Scope {
         config: Some(new),
@@ -35,14 +37,15 @@ pub fn write(found: &Found, location: &Location) -> Result<Pinned, Error> {
     let ready = made
         .put(found, location)
         .and_then(|()| config::preview(location, scope))
-        .and_then(usable);
+        .and_then(|pinned| usable(found, pinned))
+        .and_then(|_| lock_file(location));
     if let Err(e) = ready {
         made.undo();
         return Err(e);
     }
     // From here the lock file can have pins that nothing asks for yet, so their folders
     // have to stay.
-    let pinned = config::pin_only(location, scope).and_then(usable)?;
+    let pinned = config::pin_only(location, scope).and_then(|pinned| usable(found, pinned))?;
     replace(location, old.as_deref(), new)?;
     Ok(pinned)
 }
@@ -53,12 +56,13 @@ pub fn write(found: &Found, location: &Location) -> Result<Pinned, Error> {
 struct Made {
     /// Each comes after the ones that it is in.
     folders: Vec<PathBuf>,
-    skills: Vec<PathBuf>,
+    /// Skills and texts.
+    items: Vec<PathBuf>,
 }
 
 impl Made {
-    /// Makes every folder that a tool does not have yet, and copies each new skill to its
-    /// place.
+    /// Makes every folder that a tool does not have yet, and copies each new skill and text
+    /// to its place.
     fn put(&mut self, found: &Found, location: &Location) -> Result<(), Error> {
         for tool in found.tools.iter().filter(|tool| tool.is_missing) {
             self.folder(Path::new(&tool.skills))?;
@@ -73,7 +77,14 @@ impl Made {
             .map_err(|e| failed(&stage, e))
             .and_then(|stage| self.copy(found, &stage, (&skills, &there)));
         dir::remove_all(&folder, &*stage).map_err(|e| failed(&stage, e))?;
-        copied
+        copied?;
+        for (part, text) in to_write(&found.texts)? {
+            self.folder(&location.folder().join(FOLDER))?;
+            let path = location.folder().join(part.as_str());
+            new_file(&path, &text)?;
+            self.items.push(path);
+        }
+        Ok(())
     }
 
     fn folder(&mut self, path: &Path) -> Result<OwnedFd, Error> {
@@ -106,7 +117,7 @@ impl Made {
             crash::point("before putting a skill in its place");
             renameat_with(stage, name, there, name, RenameFlags::NOREPLACE)
                 .map_err(|e| failed(name, e))?;
-            self.skills.push(skills.join(name));
+            self.items.push(skills.join(name));
             crash::point("after putting a skill in its place");
         }
         dir::sync(there).map_err(|e| failed(SKILLS, e))
@@ -114,9 +125,9 @@ impl Made {
 
     /// Takes it all away again, as far as nobody else put something in it.
     fn undo(self) {
-        for skill in self.skills {
+        for item in self.items {
             // What stays is found again next time.
-            if let (Some(folder), Some(name)) = (skill.parent(), skill.file_name()) {
+            if let (Some(folder), Some(name)) = (item.parent(), item.file_name()) {
                 let _ = dir::open_path(folder).and_then(|folder| dir::remove_all(folder, name));
             }
         }
@@ -126,9 +137,37 @@ impl Made {
     }
 }
 
-fn usable(pinned: Pinned) -> Result<Pinned, Error> {
-    if pinned.checked.desired.is_some() {
-        return Ok(pinned);
+/// A configuration without skills needs one too.
+fn lock_file(location: &Location) -> Result<(), Error> {
+    match new_file(&location.folder().join(LOCK_FILE), "schema = 1\n") {
+        Err(e) if e.code != ErrorCode::AlreadyExists => Err(e),
+        _ => Ok(()),
+    }
+}
+
+/// Writes a file that is not there yet.
+fn new_file(path: &Path, text: &str) -> Result<(), Error> {
+    let flags = RenameFlags::NOREPLACE;
+    publish(path, text, dir::PRIVATE_FILE, flags, || Ok(()))
+}
+
+/// Refuses what cannot be used, and texts that are not those of the list. The skills were
+/// compared when they were pinned.
+fn usable(found: &Found, pinned: Pinned) -> Result<Pinned, Error> {
+    if let Some(desired) = &pinned.checked.desired {
+        let here = |tool: &ProductId| {
+            let target = desired.targets.get(&found.target)?;
+            Some(&target.instructions.get(tool)?.text)
+        };
+        let mut texts = found.text_digests.iter();
+        let other = texts.find(|(tool, digest)| {
+            here(tool).is_none_or(|text| Digest::of(text.as_bytes()) != **digest)
+        });
+        let Some((tool, _)) = other else {
+            return Ok(pinned);
+        };
+        let message = format!("the instructions for {tool} were changed after somebody looked");
+        return Err(Error::new(ErrorCode::NotApproved, message));
     }
     let problem = pinned.checked.report.problems.first();
     let (code, why) = problem.map_or((ErrorCode::InvalidValue, "it has a problem"), |problem| {
@@ -144,8 +183,7 @@ fn replace(location: &Location, old: Option<&str>, new: &str) -> Result<(), Erro
     if old.is_some() {
         return config::write(location, path, old, new);
     }
-    let flags = RenameFlags::NOREPLACE;
-    publish(path, new, dir::PRIVATE_FILE, flags, || Ok(()))
+    new_file(path, new)
 }
 
 fn failed(what: &str, e: Errno) -> Error {

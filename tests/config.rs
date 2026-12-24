@@ -785,6 +785,15 @@ fn instructions_are_the_parts_in_the_order_of_the_list() {
     assert_eq!(read(), "General.\n\nCodex.\u{feff}\n");
     fs::write(&part, "\u{feff}\u{feff}Codex.").unwrap();
     assert_eq!(read(), "General.\n\n\u{feff}Codex.\n");
+    // One text alone is exactly what is in the file, apart from that mark.
+    let alone = instructed().replace("\"texts/general.md\", # first", "");
+    let config = dir.path().join("fleet.toml");
+    fs::write(&config, &alone).unwrap();
+    for text in ["Codex.", "\nCodex. \n\n"] {
+        fs::write(&part, format!("\u{feff}{text}")).unwrap();
+        assert_eq!(read(), text);
+    }
+    fs::write(&config, instructed()).unwrap();
     fs::write(&part, "\u{feff} \n").unwrap();
     let found = problems(dir.path());
     let line = line_of(&instructed(), "# second");

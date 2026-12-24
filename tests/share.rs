@@ -301,8 +301,8 @@ Left alone:
 
 What happens:
   Fleet makes \"~/.config/fleet/fleet.toml\"
-  and copies the skills to the folder \"skills\" next to it: 6 files, 135 bytes.
-  Every tool gets a link to the same skill. What was in that place is kept, and
+  and puts copies of all this next to it: 6 files, 135 bytes.
+  Every tool gets links to these copies. What was in that place is kept, and
   'fleet rollback' puts it back. The ID for that comes at the end.
 ";
     assert!(list.starts_with(expected), "{list}");
@@ -314,7 +314,7 @@ What happens:
         assert_eq!(home.placed(tool), ["draw", "notes", "review"], "{tool}");
     }
     let end = "\nWhat is next:
-  To change a skill, edit it in \"~/.config/fleet/skills\" and run 'fleet sync'.
+  To change a skill or a text, edit it in \"~/.config/fleet\" and run 'fleet sync'.
   To share a new one, run 'fleet share' again.
   For another computer, run 'fleet add NAME'.
   Before that folder goes to Git or to anybody else, look for passwords in it.\n";
@@ -539,7 +539,7 @@ fn nothing_is_pinned_or_placed_that_is_not_in_the_list() {
     let lock = || fs::read_to_string(home.at(".config/fleet/fleet.lock")).unwrap();
     let pinned = lock();
 
-    // All of this waits: a text that is not placed, and an edit for another computer.
+    // A text that this computer waits for is in the list. An edit for another one is not.
     fs::write(home.at(&rules), "Be kind.\n").unwrap();
     home.skill(sources, "else", "Two.\n");
     home.skill(CLAUDE, "notes", "One.\n");
@@ -548,14 +548,19 @@ fn nothing_is_pinned_or_placed_that_is_not_in_the_list() {
                 not\n  in this list.\n";
     assert!(list.contains(more), "{list}");
     assert!(!list.contains("server") && !list.contains("fleet.lock"));
+    assert!(list.contains("\n  bob/instructions for agents\n"), "{list}");
     // It does not count for the code either, because nothing happens to it.
     home.skill(sources, "else", "Three.\n");
     assert_eq!(home.list().1, code);
+    // What the text says is not in the list, but it is in the code.
+    let part = home.at(".config/fleet/rules.md");
+    fs::write(&part, "Be loud.\n").unwrap();
+    assert_ne!(home.list().1, code);
+    fs::write(&part, "Be kind.\n").unwrap();
 
-    let was = snapshot(Path::new(&rules));
     let (_, shared) = home.share();
     assert!(shared.has_more);
-    assert_eq!(snapshot(Path::new(&rules)), was);
+    assert!(home.at(&rules).is_symlink());
     let synced = shared.sync.unwrap();
     let targets: Vec<_> = synced.computers.iter().map(|c| c.target.as_str()).collect();
     assert_eq!(targets, ["desk", "laptop"]);
@@ -1035,6 +1040,197 @@ fn a_managed_computer_gets_its_skills_from_another() {
     assert!(!home.at(".config").exists());
 }
 
+const OWN_FILES: [&str; 3] = [".claude/CLAUDE.md", ".codex/AGENTS.md", ".gemini/GEMINI.md"];
+
+/// Three tools without skills, and with these instructions.
+fn instructed(texts: [Option<&str>; 3]) -> Home {
+    let home = Home::with(&[".claude", ".codex", ".gemini"]);
+    for (file, text) in OWN_FILES.iter().zip(texts) {
+        if let Some(text) = text {
+            fs::write(home.at(file), text).unwrap();
+        }
+    }
+    home
+}
+
+/// What each tool reads, and whether it comes from Fleet.
+fn read_by_tools(home: &Home) -> [Option<(String, bool)>; 3] {
+    OWN_FILES.map(|file| {
+        let text = fs::read_to_string(home.at(file)).ok()?;
+        let to = fs::read_link(home.at(file));
+        Some((text, to.is_ok_and(|to| to.starts_with(home.at("state")))))
+    })
+}
+
+#[test]
+fn the_same_instructions_become_one_file_for_every_tool() {
+    // Without a line end, or with too many: what they have is what they keep.
+    for text in ["Be kind.", "Be kind.\n\n\n"] {
+        let home = instructed([Some(text), None, Some(text)]);
+        fs::remove_file(home.at(OWN_FILES[2])).unwrap();
+        symlink("../.claude/CLAUDE.md", home.at(OWN_FILES[2])).unwrap();
+        let (list, code) = home.list();
+        let expected = "\nGeneral instructions. Every tool gets this text:\n  \
+                        \"instructions/general.md\": from claude and antigravity; new for codex\n";
+        assert!(list.contains(expected), "{list}");
+        assert!(!list.contains("Be kind"), "{list}");
+        let out = home.fleet(&["share", "--yes", &code]);
+        assert_eq!(out.status.code(), Some(0), "{out:?}");
+        let ours = || Some((text.to_owned(), true));
+        assert_eq!(read_by_tools(&home), [ours(), ours(), ours()]);
+        let folder = home.at(".config/fleet");
+        let expected = ["fleet.lock", "fleet.toml", "instructions", "skills"];
+        assert_eq!(names(&folder), expected);
+        let part = folder.join("instructions/general.md");
+        assert_eq!(fs::read_to_string(&part).unwrap(), text);
+        assert_eq!(
+            fs::metadata(&part).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        home.no_news();
+
+        // And the way back.
+        let text_out = stdout(&out);
+        let (_, id) = text_out.split_once("fleet rollback ").unwrap();
+        let out = home.fleet(&["rollback", &id[..8]]);
+        assert_eq!(out.status.code(), Some(0), "{out:?}");
+        let theirs = || Some((text.to_owned(), false));
+        assert_eq!(read_by_tools(&home), [theirs(), None, theirs()]);
+        assert!(!home.at(OWN_FILES[0]).is_symlink());
+        assert!(home.at(OWN_FILES[2]).is_symlink());
+        let (list, _) = home.list();
+        assert!(
+            list.contains("\n  alice-b/instructions for codex\n"),
+            "{list}"
+        );
+    }
+}
+
+#[test]
+fn different_instructions_stay_with_their_own_tool() {
+    let home = instructed([Some("One.\n"), Some("Two.\n"), None]);
+    let (list, _) = home.list();
+    let expected = "\nGeneral instructions. The tools do not have the same, so each keeps exactly \
+                    its own text:\n  \"instructions/claude.md\": from claude\n  \
+                    \"instructions/codex.md\": from codex\n  To make one of them later, name the \
+                    same file under 'parts' for each tool in\n  \"~/.config/fleet/fleet.toml\", \
+                    and run 'fleet sync'.\n  Without a text, as now: antigravity\n";
+    assert!(list.contains(expected), "{list}");
+    home.shared();
+    let [one, two] = ["One.\n", "Two.\n"].map(|text| Some((text.to_owned(), true)));
+    assert_eq!(read_by_tools(&home), [one.clone(), two, None]);
+    home.no_news();
+
+    // As the list said.
+    let config = home.config();
+    home.configure(&config.replace("instructions/codex.md", "instructions/claude.md"));
+    let out = home.fleet(&["sync"]);
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    assert_eq!(read_by_tools(&home), [one.clone(), one.clone(), None]);
+    // Now there is one text, so the third gets it, from the same file.
+    let (_, shared) = home.share();
+    let [text] = &shared.instructions[..] else {
+        panic!("{shared:?}")
+    };
+    assert_eq!(text.parts, ["instructions/claude.md"]);
+    assert_eq!(read_by_tools(&home), [one.clone(), one.clone(), one]);
+}
+
+#[test]
+fn instructions_that_cannot_be_taken_stay_where_they_are() {
+    let home = instructed([Some("See @rules.md\n"), Some("Two.\n"), Some(" \n")]);
+    let file = home.at(".codex/AGENTS.override.md");
+    fs::write(&file, "Mine.\n").unwrap();
+    home.skill(CODEX, "notes", "One.\n");
+    let was = read_by_tools(&home);
+    let (exit, shared) = home.share();
+    let expected = [
+        ("AGENTS.override.md", ErrorCode::NameConflict),
+        ("CLAUDE.md", ErrorCode::UnsafePath),
+        ("GEMINI.md", ErrorCode::InvalidValue),
+    ];
+    assert_eq!((exit, left(&shared)), (Some(0), expected.to_vec()));
+    assert_eq!((shared.instructions, read_by_tools(&home)), (vec![], was));
+    assert!(!home.at(".config/fleet/instructions").exists());
+
+    // The text of the others is not the only one, so nobody else gets it.
+    fs::remove_file(&file).unwrap();
+    fs::remove_file(home.at(OWN_FILES[2])).unwrap();
+    let (_, shared) = home.share();
+    let [text] = &shared.instructions[..] else {
+        panic!("{shared:?}")
+    };
+    assert_eq!((text.had_by.len(), text.new_for.len()), (1, 0));
+    assert_eq!(text.parts, ["instructions/codex.md"]);
+    assert_eq!(read_by_tools(&home)[2], None);
+    let out = home.fleet(&["share"]);
+    assert!(!stdout(&out).contains("rules.md"), "{out:?}");
+}
+
+#[test]
+fn a_text_that_is_a_link_or_that_cannot_be_replaced_is_in_the_list() {
+    let home = instructed([None, None, None]);
+    fs::create_dir(home.at("work")).unwrap();
+    fs::write(home.at("work/rules.md"), "One.\n").unwrap();
+    fs::write(home.at("work/other.md"), "One.\n").unwrap();
+    let link = home.at(OWN_FILES[0]);
+    symlink(home.at("work/rules.md"), &link).unwrap();
+    chmod(&home.at(".gemini"), 0o555);
+    let (list, code) = home.list();
+    let line = "from claude; new for codex\n    That is a link to \"~/work/rules.md\". Edits there \
+                no longer count.\n";
+    assert!(list.contains(line), "{list}");
+
+    // The same text, but from another place.
+    fs::remove_file(&link).unwrap();
+    symlink(home.at("work/other.md"), &link).unwrap();
+    let was = home.all();
+    let out = home.fleet(&["share", "--yes", &code, "--json"]);
+    assert_eq!(error(&out).code, ErrorCode::NotApproved);
+    same(&home.all(), &was);
+    let (exit, shared) = home.share();
+    let to = home.at("work/other.md").display().to_string();
+    assert_eq!((exit, &shared.instructions[0].links), (Some(0), &vec![to]));
+    let one = || Some(("One.\n".to_owned(), true));
+    assert_eq!(read_by_tools(&home), [one(), one(), None]);
+    assert!(!home.at("work/other.md").is_symlink());
+
+    // Nothing can be placed in this folder, so the others go on without it.
+    let home = instructed([Some("One.\n"), Some("One.\n"), None]);
+    home.skill(CLAUDE, "notes", "One.\n");
+    fs::create_dir(home.at(".agents")).unwrap();
+    chmod(&home.at(".codex"), 0o555);
+    let (exit, shared) = home.share();
+    let agents = ("AGENTS.md", ErrorCode::NotPermitted);
+    assert_eq!((exit, left(&shared)), (Some(0), vec![agents]));
+    assert_eq!(read_by_tools(&home)[0], one());
+    assert_eq!(home.placed(CODEX), ["notes"]);
+}
+
+#[test]
+fn a_file_with_another_text_in_the_folder_of_the_configuration_stays() {
+    let home = instructed([Some("One.\n"), None, None]);
+    let folder = home.at(".config/fleet/instructions");
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(folder.join("general.md"), "Mine.\n").unwrap();
+    home.shared();
+    assert_eq!(names(&folder), ["general-2.md", "general.md"]);
+    assert_eq!(
+        fs::read_to_string(folder.join("general.md")).unwrap(),
+        "Mine.\n"
+    );
+    let one = || Some(("One.\n".to_owned(), true));
+    assert_eq!(read_by_tools(&home), [one(), one(), one()]);
+
+    // Somebody changes the text while the question is there.
+    let home = instructed([Some("One.\n"), None, None]);
+    let (_, code) = home.list();
+    fs::write(home.at(OWN_FILES[0]), "Two.\n").unwrap();
+    let out = home.fleet(&["share", "--yes", &code, "--json"]);
+    assert_eq!(error(&out).code, ErrorCode::NotApproved);
+    assert!(!home.at(".config").exists());
+}
+
 #[cfg(feature = "crash-test")]
 #[test]
 fn one_that_was_killed_anywhere_is_finished_by_the_next() {
@@ -1050,6 +1246,7 @@ fn one_that_was_killed_anywhere_is_finished_by_the_next() {
         home.skill(CLAUDE, "extra", "Extra.\n");
         home.skill(CODEX, "notes", "One.\n");
         symlink(home.at(CLAUDE).join("extra"), home.at(CODEX).join("extra")).unwrap();
+        fs::write(home.at(OWN_FILES[1]), "Be kind.").unwrap();
         home
     };
     let run = |home: &Home, args: &[&str]| {
@@ -1063,6 +1260,7 @@ fn one_that_was_killed_anywhere_is_finished_by_the_next() {
                 let home = start(is_new);
                 let was = home.items();
                 let old = (!is_new).then(|| home.config());
+                let ours = || Some(("Be kind.".to_owned(), true));
                 let ask = || run(&home, &["share", "--json"]);
                 let code = code_in(&ask());
                 let mut command = home.command(&["share", "--yes", &code]);
@@ -1084,7 +1282,10 @@ fn one_that_was_killed_anywhere_is_finished_by_the_next() {
                     assert_eq!(check.status.code(), Some(0), "{at}: {check:?}");
                 }
 
-                let is_done = |tool| home.placed(tool).contains(&"extra".into());
+                let is_done = |tool| {
+                    let has_text = read_by_tools(&home)[..2] == [ours(), ours()];
+                    has_text && home.placed(tool).contains(&"extra".into())
+                };
                 let asked = ask();
                 if asked.status.code() == Some(4) {
                     run(&home, &["share", "--yes", &code_in(&asked)]);
@@ -1095,7 +1296,8 @@ fn one_that_was_killed_anywhere_is_finished_by_the_next() {
                     |name: &String| [".tmp-", ".share-"].iter().any(|s| name.starts_with(s));
                 let mut folder = names(&home.at(".config/fleet"));
                 folder.retain(|name| !is_left(name));
-                assert_eq!(folder, ["fleet.lock", "fleet.toml", "skills"], "{at}");
+                let expected = ["fleet.lock", "fleet.toml", "instructions", "skills"];
+                assert_eq!(folder, expected, "{at}");
                 // Every sync that there was is undone. One that has to wait for a later one is
                 // refused, and has its turn after that. A rollback leaves a record too: that is
                 // not one to undo.
@@ -1111,6 +1313,8 @@ fn one_that_was_killed_anywhere_is_finished_by_the_next() {
                 let now = home.items();
                 let gone: Vec<_> = was.iter().filter(|item| !now.contains(item)).collect();
                 assert!(gone.is_empty(), "{at}: {gone:?}");
+                let theirs = Some(("Be kind.".to_owned(), false));
+                assert_eq!(read_by_tools(&home)[..2], [None, theirs], "{at}");
             }
         });
         let kills = kills.into_inner();

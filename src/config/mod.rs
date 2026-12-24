@@ -28,7 +28,7 @@ use crate::error::{Error, ErrorCode, printable};
 use crate::model::{Desired, Digest, MAX_INSTRUCTIONS_BYTES, RelativePath, join};
 
 /// Always next to the configuration.
-const LOCK_FILE: &str = "fleet.lock";
+pub(crate) const LOCK_FILE: &str = "fleet.lock";
 
 /// The largest configuration or lock file that Fleet reads.
 pub const MAX_FILE_BYTES: usize = 512 * 1024;
@@ -226,14 +226,21 @@ fn read_config(
         }
     };
     let mut config = parse::config(&text, problems)?;
-    read_instructions(location.folder(), &mut config, problems);
+    read_instructions(location.folder(), &mut config, scope, problems);
     Some(config)
 }
 
 /// Reads the parts of all general instructions and puts them together. No message says
 /// what is in them.
-fn read_instructions(folder: &Path, config: &mut parse::Config, problems: &mut Vec<Problem>) {
-    let mut known = BTreeMap::new();
+fn read_instructions(
+    folder: &Path,
+    config: &mut parse::Config,
+    scope: Scope<'_>,
+    problems: &mut Vec<Problem>,
+) {
+    let new = scope.texts.into_iter().flatten();
+    let new = new.map(|(part, text)| (part.clone(), Ok(text.clone())));
+    let mut known: BTreeMap<_, _> = new.collect();
     for part in config.instructions().flat_map(|draft| &draft.parts) {
         let read = || read_part(folder, &part.value);
         known.entry(part.value.clone()).or_insert_with(read);
@@ -246,8 +253,7 @@ fn read_instructions(folder: &Path, config: &mut parse::Config, problems: &mut V
             };
             match &known[&part.value] {
                 Ok(text) => {
-                    // With the empty line after it.
-                    size += text.len() + 2;
+                    size += joined_size(text);
                     texts.push(text.as_str());
                 }
                 Err(reason) => refuse(reason.clone()),
@@ -257,27 +263,50 @@ fn read_instructions(folder: &Path, config: &mut parse::Config, problems: &mut V
                 break;
             }
         }
-        draft.text = Some(join(texts));
+        // One text alone is placed exactly as it is.
+        draft.text = Some(match &texts[..] {
+            [one] => (*one).to_owned(),
+            _ => join(texts),
+        });
     }
 }
 
-/// One part without the empty lines at its end.
+/// One part. Some editors put a mark at the start, which would end up in the middle.
 fn read_part(folder: &Path, part: &RelativePath) -> Result<String, Reason> {
     look(folder, part, false)?;
-    let named = |(code, reason): Reason| (code, format!("{part} {reason}"));
-    let path = folder.join(part.as_str());
-    let bytes = read_bytes(&path, MAX_INSTRUCTIONS_BYTES).map_err(named)?;
-    if bytes.len() > MAX_INSTRUCTIONS_BYTES {
-        return Err(too_long(part));
+    match text_in(&folder.join(part.as_str())) {
+        Ok(text) => Ok(text
+            .strip_prefix('\u{feff}')
+            .map(str::to_owned)
+            .unwrap_or(text)),
+        Err((ErrorCode::MessageTooLarge, _)) => Err(too_long(part)),
+        Err((code, reason)) => Err((code, format!("{part} {reason}"))),
     }
-    let text = String::from_utf8(bytes)
-        .map_err(|_| named((ErrorCode::InvalidSyntax, "is not UTF-8".to_owned())))?;
-    // Some editors put a mark at the start, which would end up in the middle.
-    let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
-    match text.trim_end() {
-        "" => Err(named((ErrorCode::InvalidValue, "is empty".to_owned()))),
-        text => Ok(text.to_owned()),
+}
+
+/// A file with instructions as it is, if a configuration can have it as a part. The reason
+/// goes behind its name, and does not say what is in it.
+pub(crate) fn text_in(path: &Path) -> Result<String, Reason> {
+    let bytes = read_bytes(path, MAX_INSTRUCTIONS_BYTES)?;
+    let is_long = bytes.len() > MAX_INSTRUCTIONS_BYTES;
+    let text = match String::from_utf8(bytes) {
+        Err(_) if !is_long => return Err((ErrorCode::InvalidSyntax, "is not UTF-8".to_owned())),
+        text => text.unwrap_or_default(),
+    };
+    if is_long || joined_size(&text) > MAX_INSTRUCTIONS_BYTES {
+        let reason = format!("is larger than {MAX_INSTRUCTIONS_BYTES} bytes");
+        return Err((ErrorCode::MessageTooLarge, reason));
     }
+    let said = text.strip_prefix('\u{feff}').unwrap_or(&text);
+    if said.trim_end().is_empty() {
+        return Err((ErrorCode::InvalidValue, "is empty".to_owned()));
+    }
+    Ok(text)
+}
+
+/// How much a part adds to a text, with the empty line after it.
+fn joined_size(text: &str) -> usize {
+    text.trim_end().len() + 2
 }
 
 fn too_long(part: &RelativePath) -> Reason {
