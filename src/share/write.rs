@@ -9,19 +9,35 @@ use rustix::fs::{Mode, OFlags, RenameFlags, mkdirat, renameat_with};
 use rustix::io::Errno;
 
 use super::texts::{FOLDER, to_write};
-use super::{Edit, Found};
+use super::{Edit, Found, own};
 use crate::config::{self, LOCK_FILE, Location, Pinned, Scope};
 use crate::crash;
 use crate::error::{Error, ErrorCode};
-use crate::model::{Digest, ProductId};
+use crate::model::{Digest, ProductId, SKILL_FILE};
 use crate::plan::random;
 use crate::store::{copy_files, dir, publish};
 
-const SKILLS: &str = "skills";
+pub(super) const SKILLS: &str = "skills";
 
 /// Changes the configuration, and what is next to it, as `found` says. After an error the
 /// configuration is as it was. The caller has the lock of `sync` since before it looked.
 pub fn write(found: &Found, location: &Location) -> Result<Pinned, Error> {
+    let Some(older) = &found.old_skill else {
+        return add(found, location);
+    };
+    let path = location
+        .folder()
+        .join(SKILLS)
+        .join(own::NAME)
+        .join(SKILL_FILE);
+    config::write(location, &path, Some(older), own::TEXT)?;
+    add(found, location).inspect_err(|_| {
+        // If it stays, it is the right text that is not placed yet.
+        let _ = config::write(location, &path, Some(own::TEXT), older);
+    })
+}
+
+fn add(found: &Found, location: &Location) -> Result<Pinned, Error> {
     let scope = Scope {
         only: Some(&found.pins),
         ..Scope::default()
@@ -72,10 +88,11 @@ impl Made {
         let there = self.folder(&skills)?;
         // Only this process knows the name, so whatever else is there is not touched.
         let stage = format!(".share-{:016x}", u64::from_ne_bytes(random()?));
+        let place = location.folder().join(&stage);
         mkdirat(&folder, &*stage, Mode::RWXU).map_err(|e| failed(&stage, e))?;
         let copied = dir::open(&folder, &*stage, OFlags::DIRECTORY)
             .map_err(|e| failed(&stage, e))
-            .and_then(|stage| self.copy(found, &stage, (&skills, &there)));
+            .and_then(|fd| self.copy(found, (&place, &fd), (&skills, &there)));
         dir::remove_all(&folder, &*stage).map_err(|e| failed(&stage, e))?;
         copied?;
         for (part, text) in to_write(&found.texts)? {
@@ -97,14 +114,18 @@ impl Made {
     fn copy(
         &mut self,
         found: &Found,
-        stage: &OwnedFd,
+        (place, stage): (&Path, &OwnedFd),
         (skills, there): (&Path, &OwnedFd),
     ) -> Result<(), Error> {
         let new = || found.skills.iter().filter(|skill| !skill.is_copied);
         for skill in new() {
-            let (name, from) = (skill.name.link_name(), &skill.from[0]);
-            let source = dir::open_path(Path::new(from)).map_err(|e| failed(from, e))?;
+            let name = skill.name.link_name();
             let copy = dir::make_dir(stage, name).map_err(|e| failed(name, e))?;
+            let Some(from) = skill.from.first() else {
+                new_file(&place.join(name).join(SKILL_FILE), own::TEXT)?;
+                continue;
+            };
+            let source = dir::open_path(Path::new(from)).map_err(|e| failed(from, e))?;
             copy_files(&source, &skill.files, &copy).map_err(|e| {
                 let message =
                     format!("{from}: {e}; nothing was shared. Look again with 'fleet share'");

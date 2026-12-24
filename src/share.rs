@@ -3,6 +3,7 @@
 //! chooses between two versions of a skill. `docs/share.md` says what a user can rely on.
 
 mod find;
+mod own;
 mod texts;
 mod write;
 
@@ -76,6 +77,8 @@ pub struct Found {
     pub tools: Vec<Tool>,
     /// Skills that the profile does not have yet.
     pub skills: Vec<Skill>,
+    /// The older text of Fleet's own skill, if this program has a newer one.
+    pub old_skill: Option<String>,
     /// Texts for the tools that have no instructions in the configuration yet.
     pub texts: Vec<NewText>,
     pub common_text: Common,
@@ -117,7 +120,7 @@ pub struct Tool {
 #[serde(deny_unknown_fields)]
 pub struct Skill {
     pub name: PackageName,
-    /// The full paths where it is now.
+    /// The full paths where it is now. None for the one that comes with Fleet.
     pub from: Vec<String>,
     /// The tools that have it already, and those that get it.
     pub had_by: Vec<ProductId>,
@@ -186,6 +189,8 @@ pub struct Shared {
     pub tools: Vec<Tool>,
     /// Those that were not in the profile yet.
     pub skills: Vec<Skill>,
+    /// Whether Fleet's own skill gets a newer text.
+    pub updates_own_skill: bool,
     /// Those for tools that had none in the configuration yet.
     pub instructions: Vec<SharedText>,
     pub left_alone: Vec<LeftAlone>,
@@ -216,6 +221,7 @@ impl Found {
             config: self.config,
             tools: self.tools,
             skills: self.skills,
+            updates_own_skill: self.old_skill.is_some(),
             instructions: self.texts.into_iter().map(|text| text.shown).collect(),
             left_alone: self.left_alone,
             has_more: self.has_more,
@@ -251,6 +257,7 @@ pub fn look(here: &Here) -> Result<Look, Error> {
     base.target_mut().products = folders.collect();
 
     let (mut skills, taken) = base.choose_all(here, &tools, &mut left_alone)?;
+    let mut older = own::choose(here, &mut base, &tools, &mut skills, &left_alone)?;
     let now = Now {
         here,
         halfway: Halfway::find(store.as_ref(), known.as_ref())?,
@@ -259,48 +266,37 @@ pub fn look(here: &Here) -> Result<Look, Error> {
         places: SourcePlaces::find(&base.desired, here.location.folder())?,
         releases: real_root(here.root)?.join("releases"),
     };
-    let mut waiting = Vec::new();
-    for tool in &tools {
-        let selected = base.desired.selected(base.target(), [&tool.name]);
-        for name in selected.into_keys() {
-            if taken.contains(&(tool.name.clone(), name.link_name().into())) {
-                continue;
-            }
-            let refused = base.refusals(&now, tool, &name)?;
-            let place = skills.iter().position(|skill| skill.name == name);
-            let Some((path, reason)) = refused.as_ref().and_then(|all| together(all)) else {
-                if refused.is_some() && place.is_none() {
-                    let at = format!("{}/{}", tool.skills, name.link_name());
-                    waiting.push(Waiting::new(name, tool, at, &now.releases));
-                }
-                continue;
-            };
-            // A new one goes everywhere or nowhere.
-            let from = place.map(|place| skills.remove(place).from);
-            if from.is_some() {
-                base.forget(&name);
-            }
-            left_alone.push(LeftAlone {
-                what: name.link_name().into(),
-                paths: from.unwrap_or_else(|| vec![path]),
-                reason,
-            });
-        }
-    }
+    let mut waiting = base.waiting(&now, &tools, &taken, &mut skills, &mut left_alone)?;
     let texts = texts::choose(&now, &mut base, &tools, (&mut waiting, &mut left_alone))?;
     Waiting::settle(&mut waiting);
     base.leave_out(here.without, &mut skills, &mut left_alone)?;
     left_alone.sort_by(|a, b| a.what.cmp(&b.what));
+    let mut edit = base.edit(old.clone(), &tools, &skills, &texts);
+    let own = skills.iter().position(|skill| skill.from.is_empty());
+    if let (Edit::ByHand(_), Some(own)) = (&edit, own) {
+        // Nobody can copy the one that is in the program.
+        base.forget(&skills.remove(own).name);
+        edit = base.edit(old, &tools, &skills, &texts);
+    }
+    let is_own = |name: &PackageName| name.link_name() == own::NAME;
+    older.take_if(|_| !waiting.iter().any(|one| is_own(&one.name)));
+    // The others get it from 'fleet sync'.
+    let has_others = !base.others.is_empty();
     if skills.is_empty() {
         base.others.clear();
     }
     let text_digests = base.text_digests(&texts, &waiting);
     let pins = base.pins(&skills, &waiting, &changed)?;
-    let has_more = base.has_more(&changed, &pins);
+    let has_more = base.has_more(&changed, &pins) || (older.is_some() && has_others);
     let is_repinned = |one: &PinnedPackage| pins.contains_key(&one.name);
     let repinned = changed.into_iter().filter(is_repinned);
-    let edit = base.edit(old, &tools, &skills, &texts);
     if let Edit::Write { new, .. } = &edit {
+        // Now it still has the older text.
+        let mut pins = pins.clone();
+        let is_own = |(name, _): &(&PackageName, &mut Digest)| is_own(name);
+        if let Some(((_, pin), text)) = pins.iter_mut().find(is_own).zip(older.as_deref()) {
+            *pin = tree_digest(&own::files(text)?)?;
+        }
         base.check(here, new, &pins, (&skills, &texts))?;
     }
     let found = Found {
@@ -314,6 +310,7 @@ pub fn look(here: &Here) -> Result<Look, Error> {
         has_more,
         tools,
         skills,
+        old_skill: older,
         texts: texts.new,
         text_digests,
         common_text: texts.common,
@@ -575,11 +572,10 @@ impl Base {
         if selected.keys().any(|skill| skill.link_name() == name) {
             return Ok(None);
         }
-        let conflict = |message: &str| Err(Error::new(ErrorCode::NameConflict, message));
         if package_name == reserved(owner)? {
             return conflict("Fleet uses this name for the general instructions");
         }
-        let (mut from, mut had_by, mut same) = (Vec::new(), Vec::new(), None);
+        let mut same = None;
         for copy in copies {
             let files = copy.files.as_ref().map_err(Clone::clone)?;
             if *same.get_or_insert(files) != files {
@@ -588,9 +584,23 @@ impl Base {
                      give one of them another name, and run 'fleet share' again",
                 );
             }
-            from.push(copy.path.clone());
-            had_by.push(copy.tool.clone());
         }
+        let files = same.cloned().unwrap_or_default();
+        self.add(here, package_name, copies, files, tools).map(Some)
+    }
+
+    /// Adds a skill with these files to what is wanted.
+    fn add(
+        &mut self,
+        here: &Here,
+        package_name: PackageName,
+        copies: &[Copy],
+        files: Vec<PackageFile>,
+        tools: &[Tool],
+    ) -> Result<Skill, Error> {
+        let name = package_name.link_name();
+        let from = copies.iter().map(|copy| copy.path.clone()).collect();
+        let had_by: Vec<_> = copies.iter().map(|copy| copy.tool.clone()).collect();
         // A place that is shared as this skill gets the same link itself.
         let is_shared = |link: &Copy| copies.iter().any(|c| !c.is_link && c.real == link.real);
         let links = copies
@@ -598,7 +608,6 @@ impl Base {
             .filter(|copy| copy.is_link && !is_shared(copy));
         let links = links.filter_map(|copy| Some(copy.real.as_ref()?.to_string_lossy()));
         let links: BTreeSet<_> = links.map(Cow::into_owned).collect();
-        let files = same.cloned().unwrap_or_default();
         let tree = tree_digest(&files)?;
         let mut pinned = self.desired.packages.values();
         let (package, is_copied) = match pinned.find(|p| p.name.link_name() == name) {
@@ -612,7 +621,7 @@ impl Base {
             }
             None => {
                 let package = Package {
-                    name: package_name,
+                    name: package_name.clone(),
                     kind: ResourceKind::Skill,
                     version: "1".into(),
                     license: "unknown".into(),
@@ -631,7 +640,7 @@ impl Base {
         let skills = &mut self.target_mut().skills;
         skills.insert(name.clone(), [profile].into());
         let new_for = tools.iter().map(|tool| tool.name.clone());
-        Ok(Some(Skill {
+        Ok(Skill {
             name,
             from,
             new_for: new_for.filter(|tool| !had_by.contains(tool)).collect(),
@@ -639,10 +648,54 @@ impl Base {
             files,
             links: links.into_iter().collect(),
             is_copied,
-        }))
+        })
     }
 
-    /// Takes back what [`choose`](Self::choose) did.
+    /// Which skills of the configuration are not in their place yet. What Fleet cannot
+    /// place goes to `left_alone`, and is not new any more.
+    fn waiting(
+        &mut self,
+        now: &Now,
+        tools: &[Tool],
+        taken: &Taken,
+        skills: &mut Vec<Skill>,
+        left_alone: &mut Vec<LeftAlone>,
+    ) -> Result<Vec<Waiting>, Error> {
+        let mut waiting = Vec::new();
+        for tool in tools {
+            let selected = self.desired.selected(self.target(), [&tool.name]);
+            for name in selected.into_keys() {
+                if taken.contains(&(tool.name.clone(), name.link_name().into())) {
+                    continue;
+                }
+                let refused = self.refusals(now, tool, &name)?;
+                let place = skills.iter().position(|skill| skill.name == name);
+                let Some((path, reason)) = refused.as_ref().and_then(|all| together(all)) else {
+                    if refused.is_some() && place.is_none() {
+                        let at = format!("{}/{}", tool.skills, name.link_name());
+                        waiting.push(Waiting::new(name, tool, at, &now.releases));
+                    }
+                    continue;
+                };
+                // A new one goes everywhere or nowhere.
+                let from = place.map(|place| skills.remove(place).from);
+                if from.is_some() {
+                    self.forget(&name);
+                }
+                left_alone.push(LeftAlone {
+                    what: name.link_name().into(),
+                    // The one that comes with Fleet is nowhere yet.
+                    paths: from
+                        .filter(|all| !all.is_empty())
+                        .unwrap_or_else(|| vec![path]),
+                    reason,
+                });
+            }
+        }
+        Ok(waiting)
+    }
+
+    /// Takes back what [`add`](Self::add) did.
     fn forget(&mut self, name: &PackageName) {
         self.target_mut().skills.remove(name);
     }
@@ -872,6 +925,10 @@ impl Base {
         }
         lines
     }
+}
+
+fn conflict<T>(message: &str) -> Result<T, Error> {
+    Err(Error::new(ErrorCode::NameConflict, message))
 }
 
 /// Which target of the configuration this computer is, or `None` if all of them are other

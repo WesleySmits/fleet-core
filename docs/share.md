@@ -12,6 +12,7 @@ AI tools on this computer:
   codex   "~/.agents/skills"
 
 New skills to share. Each goes to every tool above:
+  alice/fleet, which comes with Fleet and teaches an agent to use it: new for claude and codex
   alice/notes: from claude and codex
   alice/review: from claude; new for codex
 
@@ -27,7 +28,7 @@ Left alone:
 
 What happens:
   Fleet makes "~/.config/fleet/fleet.toml"
-  and puts copies of all this next to it: 6 files, 14.1 KiB.
+  and puts copies of all this next to it: 7 files, 17.3 KiB.
   Every tool gets links to these copies. What was in that place is kept, and
   'fleet rollback' puts it back. The ID for that comes at the end.
 ```
@@ -60,6 +61,15 @@ A skill is a folder with a `SKILL.md` in it, or a link to such a folder. A name 
 - **Leave one out** with `--without NAME`, for example because there is a password in it. You can give that more than once. It stays where it is and stands under "Left alone". Fleet does not remember it: without the option, the next `fleet share` offers it again. A name that is not that of a new skill is an error, which says which ones are new. To take out a skill that is shared already, [remove it](sync.md#remove-a-skill).
 
 It starts nothing that is in a skill.
+
+## The skill that comes with Fleet
+
+[`fleet`](../skills/fleet/SKILL.md) teaches an agent to use Fleet. `fleet share` adds it to your skills, also if you have no others, and names it in the list.
+
+- **It is yours from then on.** Edit it like any other skill. If you do, Fleet never touches it again.
+- **A newer Fleet can have a newer text.** The list says so, and your yes updates it, only if you did not edit it. Other computers get that text with the next `fleet sync`.
+- **You have another skill named `fleet`?** That one stays, and this one is not added.
+- **To get rid of it,** [remove it](sync.md#remove-a-skill) but leave its folder and its block in `fleet.lock`. Then `fleet share` does not offer it again.
 
 ## General instructions
 
@@ -114,7 +124,8 @@ The end of the answer has the command, `fleet rollback ID`. It puts back exactly
 
 - `config` is the path of the configuration.
 - `tools` has the `name` and the folder `skills` of each. `is_new` says that the configuration did not have it, and `is_missing` that its folder was not there.
-- `skills` are the new ones: `name`, the paths where it was found (`from`), the tools that had it (`had_by`) and that it was new for (`new_for`), its `files`, the places where a link led (`links`), and `is_copied` if the folder of the configuration had it already.
+- `skills` are the new ones: `name`, the paths where it was found (`from`, empty for the one that comes with Fleet), the tools that had it (`had_by`) and that it was new for (`new_for`), its `files`, the places where a link led (`links`), and `is_copied` if the folder of the configuration had it already.
+- `updates_own_skill` says that the skill that comes with Fleet gets a newer text.
 - `instructions` are the texts for tools that had none in the configuration: the files `parts` in the folder of the configuration, the files that the tools had (`from`, in the order of `had_by`) and those that are made (`to`, in the order of `new_for`), `has_import` if it takes in another file with `@`, `sha256`, `size`, where a link led (`links`), and `is_copied` if those parts were there already.
 - `left_alone` has the name of each (`what`), its `paths` and the `reason`, which is an [error](contracts.md). A name can hold any character.
 - `has_more` says that the configuration asks for more than was in the list, which `fleet sync` places.

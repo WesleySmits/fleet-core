@@ -165,13 +165,14 @@ impl Home {
         fs::write(self.at(".config/fleet/fleet.toml"), text).unwrap();
     }
 
-    /// Which of these skills the tool has from Fleet.
+    /// Which skills the tool has from Fleet, without the one that comes with it.
     fn placed(&self, tool: &str) -> Vec<String> {
         let folder = self.at(tool);
         let releases = self.at("state/releases");
         let is_ours = |name: &String| {
             let to = fs::read_link(folder.join(name));
-            to.is_ok_and(|to| to.starts_with(&releases) && to.join("SKILL.md").is_file())
+            let is_skill = |to: PathBuf| to.starts_with(&releases) && to.join("SKILL.md").is_file();
+            *name != "fleet" && to.is_ok_and(is_skill)
         };
         names(&folder).into_iter().filter(is_ours).collect()
     }
@@ -221,8 +222,10 @@ fn an_account_without_tools_stays_as_it_is() {
     );
     same(&home.all(), &was);
 
-    // A tool without skills is nothing to share either.
-    let home = Home::with(&[CLAUDE]);
+    // A tool without skills only gets the one that comes with Fleet.
+    let home = Home::with(&[".claude"]);
+    home.shared();
+    assert_eq!(names(&home.at(CLAUDE)), ["fleet"]);
     let shared = home.no_news();
     assert_eq!((shared.tools.len(), shared.skills.len()), (1, 0));
     assert_eq!(
@@ -262,10 +265,7 @@ fn one_tool_is_enough_to_begin_and_later_skills_are_added() {
     home.skill(CLAUDE, "review", "Two.\n");
     home.shared();
     assert_eq!(home.placed(CLAUDE), ["notes", "review"]);
-    let added = first.replace(
-        "[\"alice-b/notes\"]",
-        "[\"alice-b/notes\", \"alice-b/review\"]",
-    );
+    let added = first.replace("/notes\"]", "/notes\", \"alice-b/review\"]");
     assert_eq!(home.config(), added);
     home.no_news();
 
@@ -284,12 +284,16 @@ fn three_tools_get_every_skill_that_is_not_disputed() {
     let home = Home::full();
     let was = home.items();
     let (list, code) = home.list();
-    let expected = "AI tools on this computer:
+    let (_, size) = list.split_once("7 files, ").unwrap();
+    let (size, _) = size.split_once(".\n").unwrap();
+    let expected = format!(
+        "AI tools on this computer:
   claude       \"~/.claude/skills\"
   codex        \"~/.agents/skills\"
   antigravity  \"~/.gemini/config/skills\" (Fleet makes this folder)
 
 New skills to share. Each goes to every tool above:
+  alice-b/fleet, which comes with Fleet and teaches an agent to use it: new for claude, codex and antigravity
   alice-b/draw: from claude; new for codex and antigravity
   alice-b/notes: from claude and codex; new for antigravity
   alice-b/review: from claude and codex; new for antigravity
@@ -301,11 +305,12 @@ Left alone:
 
 What happens:
   Fleet makes \"~/.config/fleet/fleet.toml\"
-  and puts copies of all this next to it: 6 files, 135 bytes.
+  and puts copies of all this next to it: 7 files, {size}.
   Every tool gets links to these copies. What was in that place is kept, and
   'fleet rollback' puts it back. The ID for that comes at the end.
-";
-    assert!(list.starts_with(expected), "{list}");
+"
+    );
+    assert!(list.starts_with(&expected), "{list}");
 
     let out = home.fleet(&["share", "--yes", &code]);
     let text = stdout(&out);
@@ -364,7 +369,7 @@ fn what_cannot_be_taken_is_reported_and_not_touched() {
     home.skill(CLAUDE, ".hidden", "x");
     fs::create_dir(folder.join("empty")).unwrap();
     fs::write(folder.join("notes.txt"), "x").unwrap();
-    let is_good = |line: &String| line.contains("/good");
+    let is_good = |line: &String| line.contains("/good") || line.contains("/fleet");
     let mut was = home.items();
     was.retain(|line| !is_good(line));
 
@@ -384,7 +389,7 @@ fn what_cannot_be_taken_is_reported_and_not_touched() {
         ("x\n\u{1b}[31my", ErrorCode::InvalidValue),
     ];
     assert_eq!(left(&shared), expected);
-    assert_eq!(names(&home.at(".config/fleet/skills")), ["good"]);
+    assert_eq!(names(&home.at(".config/fleet/skills")), ["fleet", "good"]);
     let mut now = home.items();
     now.retain(|line| !is_good(line));
     assert_eq!(now, was);
@@ -443,7 +448,10 @@ fn a_configuration_of_somebody_gets_only_what_is_new() {
         home.at(CLAUDE).display()
     );
     let expected = old
-        .replace("this one\n", "this one\n  \"bob/notes\",\n")
+        .replace(
+            "this one\n",
+            "this one\n  \"bob/fleet\",\n  \"bob/notes\",\n",
+        )
         .replace(
             "/.agents/skills\"\n",
             &format!("/.agents/skills\"\n{claude}"),
@@ -501,7 +509,8 @@ fn another_skill_in_the_configuration_is_never_overwritten() {
     home.skill(CLAUDE, "notes", "One.\n");
     home.skill(CLAUDE, "draw", "Draw.\n");
     home.skill(CLAUDE, "old", "New.\n");
-    let was = snapshot(&home.at(sources));
+    let theirs = |name| snapshot(&home.at(sources).join(name));
+    let was = ["notes", "draw", "old"].map(theirs);
     let (exit, shared) = home.share();
     let expected = [
         ("notes", ErrorCode::NameConflict),
@@ -509,7 +518,7 @@ fn another_skill_in_the_configuration_is_never_overwritten() {
     ];
     // Nobody paired with the laptop here, and it gets the new skill too.
     assert_eq!((exit, left(&shared)), (Some(5), expected.to_vec()));
-    assert_eq!(snapshot(&home.at(sources)), was);
+    assert_eq!(["notes", "draw", "old"].map(theirs), was);
     assert_eq!(home.placed(CLAUDE), ["draw"]);
     assert_eq!(home.placed(CODEX), ["draw", "old"]);
 }
@@ -566,8 +575,8 @@ fn nothing_is_pinned_or_placed_that_is_not_in_the_list() {
     let targets: Vec<_> = synced.computers.iter().map(|c| c.target.as_str()).collect();
     assert_eq!(targets, ["desk", "laptop"]);
     assert_eq!(home.placed(CLAUDE), ["notes", "old"]);
-    let (now, notes) = (lock(), "\n[[package]]\nname = \"bob/notes\"");
-    assert_eq!(now.split(notes).next().unwrap(), pinned);
+    let (now, new) = (lock(), "\n[[package]]\nname = \"bob/fleet\"");
+    assert_eq!(now.split(new).next().unwrap(), pinned);
 
     // An edit that this computer waits for is in the list, and in the code with its files.
     home.skill(sources, "old", "New.\n");
@@ -742,7 +751,7 @@ fn a_link_out_of_the_tools_is_in_the_list_and_in_the_code() {
     same(&home.all(), &was);
     let (_, shared) = home.share();
     let to = home.at("other/notes").display().to_string();
-    assert_eq!(shared.skills[0].links, [to]);
+    assert_eq!(shared.skills[1].links, [to]);
     assert!(home.at("other/notes/SKILL.md").exists());
 }
 
@@ -793,6 +802,11 @@ fn only_what_is_copied_is_counted() {
     for folder in [CLAUDE, ".config/fleet/skills"] {
         home.skill(folder, "notes", "One.\n");
     }
+    let has_own = |home: &Home| {
+        fs::create_dir_all(home.at(".config/fleet/skills/fleet")).unwrap();
+        fs::write(home.at(OWN_SKILL), FLEET_SKILL).unwrap();
+    };
+    has_own(&home);
     let (list, _) = home.list();
     let line = "\n  Fleet makes \"~/.config/fleet/fleet.toml\".\n";
     assert!(list.contains(line), "{list}");
@@ -805,6 +819,7 @@ fn only_what_is_copied_is_counted() {
     let home = instructed([Some("One.\n"), None, None]);
     fs::create_dir_all(home.at(".config/fleet/instructions")).unwrap();
     fs::write(home.at(".config/fleet/instructions/general.md"), "One.\n").unwrap();
+    has_own(&home);
     let (list, _) = home.list();
     assert!(list.contains(line), "{list}");
     home.skill(CLAUDE, "review", "Two.\n");
@@ -892,6 +907,7 @@ fn names_that_differ_only_in_case_are_all_left_alone() {
     let home = Home::with(&[CLAUDE, ".codex", CODEX]);
     home.skill(CLAUDE, "Review", "One.\n");
     home.skill(CODEX, "review", "One.\n");
+    home.shared();
     let shared = home.no_news();
     let both = ["Review", "review"].map(|name| (name, ErrorCode::NameConflict));
     assert_eq!(left(&shared), both);
@@ -901,13 +917,12 @@ fn names_that_differ_only_in_case_are_all_left_alone() {
     home.skill(CLAUDE, "Old", "Old.\n");
     let (list, _) = home.list();
     assert!(!list.contains("bob/old for claude"), "{list}");
-    let was = snapshot(&home.at(CLAUDE));
-    let (exit, shared) = home.share();
-    assert_eq!(
-        (exit, left(&shared)),
-        (Some(0), vec![("Old", ErrorCode::NameConflict)])
-    );
-    assert_eq!(snapshot(&home.at(CLAUDE)), was);
+    let theirs = home.at(CLAUDE).join("Old");
+    let was = snapshot(&theirs);
+    let (_, shared) = home.share();
+    assert_eq!(left(&shared), [("Old", ErrorCode::NameConflict)]);
+    assert_eq!(snapshot(&theirs), was);
+    assert_eq!(names(&home.at(CLAUDE)), ["Old", "fleet"]);
     assert_eq!(home.placed(CODEX), ["old"]);
 }
 
@@ -953,7 +968,7 @@ fn variables_and_links_can_move_the_folders_of_a_tool() {
     };
     let moved = |args: &[&str], folder: &Path| run(&home, args, folder);
     // The usual folder has nothing.
-    home.no_news();
+    assert!(!home.list().0.contains("alice-b/notes"));
     let folder = home.at("own/claude");
     let out = moved(&["share", "--json"], &folder);
     let out = moved(&["share", "--yes", &code_in(&out)], &folder);
@@ -1054,6 +1069,110 @@ fn a_managed_computer_gets_its_skills_from_another() {
     assert!(is_right, "{message}");
     same(&home.items(), &was);
     assert!(!home.at(".config").exists());
+}
+
+/// The one that comes with Fleet.
+const FLEET_SKILL: &str = include_str!("../skills/fleet/SKILL.md");
+const OWN_SKILL: &str = ".config/fleet/skills/fleet/SKILL.md";
+
+#[test]
+fn the_skill_of_fleet_belongs_to_its_owner_from_then_on() {
+    let home = Home::with(&[".claude", ".codex"]);
+    home.shared();
+    let read = |file: &str| fs::read_to_string(home.at(file)).unwrap();
+    for tool in [CLAUDE, CODEX] {
+        assert_eq!(read(&format!("{tool}/fleet/SKILL.md")), FLEET_SKILL);
+    }
+    home.no_news();
+    // Edited, and then taken out of the profile.
+    fs::write(home.at(OWN_SKILL), "Mine.\n").unwrap();
+    assert_eq!(home.fleet(&["sync"]).status.code(), Some(0));
+    home.no_news();
+    assert_eq!(read(".claude/skills/fleet/SKILL.md"), "Mine.\n");
+    home.configure(&home.config().replace("\"alice-b/fleet\"", ""));
+    home.no_news();
+    home.skill(CLAUDE, "notes", "One.\n");
+    let (_, shared) = home.share();
+    assert_eq!(shared.skills.len(), 1);
+    assert_eq!(read(OWN_SKILL), "Mine.\n");
+}
+
+#[test]
+fn another_skill_that_is_called_fleet_stays() {
+    let home = Home::with(&[".claude", ".codex"]);
+    home.skill(CLAUDE, "fleet", "For my cars.\n");
+    home.shared();
+    for file in [OWN_SKILL, ".agents/skills/fleet/SKILL.md"] {
+        assert_eq!(fs::read_to_string(home.at(file)).unwrap(), "For my cars.\n");
+    }
+    home.no_news();
+    // One that cannot be shared, one that is no skill and one next to the configuration.
+    let home = Home::with(&[".claude", ".codex"]);
+    home.skill(CLAUDE, "fleet", "For my cars.\n");
+    home.skill(CODEX, "fleet", "For my ships.\n");
+    let shared = home.no_news();
+    assert_eq!(left(&shared), [("fleet", ErrorCode::NameConflict)]);
+    let home = Home::with(&[CLAUDE]);
+    fs::write(home.at(CLAUDE).join("fleet"), "My cars.\n").unwrap();
+    let shared = home.no_news();
+    assert_eq!(left(&shared), [("fleet", ErrorCode::NotManaged)]);
+    let home = Home::with(&[CLAUDE]);
+    home.skill(".config/fleet/skills", "fleet", "For my cars.\n");
+    assert_eq!(home.no_news().skills, []);
+}
+
+#[cfg(feature = "crash-test")]
+#[test]
+fn an_older_text_of_the_skill_is_updated_unless_somebody_edited_it() {
+    // That is what Fleet takes for an older text of its own in these tests.
+    const OLDER: &str = "An older text.\n";
+    let home = Home::with(&[".claude", ".codex"]);
+    home.shared();
+    let sync_with = |text: &str| {
+        fs::write(home.at(OWN_SKILL), text).unwrap();
+        assert_eq!(home.fleet(&["sync"]).status.code(), Some(0));
+    };
+    sync_with("An older text, and mine.\n");
+    home.no_news();
+    sync_with(OLDER);
+    let more = home.at(".config/fleet/skills/fleet/more.md");
+    fs::write(&more, "Mine.\n").unwrap();
+    assert_eq!(home.fleet(&["sync"]).status.code(), Some(0));
+    home.no_news();
+    fs::remove_file(&more).unwrap();
+    sync_with(OLDER);
+
+    let config = home.config();
+    let (list, _) = home.list();
+    let line = "\nThe skill that comes with Fleet gets a newer text. You did not edit it.\n";
+    assert!(list.contains(line), "{list}");
+    let (exit, shared) = home.share();
+    assert_eq!((exit, shared.updates_own_skill), (Some(0), true));
+    for file in [OWN_SKILL, ".claude/skills/fleet/SKILL.md"] {
+        assert_eq!(fs::read_to_string(home.at(file)).unwrap(), FLEET_SKILL);
+    }
+    assert_eq!(home.config(), config);
+    home.no_news();
+
+    // Together with a new skill. If that fails, the older text is there again.
+    sync_with(OLDER);
+    home.skill(CLAUDE, "notes", "One.\n");
+    let folder = home.at(".config/fleet/skills");
+    chmod(&folder, 0o555);
+    let (_, code) = home.list();
+    let out = home.fleet(&["share", "--yes", &code, "--json"]);
+    assert_eq!(error(&out).code, ErrorCode::Internal);
+    assert_eq!(fs::read_to_string(home.at(OWN_SKILL)).unwrap(), OLDER);
+    chmod(&folder, 0o755);
+    let (exit, shared) = home.share();
+    let done = (exit, shared.updates_own_skill, shared.skills.len());
+    assert_eq!(done, (Some(0), true, 1));
+    for tool in [CLAUDE, CODEX] {
+        let file = home.at(tool).join("fleet/SKILL.md");
+        assert_eq!(fs::read_to_string(file).unwrap(), FLEET_SKILL);
+        assert_eq!(home.placed(tool), ["notes"]);
+    }
+    home.no_news();
 }
 
 const OWN_FILES: [&str; 3] = [".claude/CLAUDE.md", ".codex/AGENTS.md", ".gemini/GEMINI.md"];
@@ -1271,13 +1390,13 @@ fn a_link_to_the_text_of_a_tool_that_is_left_alone_is_in_the_list() {
 fn an_import_is_found_and_the_list_warns_if_it_goes_to_another_tool() {
     // Without the backslash this is not one path, and without the link not the right folder.
     let home = instructed([Some("Read @my\\ rules.md first.\n"), None, None]);
-    let unsafe_path = [("CLAUDE.md", ErrorCode::UnsafePath)];
-    assert_eq!(left(&home.no_news()), unsafe_path);
+    let left_alone = "\nLeft alone:\n  \"CLAUDE.md\": it imports a file with '@' and ";
+    assert!(home.list().0.contains(left_alone));
     fs::create_dir_all(home.at("work/rules")).unwrap();
     fs::write(home.at("work/all.md"), "Read @./rules first.\n").unwrap();
     fs::remove_file(home.at(OWN_FILES[0])).unwrap();
     symlink("../work/all.md", home.at(OWN_FILES[0])).unwrap();
-    assert_eq!(left(&home.no_news()), unsafe_path);
+    assert!(home.list().0.contains(left_alone));
 
     let warning = "    It takes in another file with '@'. Not every tool can do that.\n";
     fs::write(home.at("work/all.md"), "Read @~/work/more.md first.\n").unwrap();
@@ -1464,6 +1583,10 @@ fn one_that_was_killed_anywhere_is_finished_by_the_next() {
                     run(&home, &["share", "--yes", &code_in(&asked)]);
                 }
                 assert!(is_done(CLAUDE) && is_done(CODEX), "{at}");
+                for tool in [CLAUDE, CODEX] {
+                    let text = fs::read_to_string(home.at(tool).join("fleet/SKILL.md"));
+                    assert_eq!(text.unwrap(), FLEET_SKILL, "{at}");
+                }
                 // A file that was being written can stay behind, under a name of its own.
                 let is_left =
                     |name: &String| [".tmp-", ".share-"].iter().any(|s| name.starts_with(s));

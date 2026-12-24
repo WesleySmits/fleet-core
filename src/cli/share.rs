@@ -156,6 +156,9 @@ fn list(found: &Found) -> Text {
     for skill in &found.skills {
         text += &line(skill);
     }
+    if found.old_skill.is_some() {
+        text += "\nThe skill that comes with Fleet gets a newer text. You did not edit it.\n";
+    }
     if !found.texts.is_empty() {
         text += &instructions(found);
     }
@@ -226,11 +229,15 @@ fn tools(found: &Found) -> String {
 }
 
 fn line(skill: &Skill) -> String {
-    let mut line = format!("  {}: from {}", skill.name, and(&skill.had_by));
-    if !skill.new_for.is_empty() {
-        let _ = write!(line, "; new for {}", and(&skill.new_for));
-    }
-    line + "\n" + &links(&skill.links)
+    let from = (!skill.had_by.is_empty()).then(|| format!("from {}", and(&skill.had_by)));
+    let new = (!skill.new_for.is_empty()).then(|| format!("new for {}", and(&skill.new_for)));
+    let both: Vec<_> = from.into_iter().chain(new).collect();
+    let what = match skill.from.is_empty() {
+        true => ", which comes with Fleet and teaches an agent to use it",
+        false => "",
+    };
+    let line = format!("  {}{what}: {}\n", skill.name, both.join("; "));
+    line + &links(&skill.links)
 }
 
 /// Where the links lead that make place for one of Fleet.

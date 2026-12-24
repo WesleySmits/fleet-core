@@ -16,7 +16,7 @@ cargo clippy --quiet --locked --lib --bins -- -D clippy::too_many_lines || faile
 whole=$target/quality/whole
 rm -rf "$whole"
 mkdir -p "$whole"
-cp -R Cargo.toml Cargo.lock src benches "$whole/"
+cp -R Cargo.toml Cargo.lock src benches skills "$whole/"
 {
   echo '#![allow(unused_imports)]'
   echo 'extern crate self as fleet;'
