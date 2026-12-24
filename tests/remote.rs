@@ -498,6 +498,56 @@ fn a_plan_to_remove_a_skill_is_believed_only_if_it_does_just_that() {
     assert_eq!(error.unwrap_err().code, ErrorCode::InvalidMessage);
 }
 
+/// The other computer could put instructions in another place than was agreed on.
+#[test]
+fn a_plan_for_instructions_is_believed_only_for_the_file_that_was_agreed_on() {
+    let two = Two::new();
+    two.pair();
+    let sync = two.desk.fleet(&["sync", "--json"]);
+    assert_eq!(sync.status.code(), Some(0), "{sync:?}");
+    let plan = two.laptop.plans().remove(0);
+    let (id, product): (TargetId, ProductId) =
+        ("laptop".parse().unwrap(), "codex".parse().unwrap());
+    let instructions = Instructions {
+        file: "/Users/example/.codex/AGENTS.md".into(),
+        text: "Be kind.\n".into(),
+    };
+    let package = instructions.package(&plan.body.owner).unwrap();
+    let (skill, name, tree) = (package.name.clone(), package.link(), package.tree.clone());
+    let mut enrolment = two.paired().unwrap().enrolment;
+    let skills = enrolment.products[&product].clone();
+    let agreed = [(product.clone(), instructions.file.clone())];
+    enrolment.instructions = agreed.clone().into();
+    let mut desired = two.desired();
+    let target = desired.targets.get_mut(&id).unwrap();
+    target.instructions = [(product.clone(), instructions)].into();
+    let found = desired.instructions(&id, Some(&product), &skill).unwrap();
+    let (desired, _) = found.unwrap();
+    let check = |folder: &str| {
+        let mut body = plan.body.clone();
+        body.skill = skill.clone();
+        body.folder.path = folder.into();
+        body.packages = vec![package.clone()];
+        body.relies_on.clear();
+        body.changes = vec![LinkChange {
+            name: name.clone(),
+            before: None,
+            after: Some(tree.clone()),
+            foreign: None,
+        }];
+        let plan = Plan::new(plan.run.clone(), plan.created_at_ms, None, body).unwrap();
+        let now = fleet::measure::clock();
+        let checked = enrolment.check_install(&plan, &desired, &product, &skill, false, now);
+        checked.map_err(|e| (e.code, e.to_string()))
+    };
+    check("/Users/example/.codex").unwrap();
+    for folder in ["/Users/example", "/Users/example/.claude", &skills] {
+        let (code, why) = check(folder).unwrap_err();
+        assert_eq!(code, ErrorCode::InvalidMessage, "{folder}");
+        assert!(why.contains("the folder"), "{why}");
+    }
+}
+
 /// This plan, but to remove the instruction file in the same folder.
 fn instructions(body: &PlanBody) -> PlanBody {
     let file = format!("{}/AGENTS.md", body.folder.path);

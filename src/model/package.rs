@@ -268,4 +268,44 @@ mod tests {
             assert_ne!(tree(&[changed]), tree(&[file("a")]));
         }
     }
+
+    #[test]
+    fn instructions_are_one_text_with_their_own_name() {
+        type Edit = fn(&mut Package);
+        let check = |change: Edit| {
+            let mut package = Package {
+                name: "alice/instructions".parse().unwrap(),
+                kind: ResourceKind::Instructions,
+                version: "1".into(),
+                license: "not stated".into(),
+                source: "instructions".parse().unwrap(),
+                requires: BTreeSet::new(),
+                files: vec![file("AGENTS.md")],
+                tree: Digest::of(b""),
+            };
+            change(&mut package);
+            package.tree = tree_digest(&package.files).unwrap();
+            package.check().map_err(|e| e.code)
+        };
+        let most = |package: &mut Package| package.files[0].size = MAX_INSTRUCTIONS_BYTES as u64;
+        assert_eq!(check(most), Ok(()));
+        let wrong: [(&str, Edit); 7] = [
+            ("too large", |p| {
+                p.files[0].size = MAX_INSTRUCTIONS_BYTES as u64 + 1;
+            }),
+            ("requires a skill", |p| {
+                p.requires.insert("example/other".parse().unwrap());
+            }),
+            ("the name of a skill", |p| {
+                p.name = "alice/other".parse().unwrap();
+            }),
+            ("a program", |p| p.files[0].executable = true),
+            ("another kind of file", |p| p.files[0] = file("agents.md")),
+            ("two files", |p| p.files.push(file("CLAUDE.md"))),
+            ("no file", |p| p.files.clear()),
+        ];
+        for (what, change) in wrong {
+            assert_eq!(check(change), Err(ErrorCode::InvalidValue), "{what}");
+        }
+    }
 }

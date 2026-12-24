@@ -961,3 +961,40 @@ fn an_interrupted_cleanup_can_be_repeated() {
     }
     drop(scratch);
 }
+
+/// Links to instructions lead to a file, so the folder of the release says too little.
+#[test]
+fn a_link_to_instructions_has_to_lead_to_the_file_in_this_state_folder() {
+    let (_scratch, root, store) = empty_store();
+    let text = b"Be kind.\n";
+    let package = pin(&[("AGENTS.md", text, false)]);
+    let size = text.len() as u64;
+    store
+        .store_object(&Digest::of(text), size, &text[..])
+        .unwrap();
+    build(&store, &package).unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let file = release(&root, &package).join("AGENTS.md");
+    symlink(&file, outside.path().join("AGENTS.md")).unwrap();
+    // The same text, but not the file of Fleet.
+    fs::write(outside.path().join("COPY.md"), text).unwrap();
+    let folder = fs::File::open(outside.path()).unwrap().into();
+    let is_reached = |name: &str| {
+        let name = name.parse().unwrap();
+        store.is_reached(&package.tree, &folder, &name).unwrap()
+    };
+    assert!(is_reached("AGENTS.md"));
+    for other in ["COPY.md", "CLAUDE.md"] {
+        assert!(!is_reached(other), "{other}");
+    }
+
+    // Moved away, and then a copy in its place. The store still has the old one open.
+    let moved = outside.path().join("moved");
+    fs::rename(&root, &moved).unwrap();
+    assert!(!is_reached("AGENTS.md"));
+    let mut copy = Command::new("cp");
+    let copy = copy.arg("-Rp").args([&moved, &root]).status();
+    assert!(copy.unwrap().success());
+    assert_eq!(fs::read(&file).unwrap(), text);
+    assert!(!is_reached("AGENTS.md"));
+}
