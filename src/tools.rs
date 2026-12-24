@@ -15,7 +15,8 @@ use crate::contract::Message;
 use crate::error::{Error, ErrorCode, quoted};
 use crate::look::{Here, Progress};
 use crate::model::{
-    CommandName, DevTool, Formula, Millis, Problems, Source, SourceState, ToolName, check_tools,
+    CommandName, DevTool, Formula, Millis, Problems, Source, SourceState, ToolName, UPDATE_MS,
+    check_tools,
 };
 use crate::tool::{self, Tool};
 
@@ -142,12 +143,15 @@ impl Tools {
 #[derive(Clone, Debug)]
 pub struct Brew {
     pub prefixes: Vec<PathBuf>,
+    /// How long it gets for one tool.
+    pub limit: Duration,
 }
 
 impl Default for Brew {
     fn default() -> Self {
         Self {
             prefixes: ["/opt/homebrew", "/usr/local"].map(PathBuf::from).into(),
+            limit: Duration::from_millis(UPDATE_MS),
         }
     }
 }
@@ -155,14 +159,17 @@ impl Default for Brew {
 /// How long all questions to Homebrew together can take.
 const LIMIT: Duration = Duration::from_secs(20);
 
-/// It may not get anything new, tell anybody about it, or clean up. And a name is never
-/// a file.
-const QUIET: [&str; 6] = [
+/// It may not get anything new by itself, tell anybody about it, ask, or clean up. And a
+/// name is never a file. Without the check of dependents it does not update what uses a
+/// formula. It does not say what that needs then, and can even build something.
+const QUIET: [&str; 8] = [
     "HOMEBREW_NO_AUTO_UPDATE",
     "HOMEBREW_NO_ANALYTICS",
-    "HOMEBREW_NO_INSTALL_CLEANUP",
-    "HOMEBREW_NO_INSTALL_UPGRADE",
+    "HOMEBREW_NO_ASK",
+    "HOMEBREW_NO_AUTOREMOVE",
     "HOMEBREW_NO_ENV_HINTS",
+    "HOMEBREW_NO_INSTALL_CLEANUP",
+    "HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK",
     "HOMEBREW_FORBID_PACKAGES_FROM_PATHS",
 ];
 
@@ -250,9 +257,17 @@ impl Brew {
     fn find(&self, command: &CommandName, home: Option<&Path>) -> Result<Option<Program>, Error> {
         let own = [".local/bin", ".cargo/bin", ".bun/bin"];
         let own = own.iter().filter_map(|folder| Some(home?.join(folder)));
+        let managers = [
+            ".volta/bin",
+            ".local/share/mise/shims",
+            ".asdf/shims",
+            ".pyenv/shims",
+        ];
+        let managers = managers.iter().filter_map(|below| Some(home?.join(below)));
+        let nvm = home.map(nvm).transpose()?.unwrap_or_default();
         let brewed = self.prefixes.iter().map(|prefix| prefix.join("bin"));
         let system = ["/usr/bin", "/bin"].map(PathBuf::from);
-        for folder in own.chain(brewed).chain(system) {
+        for folder in own.chain(brewed).chain(system).chain(managers).chain(nvm) {
             let path = folder.join(command.as_str());
             let there = path.metadata();
             let real = there.and_then(|there| Ok((there, path.canonicalize()?)));
@@ -319,6 +334,10 @@ impl Brew {
         })
     }
 
+    fn is_of(&self, program: &Program, formula: &Formula) -> bool {
+        self.formula(Path::new(&program.real_path)).as_deref() == Some(formula.as_str())
+    }
+
     /// `found` is `None` if nobody could look.
     fn judge(
         &self,
@@ -330,11 +349,10 @@ impl Brew {
         let Some(found) = found else {
             return State::Unknown;
         };
-        let is_own = |program: &Program| {
-            let formula = self.formula(Path::new(&program.real_path));
-            formula.as_deref() == Some(tool.formula.as_str())
-        };
-        if found.as_ref().is_some_and(|program| !is_own(program)) {
+        if found
+            .as_ref()
+            .is_some_and(|program| !self.is_of(program, &tool.formula))
+        {
             return State::Elsewhere;
         }
         match known {
@@ -345,6 +363,24 @@ impl Brew {
             None => State::Unknown,
         }
     }
+}
+
+/// The folder of each version of Node that nvm has, the last name first.
+fn nvm(home: &Path) -> Result<Vec<PathBuf>, Error> {
+    let folder = home.join(".nvm/versions/node");
+    let versions = match fs::read_dir(&folder) {
+        Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
+            return Ok(Vec::new());
+        }
+        versions => versions.and_then(Iterator::collect::<Result<Vec<_>, _>>),
+    };
+    let versions = versions.map_err(|e| {
+        let message = format!("cannot look at {}: {e}", quoted(&folder.to_string_lossy()));
+        Error::new(ErrorCode::Unreadable, message)
+    })?;
+    let mut bins: Vec<_> = versions.iter().map(|one| one.path().join("bin")).collect();
+    bins.sort_unstable_by(|a, b| b.cmp(a));
+    Ok(bins)
 }
 
 /// When Homebrew got its list of versions. Without one it would get it now, which is no

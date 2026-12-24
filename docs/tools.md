@@ -38,6 +38,9 @@ Fleet looks for the command in these folders, in this order. The first one that 
 1. `~/.local/bin`, `~/.cargo/bin` and `~/.bun/bin`
 2. `/opt/homebrew/bin` and `/usr/local/bin`
 3. `/usr/bin` and `/bin`
+4. The folders of version managers: `~/.volta/bin`, `~/.local/share/mise/shims`, `~/.asdf/shims`, `~/.pyenv/shims`, and `bin` of each version in `~/.nvm/versions/node`
+
+The last ones are usually earlier in your own `PATH`. They are here so that a tool that is only there does not count as missing.
 
 **Your own `PATH` can give something else.** Over SSH it is almost empty, so Fleet does not use it. If you have other folders in it, or another order, look with `type -a gh`.
 
@@ -76,13 +79,12 @@ This is what Fleet would do:
     All that changes:
       oniguruma 6.9.9 -> 6.9.10
       jq 1.8.0 -> 1.8.1
-    These use some of it, and stay as they are: php.
-    If one does not work any more after this, 'brew upgrade NAME' can help.
+    These can stop working. They use some of it, and are not known to be up to date: php@8.3.
+    'brew upgrade NAME' gets a version that fits.
+    These use some of it too, and stay as they are: php.
 
 THIS CANNOT BE UNDONE:
   Update jq with Homebrew
-    oniguruma 6.9.9 -> 6.9.10
-    jq 1.8.0 -> 1.8.1
 ```
 
 **Fleet cannot put an old version back.** So it shows every formula that changes, and you have to type `yes`. Without a terminal it is refused with `approval-required`. A paired computer has to be paired with [`--allow-changes`](pairing.md#what-the-target-allows).
@@ -90,10 +92,11 @@ THIS CANNOT BE UNDONE:
 It is [an operation](operations.md): planned, looked at again, written down, done and read back. Each tool is one step.
 
 - **A name has to be in the configuration.** Another one is refused with `invalid-value`, before anything is planned.
-- **The plan is what Homebrew itself says that it would do**, with `--dry-run`. Its text has to have the form that Fleet knows, line by line. If there is anything else in it, that tool is refused. That is also so for a formula that Homebrew would have to build.
-- **Only the tool and what it needs change.** Homebrew can also update other formulae that use the tool, but Fleet switches that off. The plan names what is installed, uses something that gets another version, and stays as it is.
-- **Directly before each step Fleet asks Homebrew again.** If a formula or a version is different from the plan, the step is `blocked`, with `outdated-plan`. Only what an earlier step did already may be missing.
-- **`done` means that the folders of Homebrew have the new version of the tool.** What Homebrew said is not enough. If more changed than was planned, or less, the report says which.
+- **The plan is what Homebrew itself says that it would do**, with `brew install --formula NAME --dry-run`. That updates a tool that is there too, and unlike `brew upgrade` it never builds `pkgconf` again. Its text has to have the form that Fleet knows, line by line. If there is anything else in it, that tool is refused. That is also so for a formula that Homebrew would have to build.
+- **Only the tool and what it needs change.** Homebrew can also update other formulae that use the tool, but Fleet switches that off. The plan names what is installed, uses something that gets another version, and stays as it is. What is outdated itself is named first, because it can need exactly the old version of a library.
+- **Directly before each step Fleet makes the whole plan again.** If a formula or a version is different, or if something else uses it now, the step is `blocked`, with `outdated-plan`. Only what an earlier step did already may be missing. It is `blocked` too if the command comes from somewhere else by now.
+- **`done` means that the folders of Homebrew have the new version of the tool.** What Homebrew said is not enough. If more changed than was planned, or less, the report says which. If the command does not lead to the formula, it says so, with `brew link NAME`.
+- **Before and after the step Fleet asks `brew linkage --test`** about the tool and all that stays. What lacks a library now that it did not lack before is in the report as `BROKEN NOW`, also if the step is `done`. `brew upgrade NAME` can help then. What was broken already is not named. If Homebrew does not tell, such as about a tap that it does not trust, the report says that nobody could see it. Homebrew keeps what it finds in its own cache.
 - **Fleet never gives `brew update`, and never cleans up.** So it can only update to what Homebrew knows. If that is more than a week old, the plan says so. Old versions stay on the disk until you give `brew cleanup`.
 
 ### What is refused
@@ -102,19 +105,30 @@ If one tool is refused, the others go on. The answer says why, and the exit code
 
 | Why | Code |
 |---|---|
-| A database would change, whether it runs or not: Cassandra, CouchDB, Elasticsearch, InfluxDB, MariaDB, Memcached, MongoDB, MySQL, Neo4j, OpenSearch, Percona Server, PostgreSQL, Redis or Valkey | `not-permitted` |
+| A formula would change whose name begins like one of [the databases](#databases), whether it runs or not | `not-permitted` |
 | A formula would change that is in use as a service: `brew services list` has it with any other status than `none`, or its program runs now | `not-permitted` |
 | Something would change that such a database or service uses, because that can break it. If a formula does not say what it uses, Fleet takes it that it uses everything | `not-permitted` |
 | It is [`elsewhere`](#the-states), and you named it. Without names it is only left out | `not-permitted` |
 | It is pinned. `brew unpin NAME` ends that | `not-permitted` |
 | It is `unknown` | `unreadable` |
+| [A `brew.env`](#your-own-settings) sets something that Fleet sets too. Then nothing at all is planned | `not-permitted` |
 | Homebrew said something that Fleet does not understand | `internal` |
 
 A service that Homebrew does not tell about, such as one of a tap that it does not trust, counts as in use.
 
+#### Databases
+
+Cassandra, CouchDB, Dolt, Elasticsearch, etcd, InfluxDB, Kafka, KeyDB, MariaDB, Meilisearch, Memcached, MinIO, MongoDB, MySQL, Neo4j, OpenSearch, Percona Server, PostgreSQL, Prometheus, RabbitMQ, Redis, Solr, Valkey and ZooKeeper. Only the begin of the name counts. So a program that only talks to one, such as `mysql-client`, is refused too. Update it yourself with `brew upgrade NAME`.
+
+#### Your own settings
+
+Homebrew reads `brew.env` in `/etc/homebrew`, in `etc/homebrew` of its own folder and in `~/.homebrew`. What is in there goes before what Fleet tells it, also if the value is empty. So it could clean up or update more than the plan shows. Fleet refuses if one of them names any of these: `HOMEBREW_NO_AUTO_UPDATE`, `HOMEBREW_NO_ANALYTICS`, `HOMEBREW_NO_ASK`, `HOMEBREW_NO_AUTOREMOVE`, `HOMEBREW_NO_ENV_HINTS`, `HOMEBREW_NO_INSTALL_CLEANUP`, `HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK`, `HOMEBREW_NO_INSTALL_UPGRADE`, `HOMEBREW_FORBID_PACKAGES_FROM_PATHS` or `HOMEBREW_XDG_CONFIG_HOME`. Other settings count for the plan just as they do for the step.
+
 ### If it stops halfway
 
 Homebrew gets 30 minutes for each tool. After that, or if Fleet is stopped, it can go on by itself. The step is then `unknown`. `fleet reconcile RUN` looks at the folders again, and says `failed` if the new version is still not there after an hour. If only a part of what the tool needs was changed, the report names that part. It stays, and the next plan goes on from there.
+
+If the new version is there, the step is `done`. But nobody compared what works before and after it, and the report says that. `brew linkage --test` tells it. Homebrew links a command last, so that can be missing. Then the report says so too.
 
 ### Update in JSON
 
@@ -123,20 +137,21 @@ The answer is a `fleet.proposal` or a `fleet.operation-report`, with the same ex
 | Field | Meaning |
 |---|---|
 | `formula` | The formula of the tool |
+| `command` | What has to lead to it afterwards |
 | `changes` | All that changes, each with `formula`, `from`, which is `null` if it is new, and `to` |
-| `stay` | The names of what is installed, uses something that gets another version, and stays |
+| `stay` | The names of what is installed, uses something that gets another version, stays, and is up to date |
+| `can_break` | The same, but outdated, or Homebrew does not tell. These can stop working |
 | `listed_at_ms` | When Homebrew got its list of versions |
 
 - A tool that needs nothing is not in the answer at all.
-- `said` in the report has what is not as it was planned, or what was changed if the step failed.
+- `said` in the report has what is not as it was planned, what is `BROKEN NOW`, or what was changed if the step failed. So a step that is `done` and has `said` needs a person to read it.
 - What was refused is only in the proposal, so look at that first, with `--dry-run`. If the rest was done, only the exit code of the report says that something was left out.
 
 ### What you cannot rely on
 
-- **That everything still works afterwards.** Something in the list of what stays can need the old version.
+- **That everything still works afterwards.** Something in the list of what stays can need the old version. `brew linkage` only sees that a library is gone, and not that a program does something else with a new one.
 - **That Fleet knows every service.** One that you start in another way than with `brew services` counts only while its program runs, and only if it was started from the folders of Homebrew. If you changed what a formula is linked to by hand, Fleet does not know that.
 - **That nothing changes between the last look and the step.** If somebody gives `brew update` in that moment, Homebrew can install a newer version. The step is not `done` then, and the report says what is there.
-- **That your own settings of Homebrew do not count.** A file `brew.env` can switch something on that Fleet switches off. It counts for the plan just as it does for the step, and what Fleet does not understand is refused.
 
 ## JSON
 

@@ -12,8 +12,8 @@ use fleet::hands::System;
 use fleet::inspect::untold;
 use fleet::measure::clock;
 use fleet::model::{
-    Approval, DevTool, FolderTask, FormulaChange, Millis, Moved, NamedSnapshot, OPERATION_MS,
-    Operation, OperationReport, Outcome, Proposal, Recovery, Refused, RestoreTask, RunId, SaveTask,
+    Approval, FolderTask, FormulaChange, Millis, Moved, NamedSnapshot, OPERATION_MS, Operation,
+    OperationReport, Outcome, Proposal, Recovery, Refused, RestoreTask, RunId, SaveTask,
     StepRecord, StepState, TargetId, Task, UpdateTask, VolumeAt, Wish, WorktreeTask,
 };
 use fleet::operate::{self, Answered};
@@ -50,7 +50,7 @@ pub fn carry_out_at(
             return Ok(None);
         }
         left_out.clone_from(&proposal.refused);
-        let title = title.to_owned() + &idle(wish, proposal) + &refused(&left_out);
+        let title = title.to_owned() + &refused(&left_out);
         approve(operation, &title, now).map(Some)
     };
     let answered = match spot {
@@ -62,9 +62,7 @@ pub fn carry_out_at(
     };
     line.clear();
     match answered? {
-        Answered::Proposal(proposal) => {
-            proposed(&proposal, &(title.to_owned() + &idle(wish, &proposal)))
-        }
+        Answered::Proposal(proposal) => proposed(&proposal, title),
         Answered::Report(report) => {
             let run = report.operation.run.clone();
             let reply = reported(&report, title, spot.other());
@@ -165,32 +163,6 @@ fn proposed(proposal: &Proposal, title: &str) -> Result<Reply, Error> {
     let refused = proposal.refused.first();
     reply.exit = refused.map_or(0, |refused| refused.error.code.exit_code());
     Ok(reply)
-}
-
-/// The tools of which the answer says nothing, because they need nothing.
-fn idle(wish: &Wish, proposal: &Proposal) -> String {
-    let Wish::UpdateTools { tools, .. } = wish else {
-        return String::new();
-    };
-    let steps = proposal.operation.iter().flat_map(|o| &o.body.steps);
-    let planned: Vec<_> = steps.collect();
-    let is_idle = |tool: &&DevTool| {
-        let is_it = |task: &&Task| matches!(task, Task::UpdateTool(t) if t.formula == tool.formula);
-        let name = tool.name.as_str();
-        !planned.iter().any(is_it) && !proposal.refused.iter().any(|r| r.what == name)
-    };
-    let idle: Vec<_> = tools
-        .iter()
-        .filter(is_idle)
-        .map(|t| t.name.as_str())
-        .collect();
-    match idle.is_empty() {
-        true => String::new(),
-        false => format!(
-            "Nothing to do for: {}. 'fleet tools' shows them\n",
-            idle.join(", ")
-        ),
-    }
 }
 
 fn refused(all: &[Refused]) -> String {
@@ -312,15 +284,15 @@ fn lost(task: &Task) -> String {
         Task::CleanFolder(_)
         | Task::RemoveWorktree(_)
         | Task::SaveWorktree(_)
-        | Task::RestoreWorktree(_) => String::new(),
-        Task::UpdateTool(task) => task.changes.iter().map(changed).collect(),
+        | Task::RestoreWorktree(_)
+        | Task::UpdateTool(_) => String::new(),
     }
 }
 
 fn changed(one: &FormulaChange) -> String {
     match &one.from {
-        Some(from) => format!("    {} {from} -> {}\n", one.formula, one.to),
-        None => format!("    {} {}, which is new\n", one.formula, one.to),
+        Some(from) => format!("      {} {from} -> {}\n", one.formula, one.to),
+        None => format!("      {} {}, which is new\n", one.formula, one.to),
     }
 }
 
@@ -430,15 +402,25 @@ fn describe_worktree(task: &WorktreeTask, now: Millis) -> String {
 fn describe_update(task: &UpdateTask, now: Millis) -> String {
     let mut text = "    All that changes:\n".to_owned();
     for one in &task.changes {
-        text += &format!("  {}", changed(one));
+        text += &changed(one);
     }
-    if !task.stay.is_empty() {
-        let stay: Vec<_> = task.stay.iter().map(|name| printable(name)).collect();
+    let names = |all: &[String]| {
+        let all: Vec<_> = all.iter().map(|name| printable(name)).collect();
+        all.join(", ")
+    };
+    if !task.can_break.is_empty() {
         let _ = writeln!(
             text,
-            "    These use some of it, and stay as they are: {}.\n    \
-             If one does not work any more after this, 'brew upgrade NAME' can help.",
-            stay.join(", ")
+            "    These can stop working. They use some of it, and are not known to be up to date: {}.\n    \
+             'brew upgrade NAME' gets a version that fits.",
+            names(&task.can_break)
+        );
+    }
+    if !task.stay.is_empty() {
+        let _ = writeln!(
+            text,
+            "    These use some of it too, and stay as they are: {}.",
+            names(&task.stay)
         );
     }
     if is_old(now, task.listed_at_ms) {

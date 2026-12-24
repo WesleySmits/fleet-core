@@ -1,6 +1,6 @@
 # Operations
 
-An operation changes something on a computer that is not a skill, such as stopping a container. This page has the rules for all of them. These are the kinds: [stopping a Docker container](services.md#stop-a-docker-container), [removing snapshots of a Mac](snapshots.md#remove-snapshots), [deleting a folder that can be made again](disk.md#delete-some-of-it), [removing a worktree](worktrees.md#remove-one), [moving the changes in a worktree to a backup](worktrees.md#move-them-to-a-backup) [putting them back](worktrees.md#put-a-backup-back), and [installing and updating development tools](tools.md#update-them). Skills keep [their own way](plan.md), because a skill can always be put back as a whole. What an operation did can often not be put back.
+An operation changes something on a computer that is not a skill, such as stopping a container. This page has the rules for all of them. These are the kinds: [stopping a Docker container](services.md#stop-a-docker-container), [removing snapshots of a Mac](snapshots.md#remove-snapshots), [deleting a folder that can be made again](disk.md#delete-some-of-it), [removing a worktree](worktrees.md#remove-one), [moving the changes in a worktree to a backup](worktrees.md#move-them-to-a-backup), [putting them back](worktrees.md#put-a-backup-back), and [installing and updating development tools](tools.md#update-them). Skills keep [their own way](plan.md), because a skill can always be put back as a whole. What an operation did can often not be put back.
 
 ## What Fleet always does
 

@@ -87,9 +87,13 @@ pub struct UpdateTask {
     pub formula: Formula,
     /// All that Homebrew changes for it, and itself too.
     pub changes: Vec<FormulaChange>,
+    /// The command that has to be there afterwards.
+    pub command: CommandName,
     /// What is installed, uses something that is replaced, and stays as it is. These can
     /// hold any character.
     pub stay: Vec<String>,
+    /// The same, but outdated itself. So it can need exactly what is replaced.
+    pub can_break: Vec<String>,
     /// When Homebrew got its list of versions.
     pub listed_at_ms: Millis,
 }
@@ -104,7 +108,7 @@ impl UpdateTask {
         })
     }
 
-    pub(super) fn check(&self) -> Result<(), Error> {
+    pub(crate) fn check(&self) -> Result<(), Error> {
         self.own()?;
         let once: BTreeSet<_> = self.changes.iter().map(|c| &c.formula).collect();
         let is_change = |c: &FormulaChange| c.from.as_ref() != Some(&c.to);

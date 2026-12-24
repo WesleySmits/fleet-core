@@ -84,8 +84,8 @@ pub struct After {
     /// If it is not done: what is left, and what somebody can do about it. This is told
     /// if no error says it, or only one from when nobody could tell what is left.
     pub left: Option<String>,
-    /// If it is not done: which part of it is, if there is any and it can be put back. See
-    /// [`StepRecord::said`].
+    /// If it is not done: which part of it is, if there is any. If it is done and nobody saw
+    /// it end well: what has to be told about that. See [`StepRecord::said`].
     pub part: Option<String>,
 }
 
@@ -301,7 +301,9 @@ fn settle_one(
             continue;
         }
         let mut tried = step.error.clone().map(Err);
-        let after = hands.is_done(&operation.run, task, step.said.is_some());
+        // A remark can also be about a step that did not end well.
+        let ended_well = step.said.is_some() && !task.can_remark();
+        let after = hands.is_done(&operation.run, task, ended_well);
         // Nothing else goes on with a step that Fleet does itself. So the same command does
         // the rest, if the step knows nothing better.
         let is_own = task.goes_on_ms() == 0;

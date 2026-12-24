@@ -118,7 +118,7 @@ impl Hands for System<'_> {
                 self.held.replace(Some(Held::Restore(Box::new(held))));
                 Ok(Ready::Yes)
             }
-            Task::UpdateTool(planned) => self.brew.check_update(planned, tell),
+            Task::UpdateTool(planned) => self.brew.check_update(planned, self.home, tell),
         }
     }
 
@@ -168,7 +168,7 @@ impl Hands for System<'_> {
             },
             Task::UpdateTool(planned) => {
                 let name = planned.formula.as_str();
-                self.brew.update(planned, &mut || beat(name))
+                self.brew.update(planned, self.home, &mut || beat(name))
             }
         }
     }
@@ -185,7 +185,7 @@ impl Hands for System<'_> {
             Task::RemoveWorktree(planned) => remove::is_done(planned),
             Task::SaveWorktree(planned) => save::is_saved(run, planned),
             Task::RestoreWorktree(planned) => restore::is_restored(planned).map(After::from),
-            Task::UpdateTool(planned) => self.brew.is_updated(planned),
+            Task::UpdateTool(planned) => self.brew.is_updated(planned, self.home, ended_well),
         }
     }
 }

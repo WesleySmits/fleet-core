@@ -61,10 +61,15 @@ impl Stand {
         let folder = stand.brew("");
         fs::create_dir_all(stand.brew("formulae")).unwrap();
         let script = format!(
-            "#!/bin/sh\ncd '{}' || exit 9\necho \"$*\" >>calls\nenv >environment\n\
+            "#!/bin/sh\ncd '{}' || exit 9\necho \"$*\" >>calls\n\
+             echo \"$1\" $(env | grep ^HOMEBREW_ | sort) >>environments\n\
              [ -e change ] && . ./change\n\
-             case $1 in services) cat services; exit ;; install|upgrade)\n\
-             if [ \"$4\" = --dry-run ]; then cat \"plan-$3\"; else . \"./do-$3\"; fi; exit ;; esac\n\
+             case $1 in services) cat services; exit ;;\n\
+             linkage) [ -e \"linkage-$3\" ] && . \"./linkage-$3\"; exit 0 ;;\n\
+             install) if [ \"$4\" != --dry-run ]; then . \"./do-$3\"; fi\n\
+             [ -e \"warn-$3\" ] && cat \"warn-$3\" >&2; cat \"plan-$3\"; exit ;;\n\
+             info) ;; *) exit 9 ;; esac\n\
+             [ \"$4\" = --installed ] && set -- 1 2 3 $(cd formulae && grep -L '\"installed\":\\[\\]' *)\n\
              shift 3\n\
              for name; do [ -e \"formulae/$name\" ] || {{\n\
              echo \"Error: No available formula with the name \\\"$name\\\".\" >&2; exit 1; }}; done\n\
@@ -144,6 +149,7 @@ impl Stand {
     fn homebrew(&self) -> Brew {
         Brew {
             prefixes: vec![self.world.path("brew-that-is-not-there"), self.brew("")],
+            ..Brew::default()
         }
     }
 
@@ -176,8 +182,12 @@ impl Stand {
     }
 
     fn calls(&self) -> Vec<String> {
-        let calls = fs::read_to_string(self.brew("calls")).unwrap_or_default();
-        calls.lines().map(str::to_owned).collect()
+        self.lines("calls")
+    }
+
+    fn lines(&self, file: &str) -> Vec<String> {
+        let lines = fs::read_to_string(self.brew(file)).unwrap_or_default();
+        lines.lines().map(str::to_owned).collect()
     }
 }
 
@@ -195,6 +205,11 @@ fn tool(text: &str) -> DevTool {
 fn states(all: &Tools) -> Vec<State> {
     all.tools.data().unwrap().iter().map(|t| t.state).collect()
 }
+
+/// All that Homebrew is told each time, and nothing else.
+const QUIET: &str = "HOMEBREW_FORBID_PACKAGES_FROM_PATHS=1 HOMEBREW_NO_ANALYTICS=1 \
+    HOMEBREW_NO_ASK=1 HOMEBREW_NO_AUTOREMOVE=1 HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_ENV_HINTS=1 \
+    HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK=1 HOMEBREW_NO_INSTALL_CLEANUP=1";
 
 #[test]
 fn it_says_what_is_right_outdated_and_missing_with_one_question() {
@@ -227,19 +242,7 @@ fn it_says_what_is_right_outdated_and_missing_with_one_question() {
     assert_eq!(tools[2].newest.as_deref(), Some("10.1"));
 
     assert_eq!(stand.calls(), ["info --json=v2 --formula fd gh jq"]);
-    let environment = fs::read_to_string(stand.brew("environment")).unwrap();
-    for name in [
-        "NO_AUTO_UPDATE",
-        "NO_ANALYTICS",
-        "NO_INSTALL_CLEANUP",
-        "NO_INSTALL_UPGRADE",
-    ] {
-        let line = format!("HOMEBREW_{name}=1");
-        assert!(
-            environment.lines().any(|l| l == line),
-            "{line}: {environment}"
-        );
-    }
+    assert_eq!(stand.lines("environments"), [format!("info {QUIET}")]);
 }
 
 #[test]
@@ -516,11 +519,15 @@ fn clients_can_rely_on_this_document() {
     assert_eq!(now, promised);
 }
 
+/// What Homebrew says of a tool that is there.
+const OUTDATED: &str = " is already installed but outdated (so it will be upgraded).";
+
 /// Too long ago for Homebrew to be still at it.
 const LONG: Millis = 3 * 60 * 60_000;
 
 /// A Homebrew that can change, with a store for the plans. `gh` is outdated and needs
-/// nothing. `jq` is outdated and needs a new `onig`, which `pad` uses too.
+/// nothing. `jq` is outdated and needs a new `onig`, which `pad` uses too, and that is not
+/// outdated.
 struct Mac {
     stand: Stand,
     home: PathBuf,
@@ -531,8 +538,8 @@ struct Mac {
 impl Mac {
     fn new() -> Self {
         let stand = Stand::new();
-        for name in ["gh", "jq", "onig", "pad"] {
-            stand.formula(name, "2", &["1"], json!({}));
+        for (name, newest) in [("gh", "2"), ("jq", "2"), ("onig", "2"), ("pad", "1")] {
+            stand.formula(name, newest, &["1"], json!({}));
         }
         stand.keg("jq", "1", &["onig"]);
         stand.keg("pad", "1", &["onig"]);
@@ -562,7 +569,8 @@ impl Mac {
             let what = match (name == formula, from) {
                 (true, "-") => format!("install 1 formula:\n{name} {to} (1.2MB)"),
                 (true, _) => {
-                    format!("upgrade 1 requested outdated package\n{name} {from} -> {to} (3MB)")
+                    plan += &format!("{name} {from}{OUTDATED}\n");
+                    format!("upgrade 1 formula:\n{name} {from} -> {to} (3MB)")
                 }
                 (false, "-") => format!("install 1 dependency for {formula}:\n{name} {to}"),
                 (false, _) => {
@@ -579,9 +587,11 @@ impl Mac {
     /// The words for a shell to put this version there.
     fn moves(&self, name: &str, to: &str) -> String {
         format!(
-            "mkdir -p opt Cellar/{name}/{to}; rm -f opt/{name}\n\
+            "mkdir -p Cellar/{name}/{to}/bin; rm -f opt/{name} bin/{name}\n\
              ln -s ../Cellar/{name}/{to} opt/{name}\n\
-             echo '{{\"runtime_dependencies\":[]}}' >Cellar/{name}/{to}/INSTALL_RECEIPT.json\n"
+             ln -s ../Cellar/{name}/{to}/bin/{name} bin/{name}\n\
+             echo '{{\"runtime_dependencies\":[]}}' >opt/{name}/INSTALL_RECEIPT.json\n\
+             echo '#!/bin/sh' >bin/{name}; chmod +x bin/{name}\n"
         )
     }
 
@@ -624,7 +634,8 @@ impl Mac {
 
     /// What Homebrew was asked besides looking.
     fn changes(&self) -> Vec<String> {
-        let is_change = |call: &String| !["info ", "services "].iter().any(|s| call.starts_with(s));
+        let looks = ["info ", "services ", "linkage "];
+        let is_change = |call: &String| !looks.iter().any(|look| call.starts_with(look));
         let calls = self.stand.calls().into_iter().filter(is_change);
         calls.filter(|call| !call.ends_with(" --dry-run")).collect()
     }
@@ -654,7 +665,7 @@ fn said(report: &OperationReport) -> Option<&str> {
     steps(report)[0].said.as_deref()
 }
 
-/// Each step as `formula: all that changes; what stays`.
+/// Each step as `formula: all that changes; what stays`, with `!` for what can break.
 fn plan(operation: &Operation) -> Vec<String> {
     let step = |task: &Task| {
         let Task::UpdateTool(task) = task else {
@@ -665,7 +676,9 @@ fn plan(operation: &Operation) -> Vec<String> {
             format!("{} {from} {}", c.formula, c.to)
         });
         let changes = changes.collect::<Vec<_>>().join(", ");
-        format!("{}: {changes}; {}", task.formula, task.stay.join(" "))
+        let can_break = task.can_break.iter().map(|name| format!("{name}!"));
+        let stay: Vec<_> = task.stay.iter().cloned().chain(can_break).collect();
+        format!("{}: {changes}; {}", task.formula, stay.join(" "))
     };
     operation.body.steps.iter().map(step).collect()
 }
@@ -690,40 +703,25 @@ fn the_plan_has_all_that_changes_and_exactly_that_is_done() {
     let done = mac.approved(&operation);
     assert_eq!(done.outcome, Outcome::Done);
     assert_eq!((said(&done), done.error()), (None, None));
-    let asked = ["upgrade --formula jq", "install --formula fd"];
+    let asked = ["install --formula jq", "install --formula fd"];
     assert_eq!(mac.changes(), asked);
     // Asking again does nothing again.
     assert_eq!(mac.approved(&operation), done);
     assert_eq!(mac.changes(), asked);
 }
 
-/// The plan is only right if both get the same.
+/// The plan is only right if all get the same.
 #[test]
 fn homebrew_does_nothing_by_itself_when_it_is_asked_and_when_it_works() {
     let mac = Mac::new();
-    let operation = mac.planned(&["gh"]);
-    let environment = || {
-        let all = fs::read_to_string(mac.stand.brew("environment")).unwrap();
-        let ours = all.lines().filter(|line| line.starts_with("HOMEBREW_"));
-        let mut ours: Vec<_> = ours.map(str::to_owned).collect();
-        ours.sort();
-        ours
-    };
-    let asked = environment();
-    for name in [
-        "NO_ASK",
-        "NO_AUTOREMOVE",
-        "NO_AUTO_UPDATE",
-        "NO_INSTALLED_DEPENDENTS_CHECK",
-        "NO_INSTALL_CLEANUP",
-    ] {
-        assert!(
-            asked.contains(&format!("HOMEBREW_{name}=1")),
-            "{name}: {asked:?}"
-        );
-    }
-    mac.approved(&operation);
-    assert_eq!(environment(), asked);
+    mac.approved(&mac.planned(&["gh"]));
+    let mut told = mac.stand.lines("environments");
+    told.sort();
+    told.dedup();
+    let of = |verb: &str| format!("{verb} {QUIET}");
+    // Without the first word it would write down that this is a developer of Homebrew.
+    let linkage = format!("linkage HOMEBREW_DEV_CMD_RUN=1 {QUIET}");
+    assert_eq!(told, [of("info"), of("install"), linkage, of("services")]);
 }
 
 #[test]
@@ -824,7 +822,7 @@ fn a_plan_that_fleet_does_not_understand_is_refused() {
     let mac = Mac::new();
     let good = fs::read_to_string(mac.stand.brew("plan-jq")).unwrap();
     let noise = "==> Downloading https://example.com/jq\nAlready downloaded: /a/b\n\
-                 ✔︎ Bottle Manifest jq (2)\n\n";
+                 ✔︎ Bottle Manifest jq (2)\n\njq  is already installed but outdated (so it will be upgraded).\n";
     mac.set("plan-jq", &(noise.to_owned() + &good));
     assert_eq!(
         plan(&mac.planned(&["jq"])),
@@ -862,27 +860,48 @@ fn a_plan_that_fleet_does_not_understand_is_refused() {
             good.replace("zed 5", "zed 5 (1MB) [keg]"),
         ),
         ("not itself", good.replace("jq 1 -> 2", "jql 1 -> 2")),
-        (
-            "itself as new",
-            good.replace(
-                "upgrade 1 requested outdated package\njq 1 -> 2",
-                "install 1 formula:\njq 2",
-            ),
-        ),
         ("no change", good.replace("jq 1 -> 2", "jq 2 -> 2")),
+        (
+            "for another",
+            good.replace("upgrade 1 dependency for jq", "upgrade 1 dependency for gh"),
+        ),
+        (
+            "no number",
+            "==> Would install 0 dependencies for jq:\n".to_owned() + &good,
+        ),
+        ("about another", format!("pad 1{OUTDATED}\n{good}")),
+        (
+            "more of a bottle",
+            "✔︎ Bottle Manifest jq (2) pad (2)\n".to_owned() + &good,
+        ),
+        (
+            "more of a download",
+            "==> Downloading a and more\n".to_owned() + &good,
+        ),
+        ("a line that hides", good.replace("zed 5", "zed\r5")),
+        (
+            "a sign that hides",
+            good.replace("zed 5", "zed 5 \u{1b}[8m"),
+        ),
     ] {
         assert_ne!(wrong, good, "{what}");
         mac.set("plan-jq", &wrong);
-        match mac.propose_for(&update(&["jq"])) {
-            Ok(proposal) => assert_eq!(
-                (proposal.operation, proposal.refused.len()),
-                (None, 1),
-                "{what}"
-            ),
-            // The rules of an operation find this one.
-            Err(e) => assert_eq!((what, e.code), ("no change", ErrorCode::InvalidValue)),
-        }
+        // It costs no other tool anything.
+        let proposal = mac.propose(&["jq", "gh"]);
+        let refused: Vec<_> = proposal.refused.iter().map(|r| &r.what[..]).collect();
+        assert_eq!(refused, ["jq"], "{what}");
+        assert_eq!(
+            plan(&proposal.operation.unwrap()),
+            ["gh: gh 1 2; "],
+            "{what}"
+        );
     }
+    mac.set("plan-jq", &good);
+    mac.set(
+        "warn-jq",
+        "Warning: pkgconf would be reinstalled because the SDK is another one",
+    );
+    assert!(mac.refused(&["jq"])[0].1.contains("would be reinstalled"));
     // And one that Homebrew refuses itself.
     mac.set(
         "change",
@@ -937,7 +956,7 @@ fn a_step_leaves_out_what_the_one_before_it_did() {
     assert_eq!(
         plan(&operation),
         [
-            "gh: onig 1 2, gh 1 2; jq pad",
+            "gh: onig 1 2, gh 1 2; pad jq!",
             "jq: onig 1 2, zed - 5, jq 1 2; pad"
         ]
     );
@@ -1049,8 +1068,18 @@ fn after_a_stop_looking_tells_what_became_of_it() {
         assert_eq!(ends(&mac.settled(&operation, 0))[0].0, StepState::Unknown);
         if arrives {
             mac.stand.keg("gh", "2", &[]);
+            fs::remove_file(mac.stand.brew("bin/gh")).unwrap();
         }
-        assert_eq!(ends(&mac.settled(&operation, LONG))[0].0, state);
+        let report = mac.settled(&operation, LONG);
+        assert_eq!(ends(&report)[0].0, state);
+        // The version comes first and the command after it.
+        let told = said(&report).unwrap_or_default();
+        for words in [
+            "brew link gh",
+            "Nobody saw whether what uses it still works",
+        ] {
+            assert_eq!(told.contains(words), arrives, "{told}");
+        }
         assert_eq!(mac.changes().len(), 1);
     }
 }
@@ -1125,4 +1154,224 @@ fn a_pairing_without_these_changes_is_refused() {
     assert_ne!(old, text);
     fs::write(&file, old).unwrap();
     assert_eq!(two.desk.error(&args).0, ErrorCode::NotPermitted);
+}
+
+#[test]
+fn what_is_outdated_itself_can_stop_working_and_the_plan_says_so() {
+    let mac = Mac::new();
+    mac.stand.formula("old", "2", &["1"], json!({}));
+    mac.stand.keg("old", "1", &["onig"]);
+    // Homebrew does not tell about this one.
+    mac.stand.keg("tapped", "1", &["onig"]);
+    let operation = mac.planned(&["jq"]);
+    assert_eq!(
+        plan(&operation),
+        ["jq: onig 1 2, zed - 5, jq 1 2; pad old! tapped!"]
+    );
+}
+
+/// `linkage` ends with 1 for these.
+const LACKS: &str = "echo 'System libraries:'; echo '  /usr/lib/a.dylib'; \
+    echo 'Missing libraries:'; echo '  /x/libonig.5.dylib'; exit 1";
+
+#[test]
+fn what_does_not_work_any_more_after_it_is_told() {
+    let after = |words: &str| format!("[ -e Cellar/onig/2 ] || exit 0; {words}");
+    let broken = "BROKEN NOW, because a library is gone: pad. 'brew upgrade NAME' can help";
+    let unseen = "Nobody could see whether these still work: pad";
+    let refused = "echo 'Error: Refusing to load formula pad' >&2; exit 1";
+    for (linkage, expected) in [
+        (after(LACKS), Some(broken)),
+        // This one did not find it before either, and that is not of this step.
+        (LACKS.to_owned(), None),
+        // But then it lacks more.
+        (
+            format!(
+                "{}; {LACKS}",
+                "[ -e Cellar/onig/2 ] && echo 'Broken dependencies:' && echo '  onig'"
+            ),
+            Some(broken),
+        ),
+        (refused.to_owned(), Some(unseen)),
+        (after(refused), Some(unseen)),
+        (after("kill -9 $$"), Some(unseen)),
+        (
+            "echo 'System libraries:'; echo '  /usr/lib/a.dylib'".to_owned(),
+            None,
+        ),
+    ] {
+        let mac = Mac::new();
+        mac.set("linkage-pad", &linkage);
+        let report = mac.approved(&mac.planned(&["jq"]));
+        assert_eq!(ends(&report), [(StepState::Done, None)]);
+        assert_eq!(said(&report), expected, "{linkage}");
+    }
+    // The tool itself, also if Homebrew says that it went wrong.
+    let mac = Mac::new();
+    mac.set("linkage-jq", &after(LACKS));
+    let text = fs::read_to_string(mac.stand.brew("do-jq")).unwrap();
+    let text = text.replace("exit 0", "echo no link >&2; exit 1");
+    let operation = mac.planned(&["jq"]);
+    mac.set("do-jq", &text);
+    let report = mac.approved(&operation);
+    let told = said(&report).unwrap();
+    assert!(
+        told.contains("BROKEN NOW, because a library is gone: jq."),
+        "{told}"
+    );
+    assert!(told.contains("no link"), "{told}");
+}
+
+/// Homebrew reads it too, and it goes before what Fleet says.
+#[test]
+fn settings_of_homebrew_that_undo_those_of_fleet_are_refused() {
+    let mac = Mac::new();
+    for place in ["brew/etc/homebrew", "private/.homebrew"] {
+        let file = mac.stand.world.path(place).join("brew.env");
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(
+            &file,
+            "# HOMEBREW_NO_ASK=\nHOMEBREW_NO_EMOJI=1\nHOMEBREW_NO_ASKING=1\n",
+        )
+        .unwrap();
+        let operation = mac.planned(&["gh"]);
+        for line in [
+            "HOMEBREW_NO_INSTALL_CLEANUP=",
+            "  HOMEBREW_NO_AUTO_UPDATE=0",
+            "HOMEBREW_NO_INSTALL_UPGRADE=1",
+            "HOMEBREW_XDG_CONFIG_HOME=/x",
+        ] {
+            fs::write(&file, format!("HOMEBREW_NO_EMOJI=1\n{line}\n")).unwrap();
+            let refused = mac.propose_for(&update(&["gh"])).unwrap_err();
+            assert_eq!(refused.code, ErrorCode::NotPermitted, "{place} {line}");
+            let name = line.trim().split('=').next().unwrap();
+            assert!(refused.to_string().contains(name), "{refused}");
+        }
+        let blocked = mac.approved(&operation);
+        let expected = (StepState::Blocked, Some(ErrorCode::NotPermitted));
+        assert_eq!(ends(&blocked), [expected], "{place}");
+        fs::remove_file(file).unwrap();
+    }
+    assert!(mac.changes().is_empty());
+}
+
+#[test]
+fn a_tool_of_a_version_manager_is_not_missing() {
+    for path in [
+        ".volta/bin/fd",
+        ".local/share/mise/shims/fd",
+        ".asdf/shims/fd",
+        ".pyenv/shims/fd",
+        ".nvm/versions/node/v24.1.0/bin/fd",
+    ] {
+        let mac = Mac::new();
+        mac.stand.formula("fd", "3", &[], json!({}));
+        let there = mac.stand.program(&format!("private/{path}"));
+        let found = mac.stand.one(tool("fd"));
+        assert_eq!(found.state, State::Elsewhere, "{path}");
+        assert_eq!(found.found.unwrap().path, there.display().to_string());
+        assert!(mac.refused(&["fd"])[0].1.contains(path));
+    }
+}
+
+#[test]
+fn nothing_is_done_if_more_can_go_wrong_than_was_approved() {
+    let outdated = Some(ErrorCode::OutdatedPlan);
+    let refused = Some(ErrorCode::NotPermitted);
+    let another = |mac: &Mac| {
+        mac.stand.formula("another", "1", &["1"], json!({}));
+        mac.stand.keg("another", "1", &["onig"]);
+    };
+    let older = |mac: &Mac| {
+        let file = mac.stand.brew("formulae/pad");
+        let text = fs::read_to_string(&file).unwrap();
+        fs::write(
+            file,
+            text.replace(r#""outdated":false"#, r#""outdated":true"#),
+        )
+        .unwrap();
+    };
+    let taken = |mac: &Mac| drop(mac.stand.program("private/.local/bin/jq"));
+    for (change, code) in [
+        (&another as &dyn Fn(&Mac), outdated),
+        (&older, outdated),
+        (&taken, refused),
+    ] {
+        let mac = Mac::new();
+        let operation = mac.planned(&["jq"]);
+        change(&mac);
+        assert_eq!(
+            ends(&mac.approved(&operation)),
+            [(StepState::Blocked, code)]
+        );
+        assert!(mac.changes().is_empty());
+    }
+    // With less it is no worse.
+    let mac = Mac::new();
+    let operation = mac.planned(&["jq"]);
+    mac.stand.keg("pad", "1", &[]);
+    assert_eq!(ends(&mac.approved(&operation)), [(StepState::Done, None)]);
+}
+
+#[test]
+fn a_version_without_its_command_is_told() {
+    let mac = Mac::new();
+    let operation = mac.planned(&["gh"]);
+    mac.set("do-gh", &(mac.moves("gh", "2") + "rm bin/gh; exit 0"));
+    let report = mac.approved(&operation);
+    assert_eq!(ends(&report), [(StepState::Done, None)]);
+    let expected = "The command gh does not lead to it. 'brew link gh' can help";
+    assert_eq!(said(&report), Some(expected));
+}
+
+#[test]
+fn half_a_change_is_told_when_homebrew_fails() {
+    let mac = Mac::new();
+    let operation = mac.planned(&["jq"]);
+    mac.set(
+        "do-jq",
+        &(mac.moves("pad", "2") + "echo no network >&2; exit 1"),
+    );
+    let report = mac.approved(&operation);
+    assert_eq!(
+        ends(&report),
+        [(StepState::Failed, Some(ErrorCode::Internal))]
+    );
+    let error = report.error().unwrap().to_string();
+    for words in ["Changed without being planned: pad is 2 now", "no network"] {
+        assert!(error.contains(words), "{error}");
+    }
+}
+
+#[test]
+fn an_older_version_next_to_it_can_need_it_too() {
+    let mac = Mac::new();
+    // Whichever is read first.
+    mac.stand.keg("both", "1", &["onig"]);
+    mac.stand.keg("both", "2", &[]);
+    mac.stand.keg("either", "1", &[]);
+    mac.stand.keg("either", "2", &["onig"]);
+    assert!(plan(&mac.planned(&["jq"]))[0].ends_with("; pad both! either!"));
+}
+
+#[test]
+fn an_old_name_in_a_receipt_is_the_formula_of_now() {
+    let mac = Mac::new();
+    mac.stand.keg("older", "1", &["oniguruma"]);
+    symlink("../Cellar/onig/1", mac.stand.brew("opt/oniguruma")).unwrap();
+    assert!(plan(&mac.planned(&["jq"]))[0].ends_with("; pad older!"));
+}
+
+#[test]
+fn homebrew_that_does_not_end_is_stopped() {
+    let mac = Mac::new();
+    let operation = mac.planned(&["gh"]);
+    mac.set("do-gh", "sleep 5");
+    let mut hands = mac.hands();
+    hands.brew.limit = Duration::from_secs(1);
+    let approval = Approval::confirmed(&operation, clock());
+    let report = carry_out(&mac.store, &hands, &approval, &clock, &mut |_| ()).unwrap();
+    assert_eq!(ends(&report)[0].0, StepState::Unknown);
+    let error = report.error().unwrap();
+    assert_eq!(error.code, ErrorCode::TimedOut, "{error}");
 }
