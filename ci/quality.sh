@@ -22,18 +22,21 @@ cp -R Cargo.toml Cargo.lock src benches "$whole/"
   echo 'extern crate self as fleet;'
   sed -nE 's/^(pub )?mod /mod /p' src/lib.rs
   cat src/main.rs
-} >"$whole/main.rs"
-mv "$whole/main.rs" "$whole/src/main.rs"
+} >"$whole/src/main.rs"
 rm "$whole/src/lib.rs"
 CARGO_TARGET_DIR=$target/quality RUSTFLAGS="-D dead_code" \
   cargo check --quiet --locked --manifest-path "$whole/Cargo.toml" --bin fleet || failed=1
+# It is a copy too, and the next check could find it.
+rm -rf "$whole"
 
 # The versions of this tool can count differently, so the limits belong to this one.
 version=0.2.1
 tools=$target/quality/tools
 if [ "$("$tools/bin/cargo-dupes" --version 2>/dev/null | awk '{print $NF}')" != "$version" ]; then
-  cargo install --quiet --locked --root "$tools" --target-dir "$target/quality/build" \
-    "cargo-dupes@$version"
+  # A warning in there is not ours.
+  RUSTFLAGS="" cargo install --quiet --locked --root "$tools" \
+    --target-dir "$target/quality/build" "cargo-dupes@$version"
+  rm -rf "$target/quality/build"
 fi
 
 # Usage: copies NAME [LIMIT AND FOLDER...]

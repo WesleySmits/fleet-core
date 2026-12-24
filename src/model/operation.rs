@@ -964,7 +964,7 @@ mod tests {
         let task = |uuid: &str| {
             Task::DeleteSnapshot(SnapshotTask {
                 volume: volume(5, DATA),
-                uuid: uuid.to_ascii_lowercase(),
+                uuid: uuid.to_owned(),
                 name: NAME.into(),
                 moment: None,
             })
