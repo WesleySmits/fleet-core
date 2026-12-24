@@ -1,0 +1,651 @@
+//! Adds another computer in one go: looks what is there, pairs with it and writes it into
+//! the configuration. `docs/pairing.md` explains it for people.
+//!
+//! [`plan`] only looks. [`Plan::carry_out`] does what is missing, in an order in which every
+//! step is worth something without the next one, and the configuration comes last. So after
+//! any failure the next plan has what is left.
+
+mod look;
+
+use std::collections::BTreeMap;
+use std::net::IpAddr;
+use std::path::Path;
+
+use serde::{Deserialize, Serialize};
+
+pub use look::{Facts, Place, Program, Seen};
+
+use crate::config::{self, Draft, Drafted, Entry, Location, extend};
+use crate::contract::{Message, decode, encode};
+use crate::error::{Error, ErrorCode, quoted};
+use crate::model::{Change, Desired, DesiredTarget, Platform, ProductId, Route, TargetId};
+use crate::pair::{Invitation, Invited, Present};
+use crate::plan::is_here;
+use crate::products::to_look_for;
+use crate::remote::{self, LIMIT};
+use crate::ssh::{self, Way};
+use crate::sync::Synced;
+use crate::version::{PROTOCOL, ProgramVersion};
+
+/// How somebody installs Fleet, or brings it up to date.
+pub const INSTALL: &str =
+    "curl -fsSL https://github.com/WesleySmits/fleet-core/releases/latest/download/install.sh | sh";
+
+/// What somebody typed.
+#[derive(Clone, Copy)]
+pub struct Wish<'a> {
+    /// A host that `ssh` knows, or the name of a target that is there already.
+    pub host: &'a str,
+    pub name: Option<&'a TargetId>,
+    /// Absolute.
+    pub ssh_config: Option<&'a str>,
+}
+
+/// What the controller may do from now on and could not do before.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Rights {
+    pub products: BTreeMap<ProductId, String>,
+    pub instructions: BTreeMap<ProductId, String>,
+    pub changes: Vec<Change>,
+}
+
+/// A pairing that has to be made.
+#[derive(Debug)]
+pub struct Pairing {
+    invitation: Invitation,
+    pub new: Rights,
+    /// Whether this computer is the controller now.
+    pub is_again: bool,
+}
+
+/// What is missing before this computer can manage the other one.
+pub struct Plan {
+    pub target: TargetId,
+    pub route: Route,
+    pub seen: Seen,
+    pub pairing: Option<Pairing>,
+    /// The target is not in the configuration yet.
+    pub is_new: bool,
+    /// The products that the configuration does not have yet.
+    pub products: BTreeMap<ProductId, String>,
+    /// If the configuration has to change.
+    draft: Option<Box<Draft>>,
+    /// As it will be.
+    pub desired: Desired,
+}
+
+/// One thing that was done.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Step {
+    Paired,
+    /// It came in the configuration.
+    Configured,
+}
+
+/// The answer to `fleet add`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Added {
+    pub target: TargetId,
+    pub ssh: String,
+    pub computer: Facts,
+    /// Empty if everything was there already.
+    pub steps: Vec<Step>,
+    pub sync: Synced,
+}
+
+impl Message for Added {
+    const SCHEMA: &'static str = "fleet.added";
+}
+
+fn refuse<T>(code: ErrorCode, message: impl AsRef<str>) -> Result<T, Error> {
+    Err(Error::new(code, message))
+}
+
+/// Looks at the other computer and says what has to be done. Changes nothing. `tell` gets
+/// the lines for the configuration if somebody has to add them.
+pub fn plan(
+    root: &Path,
+    home: &Path,
+    location: &Location,
+    desired: &Desired,
+    wish: Wish<'_>,
+    tell: impl FnOnce(&str),
+) -> Result<Plan, Error> {
+    let known = find(desired, wish)?;
+    let local = local(root, desired)?;
+    let route = known.and_then(|(_, target)| target.route.as_ref());
+    let way = route.map_or(
+        Way {
+            host: wish.host,
+            ssh_config: wish.ssh_config,
+        },
+        Way::of,
+    );
+    let products = to_look_for(local.map(|(_, target)| target), home);
+    let seen = look::look(way, route.map(|route| route.fleet.as_str()), &products)?;
+    if seen.is_here {
+        let message = format!(
+            "{} is this computer itself. It needs no pairing: 'fleet sync' works here already",
+            way.host
+        );
+        return refuse(ErrorCode::WrongTarget, message);
+    }
+    let platform = platform(&seen, known.map(|(_, target)| target))?;
+    let target = identify(desired, &seen, wish, known.map(|(id, _)| id))?;
+    let route = match route {
+        Some(route) => route.clone(),
+        None => new_route(way, &seen)?,
+    };
+    is_usable(&seen)?;
+
+    let mut folders = known.map_or_else(BTreeMap::new, |(_, target)| target.products.clone());
+    let mut new = BTreeMap::new();
+    for (name, place) in &seen.products {
+        let is_used = |folder: &String| folder.eq_ignore_ascii_case(&place.skills);
+        if !folders.contains_key(name) && !folders.values().any(is_used) {
+            folders.insert(name.clone(), place.skills.clone());
+            new.insert(name.clone(), place.skills.clone());
+        }
+    }
+    let files = files(known.map(|(_, target)| target), &seen, &folders);
+
+    let is_new = known.is_none();
+    let draft = match is_new || !new.is_empty() {
+        true => Some(draft(
+            location,
+            &Entry {
+                target: &target,
+                is_new: is_new.then_some((platform, &route)),
+                products: &new,
+                like: local.map(|(id, _)| id),
+            },
+            tell,
+        )?),
+        false => None,
+    };
+    let desired = draft
+        .as_ref()
+        .map_or(desired, |draft| &draft.desired)
+        .clone();
+    let mut plan = Plan {
+        pairing: None,
+        target,
+        route,
+        seen,
+        is_new,
+        products: new,
+        draft,
+        desired,
+    };
+    plan.pairing = pairing(root, &plan, folders, files)?;
+    Ok(plan)
+}
+
+/// The target that this is about, if it is in the configuration.
+fn find<'a>(
+    desired: &'a Desired,
+    wish: Wish<'_>,
+) -> Result<Option<(&'a TargetId, &'a DesiredTarget)>, Error> {
+    let goes_there = |target: &DesiredTarget| {
+        let route = target.route.as_ref();
+        route.is_some_and(|route| route.host == wish.host)
+    };
+    let mut same = desired
+        .targets
+        .iter()
+        .filter(|(_, target)| goes_there(target));
+    let named = |id: &TargetId| desired.targets.get_key_value(id);
+    let known = match wish.name {
+        Some(name) => match (named(name), same.next()) {
+            (Some((id, target)), _) if goes_there(target) || wish.host == id.as_str() => {
+                Some((id, target))
+            }
+            (Some((id, _)), _) => return Err(taken(desired, id)),
+            (None, Some((id, _))) => {
+                let message = format!(
+                    "{} is in the configuration already, as {id}; leave out --name",
+                    wish.host
+                );
+                return refuse(ErrorCode::NameConflict, message);
+            }
+            (None, None) => None,
+        },
+        None => match wish.host.parse().ok().and_then(|id| named(&id)) {
+            Some(known) => Some(known),
+            None => match (same.next(), same.next()) {
+                (Some((one, _)), Some((other, _))) => {
+                    let message =
+                        format!("{} can be {one} or {other}; choose with --name", wish.host);
+                    return refuse(ErrorCode::NameConflict, message);
+                }
+                (one, _) => one,
+            },
+        },
+    };
+    let Some((id, target)) = known else {
+        return Ok(None);
+    };
+    let Some(route) = &target.route else {
+        let message = format!(
+            "{id} is the name of this computer in the configuration; give the other one a name \
+             with --name"
+        );
+        return refuse(ErrorCode::NameConflict, message);
+    };
+    if wish
+        .ssh_config
+        .is_some_and(|given| route.ssh_config.as_deref() != Some(given))
+    {
+        let message = format!(
+            "{id} is in the configuration already, with another 'ssh_config'; leave out \
+             --ssh-config, or change it in fleet.toml first"
+        );
+        return refuse(ErrorCode::NameConflict, message);
+    }
+    Ok(Some((id, target)))
+}
+
+fn taken(desired: &Desired, id: &TargetId) -> Error {
+    let route = desired
+        .targets
+        .get(id)
+        .and_then(|target| target.route.as_ref());
+    let what = route.map_or("this computer".into(), |route| {
+        format!("the computer behind 'ssh {}'", route.host)
+    });
+    let message = format!(
+        "{id} is the name of {what} in the configuration already; give this one another name with \
+         --name, or change 'ssh' in fleet.toml first if it is the same one"
+    );
+    Error::new(ErrorCode::NameConflict, message)
+}
+
+/// This computer in the configuration.
+fn local<'a>(
+    root: &Path,
+    desired: &'a Desired,
+) -> Result<Option<(&'a TargetId, &'a DesiredTarget)>, Error> {
+    let targets = desired.targets.iter();
+    let mut here = targets.filter(|(id, _)| is_here(root, desired, id).is_ok());
+    match (here.next(), here.next()) {
+        (Some((one, _)), Some((other, _))) => {
+            let message = format!(
+                "this computer can be {one} or {other}; run 'fleet sync --target ID' once with \
+                 the one that it is"
+            );
+            refuse(ErrorCode::WrongTarget, message)
+        }
+        (one, _) => Ok(one),
+    }
+}
+
+fn platform(seen: &Seen, known: Option<&DesiredTarget>) -> Result<Platform, Error> {
+    let found = match &seen.platform {
+        Ok(name) | Err(name) => name,
+    };
+    let platform = Platform::ALL.into_iter().find(|p| p.name() == found);
+    match (platform, known) {
+        (None, _) => {
+            let message = format!(
+                "Fleet does not run on that computer, which is {}",
+                quoted(found)
+            );
+            refuse(ErrorCode::InvalidValue, message)
+        }
+        (Some(platform), Some(known)) if known.platform != platform => {
+            let message = format!(
+                "that computer is {}, and the configuration says {}",
+                platform.name(),
+                known.platform.name()
+            );
+            refuse(ErrorCode::WrongTarget, message)
+        }
+        (Some(platform), _) => Ok(platform),
+    }
+}
+
+/// How this target is called. A computer that has a name keeps it.
+fn identify(
+    desired: &Desired,
+    seen: &Seen,
+    wish: Wish<'_>,
+    known: Option<&TargetId>,
+) -> Result<TargetId, Error> {
+    let wanted = known.or(wish.name);
+    let Some((name, owner)) = &seen.identity else {
+        let name = match wanted {
+            Some(name) => name.clone(),
+            None => named_after(wish.host)?,
+        };
+        return match known.is_none() && desired.targets.contains_key(&name) {
+            true => Err(taken(desired, &name)),
+            false => Ok(name),
+        };
+    };
+    if *owner != desired.owner {
+        let message = format!(
+            "Fleet there belongs to {owner}, and this configuration to {}",
+            desired.owner
+        );
+        return refuse(ErrorCode::ForeignOwner, message);
+    }
+    if wanted.is_some_and(|wanted| wanted != name) {
+        let how = match known {
+            Some(known) => format!("change the name {known} in fleet.toml to {name}"),
+            None => format!("use --name {name}"),
+        };
+        let message = format!("Fleet there is called {name} already; {how}");
+        return refuse(ErrorCode::WrongTarget, message);
+    }
+    if known.is_none() && desired.targets.contains_key(name) {
+        return Err(taken(desired, name));
+    }
+    Ok(name.clone())
+}
+
+fn named_after(host: &str) -> Result<TargetId, Error> {
+    let host = host.split_once('@').map_or(host, |(_, host)| host);
+    let name = match host.parse::<IpAddr>() {
+        Ok(_) => None,
+        Err(_) => remote::name_from(host).ok(),
+    };
+    name.ok_or_else(|| {
+        let message = format!("{host} gives no name for that computer; choose one with --name");
+        Error::new(ErrorCode::InvalidValue, message)
+    })
+}
+
+fn new_route(way: Way<'_>, seen: &Seen) -> Result<Route, Error> {
+    let fleet = config::remote_program(&seen.path).map_err(|e| {
+        let message = format!(
+            "Fleet there would be {}, and that cannot be in the configuration: {e}",
+            quoted(&seen.path)
+        );
+        Error::new(e.code, message)
+    })?;
+    Ok(Route {
+        host: way.host.to_owned(),
+        fleet,
+        ssh_config: way.ssh_config.map(str::to_owned),
+    })
+}
+
+/// Refuses if Fleet has to come there first, or a newer one here or there.
+fn is_usable(seen: &Seen) -> Result<(), Error> {
+    if seen.is_noisy {
+        let message = "the shell on that computer prints a text before every command, and Fleet \
+                       cannot work through that. Let its startup files print only in a terminal, \
+                       such as with '[ -t 1 ]' before it in ~/.zshenv or ~/.bashrc, and then run \
+                       the same command again";
+        return refuse(ErrorCode::InvalidMessage, message);
+    }
+    let path = quoted(&seen.path);
+    let again = "and then run the same command again";
+    let version = match &seen.program {
+        Program::Missing => {
+            let message = format!(
+                "Fleet is not on that computer yet: {path} does not exist. Install it there with \
+                 '{INSTALL}', {again}"
+            );
+            return refuse(ErrorCode::NotInstalled, message);
+        }
+        Program::Foreign => {
+            let message = format!(
+                "{path} on that computer is not a program of Fleet, so it stays. Move it away \
+                 there, {again}"
+            );
+            return refuse(ErrorCode::NotManaged, message);
+        }
+        Program::Fleet(None) => {
+            let message = format!("Fleet at {path} on that computer does not start");
+            return refuse(ErrorCode::NotInstalled, message);
+        }
+        Program::Fleet(Some(version)) => version,
+    };
+    let ours = ProgramVersion::current();
+    let theirs = quoted(&version.program);
+    if version.protocol > PROTOCOL {
+        let message = format!(
+            "Fleet {theirs} on that computer is too new for this one, which is {}. Update Fleet \
+             here with '{INSTALL}', {again}",
+            ours.program
+        );
+        return refuse(ErrorCode::UnsupportedVersion, message);
+    }
+    if is_older(&version.program, &ours.program) {
+        let message = format!(
+            "Fleet {theirs} at {path} on that computer is older than this one, which is {}. Update \
+             it there with '{INSTALL}', {again}",
+            ours.program
+        );
+        return refuse(ErrorCode::UnsupportedVersion, message);
+    }
+    Ok(())
+}
+
+/// Not if one of them has another form than `1.2.3`, because then nobody can tell.
+fn is_older(version: &str, than: &str) -> bool {
+    let numbers = |text: &str| {
+        let parts = text.split('.').map(|part| part.parse::<u32>().ok());
+        parts.collect::<Option<Vec<_>>>()
+    };
+    let pair = numbers(version).zip(numbers(than));
+    pair.is_some_and(|(version, than)| version < than)
+}
+
+/// The instruction files that the pairing has to allow: of every product, whether or not
+/// the configuration has instructions for it. So those can come later without a new yes.
+fn files(
+    known: Option<&DesiredTarget>,
+    seen: &Seen,
+    products: &BTreeMap<ProductId, String>,
+) -> BTreeMap<ProductId, String> {
+    let known = known.into_iter().flat_map(|target| &target.instructions);
+    let known = known.map(|(name, given)| (name.clone(), given.file.clone()));
+    let mut files: BTreeMap<_, _> = known.collect();
+    for (name, place) in &seen.products {
+        let Some(file) = &place.instructions else {
+            continue;
+        };
+        let is_used = |other: &String| other.eq_ignore_ascii_case(file);
+        if products.contains_key(name) && !files.contains_key(name) && !files.values().any(is_used)
+        {
+            files.insert(name.clone(), file.clone());
+        }
+    }
+    files
+}
+
+fn draft(
+    location: &Location,
+    entry: &Entry<'_>,
+    tell: impl FnOnce(&str),
+) -> Result<Box<Draft>, Error> {
+    match extend(location, entry)? {
+        Drafted::Fits(draft) => Ok(draft),
+        Drafted::ByHand { lines, reason } => {
+            tell(&format!(
+                "Add this to {}:\n\n{lines}\n",
+                quoted(&location.path)
+            ));
+            let message = format!(
+                "nothing was changed: the lines for {} cannot be added to the configuration as \
+                 text ({reason}). They are on standard error. Add them yourself, and run the same \
+                 command again",
+                entry.target
+            );
+            refuse(ErrorCode::InvalidValue, message)
+        }
+    }
+}
+
+/// `None` if the pairing that both have allows all of this and works.
+fn pairing(
+    root: &Path,
+    plan: &Plan,
+    products: BTreeMap<ProductId, String>,
+    instructions: BTreeMap<ProductId, String>,
+) -> Result<Option<Pairing>, Error> {
+    let there = &plan.seen.present;
+    let ours = remote::enrolled(root, &plan.target);
+    let ours = ours.filter(|ours| *there == Present::Pairing(ours.pairing.clone()));
+    let is_again = ours.is_some();
+    let new = match &ours {
+        Some(ours) => {
+            let news = |wanted: &BTreeMap<ProductId, String>, had: &BTreeMap<ProductId, String>| {
+                let wanted = wanted
+                    .iter()
+                    .filter(|(name, path)| had.get(*name) != Some(*path));
+                wanted
+                    .map(|(name, path)| (name.clone(), path.clone()))
+                    .collect()
+            };
+            let changes = Change::ALL
+                .into_iter()
+                .filter(|change| !ours.changes.contains(change));
+            Rights {
+                products: news(&products, &ours.products),
+                instructions: news(&instructions, &ours.instructions),
+                changes: changes.collect(),
+            }
+        }
+        None => Rights {
+            products: products.clone(),
+            instructions: instructions.clone(),
+            changes: Change::ALL.to_vec(),
+        },
+    };
+    if ours.is_some_and(|ours| ours.products == products)
+        && new == Rights::default()
+        && remote::knows(root, &plan.desired, &plan.target)?
+    {
+        return Ok(None);
+    }
+    Ok(Some(Pairing {
+        invitation: Invitation {
+            target: plan.target.clone(),
+            owner: plan.desired.owner.clone(),
+            products,
+            instructions,
+            changes: Change::ALL.to_vec(),
+            replaces: there.clone(),
+        },
+        new,
+        is_again,
+    }))
+}
+
+impl Plan {
+    /// Whether nothing is missing.
+    pub fn is_done(&self) -> bool {
+        self.pairing.is_none() && self.draft.is_none()
+    }
+
+    /// Does what is missing. Every error says what is there then, and how to go on.
+    pub fn carry_out(&self, root: &Path) -> Result<Vec<Step>, Error> {
+        let id = &self.target;
+        let stopped = |e: Error, state: &str| {
+            let message = format!("{e}. {state} To go on, run the same command again");
+            Error::new(e.code, message)
+        };
+        if let Some(draft) = &self.draft {
+            let current = draft.is_current();
+            current.map_err(|e| stopped(e, "Nothing was changed."))?;
+        }
+        let mut steps = Vec::new();
+        if let Some(pairing) = &self.pairing {
+            remote::can_accept(root, &self.desired, id)
+                .map_err(|e| stopped(e, "Nothing was changed."))?;
+            let invited = self.invite(&pairing.invitation).map_err(|e| {
+                let state = "No pairing was changed. An offer that nobody can use can be left \
+                             there, for ten minutes.";
+                stopped(e, state)
+            })?;
+            remote::accept(root, &self.desired, id, &invited.code, LIMIT).map_err(|e| {
+                let state = "Whether the pairing is there now is not certain, and one from before \
+                             can have ended.";
+                stopped(e, state)
+            })?;
+            steps.push(Step::Paired);
+        }
+        if let Some(draft) = &self.draft {
+            let state = format!("The pairing with {id} is right, and the configuration is not.");
+            draft.save().map_err(|e| stopped(e, &state))?;
+            steps.push(Step::Configured);
+        }
+        Ok(steps)
+    }
+
+    /// Lets the other computer make an offer. Whoever can log in there can do everything
+    /// that this offer allows already. The code is only in this answer, and no error may
+    /// have a part of that.
+    fn invite(&self, invitation: &Invitation) -> Result<Invited, Error> {
+        let mut line = encode(invitation)?;
+        line.push(b'\n');
+        let there = format!("{} pair invite --json", self.route.fleet);
+        let invited = ssh::ask(Way::of(&self.route), &there, &line, LIMIT, invited)?;
+        // Before the code is used, because that ends the pairing of before.
+        let wanted = &self.desired.targets[&self.target];
+        let offered = &invited.enrolment;
+        offered.check(&self.target, &self.desired.owner, wanted)?;
+        for (name, file) in &invitation.instructions {
+            offered.check_instructions(name, file)?;
+        }
+        Ok(invited)
+    }
+}
+
+fn invited(answer: &[u8]) -> Result<Invited, Error> {
+    // A login script can print a text first, also without a new line after it.
+    let start = b"{\"data\":";
+    let mut parts = answer.windows(start.len());
+    let at = parts.position(|part| part == start);
+    let rest = &answer[at.unwrap_or(answer.len())..];
+    let document = rest.split(|b| *b == b'\n').next().unwrap_or_default();
+    if let Ok(invited) = decode(document) {
+        return Ok(invited);
+    }
+    Err(match decode::<Error>(document) {
+        Ok(e) => Error::new(e.code, format!("the computer there says: {e}")),
+        Err(_) => {
+            let message = "Fleet there does not make an offer. The key can be limited to one \
+                           command there, or that Fleet is another one than this";
+            Error::new(ErrorCode::InvalidMessage, message)
+        }
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_name_comes_from_the_first_part_of_the_host() {
+        let name = |host| named_after(host).map(String::from).ok();
+        for (host, expected) in [
+            ("laptop", Some("laptop")),
+            ("alice@Alices-MacBook.example.com", Some("alices-macbook")),
+            ("Alices_Mac--Book.", Some("alices-mac-book")),
+            ("alice@192.0.2.7", None),
+            ("__", None),
+        ] {
+            assert_eq!(name(host).as_deref(), expected, "{host}");
+        }
+    }
+
+    #[test]
+    fn only_a_version_that_can_be_compared_is_older() {
+        for (version, than, expected) in [
+            ("0.1.0", "0.2.0", true),
+            ("0.9.0", "0.10.0", true),
+            ("0.2.0", "0.2.0", false),
+            ("1.0.0", "0.9.9", false),
+            ("0.1.0-dev", "0.2.0", false),
+            ("", "0.2.0", false),
+        ] {
+            assert_eq!(is_older(version, than), expected, "{version} {than}");
+        }
+    }
+}

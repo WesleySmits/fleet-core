@@ -60,7 +60,7 @@ desk
   placed: alice/instructions for codex
 ```
 
-They are placed like a skill: `AGENTS.md` becomes a symbolic link to a read-only copy that Fleet keeps. So looking first, taking over a link and undoing work in the same way. Another computer needs a pairing that [names the file](pairing.md#pair).
+They are placed like a skill: `AGENTS.md` becomes a symbolic link to a read-only copy that Fleet keeps. So looking first, taking over a link and undoing work in the same way. Another computer needs a pairing that [names the file](pairing.md#pair-by-hand).
 
 - **Your own file stays.** If there is an `AGENTS.md` that is not a link, Fleet refuses it and changes nothing. Put its text in a part, move the file away and run `sync` again. If the parts give exactly the text of the file, [`--same`](#take-over-what-is-exactly-the-same) does that move for you.
 - **Edit the parts, not the placed file.** Some editors put a new file in the place of the link. That one is yours from then on, and `sync` refuses to replace it. If somebody changes the read-only copy itself, `sync` says `modified-release` and leaves that alone too.

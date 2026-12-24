@@ -2,12 +2,56 @@
 
 Pairing lets one computer, the **controller**, ask another one, the **target**, how it is, and [bring skills to it](remote.md). You do it once. After that it works from the controller, over the SSH connection that you already have.
 
+**The short way is one command on the controller, [`fleet add`](#add-a-computer).** The rest of this page is what it does, and how to do that by hand.
+
+## Add a computer
+
+```sh
+fleet add alice@laptop.example.com
+```
+
+Give what you would type after `ssh`. Fleet looks what is there and changes nothing. Then it shows which computer it is, which tools with an AI agent it has, what this computer may do there from then on, and what comes in your configuration. After one `yes` it:
+
+1. pairs both computers. Nobody sees or types a code
+2. adds the target to the end of `fleet.toml`, and leaves every other byte of it alone. The new target gets the profiles that this computer has
+3. places the skills there, as `fleet sync --target laptop` does
+
+An agent can [pass on your yes](operations.md#pass-on-a-yes) with `--yes CODE`.
+
+| Option | For |
+|---|---|
+| `--name laptop` | Another name than the first part of the host. An address, such as `192.0.2.7`, always needs one |
+| `--ssh-config FILE` | A route with its own SSH configuration. It comes in the configuration as `ssh_config` |
+| `--config PATH` | [Another configuration](configuration.md#which-file-is-used) |
+
+**Run it again whenever you like.** If it stopped halfway, it does what is left. If everything is right, it asks nothing and only syncs. If something is new, such as another tool there or a kind of change that this version of Fleet added, it shows only that and asks once. So this is also how you allow more to a computer that you paired by hand.
+
+What it needs:
+
+- a configuration on this computer, with or without a target for this computer itself
+- `ssh` to that computer without a question, see [below](#before-you-start)
+- a Fleet there that is not older than this one, at `~/.local/bin/fleet`, or at the path in the configuration if the target is in it already
+
+It finds these tools, by the folder in the home folder there. Products of this computer in the configuration count too, under the name and at the place that they have in it.
+
+| Tool | Is there if this exists | Skills | General instructions |
+|---|---|---|---|
+| `claude` | `~/.claude` | `~/.claude/skills` | `~/.claude/CLAUDE.md` |
+| `codex` | `~/.codex` | `~/.agents/skills` | `~/.codex/AGENTS.md` |
+| `antigravity` | `~/.gemini` | `~/.gemini/config/skills` | `~/.gemini/GEMINI.md` |
+
+The one `yes` allows everything under [what the target allows](#what-the-target-allows), with the instruction files of all these tools, also if your configuration has no instructions yet. What cannot be undone still asks each time. If that computer is paired with another controller, Fleet says so, and the new pairing ends that one.
+
+`fleet add` puts no general instructions in the configuration for the new target. [Add them yourself](configuration.md#general-instructions).
+
+If the configuration has a form that nothing can be added to at the end, Fleet changes nothing and prints the lines on standard error. Put them in the file and run the same command again.
+
 ## Before you start
 
 - `ssh laptop` works on the controller without a question, for example with a key in an agent. The same goes for every jump host on the way. Fleet asks for no password and confirms no unknown host. Log in once by hand first, so that you can check the host keys.
 - The controller has OpenSSH 8.7 or later, see `ssh -V`. An older `ssh` does not know some of the options that Fleet gives it, and stops with an error. The target can have an older one.
 - Fleet is installed on both computers.
-- [The configuration](configuration.md) on the controller has the target:
+- [The configuration](configuration.md) on the controller has the target. `fleet add` writes this by itself:
 
 ```toml
 [targets.laptop]
@@ -21,7 +65,7 @@ profiles = ["work"]
 skills = "/home/example/.codex/skills"
 ```
 
-## Pair
+## Pair by hand
 
 1. On the **target**, in a terminal:
 
@@ -57,7 +101,7 @@ Without asking on the target again, the controller may:
 - carry out plans that the owner allows on the controller, with a `yes` or with [the configuration](sync.md#the-configuration-is-the-permission), only in the folders of the offer. With [`--take-over`](sync.md#take-over-links-that-something-else-made) such a plan can also replace a symbolic link there that Fleet did not make, and with that or [`--same`](sync.md#take-over-what-is-exactly-the-same) a folder or file that is exactly the same. That computer then keeps it. See [what a controller can change](worker.md#what-a-controller-can-change). Leave out `--product` if you do not want that; the configuration then has no products for this target either
 - place general instructions in the same way, only in exactly the files of the offer. Without `--instructions` there are none
 
-A folder with an instruction file is not a folder for skills: being allowed to place `~/.codex/AGENTS.md` allows no other file or link in `~/.codex`. The offer shows each file before you type `yes`. **A pairing from before this existed allows no instructions.** Skills still arrive, and each instruction file is refused with `not-permitted` and what to run. Offer again with everything that the pairing had, and `--instructions`.
+A folder with an instruction file is not a folder for skills: being allowed to place `~/.codex/AGENTS.md` allows no other file or link in `~/.codex`. The offer shows each file before you type `yes`. **A pairing from before this existed allows no instructions.** Skills still arrive, and each instruction file is refused with `not-permitted` and what to run. Run `fleet add laptop` on the controller, or offer again with everything that the pairing had, and `--instructions`.
 
 **Other changes need a permission of their own.** With `--allow-changes` the controller may also:
 
@@ -76,11 +120,13 @@ A target has one controller. A new pairing replaces the old one. The controller 
 
 ## An offer without a person at the target
 
-Whoever can log in on the target with a full SSH account can do everything there that its user can, also write the files of a pairing. So a question at the target protects nothing against somebody with that access. For that case there is a command that another Fleet starts over SSH, `fleet pair invite --json`. It is not in `fleet help`, because it is of no use to a person.
+Whoever can log in on the target with a full SSH account can do everything there that its user can, also write the files of a pairing. So a question at the target protects nothing against somebody with that access. For that case there is a command that another Fleet starts over SSH, `fleet pair invite --json`. `fleet add` uses it. It is not in `fleet help`, because it is of no use to a person.
 
 It reads one `fleet.pair-invitation` on one line of standard input: which computer it is for, the target, the owner, the folders, the instruction files, the other changes, and which pairing is there now. Then it makes the folders that do not exist, stores the same offer as `fleet pair offer`, and answers with one `fleet.pair-invited`. That has the code, and nothing else ever shows it. The pairing that was there keeps working until the code is used. If there is another one than the controller expects, there is no offer (`busy`).
 
 Two computers can answer to one name. So the first thing that it compares is which computer this is: the random ID of the installation of Fleet, if it had one when the controller looked, and the ID that the system gives to the time since it started. A computer with a copy of the disk has the first one too, and not the second. If one of them differs, it changes nothing and says so (`wrong-target`). That also happens if the computer started again after the controller looked at it.
+
+The answer with the code goes through the login shell on the target and the encrypted connection. A shell there that records what its commands print can record the code. It works once, and `fleet add` uses it right away.
 
 **The worker cannot do this.** If you limit a key to `fleet worker`, with `command="…"` in `authorized_keys`, whoever has that key can use the pairing that you made and never give itself another one.
 
@@ -129,7 +175,7 @@ Only you can read these files (mode 0600). Fleet changes nothing in `~/.ssh`, op
   - `NoHostAuthenticationForProxyCommand yes`, which the `ssh` of macOS has, skips the check of the host key behind a `ProxyCommand`.
   - A jump host (`ProxyJump`) gets a second `ssh`, and only your configuration decides how that one checks keys. With `StrictHostKeyChecking accept-new` or `no` it accepts an unknown jump host. If it wants to ask you something, the answer is no.
 - **The name of the controller is only a label.** It is the name that this computer has as a target, or else its host name. The target shows it to people.
-- **A lost connection leaves the outcome of `accept` open.** Fleet says `outcome-unknown` and stores nothing on the controller. Make a new offer. That replaces whatever the target did.
+- **A lost connection leaves the outcome of `accept` open.** Fleet says `outcome-unknown` and stores nothing on the controller. Run `fleet add` or make a new offer. That replaces whatever the target did.
 - **Fleet leaves no process behind when it ends by itself**, also after an error or its time limit. This does not hold for everything:
   - If Fleet is killed from outside, `ssh` sees the end of its input, and then the worker ends too. With a target that is silent, `ssh` gives up after about a minute.
   - A `ProxyCommand` of yours that goes on after its connection was closed is not stopped.
@@ -137,6 +183,19 @@ Only you can read these files (mode 0600). Fleet changes nothing in `~/.ssh`, op
 - **If you kill Fleet from outside while it waits for the code**, the terminal can stay without echo. Type `stty sane`. Ctrl-C puts it back.
 
 ## When it does not work
+
+`fleet add` says in each message what is there at that moment, and that you can run the same command again. It ends with the exit code of [the sync](sync.md#for-programs) if it came that far. Some of its own answers:
+
+| Code | Exit code | What to do |
+|---|---|---|
+| `not-installed` | 5 | Install Fleet there, with the command in the message |
+| `unsupported-version` | 3 | Update the older of the two |
+| `not-managed` | 5 | There is something else than Fleet at the place for it. It is never started or replaced |
+| `name-conflict` | 3 | Choose another name with `--name`. The message says which computer has this one |
+| `invalid-message` | 3 | The other side gives no usable answer, for example because the key may only run one command there. Or its shell prints a text before every command. Let its startup files do that only in a terminal |
+| `busy` | 5 | The configuration, or the pairing there, was changed while you read the question. Look again |
+
+By hand:
 
 `fleet pair accept` stops after 30 seconds without a connection and proof, and after another 30 seconds without an answer to the code. `fleet status --target … --refresh` takes at most 5 seconds in total, whatever the other computer does: connecting, the proof and the measurement get 4.5 seconds together, and the rest is for ending `ssh`. If `ssh` said something, it is in the message.
 

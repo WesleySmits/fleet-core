@@ -82,7 +82,7 @@ skills = "/Users/example/.claude/skills"
 profiles = ["writing"]          # may be left out
 ```
 
-A target that is another computer has `transport = "ssh"` and says how to get there. Then [pair with it](pairing.md) once.
+A target that is another computer has `transport = "ssh"` and says how to get there. [`fleet add`](pairing.md#add-a-computer) writes this and pairs with it. If you write it yourself, run that after it, or [pair by hand](pairing.md#pair-by-hand).
 
 ```toml
 [targets.laptop]

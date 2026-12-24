@@ -2,7 +2,7 @@ use std::env::var_os;
 use std::fmt::Write as _;
 use std::io::{self, Write as _};
 
-use fleet::config::pin;
+use fleet::config::{Location, Pinned, pin};
 use fleet::error::{Error, ErrorCode, quoted};
 use fleet::model::{RunId, TakeOver};
 use fleet::store::{Lock, Store, state_root};
@@ -31,30 +31,47 @@ pub fn run(mut args: lexopt::Parser) -> Result<Reply, Error> {
             other => return Err(usage(other.unexpected())),
         }
     }
-    let root = state_root(|name| var_os(name))?;
-    let store = Store::open(&root)?;
-    let _alone = alone(&store)?;
-    let pinned = pin(&config::locate(option)?)
-        .map_err(|e| Error::new(e.code, format!("{e}; no skill was placed")))?;
-    let Some(desired) = &pinned.checked.desired else {
-        let mut reply = config::pinned(pinned)?;
-        reply.text += "No skill was placed.\n";
-        return Ok(reply);
-    };
-    let sources = pinned.checked.folder.to_string_lossy();
     let wish = Wish {
         only: target.as_ref(),
         take_over,
         is_dry_run,
         remove: None,
     };
+    match place(&config::locate(option)?, wish)? {
+        Placed::Synced(synced) => reply(&synced, Did::Place),
+        Placed::Nothing(pinned) => {
+            let mut reply = config::pinned(*pinned)?;
+            reply.text += "No skill was placed.\n";
+            Ok(reply)
+        }
+    }
+}
+
+pub enum Placed {
+    Synced(Synced),
+    /// The configuration cannot be used. This says why.
+    Nothing(Box<Pinned>),
+}
+
+/// Brings the lock file in line with the folders of the skills, and then the computers
+/// with the configuration.
+pub fn place(location: &Location, wish: Wish<'_>) -> Result<Placed, Error> {
+    let root = state_root(|name| var_os(name))?;
+    let store = Store::open(&root)?;
+    let _alone = alone(&store)?;
+    let pinned =
+        pin(location).map_err(|e| Error::new(e.code, format!("{e}; no skill was placed")))?;
+    let Some(desired) = &pinned.checked.desired else {
+        return Ok(Placed::Nothing(Box::new(pinned)));
+    };
+    let sources = pinned.checked.folder.to_string_lossy();
     let synced = sync(&root, &store, desired, &sources, wish, &started);
     let mut synced = synced.map_err(|e| match pinned.packages[..] {
         [] => e,
         _ => Error::new(e.code, format!("{e}; before that, fleet.lock was updated")),
     })?;
     synced.pinned = pinned.packages;
-    reply(&synced, Did::Place)
+    Ok(Placed::Synced(synced))
 }
 
 /// Says how to undo it, as soon as there can be something to undo.

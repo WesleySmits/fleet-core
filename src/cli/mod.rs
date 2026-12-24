@@ -1,6 +1,7 @@
 //! The command line. One file per command; each returns one `Reply`, which is
 //! printed as text for people or as one JSON document for programs.
 
+mod add;
 mod apply;
 mod ask;
 mod computer;
@@ -47,6 +48,11 @@ const USAGE: &str = "\
 Usage: fleet <command> [--json]
 
 Commands:
+  add HOST [--name ID] [--config PATH] [--ssh-config FILE] [--yes CODE]
+                                  Manage another computer from this one: pair with it, write it
+                                  into the configuration and place the skills there. HOST is
+                                  one that 'ssh' knows, such as alice@laptop.example.com. It
+                                  shows everything and asks once. Again, it does what is missing
   apply RUN [--yes CODE]          Show a stored plan, ask for approval and carry it out
   apply --target ID --select skill:NAME [--product ID] [--config PATH] [--yes CODE]
                                   Plan and apply in one, also on a computer behind SSH
@@ -237,6 +243,7 @@ fn run(mut args: Vec<OsString>, json: bool) -> Result<Reply, Error> {
             };
             Reply::new(&help, USAGE.into())
         }
+        Some("add") => add::run(args),
         Some("computer") => computer::run(args, json),
         Some("config") => config::run(args),
         Some("disk") => disk::run(args, json),

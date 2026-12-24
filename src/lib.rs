@@ -3,6 +3,7 @@
 //! `model` holds every decision and has no file, network or clock access.
 //! Everything else is an edge that feeds it validated values.
 
+pub mod add;
 pub mod apply;
 pub mod computer;
 pub mod config;

@@ -60,6 +60,10 @@ pub const PATIENCE: Duration = Duration::from_secs(1);
 /// How much of what `ssh` says is kept: the end, where the reason is.
 const MAX_TOLD: usize = 600;
 
+/// How much of the answer to [`ask`] is read. More than any of them needs, also with what
+/// a login script prints before it.
+const MAX_ANSWER: u64 = 256 * 1024;
+
 /// Runs the worker of this route, does the work with it, and ends it. It is gone
 /// when this returns. `limit` is the most time for the work, until it calls
 /// [`Connection::more_time`]. After it `ssh` gets `leave` to end by itself, and as
@@ -74,16 +78,65 @@ pub fn talk<T>(
     with(command, &route.host, limit, leave, work)
 }
 
+/// A computer of which nobody knows yet where Fleet is.
+#[derive(Clone, Copy)]
+pub struct Way<'a> {
+    pub host: &'a str,
+    pub ssh_config: Option<&'a str>,
+}
+
+impl<'a> Way<'a> {
+    pub fn of(route: &'a Route) -> Self {
+        Self {
+            host: &route.host,
+            ssh_config: route.ssh_config.as_deref(),
+        }
+    }
+}
+
+/// Gives this input to one command there, and all that it answers to `read`. The command
+/// has to know by itself where its input ends. The shell there sees `there`, so that may
+/// hold no text from elsewhere, except the path of Fleet.
+pub fn ask<T>(
+    way: Way<'_>,
+    there: &str,
+    input: &[u8],
+    limit: Duration,
+    read: impl FnOnce(&[u8]) -> Result<T, Error>,
+) -> Result<T, Error> {
+    let command = start(Path::new(SSH), way, there, |name| std::env::var_os(name));
+    with(command, way.host, limit, PATIENCE, |mut connection| {
+        let failed = |e| {
+            Error::new(
+                ErrorCode::Internal,
+                format!("cannot use the connection: {e}"),
+            )
+        };
+        connection.write_all(input).map_err(failed)?;
+        let mut answer = Vec::new();
+        connection
+            .take(MAX_ANSWER)
+            .read_to_end(&mut answer)
+            .map_err(failed)?;
+        read(&answer)
+    })
+}
+
 fn command(ssh: &Path, route: &Route, env: impl Fn(&str) -> Option<OsString>) -> Command {
+    // The shell there sees this text. A path has only characters that mean
+    // nothing to it.
+    let there = format!("{} worker", route.fleet);
+    start(ssh, Way::of(route), &there, env)
+}
+
+fn start(ssh: &Path, way: Way<'_>, there: &str, env: impl Fn(&str) -> Option<OsString>) -> Command {
     let mut command = Command::new(ssh);
-    if let Some(path) = &route.ssh_config {
+    if let Some(path) = way.ssh_config {
         command.arg("-F").arg(path);
     }
     command.args(["-T", "-a", "-x"]);
     command.args(OPTIONS.iter().flat_map(|option| ["-o", option]));
-    // The shell there sees this text. A path has only characters that mean
-    // nothing to it.
-    command.args(["--", &route.host, &format!("{} worker", route.fleet)]);
+    command.args(["--", way.host, there]);
     command.env_clear();
     command.envs(VARIABLES.iter().filter_map(|name| Some((name, env(name)?))));
     command.envs(NO_QUESTIONS);

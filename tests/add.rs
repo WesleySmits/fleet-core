@@ -1,0 +1,762 @@
+//! `fleet add`: from a computer that `ssh` can reach to one with the skills on it, over the
+//! real `ssh` and `sshd`.
+
+#[allow(dead_code)]
+#[path = "support/route.rs"]
+mod route;
+#[allow(dead_code)]
+mod support;
+#[allow(dead_code)]
+#[path = "support/talk.rs"]
+mod talk;
+#[allow(dead_code)]
+#[path = "support/terminal.rs"]
+mod terminal;
+#[allow(dead_code)]
+#[path = "support/world.rs"]
+mod world;
+
+use std::fs;
+use std::os::unix::fs::symlink;
+use std::path::PathBuf;
+use std::process::{Command, Output};
+
+use fleet::add::{Added, Step};
+use fleet::contract::{decode, encode};
+use fleet::error::{Error, ErrorCode};
+use fleet::model::*;
+use fleet::version::platform;
+use route::*;
+use talk::*;
+use terminal::{Done, Terminal, code_in, names};
+use world::*;
+
+/// What a script of the route starts. A normal run of the tests has no job.
+#[test]
+fn other_process() {
+    perform();
+}
+
+/// `desk` has a configuration for itself, and `laptop` has Fleet, Claude Code and Codex.
+/// They never spoke.
+struct Case {
+    two: Two,
+}
+
+impl Case {
+    fn new() -> Self {
+        let two = Two::new();
+        let text = format!(
+            "# Mine.\nschema = 1\nowner = \"alice\"\n\n[targets.desk]\nplatform = \"{}\"\n\
+             transport = \"local\"\nprofiles = [\"work\"]\n\n[targets.desk.products.codex]\n\
+             skills = \"{}\"\n\n[profiles.work]\nskills = [\"{SKILL}\"]",
+            platform(),
+            two.desk.path("private/.agents/skills").display()
+        );
+        fs::write(two.desk.path("fleet.toml"), text).unwrap();
+        for folder in [".codex", ".claude", ".local/bin"] {
+            fs::create_dir_all(two.laptop.path("private").join(folder)).unwrap();
+        }
+        let case = Self { two };
+        symlink(env!("CARGO_BIN_EXE_fleet"), case.program()).unwrap();
+        case
+    }
+
+    /// Below the home folder of the laptop.
+    fn home(&self, below: &str) -> PathBuf {
+        self.two.laptop.path("private").join(below)
+    }
+
+    fn program(&self) -> PathBuf {
+        self.home(".local/bin/fleet")
+    }
+
+    /// From now on Fleet on the laptop first does this. `$1` is its command.
+    fn first(&self, job: &str) {
+        fs::remove_file(self.program()).unwrap();
+        let text = format!(
+            "#!/bin/sh\n# fleet.run-report\n{job}\nexec '{}' \"$@\"\n",
+            env!("CARGO_BIN_EXE_fleet")
+        );
+        fs::write(self.program(), text).unwrap();
+        chmod(&self.program(), 0o755);
+    }
+
+    fn config(&self) -> String {
+        fs::read_to_string(self.two.desk.path("fleet.toml")).unwrap()
+    }
+
+    fn command_for(&self, host: &str, more: &[&str]) -> Command {
+        let config = self.two.ssh("config");
+        let args = ["add", host, "--ssh-config", config.to_str().unwrap()];
+        self.two.desk.command(&[&args, more].concat())
+    }
+
+    fn add_to(&self, host: &str, more: &[&str]) -> Output {
+        let out = self
+            .command_for(host, &[more, &["--json"]].concat())
+            .output()
+            .unwrap();
+        self.two.hide_stored();
+        self.two.print(stdout(&out) + &stderr(&out));
+        out
+    }
+
+    fn add(&self, more: &[&str]) -> Output {
+        self.add_to("laptop", more)
+    }
+
+    /// Asks for the code first, as an agent does.
+    fn add_with_yes(&self) -> (Output, Output) {
+        let asked = self.add(&[]);
+        let code = code_in(&asked);
+        (asked, self.add(&["--yes", &code]))
+    }
+
+    fn typed(&self, meanwhile: impl FnOnce(), keys: &str) -> Done {
+        let terminal = Terminal::start(self.command_for("laptop", &["--json"]));
+        assert!(terminal.wait(), "{:?}", terminal.end());
+        meanwhile();
+        terminal.answer(keys);
+        let done = terminal.end();
+        self.two.hide_stored();
+        self.two.print(done.text());
+        done
+    }
+
+    /// Everything that `fleet add` may not touch before a yes.
+    fn all(&self) -> Vec<String> {
+        let mut all = snapshot(&self.two.laptop.path("private"));
+        all.extend(self.two.settings());
+        all.push(self.config());
+        // The state folder there, with what looking does not change.
+        all.extend(self.two.desk.state());
+        all
+    }
+
+    /// Paired, configured, and the skills are there.
+    fn check(&self) {
+        let paired = self.two.paired().expect("a pairing here");
+        let there = self.two.pairing().expect("a pairing there");
+        assert_eq!(paired.enrolment.pairing, there.id);
+        assert_eq!(paired.secret.as_ref(), there.secret.as_ref());
+        assert_eq!(there.changes, Change::ALL);
+        let desired = self.two.desired();
+        let laptop = &desired.targets[&id()];
+        paired
+            .enrolment
+            .check(&id(), &desired.owner, laptop)
+            .unwrap();
+        for folder in [".agents/skills", ".claude/skills"] {
+            let found = names(&self.home(folder));
+            assert_eq!(found, ["format-note", "other"], "{folder}");
+        }
+        assert!(!self.two.laptop.root().join("offer.json").exists());
+    }
+}
+
+fn added(out: &Output) -> Added {
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    decode(&out.stdout).unwrap_or_else(|e| panic!("{e}: {out:?}"))
+}
+
+fn failed(out: &Output) -> Error {
+    let error: Error = decode(&out.stdout).unwrap_or_else(|e| panic!("{e}: {out:?}"));
+    let exit = i32::from(error.code.exit_code());
+    assert_eq!(out.status.code(), Some(exit), "{out:?}");
+    error
+}
+
+fn paths(pairs: &[(&str, PathBuf)]) -> std::collections::BTreeMap<ProductId, String> {
+    let pair = |(name, path): &(&str, PathBuf)| {
+        let path = path.to_str().unwrap().to_owned();
+        (name.parse().unwrap(), path)
+    };
+    pairs.iter().map(pair).collect()
+}
+
+#[test]
+fn one_yes_pairs_configures_and_places_the_skills() {
+    let case = Case::new();
+    let (config, settings) = (case.config(), case.two.settings());
+    let done = case.typed(|| (), "yes\n");
+    assert_eq!(done.exit, Some(0), "{done:?}");
+    assert_eq!(done.screen.matches("Type yes").count(), 1);
+    for part in [
+        "The computer behind 'ssh laptop'",
+        "in exactly these folders",
+        "stop the Docker containers that are named here.",
+        "development tools that are named here",
+        "if Fleet there finds",
+        "in the configuration",
+        case.home(".claude/CLAUDE.md").to_str().unwrap(),
+        "fleet pair revoke",
+        "Type yes to add laptop.",
+    ] {
+        assert!(done.screen.contains(part), "{part}: {}", done.screen);
+    }
+    assert!(!done.screen.contains("{") && !done.screen.contains("replaces it"));
+    let answer: Added = decode(&done.stdout).unwrap();
+    assert_eq!(answer.target, id());
+    assert_eq!(answer.steps, [Step::Paired, Step::Configured]);
+    assert_eq!(
+        answer.computer.home,
+        case.home("").to_str().unwrap().trim_end_matches('/')
+    );
+
+    case.check();
+    let text = case.config();
+    assert!(text.starts_with(&config), "{text}");
+    let folders = [
+        ("claude", case.home(".claude/skills")),
+        ("codex", case.home(".agents/skills")),
+    ];
+    let desired = case.two.desired();
+    assert_eq!(desired.targets[&id()].products, paths(&folders));
+    let there = case.two.pairing().unwrap();
+    assert_eq!(there.products, paths(&folders));
+    // The configuration has none yet, and they may come without a new yes.
+    let files = [
+        ("claude", case.home(".claude/CLAUDE.md")),
+        ("codex", case.home(".codex/AGENTS.md")),
+    ];
+    assert_eq!(there.instructions, paths(&files));
+    assert_eq!(case.two.settings(), settings);
+
+    // Again, there is nothing to ask and nothing to do.
+    let pairings = || {
+        let there = fs::read(case.two.laptop.root().join("pairing.json")).unwrap();
+        let here = fs::read(case.two.desk.root().join("paired/laptop.json")).unwrap();
+        // Not compared as a whole in an error, because the secret is in both.
+        [there, here].map(|bytes| Digest::of(&bytes))
+    };
+    let before = pairings();
+    let again = added(&case.add(&[]));
+    assert!(again.steps.is_empty(), "{again:?}");
+    assert_eq!(again.sync.id, None);
+    assert_eq!((case.config(), pairings()), (text, before));
+}
+
+#[test]
+fn an_agent_can_pass_on_the_yes_and_nothing_changes_before_that() {
+    let case = Case::new();
+    let before = case.all();
+    let out = case.add(&[]);
+    assert_eq!(failed(&out).code, ErrorCode::ApprovalRequired);
+    assert!(stderr(&out).contains("in exactly these folders"));
+    assert_eq!(case.all(), before);
+    let other = failed(&case.add(&["--yes", "00000000"]));
+    assert_eq!(other.code, ErrorCode::NotApproved);
+    let done = case.typed(|| (), "no\n");
+    assert_eq!(done.error(), ErrorCode::NotApproved);
+    assert_eq!(case.all(), before);
+
+    added(&case.add(&["--yes", &code_in(&out)]));
+    case.check();
+}
+
+/// Not on a screen, and not in an error when the answer with it is damaged.
+#[test]
+fn nobody_sees_the_code_of_the_pairing() {
+    let case = Case::new();
+    let kept = case.home("kept");
+    let keep = |end: &str| {
+        let kept = kept.display();
+        let fleet = env!("CARGO_BIN_EXE_fleet");
+        format!("if [ \"$1\" = pair ]; then '{fleet}' \"$@\" >{kept}; {end}; exit; fi")
+    };
+    let hide = || {
+        let invited: fleet::pair::Invited = decode(&fs::read(&kept).unwrap()).unwrap();
+        case.two.hide(invited.code.shown());
+        // In a document it has no dashes.
+        let code = serde_json::to_string(&invited.code).unwrap();
+        case.two.hide(code.trim_matches('"').into());
+    };
+    for damage in ["head -c 300", "sed s/pair-invited/pair-other/", "tr -d '}'"] {
+        case.first(&keep(&format!("{damage} {}", kept.display())));
+        // Only this one reads no file by itself.
+        if damage.starts_with("tr") {
+            case.first(&keep(&format!("{damage} <{}", kept.display())));
+        }
+        let (_, out) = case.add_with_yes();
+        assert_eq!(failed(&out).code, ErrorCode::InvalidMessage, "{damage}");
+        hide();
+        assert!(case.two.pairing().is_none() && case.two.paired().is_none());
+    }
+    case.first(&keep(&format!("cat {}", kept.display())));
+    added(&case.add_with_yes().1);
+    hide();
+    fs::remove_file(&kept).unwrap();
+    case.check();
+}
+
+#[test]
+fn another_controller_only_goes_after_a_yes_to_that() {
+    let case = Case::new();
+    let laptop = &case.two.laptop;
+    let other = || {
+        let offer = offered_as(laptop, "laptop", "alice");
+        case.two.hide(offer.code.shown());
+        accepted(laptop, &offer.code).unwrap()
+    };
+    // Somebody else pairs with it while the question is there.
+    let theirs = std::cell::RefCell::new(None);
+    let done = case.typed(|| *theirs.borrow_mut() = Some(other()), "yes\n");
+    assert_eq!(done.error(), ErrorCode::Busy);
+    let theirs = theirs.into_inner().unwrap().enrolment.pairing;
+    assert_eq!(case.two.pairing().unwrap().id, theirs);
+    assert!(case.two.paired().is_none() && !case.config().contains("laptop"));
+
+    let (asked, out) = case.add_with_yes();
+    let text = stderr(&asked);
+    assert!(
+        text.contains("It is paired with lab now. That ends"),
+        "{text}"
+    );
+    added(&out);
+    case.check();
+    assert_ne!(case.two.pairing().unwrap().id, theirs);
+}
+
+#[test]
+fn a_configuration_that_somebody_changes_meanwhile_stays_as_it_is() {
+    let case = Case::new();
+    let changed = case.config() + "\n# A thought.\n";
+    let write = || fs::write(case.two.desk.path("fleet.toml"), &changed).unwrap();
+    let done = case.typed(write, "yes\n");
+    assert_eq!(done.error(), ErrorCode::Busy);
+    assert!(case.two.pairing().is_none() && case.two.paired().is_none());
+    assert_eq!(case.config(), changed);
+
+    // After the look at it, and before the end.
+    let more = changed.clone() + "# Another one.\n";
+    let file = case.two.desk.path("fleet.toml");
+    case.first(&format!(
+        "[ \"$1\" = worker ] && ! [ -e {0}.once ] && {{ : >{0}.once; echo '# Another one.' >>{0}; }}",
+        file.display()
+    ));
+    let error = failed(&case.add_with_yes().1);
+    assert_eq!(error.code, ErrorCode::Busy);
+    assert!(
+        error
+            .to_string()
+            .contains("The pairing with laptop is right"),
+        "{error}"
+    );
+    assert_eq!(case.config(), more);
+
+    // What is left is only the configuration.
+    let (_, out) = case.add_with_yes();
+    assert_eq!(added(&out).steps, [Step::Configured]);
+    assert!(case.config().starts_with(&more));
+    case.check();
+}
+
+#[test]
+fn what_cannot_be_added_as_text_is_printed() {
+    let case = Case::new();
+    let (file, config) = (case.two.desk.path("fleet.toml"), case.config());
+    // Nobody can add to a table in this form.
+    let text = format!(
+        "schema = 1\nowner = \"alice\"\ntargets = {{ desk = {{ platform = \"{}\", transport = \
+         \"local\", profiles = [\"work\"], products = {{ codex = {{ skills = \"{}\" }} }} }} }}\n\n\
+         [profiles.work]\nskills = [\"{SKILL}\"]\n",
+        platform(),
+        case.two.desk.path("private/.agents/skills").display()
+    );
+    fs::write(&file, text).unwrap();
+    let before = case.all();
+
+    let out = case.add(&[]);
+    let error = failed(&out);
+    assert_eq!(error.code, ErrorCode::InvalidValue, "{error}");
+    let told = stderr(&out);
+    let lines = &told[told
+        .find("[targets.laptop]")
+        .unwrap_or_else(|| panic!("{told}"))..];
+    assert_eq!(case.all(), before);
+
+    // In a file where they fit, these lines are all that somebody has to add.
+    let config = format!("{config}\n\n{lines}");
+    fs::write(&file, &config).unwrap();
+    let (_, out) = case.add_with_yes();
+    assert_eq!(added(&out).steps, [Step::Paired]);
+    assert_eq!(case.config(), config);
+    case.check();
+}
+
+#[test]
+fn what_is_new_later_asks_one_yes_for_only_that() {
+    let case = Case::new();
+    added(&case.add_with_yes().1);
+
+    // A new tool there.
+    fs::create_dir(case.home(".gemini")).unwrap();
+    let config = case.config();
+    let (asked, out) = case.add_with_yes();
+    let text = stderr(&asked);
+    assert!(text.contains("New is that this computer may"), "{text}");
+    assert!(text.contains(".gemini/config/skills") && text.contains("GEMINI.md"));
+    assert!(
+        !text.contains("Docker") && !text.contains(".claude"),
+        "{text}"
+    );
+    assert_eq!(added(&out).steps, [Step::Paired, Step::Configured]);
+    assert!(case.config().starts_with(&config));
+    case.check();
+    assert_eq!(names(&case.home(".gemini/config/skills")).len(), 2);
+
+    // As if both sides had a version that did not know this kind of change yet.
+    let mut there = case.two.pairing().unwrap();
+    there
+        .changes
+        .retain(|change| *change != Change::UpdateTools);
+    let mut here = case.two.paired().unwrap();
+    here.enrolment.changes.clone_from(&there.changes);
+    let write = |path: PathBuf, bytes: Vec<u8>| fs::write(path, bytes).unwrap();
+    write(
+        case.two.laptop.root().join("pairing.json"),
+        encode(&there).unwrap(),
+    );
+    write(
+        case.two.desk.root().join("paired/laptop.json"),
+        encode(&here).unwrap(),
+    );
+    let (asked, out) = case.add_with_yes();
+    let text = stderr(&asked);
+    assert!(text.contains("let Homebrew install"), "{text}");
+    assert!(
+        !text.contains("Docker") && !text.contains("these folders"),
+        "{text}"
+    );
+    assert_eq!(added(&out).steps, [Step::Paired]);
+    case.check();
+
+    // The other side forgot it.
+    case.two.fleet(&case.two.laptop, &["pair", "revoke"]);
+    assert_eq!(added(&case.add_with_yes().1).steps, [Step::Paired]);
+    case.check();
+}
+
+#[test]
+fn a_connection_that_is_lost_is_no_problem_the_next_time() {
+    for (job, code) in [
+        ("[ \"$1\" = version ] && exit 1", ErrorCode::NotInstalled),
+        ("[ \"$1\" = pair ] && exit 1", ErrorCode::InvalidMessage),
+        // The offer is there, and the answer is not.
+        (
+            "[ \"$1\" = pair ] && { FLEET \"$@\" >/dev/null; exit 1; }",
+            ErrorCode::InvalidMessage,
+        ),
+        ("[ \"$1\" = worker ] && exit 1", ErrorCode::InvalidMessage),
+        (
+            "[ \"$1\" = worker ] && { FLEET \"$@\" </dev/null; exit 1; }",
+            ErrorCode::InvalidMessage,
+        ),
+    ] {
+        let case = Case::new();
+        let config = case.config();
+        case.first(&job.replace("FLEET", env!("CARGO_BIN_EXE_fleet")));
+        let out = case.add(&[]);
+        let error = match failed(&out) {
+            asks if asks.code == ErrorCode::ApprovalRequired => {
+                let error = failed(&case.add(&["--yes", &code_in(&out)]));
+                let text = error.to_string();
+                assert!(text.contains("run the same command again"), "{job}: {text}");
+                error
+            }
+            error => error,
+        };
+        assert_eq!(error.code, code, "{job}: {error}");
+        assert_eq!(case.config(), config);
+        assert!(case.two.paired().is_none());
+        if let Some(offer) = stored_offer(&case.two.laptop) {
+            case.two.hide(offer.code.shown());
+        }
+
+        case.first("");
+        added(&case.add_with_yes().1);
+        case.check();
+    }
+}
+
+/// Killed at every step of the store on one side: `here`, or there in this command. The
+/// syncing has its own tests, so what counts are the steps before that begins.
+#[cfg(feature = "crash-test")]
+fn killed_everywhere(side: &str, least: usize) {
+    let kill = |at: usize| {
+        let case = Case::new();
+        let config = case.config();
+        let yes = code_in(&case.add(&[]));
+        let mut command = case.command_for("laptop", &["--json", "--yes", &yes]);
+        match side {
+            "here" => drop(command.env("FLEET_CRASH_AT", at.to_string())),
+            _ => case.first(&format!(
+                "[ \"$1\" = {side} ] && export FLEET_CRASH_AT={at}"
+            )),
+        }
+        let out = command.output().unwrap();
+        case.two.hide_stored();
+        case.two.print(stdout(&out) + &stderr(&out));
+        if let Some(offer) = stored_offer(&case.two.laptop) {
+            case.two.hide(offer.code.shown());
+        }
+        let is_configured = case.config() != config;
+        if is_configured {
+            // Never before the pairing works.
+            let (here, there) = (case.two.paired().unwrap(), case.two.pairing().unwrap());
+            assert_eq!(here.enrolment.pairing, there.id, "{side} {at}");
+        }
+        if side != "here" {
+            case.first("");
+        }
+        let out = case.add(&[]);
+        if out.status.code() != Some(0) {
+            added(&case.add(&["--yes", &code_in(&out)]));
+        }
+        case.check();
+        !is_configured
+    };
+    let steps: Vec<usize> = (1..=MOST).collect();
+    let count = std::sync::atomic::AtomicUsize::new(0);
+    terminal::each(&steps, |at| {
+        if kill(*at) {
+            count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+    });
+    let count = count.into_inner();
+    assert!((least..MOST).contains(&count), "{side}: {count}");
+}
+
+/// More than there are steps on any side.
+#[cfg(feature = "crash-test")]
+const MOST: usize = 30;
+
+#[cfg(feature = "crash-test")]
+#[test]
+fn a_kill_here_is_no_problem_the_next_time() {
+    killed_everywhere("here", 8);
+}
+
+#[cfg(feature = "crash-test")]
+#[test]
+fn a_kill_there_while_it_offers_is_no_problem_the_next_time() {
+    killed_everywhere("pair", 5);
+}
+
+#[cfg(feature = "crash-test")]
+#[test]
+fn a_kill_there_while_it_pairs_is_no_problem_the_next_time() {
+    killed_everywhere("worker", 5);
+}
+
+#[test]
+fn a_computer_keeps_its_name_and_a_name_has_one_computer() {
+    let case = Case::new();
+    let names = |error: Error, code, part: &str| {
+        assert_eq!(error.code, code, "{error}");
+        assert!(error.to_string().contains(part), "{error}");
+    };
+    // No name can be made of an address.
+    let error = failed(&case.add_to("192.0.2.7", &[]));
+    names(error, ErrorCode::InvalidValue, "--name");
+    let error = failed(&case.add_to("desk", &[]));
+    names(error, ErrorCode::NameConflict, "--name");
+    for host in [
+        "-oProxyCommand=x",
+        "alice@-x",
+        "a;b",
+        "alice@desk@x",
+        "$(id)",
+    ] {
+        let out = case
+            .two
+            .desk
+            .command(&["add", "--json", "--", host])
+            .output();
+        let error = failed(&out.unwrap());
+        assert_eq!(error.code, ErrorCode::Usage, "{host}: {error}");
+    }
+
+    let out = case.add_to("192.0.2.7", &["--name", "laptop"]);
+    let yes = code_in(&out);
+    added(&case.add_to("192.0.2.7", &["--name", "laptop", "--yes", &yes]));
+    case.check();
+    // By its host and by its name.
+    for host in ["192.0.2.7", "laptop"] {
+        assert!(added(&case.add_to(host, &[])).steps.is_empty());
+    }
+    let error = failed(&case.add_to("192.0.2.7", &["--name", "tablet"]));
+    names(error, ErrorCode::NameConflict, "as laptop");
+    let error = failed(&case.add_to("elsewhere", &["--name", "laptop"]));
+    names(error, ErrorCode::NameConflict, "192.0.2.7");
+    // The same computer in another way.
+    let error = failed(&case.add_to("elsewhere", &["--name", "tablet"]));
+    names(error, ErrorCode::WrongTarget, "--name laptop");
+    let error = failed(&case.add_to("elsewhere", &[]));
+    names(error, ErrorCode::NameConflict, "192.0.2.7");
+}
+
+#[test]
+fn this_computer_itself_is_not_added() {
+    let case = Case::new();
+    let mut command = case.command_for("laptop", &["--json"]);
+    command.env("HOME", case.home(""));
+    let error = failed(&command.output().unwrap());
+    assert_eq!(error.code, ErrorCode::WrongTarget, "{error}");
+    assert!(
+        error.to_string().contains("this computer itself"),
+        "{error}"
+    );
+}
+
+#[test]
+fn a_program_that_is_missing_foreign_or_old_is_left_alone() {
+    let case = Case::new();
+    let version = |program: &str, major: u32| {
+        let mut version = fleet::version::ProgramVersion::current();
+        version.program = program.into();
+        version.protocol = major;
+        let line = String::from_utf8(encode(&version).unwrap()).unwrap();
+        format!("[ \"$1\" = version ] && {{ echo '{line}'; exit; }}")
+    };
+    let refused = |code, part: &str| {
+        let before = case.all();
+        let error = failed(&case.add(&[]));
+        assert_eq!(error.code, code, "{error}");
+        assert!(error.to_string().contains(part), "{error}");
+        assert_eq!(case.all(), before);
+    };
+    case.first(&version("0.0.1", 1));
+    refused(ErrorCode::UnsupportedVersion, "older than this one");
+    case.first(&version("99.0.0", 99));
+    refused(ErrorCode::UnsupportedVersion, "too new for this one");
+    fs::write(case.program(), "#!/bin/sh\ntouch \"$HOME/started\"\n").unwrap();
+    refused(ErrorCode::NotManaged, "not a program of Fleet");
+    assert!(!case.home("started").exists());
+    fs::remove_file(case.program()).unwrap();
+    refused(ErrorCode::NotInstalled, "install.sh");
+    symlink("nowhere", case.program()).unwrap();
+    refused(ErrorCode::NotManaged, "not a program of Fleet");
+}
+
+/// It can only run `fleet worker`, and may not give itself more.
+#[test]
+fn a_key_for_only_the_worker_cannot_make_an_offer() {
+    let case = Case::new();
+    let key = fs::read_to_string(case.two.ssh("user.pub")).unwrap();
+    let program = case.program();
+    let only = format!("command=\"{} worker\" {key}", program.display());
+    fs::write(case.two.ssh("authorized"), &only).unwrap();
+    let error = failed(&case.add(&[]));
+    assert_eq!(error.code, ErrorCode::InvalidMessage, "{error}");
+    assert!(
+        error.to_string().contains("limited to one command"),
+        "{error}"
+    );
+
+    // Also after it could look around.
+    fs::write(case.two.ssh("authorized"), &key).unwrap();
+    let limit = || fs::write(case.two.ssh("authorized"), &only).unwrap();
+    let done = case.typed(limit, "yes\n");
+    assert_eq!(done.error(), ErrorCode::InvalidMessage);
+    assert!(stored_offer(&case.two.laptop).is_none() && case.two.pairing().is_none());
+}
+
+#[test]
+fn a_shell_that_prints_something_gets_advice_before_anything_changes() {
+    let case = Case::new();
+    let startup = case.home(".zshenv");
+    fs::write(&startup, "printf 'welcome back'\n").unwrap();
+    let before = case.all();
+    let error = failed(&case.add(&[]));
+    assert_eq!(error.code, ErrorCode::InvalidMessage);
+    assert!(error.to_string().contains("[ -t 1 ]"), "{error}");
+    assert_eq!(case.all(), before);
+    fs::write(&startup, "[ -t 1 ] && printf 'welcome back'\n").unwrap();
+    added(&case.add_with_yes().1);
+    case.check();
+}
+
+/// The other side knows the marker, and says whatever it wants.
+#[test]
+fn a_hostile_answer_changes_nothing_and_shows_nothing_as_it_is() {
+    let case = Case::new();
+    let honest = [
+        ("home", "/home/example"),
+        ("user", "alice"),
+        ("platform", platform()),
+        ("name", "laptop"),
+        ("path", "/home/example/.local/bin/fleet"),
+        ("product", "codex"),
+        ("skills", "/home/example/.agents/skills"),
+        ("end", "yes"),
+    ];
+    let answer = |name: &str, value: &str| {
+        let part = |(key, honest): &(&str, &str)| match *key == name {
+            true => format!("{key}={value}\\0"),
+            false => format!("{key}={honest}\\0"),
+        };
+        honest.iter().map(part).collect::<String>()
+    };
+    let says = |body: &str| {
+        let read = "read -r line; marker=${line#marker=}; marker=${marker%% *}";
+        let text = format!("{read}\nprintf '\\n%s\\n' \"$marker\"\n{body}\nexit\n");
+        fs::write(case.home(".zshenv"), text).unwrap();
+        let out = case.add(&[]);
+        assert!(!stderr(&out).contains('\u{1b}'), "{out:?}");
+        assert!(!stdout(&out).contains('\u{1b}'), "{out:?}");
+        failed(&out)
+    };
+    let before = snapshot(&case.two.desk.path(""));
+    let long = "x".repeat(300);
+    for body in [
+        answer("home", "example"),
+        answer("home", "/home/example/../../etc"),
+        answer("home", "/home/\\033[2J"),
+        answer("skills", ".agents/skills"),
+        answer("skills", "/x\\ny"),
+        answer("product", "surprise"),
+        answer("path", ""),
+        answer("end", "no"),
+        answer("end", "yes\\0more=1"),
+        answer("user", "\\377"),
+        "no answer at all".into(),
+        String::new(),
+    ] {
+        let error = says(&format!("printf '{body}'"));
+        assert_eq!(error.code, ErrorCode::InvalidMessage, "{body}: {error}");
+    }
+    let error = says("yes");
+    assert_eq!(error.code, ErrorCode::InvalidMessage, "{error}");
+    for (name, value, code) in [
+        ("path", "/home/example/$(id)", ErrorCode::UnsafePath),
+        ("path", "/home/example/a b", ErrorCode::UnsafePath),
+        ("platform", "\\033[2J", ErrorCode::InvalidValue),
+        ("platform", &long, ErrorCode::InvalidValue),
+        // What it says about its Fleet is missing.
+        ("name", "\\033]0;x\\007", ErrorCode::NotInstalled),
+    ] {
+        let error = says(&format!("printf '{}'", answer(name, value)));
+        assert_eq!(error.code, code, "{name} {value}: {error}");
+    }
+    // Everything fits, so a person sees what it says, and as text.
+    let version = encode(&fleet::version::ProgramVersion::current()).unwrap();
+    let version = String::from_utf8(version).unwrap();
+    let body = answer("name", "\\033[2Jdesk\\n  user:   root").replace("path=", "fleet=%s\\0path=");
+    let error = says(&format!("printf '{body}' '{version}'"));
+    assert_eq!(error.code, ErrorCode::ApprovalRequired, "{error}");
+    let now = snapshot(&case.two.desk.path(""));
+    let is_own = |line: &&String| !line.contains("/ssh");
+    let own = |all: &[String]| all.iter().filter(is_own).cloned().collect::<Vec<_>>();
+    assert_eq!(own(&now), own(&before));
+}
+
+#[test]
+fn without_a_configuration_it_says_where_to_begin() {
+    let case = Case::new();
+    fs::remove_file(case.two.desk.path("fleet.toml")).unwrap();
+    let error = failed(&case.add(&[]));
+    assert_eq!(error.code, ErrorCode::MissingFile);
+    assert!(error.to_string().contains("fleet share"), "{error}");
+}

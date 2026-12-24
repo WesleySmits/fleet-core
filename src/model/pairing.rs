@@ -285,8 +285,9 @@ impl Enrolment {
         let id = &self.target.id;
         let message = format!(
             "the pairing with {id} allows {agreed} for the instructions of {product}, not {}; to \
-             allow it, run 'fleet pair offer' there with '--instructions {product}=FILE' and \
-             everything that it had before, and 'fleet pair accept {id}' here",
+             allow it, run 'fleet add {id}' here, or 'fleet pair offer' there with \
+             '--instructions {product}=FILE' and everything that it had before, and 'fleet pair \
+             accept {id}' here",
             quoted(file)
         );
         Err(Error::new(ErrorCode::NotPermitted, message))
@@ -439,8 +440,9 @@ impl Pairing {
         if self.changes.contains(&change) {
             return Ok(());
         }
-        let message = "this pairing does not allow such a change; run 'fleet pair offer' on that \
-                       computer again, with --allow-changes, and accept it here";
+        let message = "this pairing does not allow such a change; run 'fleet add' again for that \
+                       computer, or 'fleet pair offer' on it with --allow-changes, and accept it \
+                       here";
         Err(Error::new(ErrorCode::NotPermitted, message))
     }
 }

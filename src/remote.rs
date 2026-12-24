@@ -85,7 +85,8 @@ pub fn accept(
     let one_sided = |e: Error, here: &str| {
         let message = format!(
             "{e}. {here}, but that computer has a pairing now that nobody uses. Make a new \
-             offer there, which replaces it, or run 'fleet pair revoke' there"
+             offer there or run 'fleet add {id}' here, which replaces it, or run 'fleet pair \
+             revoke' there"
         );
         Error::new(e.code, message)
     };
@@ -120,11 +121,42 @@ fn name(root: &Path) -> Result<TargetId, Error> {
         return Ok(identity.target);
     }
     let system = rustix::system::uname();
-    let name = system.nodename().to_string_lossy().to_ascii_lowercase();
+    let name = system.nodename().to_string_lossy();
+    name_from(&name).or_else(|_| "controller".parse())
+}
+
+/// The first part of a host name, as the name of a target.
+pub(crate) fn name_from(host: &str) -> Result<TargetId, Error> {
+    let name = host.to_ascii_lowercase();
     let name = name.split('.').next().unwrap_or_default();
     let words = name.split(|c: char| !c.is_ascii_alphanumeric());
     let words: Vec<_> = words.filter(|word| !word.is_empty()).collect();
-    words.join("-").parse().or_else(|_| "controller".parse())
+    words.join("-").parse()
+}
+
+/// What this computer agreed on with this target, if it has a pairing that can be read.
+pub(crate) fn enrolled(root: &Path, id: &TargetId) -> Option<Enrolment> {
+    let store = Store::open_existing(root).ok().flatten()?;
+    let (paired, _) = paired(&store, id).ok()?;
+    Some(paired.enrolment)
+}
+
+/// Whether both sides can prove that they have the pairing, and it is about what the
+/// configuration says. An error if there is no answer.
+pub(crate) fn knows(root: &Path, desired: &Desired, id: &TargetId) -> Result<bool, Error> {
+    let route = route(desired, id)?;
+    let store = Store::open_existing(root)?;
+    let Some((paired, _)) = store.and_then(|store| known(&store, desired, id).ok()) else {
+        return Ok(false);
+    };
+    let answer = talk(route, LIMIT, PATIENCE, |connection| {
+        Client::open(connection, connection, &paired).map(|_| ())
+    });
+    match answer {
+        Ok(()) => Ok(true),
+        Err(e) if matches!(e.code, ErrorCode::NotPaired | ErrorCode::WrongTarget) => Ok(false),
+        Err(e) => Err(e),
+    }
 }
 
 /// What was measured before, without a connection.
@@ -231,7 +263,8 @@ fn unknown(id: &TargetId) -> Error {
 
 fn again(id: &TargetId, e: Error) -> Error {
     let message = format!(
-        "{e}; to pair again, run 'fleet pair offer' there and 'fleet pair accept {id}' here"
+        "{e}; to pair again, run 'fleet add {id}' here, or 'fleet pair offer' there and 'fleet \
+         pair accept {id}' here"
     );
     Error::new(e.code, message)
 }
