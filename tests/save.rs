@@ -1443,8 +1443,9 @@ mod interrupted {
         }
     }
 
-    /// Makes a file at each path that is free now, where one of these wants to be.
-    fn occupy(shop: &Shop, before: &BTreeMap<String, Version>) -> usize {
+    /// Makes a file at each path that is free now, where one of these wants to be. Gives
+    /// how many, and the folders that it made for them.
+    fn occupy(shop: &Shop, before: &BTreeMap<String, Version>) -> (usize, Vec<PathBuf>) {
         let mut folders = vec![shop.side.clone()];
         let saved = shop.main.join(".git/fleet-saved");
         for run in fs::read_dir(&saved).into_iter().flatten() {
@@ -1455,18 +1456,21 @@ mod interrupted {
         }
         let names = before.keys().filter(|name| !name.ends_with('/'));
         let names: Vec<_> = names.map(String::as_str).chain(["deep/er/one"]).collect();
-        let mut made = 0;
+        let (mut made, mut around) = (0, Vec::new());
         for path in folders
             .iter()
             .flat_map(|one| names.iter().map(|name| one.join(name)))
         {
             if fs::symlink_metadata(&path).is_err() {
+                let above = path.ancestors().skip(1);
+                let new: Vec<_> = above.take_while(|folder| !folder.exists()).collect();
+                around.extend(new.into_iter().rev().map(Path::to_owned));
                 fs::create_dir_all(path.parent().unwrap()).unwrap();
                 fs::write(&path, NEW).unwrap();
                 made += 1;
             }
         }
-        made
+        (made, around)
     }
 
     fn news(shop: &Shop) -> usize {
@@ -1475,17 +1479,13 @@ mod interrupted {
         new.map(|(_, count)| count).sum()
     }
 
-    /// Takes all of them away again, with the folders that are empty then.
+    /// Takes all of these files away again.
     fn clear(folder: &Path) {
         for entry in fs::read_dir(folder).into_iter().flatten() {
             let path = entry.unwrap().path();
             let stat = fs::symlink_metadata(&path).unwrap();
             if stat.is_dir() {
                 clear(&path);
-                // The folders of a backup stay.
-                if folder.join(".git").exists() || !path.to_str().unwrap().contains("fleet-saved") {
-                    let _ = fs::remove_dir(&path);
-                }
             } else if stat.is_file() && fs::read(&path).unwrap() == NEW {
                 fs::remove_file(&path).unwrap();
             }
@@ -1501,14 +1501,20 @@ mod interrupted {
                 true => restoring(&save(&shop)),
                 false => saving(&shop),
             };
-            let mut made = 0;
-            let done = during(&shop, &wish, at, || made = occupy(&shop, &before));
+            let (mut made, mut around) = (0, Vec::new());
+            let done = during(&shop, &wish, at, || {
+                (made, around) = occupy(&shop, &before);
+            });
             let what = format!("restore {is_restore} {at} {}", done.screen);
             assert_eq!(done.exit, Some(0), "{what}");
             nothing_is_lost(&shop, &before, &what);
             assert_eq!(news(&shop), made, "{what}");
             clear(&shop.side);
             clear(&shop.main.join(".git/fleet-saved"));
+            // The folders too, from the inside out. Those of Fleet itself stay.
+            for folder in around.iter().rev() {
+                let _ = fs::remove_dir(folder);
+            }
             put_all_back(&shop, &before, &what);
         });
     }
