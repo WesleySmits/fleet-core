@@ -16,6 +16,7 @@ use crate::look::{Progress, Question, Seen};
 use crate::measure::about::boot;
 use crate::model::{
     Attempt, Code, Desired, Enrolment, Millis, Observation, Paired, Reading, Route, TargetId,
+    fitting,
 };
 use crate::plan::{read_identity, target};
 use crate::ssh::{PATIENCE, talk};
@@ -120,18 +121,18 @@ fn name(root: &Path) -> Result<TargetId, Error> {
     if let Some(identity) = known.transpose()?.flatten() {
         return Ok(identity.target);
     }
+    system_name().or_else(|_| "controller".parse())
+}
+
+/// What the system calls this computer, as the name of a target.
+pub(crate) fn system_name() -> Result<TargetId, Error> {
     let system = rustix::system::uname();
-    let name = system.nodename().to_string_lossy();
-    name_from(&name).or_else(|_| "controller".parse())
+    name_from(&system.nodename().to_string_lossy())
 }
 
 /// The first part of a host name, as the name of a target.
 pub(crate) fn name_from(host: &str) -> Result<TargetId, Error> {
-    let name = host.to_ascii_lowercase();
-    let name = name.split('.').next().unwrap_or_default();
-    let words = name.split(|c: char| !c.is_ascii_alphanumeric());
-    let words: Vec<_> = words.filter(|word| !word.is_empty()).collect();
-    words.join("-").parse()
+    fitting(host.split('.').next().unwrap_or_default()).parse()
 }
 
 /// What this computer agreed on with this target, if it has a pairing that can be read.

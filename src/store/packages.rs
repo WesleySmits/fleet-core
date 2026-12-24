@@ -139,17 +139,8 @@ impl Store {
             .and_then(|folder| dir::descend(folder, package.source.as_str().split('/')))
             .map_err(|e| source_failed(&package.source, e))?;
         for file in &package.files {
-            let (folders, name) = split(&file.path);
-            // Without NONBLOCK, opening a named pipe would wait forever.
-            let input = dir::descend(&source, folders)
-                .and_then(|dir| dir::open(dir, name, OFlags::NONBLOCK))
-                .map_err(|e| source_failed(&file.path, e))?;
-            let stat = fs::fstat(&input).map_err(|e| source_failed(&file.path, e))?;
-            if !is_file(&stat) {
-                let message = format!("{} is not a regular file", file.path);
-                return Err(Error::new(ErrorCode::InvalidValue, message));
-            }
-            self.store_object(&file.sha256, file.size, File::from(input))
+            let input = open_source(&source, &file.path)?;
+            self.store_object(&file.sha256, file.size, input)
                 .map_err(|e| Error::new(e.code, format!("{}: {e}", file.path)))?;
         }
         Ok(())
@@ -400,6 +391,49 @@ impl<R: Read> Read for Checked<R> {
         }
         Ok(read)
     }
+}
+
+/// Copies the files of a skill to a new folder that only the user can read. Each of them
+/// has to hold exactly what it did when it was listed, and no link is followed. Who puts
+/// the folder in its place makes it durable.
+pub(crate) fn copy_files(from: &OwnedFd, files: &[PackageFile], to: &OwnedFd) -> Result<(), Error> {
+    for file in files {
+        let input = open_source(from, &file.path)?;
+        let code = ErrorCode::ContentMismatch;
+        let mut input = Checked::new(input, &file.sha256, file.size, code);
+        let (folders, name) = split(&file.path);
+        let copy = || -> io::Result<()> {
+            let mut folder = dir::descend(to, [])?;
+            for name in folders {
+                folder = dir::make_dir(&folder, name)?;
+            }
+            let mut copy = File::from(dir::make_private(&folder, name)?);
+            io::copy(&mut input, &mut copy)?;
+            if file.executable {
+                fs::fchmod(&copy, Mode::RWXU)?;
+            }
+            dir::hand_over(&copy)?;
+            Ok(dir::hand_over(&folder)?)
+        };
+        copy().map_err(|e| io_failed(file.path.as_str(), e))?;
+        crash::point("after copying a file");
+    }
+    Ok(())
+}
+
+/// Opens a file below the folder of a skill.
+fn open_source(source: &OwnedFd, path: &RelativePath) -> Result<File, Error> {
+    let (folders, name) = split(path);
+    // Without NONBLOCK, opening a named pipe would wait forever.
+    let file = dir::descend(source, folders)
+        .and_then(|dir| dir::open(dir, name, OFlags::NONBLOCK))
+        .map_err(|e| source_failed(path, e))?;
+    let stat = fs::fstat(&file).map_err(|e| source_failed(path, e))?;
+    if !is_file(&stat) {
+        let message = format!("{path} is not a regular file");
+        return Err(Error::new(ErrorCode::InvalidValue, message));
+    }
+    Ok(file.into())
 }
 
 /// Whether something that Fleet did not make holds exactly the files of this package:

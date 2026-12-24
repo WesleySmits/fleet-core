@@ -6,6 +6,8 @@ fleet sync [--target ID] [--same] [--take-over] [--dry-run] [--config PATH] [--j
 
 ## Add or change a skill
 
+Do your AI tools have skills already? Begin with [`fleet share`](share.md). It writes the configuration for you. By hand it goes like this:
+
 1. **To add one,** put its folder in `skills` next to `fleet.toml`, for example `skills/format-note` with a `SKILL.md` in it. Name it in a profile in `fleet.toml`: `"example/format-note"`.
 2. **To change one,** edit the files in its folder. That is all.
 3. Run `fleet sync`.

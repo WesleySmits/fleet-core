@@ -47,7 +47,7 @@ pub use grant::{
 pub use history::DayHistory;
 pub use id::{
     Actor, ActorId, ActorKind, InstanceId, LinkName, OwnerId, PackageName, PairingId, ProductId,
-    RunId, Target, TargetId,
+    RunId, Target, TargetId, fitting,
 };
 pub use instructions::{Instructions, MAX_INSTRUCTIONS_BYTES};
 pub(crate) use instructions::{join, reserved, split};

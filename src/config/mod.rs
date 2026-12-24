@@ -5,6 +5,7 @@
 //! brings the lock file in line with the source folders.
 
 mod extend;
+mod insert;
 mod parse;
 mod pin;
 mod reader;
@@ -17,13 +18,14 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 pub use self::extend::{Draft, Drafted, Entry, extend};
+pub(crate) use self::insert::{Line, Setting, insert, listed, written};
 pub use self::parse::{absolute_path, host, remote_program};
 pub use self::pin::{Change, PinReport, Pinned, PinnedPackage, pin};
-pub(crate) use self::pin::{Scope, pin_only, tree};
+pub(crate) use self::pin::{Scope, files_in, pin_only, preview, tree, write};
 use self::reader::At;
 use crate::contract::Message;
 use crate::error::{Error, ErrorCode, printable};
-use crate::model::{Desired, MAX_INSTRUCTIONS_BYTES, RelativePath, join};
+use crate::model::{Desired, Digest, MAX_INSTRUCTIONS_BYTES, RelativePath, join};
 
 /// Always next to the configuration.
 const LOCK_FILE: &str = "fleet.lock";
@@ -93,7 +95,7 @@ impl Location {
     }
 
     /// Where the lock file is. Package sources are relative to it.
-    fn folder(&self) -> &Path {
+    pub(crate) fn folder(&self) -> &Path {
         let path = Path::new(&self.path);
         path.parent().unwrap_or(path)
     }
@@ -182,6 +184,24 @@ pub fn load(location: &Location) -> Checked {
     let lock = read(File::Lock, &folder.join(LOCK_FILE), &mut problems);
     let desired = check(folder, config, lock.as_deref(), &mut problems);
     Checked::new(location, problems, desired)
+}
+
+/// The text of the configuration, with what it would ask for after a [`pin`]. `None` if
+/// there is no configuration yet.
+pub(crate) fn current(location: &Location) -> Result<Option<(String, Checked)>, Error> {
+    let path = Path::new(&location.path);
+    if pin::is_missing(path) {
+        return Ok(None);
+    }
+    let checked = preview(location)?;
+    // An unreadable one is a problem in the report already.
+    let text = read_text(path).unwrap_or_default();
+    let is_other = |desired: &Desired| desired.config != Digest::of(text.as_bytes());
+    if checked.desired.as_ref().is_some_and(is_other) {
+        let message = format!("{} was changed in the meantime; try again", location.path);
+        return Err(Error::new(ErrorCode::Busy, message));
+    }
+    Ok(Some((text, checked)))
 }
 
 fn read_config(location: &Location, problems: &mut Vec<Problem>) -> Option<parse::Config> {

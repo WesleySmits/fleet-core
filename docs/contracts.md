@@ -55,7 +55,7 @@ Fleet accepts no grant in the name of an agent or of anyone but the owner. That 
 
 One run ID covers the plan, its execution, the evidence and what is needed to finish it. A rollback is a new run, and its plan names the run that it undoes. Asking again for the same run cannot cause a second change.
 
-`apply`, `inspect`, `reconcile` and a rollback that was carried out all print a `fleet.run-report`. A rollback of one run that is refused or has nothing to do prints a `fleet.plan-answer`, like `plan`. `sync` and the rollback of a whole sync print a [`fleet.sync`](sync.md#for-programs).
+`apply`, `inspect`, `reconcile` and a rollback that was carried out all print a `fleet.run-report`. A rollback of one run that is refused or has nothing to do prints a `fleet.plan-answer`, like `plan`. `sync` and the rollback of a whole sync print a [`fleet.sync`](sync.md#for-programs). `share` prints a [`fleet.share`](share.md#for-programs).
 
 Something else than a skill is changed by [an operation](operations.md), which has its own plan, approval and journal. Naming exactly what to change is the permission if that can be made good again. For what is gone for good, the owner has to say yes to exactly that.
 

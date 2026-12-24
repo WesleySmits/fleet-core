@@ -20,6 +20,17 @@ pub(super) fn is_name(text: &str) -> bool {
         })
 }
 
+/// The most of this text that can be a name. Empty if it has nothing for one.
+pub fn fitting(text: &str) -> String {
+    let text = text.to_ascii_lowercase();
+    let words = text.split(|c: char| !c.is_ascii_alphanumeric());
+    let words: Vec<_> = words.filter(|word| !word.is_empty()).collect();
+    let mut name = words.join("-");
+    name.truncate(MAX_NAME);
+    name.truncate(name.trim_end_matches('-').len());
+    name
+}
+
 /// The name under which a program looks for its instructions, such as `AGENTS.md`.
 /// Only upper case, because a Mac disk that ignores case has room for one spelling.
 fn is_instruction_file(text: &str) -> bool {
@@ -238,6 +249,21 @@ mod tests {
         ] {
             assert!(bad.parse::<TargetId>().is_err(), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn any_text_becomes_a_name_or_nothing() {
+        for (text, name) in [
+            ("Alice", "alice"),
+            ("alice.b_Example--2 ", "alice-b-example-2"),
+            ("Élise", "lise"),
+            ("-é/", ""),
+        ] {
+            assert_eq!(fitting(text), name);
+        }
+        let long = fitting(&format!("{} {}", "a".repeat(62), "b".repeat(9)));
+        assert_eq!(long, "a".repeat(62));
+        assert!(is_name(&long));
     }
 
     #[test]

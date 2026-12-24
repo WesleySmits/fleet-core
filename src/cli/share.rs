@@ -1,0 +1,288 @@
+use std::env::var_os;
+use std::fmt::Write as _;
+
+use fleet::apply::reconcile;
+use fleet::config::pin;
+use fleet::error::{Error, ErrorCode, quoted};
+use fleet::measure::clock;
+use fleet::model::TakeOver;
+use fleet::remote::this_computer;
+use fleet::share::{Edit, Found, Here, Look, Skill, Tool, known, look, write};
+use fleet::store::{Store, state_root};
+use fleet::sync::{Synced, Wish, sync};
+use lexopt::{Arg, ValueExt as _};
+
+use super::look::size;
+use super::sync::{Did, alone, started};
+use super::terminal::approve;
+use super::text::Text;
+use super::{Reply, config, once, usage};
+
+/// What the yes does.
+const WHAT: &str = "share this";
+
+/// `fleet share`. It looks what the AI tools here have, asks once, writes that in the
+/// configuration, and then does what `fleet sync --same` does.
+pub fn run(mut args: lexopt::Parser) -> Result<Reply, Error> {
+    let (mut option, mut yes) = (None, None);
+    while let Some(arg) = args.next().map_err(usage)? {
+        match arg {
+            Arg::Long("config") => once(&mut option, "--config", args.value().map_err(usage)?)?,
+            Arg::Long("yes") => {
+                let code = args.value().map_err(usage)?;
+                once(&mut yes, "--yes", code.parse().map_err(usage)?)?;
+            }
+            other => return Err(usage(other.unexpected())),
+        }
+    }
+    let root = state_root(|name| var_os(name))?;
+    let here = Here {
+        root: &root,
+        location: &config::locate(option)?,
+        env: &|name| var_os(name),
+    };
+    let found = match look(&here)? {
+        Look::Broken(checked) => {
+            let mut reply = config::reply(&checked)?;
+            reply.text += "Nothing was shared.\n";
+            return Ok(reply);
+        }
+        Look::Found(found) => *found,
+    };
+    if let Edit::ByHand(lines) = &found.edit {
+        let text = by_hand(&found, lines);
+        let mut reply = Reply::new(&found.answer(None), text)?;
+        reply.exit = ErrorCode::InvalidValue.exit_code();
+        return Ok(reply);
+    }
+    if !found.has_news() {
+        let text = nothing(&here, &found)?;
+        return Reply::new(&found.answer(None), text);
+    }
+    let mut text = list(&found);
+    // The list leaves out the files of each skill, and what is in them.
+    text.bind(&(this_computer(&root)?, &found))?;
+    approve(&text, WHAT, yes.as_ref())?;
+    let (found, synced) = carry_out(&here, found)?;
+    reply(found, synced)
+}
+
+/// The caller asked. Looks again first, because a yes is only for what was shown.
+fn carry_out(here: &Here, shown: Found) -> Result<(Found, Synced), Error> {
+    let store = Store::open(here.root)?;
+    let _alone = alone(&store)?;
+    if !matches!(look(here)?, Look::Found(now) if *now == shown) {
+        let message = "something in the list changed after it was shown, so nothing was changed. \
+                       Look again with 'fleet share'";
+        return Err(Error::new(ErrorCode::NotApproved, message));
+    }
+    if let Some(run) = &shown.halfway {
+        reconcile(&store, here.root, run, clock)?;
+    }
+    let mut packages = write(&shown, here.location)?;
+    let written = |e: Error| {
+        let message =
+            format!("{e}; the configuration was written already. Run 'fleet share' again to go on");
+        Error::new(e.code, message)
+    };
+    let pinned = pin(here.location).map_err(written)?;
+    packages.extend(pinned.packages);
+    let desired = pinned.checked.desired.ok_or_else(|| {
+        let message = "somebody changed the configuration at this moment";
+        written(Error::new(ErrorCode::Busy, message))
+    })?;
+    let sources = pinned.checked.folder.to_string_lossy();
+    let wish = Wish {
+        take_over: TakeOver::Same,
+        ..Wish::default()
+    };
+    let synced = sync(here.root, &store, &desired, &sources, wish, &started);
+    let mut synced = synced.map_err(written)?;
+    synced.pinned = packages;
+    Ok((shown, synced))
+}
+
+fn reply(found: Found, synced: Synced) -> Result<Reply, Error> {
+    let done = super::sync::reply(&synced, Did::Place)?;
+    let config = folder(&found);
+    let mut text = done.text;
+    if synced.id.is_some() {
+        text += "That puts back what was there before. The configuration stays, so the next \
+                 'fleet sync' places it again.\n";
+    }
+    let _ = write!(
+        text,
+        "\nWhat is next:\n  \
+         To change a skill, edit it in {} and run 'fleet sync'.\n  \
+         To share a new one, run 'fleet share' again.\n  \
+         For another computer, run 'fleet add NAME'.\n  \
+         Before that folder goes to Git or to anybody else, look for passwords in it.\n",
+        near(&format!("{config}/skills"))
+    );
+    let reply = Reply::new(&found.answer(Some(synced)), text);
+    let mut reply = reply.map_err(|e| done.lost.explain(e))?;
+    (reply.exit, reply.lost) = (done.exit, done.lost);
+    Ok(reply)
+}
+
+/// The folder of the configuration.
+fn folder(found: &Found) -> &str {
+    let parts = found.config.rsplit_once('/');
+    parts.map_or(&found.config, |(folder, _)| folder)
+}
+
+/// A path in a list for people: the home folder is `~` in there.
+fn near(path: &str) -> String {
+    let home = var_os("HOME").and_then(|home| home.into_string().ok());
+    let below = home.and_then(|home| path.strip_prefix(&*home));
+    match below.filter(|below| below.starts_with('/')) {
+        Some(below) => quoted(&format!("~{below}")),
+        None => quoted(path),
+    }
+}
+
+/// Everything that the yes is for.
+fn list(found: &Found) -> Text {
+    let mut text = Text::from("AI tools on this computer:\n");
+    let width = found.tools.iter().map(|tool| tool.name.as_str().len());
+    let width = width.max().unwrap_or(0);
+    for Tool {
+        name,
+        skills,
+        is_missing,
+        ..
+    } in &found.tools
+    {
+        let made = if *is_missing {
+            " (Fleet makes this folder)"
+        } else {
+            ""
+        };
+        let _ = writeln!(text, "  {:width$}  {}{made}", name.as_str(), near(skills));
+    }
+    if !found.skills.is_empty() {
+        text += "\nNew skills to share. Each goes to every tool above:\n";
+    }
+    for skill in &found.skills {
+        text += &line(skill);
+    }
+    if !found.waiting.is_empty() {
+        text += "\nThe configuration has these already, and they are placed too:\n";
+    }
+    for (name, tool) in &found.waiting {
+        let _ = writeln!(text, "  {name} for {tool}");
+    }
+    text += &left_alone(found);
+    if let Some(run) = &found.halfway {
+        let _ = writeln!(
+            text,
+            "\nAn earlier run stopped halfway: {run}. Fleet first finishes it or puts everything \
+             back."
+        );
+    }
+    if !found.others.is_empty() {
+        let others = and(&found.others);
+        let _ = writeln!(
+            text,
+            "\nOther computers with the same profile get this too: {others}."
+        );
+    }
+    let _ = writeln!(text, "\nWhat happens:\n  {}", copied(found));
+    text += "  Every tool gets a link to the same skill. What was in that place is kept, and\n  \
+             'fleet rollback' puts it back. The ID for that comes at the end.\n";
+    text
+}
+
+fn line(skill: &Skill) -> String {
+    let mut line = format!("  {}: from {}", skill.name, and(&skill.had_by));
+    if !skill.new_for.is_empty() {
+        let _ = write!(line, "; new for {}", and(&skill.new_for));
+    }
+    line + "\n"
+}
+
+fn and(names: &[impl ToString]) -> String {
+    let names: Vec<_> = names.iter().map(ToString::to_string).collect();
+    match names.split_last() {
+        Some((last, rest)) if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
+        _ => names.concat(),
+    }
+}
+
+/// What is written.
+fn copied(found: &Found) -> String {
+    let files = found.skills.iter().flat_map(|skill| &skill.files);
+    let (count, bytes) = files.fold((0, 0), |(count, bytes), file| {
+        (count + 1, bytes + file.size)
+    });
+    let config = near(&found.config);
+    let word = if found.is_new { "makes" } else { "adds to" };
+    if found.edit == Edit::Nothing {
+        return format!("Fleet does not change {config}.");
+    }
+    format!(
+        "Fleet {word} {config}\n  and copies the skills to the folder \"skills\" next to it: \
+         {count} {}, {}.",
+        if count == 1 { "file" } else { "files" },
+        size(bytes)
+    )
+}
+
+fn left_alone(found: &Found) -> String {
+    let mut text = String::new();
+    if !found.left_alone.is_empty() {
+        text += "\nLeft alone:\n";
+    }
+    for left in &found.left_alone {
+        let what = match left.what.parse::<fleet::model::TargetId>() {
+            Ok(name) => name.to_string(),
+            Err(_) => quoted(&left.what),
+        };
+        let _ = writeln!(text, "  {what}: {}", left.reason);
+        for path in &left.paths {
+            let _ = writeln!(text, "    {}", near(path));
+        }
+    }
+    text
+}
+
+/// For when there is nothing to say yes to.
+fn nothing(here: &Here, found: &Found) -> Result<String, Error> {
+    let mut text = String::new();
+    if found.tools.is_empty() {
+        text += "There is no AI tool here that Fleet knows. It looked for:\n";
+        for (name, folder) in known(here)? {
+            let _ = writeln!(text, "  {name}: {}", near(&folder.to_string_lossy()));
+        }
+        text += &left_alone(found);
+        return Ok(text + "Nothing was changed.\n");
+    }
+    text += "There is nothing new to share.\n";
+    text += &left_alone(found);
+    Ok(text + "Nothing was changed.\n")
+}
+
+/// For a configuration that Fleet cannot add to.
+fn by_hand(found: &Found, lines: &str) -> String {
+    let mut text = format!(
+        "Fleet cannot safely add to {}, because of how it is written. Nothing was changed.\n",
+        quoted(&found.config)
+    );
+    let new: Vec<_> = found.skills.iter().filter(|s| !s.is_copied).collect();
+    if !new.is_empty() {
+        let to = quoted(&format!("{}/skills", folder(found)));
+        let _ = writeln!(
+            text,
+            "\nTo do it yourself, first copy these folders to {to}:"
+        );
+    }
+    for skill in new {
+        let _ = writeln!(text, "  {}", quoted(&skill.from[0]));
+    }
+    let _ = write!(
+        text,
+        "\nThen make sure that these lines are in it, together with what is there:\n{lines}\n\
+         Then run 'fleet sync --same'.\n"
+    );
+    text + &left_alone(found)
+}

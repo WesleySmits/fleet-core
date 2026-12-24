@@ -33,6 +33,7 @@ pub mod projects;
 pub mod remote;
 pub mod rollback;
 pub mod services;
+pub mod share;
 pub mod snapshots;
 mod ssh;
 pub mod status;

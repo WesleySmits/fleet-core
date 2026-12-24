@@ -84,6 +84,23 @@ pub fn pin(location: &Location) -> Result<Pinned, Error> {
     pin_only(location, scope)
 }
 
+/// Pins only what is in this scope.
+pub(crate) fn pin_only(location: &Location, scope: Scope<'_>) -> Result<Pinned, Error> {
+    draft(location, scope)?.write(location)
+}
+
+/// What the configuration asks for after a [`pin`]. Writes nothing. A lock file that is
+/// not there yet is no problem if no skill needs it.
+pub(crate) fn preview(location: &Location) -> Result<Checked, Error> {
+    Ok(draft(location, Scope::default())?.pinned.checked)
+}
+
+/// The digest of the files that are in the folder of this package now.
+pub(crate) fn tree(location: &Location, source: &RelativePath) -> Result<Digest, Error> {
+    let files = scan(location.folder(), source);
+    tree_digest(&files.map_err(|(code, reason)| Error::new(code, reason))?)
+}
+
 /// What a draft is for.
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Scope<'a> {
@@ -117,14 +134,35 @@ impl Scope<'_> {
     }
 }
 
-/// The digest of the files that are in the folder of this package now.
-pub(crate) fn tree(location: &Location, source: &RelativePath) -> Result<Digest, Error> {
-    let files = scan(location.folder(), source);
-    tree_digest(&files.map_err(|(code, reason)| Error::new(code, reason))?)
+struct Draft {
+    pinned: Pinned,
+    /// The lock file as it is, if there is one, and as it has to be. `None` if that would
+    /// have a problem.
+    text: Option<(Option<String>, String)>,
 }
 
-/// Pins only what is in this scope.
-pub(crate) fn pin_only(location: &Location, scope: Scope<'_>) -> Result<Pinned, Error> {
+impl Draft {
+    fn stopped(location: &Location, problems: Vec<Problem>) -> Self {
+        Self {
+            pinned: Pinned {
+                packages: Vec::new(),
+                checked: Checked::new(location, problems, None),
+            },
+            text: None,
+        }
+    }
+
+    fn write(self, location: &Location) -> Result<Pinned, Error> {
+        let Self { pinned, text } = self;
+        if let Some((old, new)) = text.filter(|_| !pinned.packages.is_empty()) {
+            let path = location.folder().join(LOCK_FILE);
+            write(location, &path, old.as_deref(), &new)?;
+        }
+        Ok(pinned)
+    }
+}
+
+fn draft(location: &Location, scope: Scope<'_>) -> Result<Draft, Error> {
     let folder = location.folder();
     let path = folder.join(LOCK_FILE);
     let mut problems = Vec::new();
@@ -135,12 +173,7 @@ pub(crate) fn pin_only(location: &Location, scope: Scope<'_>) -> Result<Pinned, 
     } else {
         read(File::Lock, &path, &mut problems)
     };
-    let stopped = |problems| {
-        Ok(Pinned {
-            packages: Vec::new(),
-            checked: Checked::new(location, problems, None),
-        })
-    };
+    let stopped = |problems| Ok(Draft::stopped(location, problems));
 
     // Of a readable file, only what new files cannot solve and what would name
     // a line of the new text later.
@@ -220,15 +253,16 @@ pub(crate) fn pin_only(location: &Location, scope: Scope<'_>) -> Result<Pinned, 
     if is_worse {
         return stopped(problems);
     }
-    if !packages.is_empty() {
-        write(location, &path, (!is_new).then_some(&*old), &new)?;
-    } else if is_new && scope.needs_lock {
+    if packages.is_empty() && is_new && scope.needs_lock {
         read(File::Lock, &path, &mut problems);
         return stopped(problems);
     }
-    Ok(Pinned {
-        packages,
-        checked: Checked::new(location, problems, desired),
+    Ok(Draft {
+        pinned: Pinned {
+            packages,
+            checked: Checked::new(location, problems, desired),
+        },
+        text: Some(((!is_new).then_some(old), new)),
     })
 }
 
@@ -265,13 +299,13 @@ fn recheck(
     (desired, is_worse)
 }
 
-fn is_missing(path: &Path) -> bool {
+pub(super) fn is_missing(path: &Path) -> bool {
     let found = std::fs::symlink_metadata(path);
     found.is_err_and(|e| unreadable(&e).0 == ErrorCode::MissingFile)
 }
 
 /// `old` is what the file held when it was read, or nothing if it is new.
-pub(super) fn write(
+pub(crate) fn write(
     location: &Location,
     path: &Path,
     old: Option<&str>,
@@ -312,12 +346,18 @@ fn scan(folder: &Path, source: &RelativePath) -> Result<Vec<PackageFile>, Reason
     let root = dir::open_path(folder)
         .and_then(|folder| dir::descend(folder, source.as_str().split('/')))
         .map_err(|e| named(source, unreadable(&e.into())))?;
+    files_in(&root, source.as_str())
+}
+
+/// The same for the open folder of a skill that can be anywhere. Messages call it
+/// `source`. It follows no link in there.
+pub(crate) fn files_in(root: &OwnedFd, source: &str) -> Result<Vec<PackageFile>, Reason> {
     let mut scan = Scan {
-        source: source.as_str(),
+        source,
         left: MAX_PACKAGE_BYTES,
         files: Vec::new(),
     };
-    scan.folder(&root, "")?;
+    scan.folder(root, "")?;
     let mut files = scan.files;
     files.sort_by(|a, b| a.path.cmp(&b.path));
     if !files.iter().any(|file| file.path.as_str() == SKILL_FILE) {
@@ -422,7 +462,7 @@ impl Scan<'_> {
     }
 }
 
-type Value<'i> = Spanned<DeValue<'i>>;
+pub(super) type Value<'i> = Spanned<DeValue<'i>>;
 /// A list with its key, if it is there.
 type List<'a, 'i> = Option<(&'a Spanned<toml::de::DeString<'i>>, &'a Value<'i>)>;
 
@@ -432,7 +472,7 @@ fn elements<'a, 'i>(list: List<'a, 'i>) -> impl Iterator<Item = &'a Value<'i>> {
 }
 
 /// Where the last value in it ends. A table itself only spans its header.
-fn end_of(value: &Value<'_>) -> usize {
+pub(super) fn end_of(value: &Value<'_>) -> usize {
     let inner = match value.get_ref() {
         DeValue::Array(list) => list.iter().map(end_of).max(),
         DeValue::Table(table) => table.values().map(end_of).max(),
@@ -443,7 +483,7 @@ fn end_of(value: &Value<'_>) -> usize {
 
 /// Pieces of a text to be replaced.
 pub(super) struct Edits<'t> {
-    text: &'t str,
+    pub text: &'t str,
     pub list: Vec<(Range<usize>, String)>,
 }
 
@@ -554,7 +594,7 @@ impl<'t> Edits<'t> {
         self.list.push((range, String::new()));
     }
 
-    fn line_end(&self, at: usize) -> usize {
+    pub fn line_end(&self, at: usize) -> usize {
         let rest = self.text[at..].find('\n');
         rest.map_or(self.text.len(), |length| at + length + 1)
     }

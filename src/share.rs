@@ -1,0 +1,654 @@
+//! Finds the skills that the AI tools on this computer have already, and puts them in the
+//! configuration, so that nobody has to write one. It never chooses between two versions
+//! of a skill. `docs/share.md` says what a user can rely on.
+
+mod find;
+mod write;
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+use self::find::Copy;
+pub use self::write::write;
+use crate::config::{self, Checked, Line, Location, Setting};
+use crate::contract::Message;
+use crate::error::{Error, ErrorCode};
+use crate::model::{
+    Decision, Desired, DesiredTarget, Digest, Identity, Millis, OwnerId, Package, PackageFile,
+    PackageName, Plan, Platform, ProductId, Refusal, ResourceKind, RunId, TakeOver, TargetId,
+    decide, fitting, reserved, tree_digest,
+};
+use crate::pair;
+use crate::plan::{self, SourcePlaces, is_here, observe, read_identity, real_root};
+use crate::remote::system_name;
+use crate::store::Store;
+use crate::sync::Synced;
+use crate::version::platform;
+
+/// The profile of a new configuration.
+const PROFILE: &str = "shared";
+
+/// Where to look.
+#[derive(Clone, Copy)]
+pub struct Here<'a> {
+    /// The state folder.
+    pub root: &'a Path,
+    pub location: &'a Location,
+    /// Looks up an environment variable.
+    pub env: &'a dyn Fn(&str) -> Option<OsString>,
+}
+
+impl Here<'_> {
+    fn home(&self) -> Result<PathBuf, Error> {
+        let home = (self.env)("HOME").map(PathBuf::from);
+        home.filter(|home| home.is_absolute()).ok_or_else(|| {
+            let message = "HOME has to be the absolute path of your home folder";
+            Error::new(ErrorCode::Usage, message)
+        })
+    }
+}
+
+pub enum Look {
+    /// The configuration that is there has problems.
+    Broken(Box<Checked>),
+    Found(Box<Found>),
+}
+
+/// Everything that one `fleet share` would do. Two looks with the same answer are equal,
+/// also in what is in each file, so a yes to the one counts for the other.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Found {
+    /// The full path of the configuration.
+    pub config: String,
+    pub is_new: bool,
+    pub tools: Vec<Tool>,
+    /// Skills that the profile does not have yet.
+    pub skills: Vec<Skill>,
+    /// Skills that the configuration asks for already, but that are not there.
+    pub waiting: Vec<(PackageName, ProductId)>,
+    pub left_alone: Vec<LeftAlone>,
+    /// Other computers with the same profile, which get all of it too.
+    pub others: Vec<TargetId>,
+    /// A run that stopped halfway and has to be finished first.
+    pub halfway: Option<RunId>,
+    pub edit: Edit,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Tool {
+    pub name: ProductId,
+    /// The full path of its skills folder.
+    pub skills: String,
+    /// Whether the configuration does not have it yet.
+    pub is_new: bool,
+    /// Whether Fleet has to make that folder.
+    pub is_missing: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Skill {
+    pub name: PackageName,
+    /// The full paths where it is now.
+    pub from: Vec<String>,
+    /// The tools that have it already, and those that get it.
+    pub had_by: Vec<ProductId>,
+    pub new_for: Vec<ProductId>,
+    pub files: Vec<PackageFile>,
+    /// Whether the folder of the configuration has exactly these files already.
+    pub is_copied: bool,
+}
+
+/// Something that is not shared, or not where the configuration wants it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LeftAlone {
+    /// A name from the disk, which can hold any character.
+    pub what: String,
+    pub paths: Vec<String>,
+    pub reason: Error,
+}
+
+/// What happens to the text of the configuration.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub enum Edit {
+    Nothing,
+    Write {
+        old: Option<String>,
+        new: String,
+    },
+    /// The lines that somebody has to add, because Fleet cannot do that safely.
+    ByHand(String),
+}
+
+/// The answer to `fleet share`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Shared {
+    /// The full path of the configuration.
+    pub config: String,
+    /// Empty if there is no AI tool that Fleet knows.
+    pub tools: Vec<Tool>,
+    /// Those that were not in the profile yet.
+    pub skills: Vec<Skill>,
+    pub left_alone: Vec<LeftAlone>,
+    /// The lines that somebody has to add to the configuration, because Fleet cannot do
+    /// that safely. Then nothing was changed.
+    pub add_by_hand: Option<String>,
+    /// What was placed. `None` if nothing was changed.
+    pub sync: Option<Synced>,
+}
+
+impl Message for Shared {
+    const SCHEMA: &'static str = "fleet.share";
+}
+
+impl Found {
+    /// Whether there is anything to say yes to.
+    pub fn has_news(&self) -> bool {
+        let has_new_tool = !self.is_new && self.tools.iter().any(|tool| tool.is_new);
+        let is_empty = self.skills.is_empty() && self.waiting.is_empty();
+        !is_empty || has_new_tool || self.halfway.is_some()
+    }
+
+    pub fn answer(self, sync: Option<Synced>) -> Shared {
+        Shared {
+            config: self.config,
+            tools: self.tools,
+            skills: self.skills,
+            left_alone: self.left_alone,
+            add_by_hand: match self.edit {
+                Edit::ByHand(lines) => Some(lines),
+                _ => None,
+            },
+            sync,
+        }
+    }
+}
+
+/// The folders that would show that a known AI tool is here, with its name.
+pub fn known(here: &Here) -> Result<Vec<(&'static str, PathBuf)>, Error> {
+    let looked = find::looked(here)?.into_iter();
+    Ok(looked.map(|(known, folder)| (known.name, folder)).collect())
+}
+
+/// Looks and changes nothing.
+pub fn look(here: &Here) -> Result<Look, Error> {
+    let store = Store::open_existing(here.root)?;
+    let known = store.as_ref().map(read_identity).transpose()?.flatten();
+    let (old, desired) = match config::current(here.location)? {
+        None => (None, nothing_yet(here, known.as_ref())?),
+        Some((_, checked)) if checked.desired.is_none() => return Ok(Look::Broken(checked.into())),
+        Some((text, checked)) => (Some(text), checked.desired),
+    };
+    let desired = desired.ok_or_else(|| Error::new(ErrorCode::Internal, "no configuration"))?;
+    let mut base = Base::new(here, desired, old.as_deref(), known.as_ref())?;
+    let (tools, mut left_alone) = find::tools(here, base.target())?;
+    let folders = tools.iter().map(|t| (t.name.clone(), t.skills.clone()));
+    base.target_mut().products = folders.collect();
+
+    let releases = real_root(here.root)?.join("releases");
+    let mut skills = Vec::new();
+    for (name, copies) in find::skills(&tools, &releases)? {
+        let paths = copies.iter().map(|copy| copy.path.clone()).collect();
+        match base.choose(here, &name, copies, &tools) {
+            Ok(None) => {}
+            Ok(Some(skill)) => skills.push(skill),
+            Err(reason) => left_alone.push(LeftAlone {
+                what: name,
+                paths,
+                reason,
+            }),
+        }
+    }
+
+    let now = Now {
+        here,
+        halfway: Halfway::find(store.as_ref(), known.as_ref())?,
+        store: store.as_ref(),
+        identity: plan::identity(&base.id, &base.desired.owner, known)?,
+        places: SourcePlaces::find(&base.desired, here.location.folder())?,
+    };
+    let mut waiting = Vec::new();
+    for tool in &tools {
+        let selected = base.desired.selected(base.target(), [&tool.name]);
+        for name in selected.into_keys() {
+            let refused = base.refusals(&now, tool, &name)?;
+            let place = skills.iter().position(|skill| skill.name == name);
+            let Some((path, reason)) = refused.as_ref().and_then(|all| together(all)) else {
+                if refused.is_some() && place.is_none() {
+                    waiting.push((name, tool.name.clone()));
+                }
+                continue;
+            };
+            // A new one goes everywhere or nowhere.
+            let from = place.map(|place| skills.remove(place).from);
+            if from.is_some() {
+                base.forget(&name);
+            }
+            left_alone.push(LeftAlone {
+                what: name.link_name().into(),
+                paths: from.unwrap_or_else(|| vec![path]),
+                reason,
+            });
+        }
+    }
+    left_alone.sort_by(|a, b| a.what.cmp(&b.what));
+    let edit = base.edit(old, &tools, &skills);
+    Ok(Look::Found(Box::new(Found {
+        config: here.location.path.clone(),
+        is_new: base.is_new,
+        others: base.others,
+        tools,
+        skills,
+        waiting,
+        left_alone,
+        halfway: now.halfway.run,
+        edit,
+    })))
+}
+
+/// All refusals of one skill in one folder as one, with the path of the first.
+fn together(refusals: &[Refusal]) -> Option<(String, Error)> {
+    let first = refusals.first()?;
+    let all = refusals.iter().map(|r| format!("{}: {}", r.path, r.reason));
+    let all = all.collect::<Vec<_>>().join("; ");
+    Some((first.path.clone(), Error::new(first.reason.code, all)))
+}
+
+/// What the owner wants if there is no configuration. An error if another computer
+/// decides that.
+fn nothing_yet(here: &Here, known: Option<&Identity>) -> Result<Option<Desired>, Error> {
+    if let Some(name) = pair::controller(here.root)? {
+        let message = format!(
+            "this computer gets its skills from {name}; run 'fleet share' there. Fleet does not \
+             fetch the skills that are only on this one, but you can copy them to {name} by hand"
+        );
+        return Err(Error::new(ErrorCode::WrongTarget, message));
+    }
+    let home = here.home()?;
+    let names = ["USER", "LOGNAME"].map(|name| (here.env)(name).unwrap_or_default());
+    let names = names
+        .iter()
+        .map(OsString::as_os_str)
+        .chain(home.file_name());
+    let mut names = names.map(|name| fitting(&name.to_string_lossy()));
+    let owner = match known {
+        Some(known) => known.owner.clone(),
+        None => names
+            .find_map(|name| name.parse().ok())
+            .map_or_else(|| "owner".parse(), Ok::<OwnerId, _>)?,
+    };
+    Ok(Some(Desired {
+        config: Digest::of(b""),
+        lock: Digest::of(b""),
+        owner,
+        profiles: BTreeMap::new(),
+        targets: BTreeMap::new(),
+        packages: BTreeMap::new(),
+        tools: Vec::new(),
+    }))
+}
+
+/// What is on this computer at this moment, to compare the wishes with.
+struct Now<'a> {
+    here: &'a Here<'a>,
+    store: Option<&'a Store>,
+    identity: Identity,
+    halfway: Halfway,
+    places: SourcePlaces,
+}
+
+/// The configuration as it would be, and what in it is new.
+struct Base {
+    is_new: bool,
+    desired: Desired,
+    /// What this computer is called in it.
+    id: TargetId,
+    is_new_target: bool,
+    profile: String,
+    /// Whether the target does not have the profile yet.
+    is_new_profile: bool,
+    others: Vec<TargetId>,
+}
+
+impl Base {
+    fn new(
+        here: &Here,
+        mut desired: Desired,
+        old: Option<&str>,
+        known: Option<&Identity>,
+    ) -> Result<Self, Error> {
+        let found = this_computer(here.root, &desired)?;
+        let is_new_target = found.is_none();
+        let id = match found {
+            Some(id) => id,
+            None => new_target(&mut desired, known)?,
+        };
+        let text = old.unwrap_or_default();
+        let profiles = |id: &TargetId| config::listed(text, &["targets", id.as_str()], "profiles");
+        let own = profiles(&id);
+        let has_usual = own.iter().any(|name| name == PROFILE);
+        let is_new_profile = own.is_empty();
+        let profile = match own.into_iter().next() {
+            Some(first) if !has_usual => first,
+            None => {
+                // One with that name can hold what this computer should not get.
+                let numbered = (2..).map(|n| format!("{PROFILE}-{n}"));
+                let mut names = [PROFILE.to_owned()].into_iter().chain(numbered);
+                let is_free = |name: &String| !desired.profiles.contains_key(name);
+                names.find(is_free).unwrap_or_default()
+            }
+            _ => PROFILE.into(),
+        };
+        let others = desired.targets.iter().filter(|(other, target)| {
+            let mut extra = target.extra.values().flatten();
+            **other != id
+                && (profiles(other).contains(&profile) || extra.any(|name| *name == profile))
+        });
+        Ok(Self {
+            is_new: old.is_none(),
+            others: others.map(|(other, _)| other.clone()).collect(),
+            desired,
+            id,
+            is_new_target,
+            profile,
+            is_new_profile,
+        })
+    }
+
+    fn target(&self) -> &DesiredTarget {
+        &self.desired.targets[&self.id]
+    }
+
+    fn target_mut(&mut self) -> &mut DesiredTarget {
+        let target = self.desired.targets.get_mut(&self.id);
+        target.expect("it was there when this was made")
+    }
+
+    /// Adds a skill that was found to what is wanted. `None` if it is no news, and an
+    /// error if it has to be left alone.
+    fn choose(
+        &mut self,
+        here: &Here,
+        name: &str,
+        copies: Vec<Copy>,
+        tools: &[Tool],
+    ) -> Result<Option<Skill>, Error> {
+        let owner = &self.desired.owner;
+        let package_name = format!("{owner}/{name}").parse::<PackageName>();
+        let package_name = package_name.map_err(|_| {
+            let message = "its name has to be of lowercase letters, digits and single hyphens, \
+                           with at most 63 of them";
+            Error::new(ErrorCode::InvalidValue, message)
+        })?;
+        let everywhere = tools.iter().map(|tool| &tool.name);
+        let selected = self.desired.selected(self.target(), everywhere);
+        if selected.keys().any(|skill| skill.link_name() == name) {
+            return Ok(None);
+        }
+        let conflict = |message: &str| Err(Error::new(ErrorCode::NameConflict, message));
+        if package_name == reserved(owner)? {
+            return conflict("Fleet uses this name for the general instructions");
+        }
+        let (mut from, mut had_by, mut same) = (Vec::new(), Vec::new(), None);
+        for copy in copies {
+            let files = copy.files?;
+            if same.get_or_insert_with(|| files.clone()) != &files {
+                return conflict(
+                    "the tools have different files under this name. Make them the same, or \
+                     give one of them another name, and run 'fleet share' again",
+                );
+            }
+            from.push(copy.path);
+            had_by.push(copy.tool);
+        }
+        let files = same.unwrap_or_default();
+        let tree = tree_digest(&files)?;
+        let mut pinned = self.desired.packages.values();
+        let (package, is_copied) = match pinned.find(|p| p.name.link_name() == name) {
+            Some(package) if package.tree == tree => (package.clone(), true),
+            Some(other) => {
+                let message = format!(
+                    "the configuration has other files for it, as {}",
+                    other.name
+                );
+                return conflict(&message);
+            }
+            None => {
+                let package = Package {
+                    name: package_name,
+                    kind: ResourceKind::Skill,
+                    version: "1".into(),
+                    license: "unknown".into(),
+                    source: format!("skills/{name}").parse()?,
+                    requires: BTreeSet::new(),
+                    files: files.clone(),
+                    tree,
+                };
+                let is_copied = is_copied(here.location, &package)?;
+                (package, is_copied)
+            }
+        };
+        let name = package.name.clone();
+        self.desired.packages.insert(name.clone(), package);
+        let profile = self.profile.clone();
+        let skills = &mut self.target_mut().skills;
+        skills.insert(name.clone(), [profile].into());
+        let new_for = tools.iter().map(|tool| tool.name.clone());
+        Ok(Some(Skill {
+            name,
+            from,
+            new_for: new_for.filter(|tool| !had_by.contains(tool)).collect(),
+            had_by,
+            files,
+            is_copied,
+        }))
+    }
+
+    /// Takes back what [`choose`](Self::choose) did.
+    fn forget(&mut self, name: &PackageName) {
+        self.target_mut().skills.remove(name);
+    }
+
+    /// Why `fleet sync --same` could not place this skill for this tool, empty if it
+    /// would, and `None` if it is right already.
+    fn refusals(
+        &self,
+        now: &Now,
+        tool: &Tool,
+        name: &PackageName,
+    ) -> Result<Option<Vec<Refusal>>, Error> {
+        if tool.is_missing || now.halfway.covers(&tool.name, name) {
+            return Ok(Some(Vec::new()));
+        }
+        let may = TakeOver::Same;
+        let packages = self.desired.closure(name)?;
+        let links: Vec<_> = packages.iter().map(|p| (p.link(), Some(*p))).collect();
+        let mut observed = observe(now.store, now.here.root, &tool.skills, &links, may)?;
+        now.places.spare(&mut observed)?;
+        let decision = decide(
+            &self.desired,
+            &now.identity,
+            &tool.name,
+            name,
+            &observed,
+            may,
+        )?;
+        Ok(match decision {
+            Decision::Unchanged(_) => None,
+            Decision::Refused(refusals) => Some(refusals),
+            Decision::Change(_) => Some(Vec::new()),
+        })
+    }
+
+    fn edit(&self, old: Option<String>, tools: &[Tool], skills: &[Skill]) -> Edit {
+        let lines = self.lines(tools, skills);
+        if lines.is_empty() {
+            return Edit::Nothing;
+        }
+        let start = match &old {
+            Some(old) => old.clone(),
+            None => format!(
+                "# Which skills go where. Made by 'fleet share', and yours to change.\n\
+                 schema = 1\nowner = \"{}\"\n",
+                self.desired.owner
+            ),
+        };
+        match config::insert(&start, &lines) {
+            Some(new) => Edit::Write { old, new },
+            None => Edit::ByHand(config::written(&lines)),
+        }
+    }
+
+    /// What the configuration does not say yet.
+    fn lines(&self, tools: &[Tool], skills: &[Skill]) -> Vec<Line> {
+        let (id, profile) = (self.id.as_str(), &self.profile);
+        let mut lines = Vec::new();
+        let mut add = |table: &[&str], key, value| lines.push(Line::new(table, key, value));
+        if self.is_new_target {
+            let platform = Setting::Text(self.target().platform.name().into());
+            add(&["targets", id], "platform", platform);
+            add(&["targets", id], "transport", Setting::Text("local".into()));
+        }
+        if self.is_new_profile && !skills.is_empty() {
+            let profiles = Setting::List(vec![profile.clone()]);
+            add(&["targets", id], "profiles", profiles);
+        }
+        for tool in tools.iter().filter(|tool| tool.is_new) {
+            let table = ["targets", id, "products", tool.name.as_str()];
+            add(&table, "skills", Setting::Text(tool.skills.clone()));
+        }
+        if !skills.is_empty() {
+            let names = skills.iter().map(|skill| skill.name.to_string());
+            let names = Setting::List(names.collect());
+            add(&["profiles", profile], "skills", names);
+        }
+        lines
+    }
+}
+
+/// Which target of the configuration this computer is, or `None` if all of them are other
+/// computers.
+fn this_computer(root: &Path, desired: &Desired) -> Result<Option<TargetId>, Error> {
+    let local = desired.targets.iter();
+    let local = local.filter(|(_, target)| target.route.is_none());
+    let local: Vec<_> = local
+        .map(|(id, _)| (id, is_here(root, desired, id)))
+        .collect();
+    let fits = local.iter().filter(|(_, found)| found.is_ok());
+    let fits: Vec<_> = fits.map(|(id, _)| id.as_str()).collect();
+    match (&fits[..], local.into_iter().next()) {
+        ([one], _) => one.parse().map(Some),
+        ([], Some((_, found))) => found.map(|()| None),
+        ([], None) => Ok(None),
+        (several, _) => {
+            let message = format!(
+                "this computer can be any of {}; run 'fleet sync --target ID' once with the one \
+                 that it is",
+                several.join(", ")
+            );
+            Err(Error::new(ErrorCode::WrongTarget, message))
+        }
+    }
+}
+
+/// Adds this computer to what is wanted, under the name that it has or a free one.
+fn new_target(desired: &mut Desired, known: Option<&Identity>) -> Result<TargetId, Error> {
+    let id = match known {
+        Some(known) if desired.targets.contains_key(&known.target) => {
+            let message = format!(
+                "this computer is {0}, but the configuration says that {0} is another one",
+                known.target
+            );
+            return Err(Error::new(ErrorCode::WrongTarget, message));
+        }
+        Some(known) => known.target.clone(),
+        None => {
+            let numbered = (2..).map(|n| format!("computer-{n}"));
+            let names = ["computer".to_owned()].into_iter().chain(numbered);
+            let names = names.filter_map(|name| name.parse().ok());
+            let mut names = system_name().into_iter().chain(names);
+            let free = names.find(|name| !desired.targets.contains_key(name));
+            free.ok_or_else(|| Error::new(ErrorCode::Internal, "no name is free"))?
+        }
+    };
+    let platform = Platform::ALL.into_iter().find(|p| p.name() == platform());
+    let target = DesiredTarget {
+        platform: platform.ok_or_else(|| {
+            let message = format!(
+                "Fleet cannot place skills on {}",
+                crate::version::platform()
+            );
+            Error::new(ErrorCode::WrongTarget, message)
+        })?,
+        route: None,
+        products: BTreeMap::new(),
+        instructions: BTreeMap::new(),
+        skills: BTreeMap::new(),
+        extra: BTreeMap::new(),
+        projects: Vec::new(),
+    };
+    desired.targets.insert(id.clone(), target);
+    Ok(id)
+}
+
+/// Whether the folder of the configuration has exactly these files for this skill. An
+/// error if it has others.
+fn is_copied(location: &Location, package: &Package) -> Result<bool, Error> {
+    use crate::store::dir;
+    use rustix::io::Errno;
+
+    let refuse = |why: &str| {
+        let message = format!(
+            "{} in the folder of the configuration is something else: {why}",
+            package.source.as_str()
+        );
+        Err(Error::new(ErrorCode::NameConflict, message))
+    };
+    let parts = package.source.as_str().split('/');
+    let found = dir::open_path(location.folder()).and_then(|dir| dir::descend(dir, parts));
+    match found {
+        Err(Errno::NOENT) => Ok(false),
+        Err(e) => refuse(&e.to_string()),
+        Ok(found) => match config::files_in(&found, package.source.as_str()) {
+            Ok(files) if files == package.files => Ok(true),
+            Ok(_) => refuse("it has other files"),
+            Err((_, reason)) => refuse(&reason),
+        },
+    }
+}
+
+/// A run that stopped halfway. What it left is no reason to leave a skill alone: it is
+/// finished or put back first.
+struct Halfway {
+    run: Option<RunId>,
+    plan: Option<Plan>,
+}
+
+impl Halfway {
+    fn find(store: Option<&Store>, known: Option<&Identity>) -> Result<Self, Error> {
+        let run = store.map(Store::unsettled_run).transpose()?.flatten();
+        let plan = match (store, known, &run) {
+            // If it cannot be read, finishing it says why.
+            (Some(store), Some(known), Some(run)) => {
+                plan::read_plan(store, run, known, Millis::MAX)
+                    .ok()
+                    .flatten()
+            }
+            _ => None,
+        };
+        Ok(Self { run, plan })
+    }
+
+    fn covers(&self, tool: &ProductId, skill: &PackageName) -> bool {
+        self.plan.as_ref().is_some_and(|plan| {
+            let mut changes = plan.body.changes.iter();
+            plan.body.product == *tool && changes.any(|change| change.name == skill.link())
+        })
+    }
+}

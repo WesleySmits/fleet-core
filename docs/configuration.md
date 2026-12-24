@@ -2,6 +2,8 @@
 
 Two files say what the owner wants. `fleet.toml` says which skills go to which computer, and which development tools belong on all of them. `fleet.lock`, always in the same folder, says exactly which files those skills consist of. [`examples/local`](../examples/local) is a small working example.
 
+You do not have to write them: [`fleet share`](share.md) makes both from the skills that your AI tools have already, and adds new skills to them later.
+
 ```sh
 fleet config check [--config PATH] [--json]
 ```

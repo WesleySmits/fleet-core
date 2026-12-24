@@ -21,6 +21,7 @@ mod reconcile;
 mod remove;
 mod rollback;
 mod services;
+mod share;
 mod snapshots;
 mod status;
 mod sync;
@@ -98,6 +99,10 @@ Commands:
                                   Show which services and Docker containers run
   services stop NAME... [--target ID [--config PATH]] [--dry-run|--yes CODE]
                                   Stop these Docker containers, and no others
+  share [--yes CODE] [--config PATH]
+                                  Begin here. Share the skills that your AI tools have already:
+                                  it writes the configuration and gives every tool all of them.
+                                  It shows them and asks first. The same again for a new skill
   snapshots [--target ID [--config PATH]]
                                   Show the snapshots of each volume of a Mac
   snapshots delete UUID... [--target ID [--config PATH]] [--dry-run|--yes CODE]
@@ -257,6 +262,7 @@ fn run(mut args: Vec<OsString>, json: bool) -> Result<Reply, Error> {
         Some("remove") => remove::run(args),
         Some("rollback") => rollback::run(args),
         Some("services") => services::run(args, json),
+        Some("share") => share::run(args),
         Some("snapshots") => snapshots::run(args, json),
         Some("status") => status::run(args, json),
         Some("sync") => sync::run(args),

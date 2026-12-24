@@ -655,10 +655,20 @@ impl SourcePlaces {
             .flat_map(|t| t.instructions.values());
         let (mut sources, mut above) = (BTreeSet::new(), BTreeSet::new());
         for source in skills.chain(texts.flat_map(|text| &text.parts)) {
-            let ids = std::fs::canonicalize(folder.join(source.as_str())).and_then(|p| ids(&p));
-            let mut ids = ids.map_err(|e| failed(source.as_str(), e))?.into_iter();
-            sources.extend(ids.next());
-            above.extend(ids);
+            // `fleet share` asks before it writes a source. Then the folder counts where it
+            // will be.
+            let path = folder.join(source.as_str());
+            let found = path.ancestors().find_map(|place| {
+                match std::fs::canonicalize(place).and_then(|place| ids(&place)) {
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+                    ids => Some((place == path, ids)),
+                }
+            });
+            let (is_there, ids) = found.unwrap_or((false, Ok(Vec::new())));
+            let ids = ids.map_err(|e| failed(source.as_str(), e))?;
+            let (own, folders) = ids.split_at(usize::from(is_there));
+            sources.extend(own);
+            above.extend(folders);
         }
         Ok(Self { sources, above })
     }
@@ -666,7 +676,7 @@ impl SourcePlaces {
     /// Makes sure that nothing is taken over that is a source, has one in it or is in one:
     /// the next sync would find a link of Fleet there instead. A link that leads to a
     /// source is no problem, because only the link goes.
-    fn spare(&self, observed: &mut Observed) -> Result<(), Error> {
+    pub fn spare(&self, observed: &mut Observed) -> Result<(), Error> {
         let Ok(folder) = &observed.folder else {
             return Ok(());
         };

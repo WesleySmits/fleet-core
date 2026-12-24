@@ -23,8 +23,8 @@ use crate::model::RunId;
 pub(crate) use dir::sync;
 pub(crate) use journal::unfinished;
 pub use journal::{BrokenJournal, Journal};
-pub(crate) use packages::compare_theirs;
 pub use packages::{Difference, DifferenceKind};
+pub(crate) use packages::{compare_theirs, copy_files};
 pub use scratch::Scratch;
 
 /// Where Fleet keeps its state. `env` looks up an environment variable.
