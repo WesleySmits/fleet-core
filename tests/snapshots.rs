@@ -209,15 +209,19 @@ fn it_shows_the_volumes_of_a_mac_and_stores_nothing() {
         let all: Snapshots = decode(&json.stdout).unwrap();
         (text, json, all)
     };
+    let count = |all: &Snapshots, at: &str| {
+        let volumes = all.volumes.data().into_iter().flatten();
+        volumes.filter(|v| v.mount_point == at).count()
+    };
+    // While a Mac is very busy, `diskutil` can leave out where a volume is mounted.
+    let is_there = |all: &Snapshots| count(all, "/") > 0 && count(all, DATA) > 0;
     let (text, json, all) = again(look, |(text, json, all)| {
-        text.status == json.status && (!is_mac || all.volumes.data().is_some())
+        text.status == json.status && (!is_mac || is_there(all))
     });
     let text = stdout(&text);
     if is_mac {
-        let volumes = all.volumes.data().unwrap();
         // Not a snapshot that it runs from, and not twice.
-        let count = |at: &str| volumes.iter().filter(|v| v.mount_point == at).count();
-        assert_eq!((count("/"), count(DATA)), (1, 1), "{text}");
+        assert_eq!((count(&all, "/"), count(&all, DATA)), (1, 1), "{text}");
         assert!(text.contains(DATA), "{text}");
     } else {
         assert_eq!(json.status.code(), Some(0));
