@@ -146,7 +146,7 @@ fn own(path: &Path) -> PathBuf {
 #[test]
 fn each_reason_that_git_knows_keeps_a_worktree() {
     type Case = (&'static str, fn(&Path), Reason);
-    let cases: [Case; 20] = [
+    let cases: [Case; 21] = [
         (
             "locked",
             |at| drop(git(at, &["worktree", "lock", "."])),
@@ -166,6 +166,16 @@ fn each_reason_that_git_knows_keeps_a_worktree() {
         (
             "gone",
             |at| fs::remove_file(at.join("a")).unwrap(),
+            Reason::Uncommitted,
+        ),
+        // For Git the file is only gone, and it does not say that something is new.
+        (
+            "replaced",
+            |at| {
+                fs::remove_file(at.join("a")).unwrap();
+                fs::create_dir(at.join("a")).unwrap();
+                fs::write(at.join("a/new"), "new\n").unwrap();
+            },
             Reason::Uncommitted,
         ),
         (
@@ -223,7 +233,8 @@ fn each_reason_that_git_knows_keeps_a_worktree() {
             |at| {
                 // A commit that was made and left again. Only the log still has it.
                 git(at, &["checkout", "--quiet", "--detach"]);
-                fs::write(at.join("a"), "b\n").unwrap();
+                // Not what "work" has: in the same second that would be the same commit.
+                fs::write(at.join("a"), "left\n").unwrap();
                 commit(at);
                 git(at, &["checkout", "--quiet", "left"]);
             },
