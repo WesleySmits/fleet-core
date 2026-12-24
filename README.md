@@ -6,14 +6,22 @@ Fleet Core is in early development. Nothing here is ready for use yet.
 
 ## Build
 
-Fleet is one program without a runtime, service or account. Rust 1.99 builds it on Apple Silicon Macs and on Linux x86-64.
+There is no release yet. From the first one on, this line installs Fleet, and the same line brings it up to date:
+
+```sh
+curl -fsSL https://github.com/WesleySmits/fleet-core/releases/latest/download/install.sh | sh
+```
+
+It runs on Macs with Apple Silicon and on Linux x86-64. [What it does, how to check it and how to remove Fleet](docs/verify.md).
+
+Fleet is one program without a runtime, service or account. You can also build it yourself, with Rust 1.99:
 
 ```sh
 cargo build --release
 target/release/fleet version
 ```
 
-`ci/package.sh` packs the program for another computer. [How to check such a file](docs/verify.md).
+`ci/package.sh` packs the program for another computer.
 
 ## Configure
 

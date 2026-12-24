@@ -1,27 +1,67 @@
-# Check a Fleet file
+# Install Fleet, check it and remove it
 
-Fleet comes as one file, such as `fleet-0.1.0-macos-arm64.tar.gz`, with a second file next to it: `SHA256SUMS`. That second file holds a checksum: a long number made from every byte of the first. If one byte is different, the number is different.
+There is no release yet, so the commands below that download something work from the first release on.
 
-There is no download page yet. These files are made for tests.
+## Install it
 
-## Which file
-
-| File | Runs on |
-| --- | --- |
-| `macos-arm64` | A Mac with Apple Silicon and macOS 11.0 or later |
-| `linux-x86_64` | A 64-bit Intel or AMD computer with Linux and glibc 2.34 or later, such as Ubuntu 22.04, Debian 12 or Red Hat Enterprise Linux 9 |
-
-These numbers come from the program itself, which names the oldest system that it accepts. The files are tried on macOS 15 and Ubuntu 22.04, not on anything older. On Linux, `ldd --version` shows your glibc. Alpine Linux does not have it, so Fleet does not run there.
-
-## Check it
-
-Put both files in one folder, open a terminal in that folder, and type:
+Open a terminal, paste this line and press Enter:
 
 ```sh
-shasum -a 256 -c SHA256SUMS
+curl -fsSL https://github.com/WesleySmits/fleet-core/releases/latest/download/install.sh | sh
 ```
 
-If your Linux does not have `shasum`, use `sha256sum -c SHA256SUMS`. The answer must be the name of the file and `OK`. If it says `FAILED`, do not use the file. Throw it away and download both again.
+```text
+Downloading fleet-0.1.0-macos-arm64.tar.gz
+Installed Fleet 0.1.0 at /Users/example/.local/bin/fleet
+New windows find it, because of a line in /Users/example/.zshrc. In this window, type first: export PATH="$HOME/.local/bin:$PATH"
+Type next: fleet share
+```
+
+**To update Fleet, paste the same line again.** Fleet never updates itself.
+
+| Your computer | What it needs |
+| --- | --- |
+| Mac (`macos-arm64`) | Apple Silicon and macOS 11.0 or later |
+| Linux (`linux-x86_64`) | A 64-bit Intel or AMD processor and glibc 2.34 or later, such as Ubuntu 22.04, Debian 12 or Red Hat Enterprise Linux 9 |
+
+These numbers come from the program itself, which names the oldest system that it accepts. The files are tried on macOS 15 and Ubuntu 22.04, not on anything older. On Linux, `ldd --version` shows your glibc. Alpine Linux does not have it, so Fleet does not run there. On Windows it does not run either.
+
+## What the installer does
+
+1. It downloads the file for your system and `SHA256SUMS`, only over https, and compares [the checksum](#what-the-checksum-proves-and-what-it-does-not).
+2. It takes only the program out of that file, and starts it once to see that it works here.
+3. It puts the program at `~/.local/bin/fleet`, in one step: you have the old program or the new one, never half of one.
+4. If typing `fleet` would not find it, it adds one line to the file that your shell reads for every new window: `.zshrc` for zsh, `.bashrc` for bash on Linux, and `.bash_profile`, `.bash_login` or `.profile` for bash on a Mac. The line ends with `# added by Fleet Core` and is added once.
+
+If something is wrong, it says so in one sentence and leaves everything as it was, also after Ctrl-C. It never uses `sudo`.
+
+- **Something else named `fleet` stays.** There are other programs with that name. If one is at `~/.local/bin/fleet`, the installer stops. If one is somewhere else and comes first, the installer says where, and does not touch your startup file.
+- **A startup file that is a link stays as it is,** and so does one that cannot be written, or that of another shell. Then the installer says what you can do yourself.
+
+To read it before you run it, download it first:
+
+```sh
+curl -fsSLO https://github.com/WesleySmits/fleet-core/releases/latest/download/install.sh
+less install.sh
+sh install.sh
+```
+
+Two settings go before `sh`, as in `curl ... | FLEET_INSTALL_NO_PATH=1 sh`:
+
+| Setting | Meaning |
+| --- | --- |
+| `FLEET_INSTALL_NO_PATH=1` | Leave my startup file alone |
+| `FLEET_INSTALL_FROM=URL` | Take the files from this folder, which starts with `https://` or `file://`. The checksum is compared there too |
+
+## Without the installer
+
+Download the file for your system and `SHA256SUMS` from [the releases](https://github.com/WesleySmits/fleet-core/releases) into one folder, open a terminal in that folder, and type:
+
+```sh
+shasum -a 256 --ignore-missing -c SHA256SUMS
+```
+
+If your Linux does not have `shasum`, use `sha256sum` without `-a 256`. The answer must be the name of the file and `OK`. If it says `FAILED`, do not use the file. Throw it away and download both again.
 
 Then unpack it and ask for the version. Use the name of your own file here, so on Linux `fleet-0.1.0-linux-x86_64`:
 
@@ -32,13 +72,25 @@ fleet-0.1.0-macos-arm64/fleet version
 
 Next to the program are its licence, the README, and `THIRD-PARTY-LICENSES` with the licences of all software that is part of it.
 
-## What this proves, and what it does not
+## What the checksum proves, and what it does not
 
-It proves that the file arrived whole: it is the same file that the checksum was made from.
+A checksum is a long number made from every byte of a file. If one byte is different, the number is different. So it proves that the file arrived whole.
 
-It does **not** prove who made it. Somebody who can replace the file can replace the checksum next to it as well. Nothing is signed yet, so for now you trust the place that you got both files from.
+It does **not** prove who made it. Somebody who can replace the file can replace the checksum next to it as well, and the installer too. With the installer you trust GitHub, the connection to it, and who can make a release in this repository.
 
-You can check more if you know Rust. The same commit gives the same bytes in any folder, if the compiler, the linker and the system are the same too. You need Rust with its sources (`rustup component add rust-src`) and `jq`, and on Linux also `objdump` and `shasum`. This makes both files again, in a folder that must not exist yet:
+## Check where it comes from
+
+GitHub signs a statement for each file of a release: which repository, which commit and which workflow made it. With [the GitHub command line](https://cli.github.com), after `gh auth login`, you can check that for a file that you downloaded:
+
+```sh
+gh attestation verify fleet-0.1.0-macos-arm64.tar.gz --repo WesleySmits/fleet-core
+```
+
+That works for `install.sh` and `SHA256SUMS` too, but not for the unpacked program. The installer does not do this check, because most people do not have `gh`.
+
+It proves that the file was built on a computer of GitHub from a commit in this repository, and not replaced later. It does not prove that the source at that commit is good.
+
+You can check more if you know Rust. The same commit gives the same bytes in any folder, if the compiler, the linker and the system are the same too. You need Rust with its sources (`rustup component add rust-src`) and `jq`, and on Linux also `objdump` and `shasum`. This makes the file for your system again, in a folder that must not exist yet:
 
 ```sh
 ci/package.sh target/files
@@ -46,6 +98,31 @@ ci/package.sh target/files
 
 ## What macOS does with it
 
-Apple does not know this program: it is not signed with a developer account and not notarised, which means that Apple did not check it. A browser marks what it downloads, and the mark stays on the program when you unpack it. macOS then refuses to start it, and says that it cannot check whether it is free of malware. That is a message about a missing signature. It does not mean that something was found.
+Apple does not know this program: it is not signed with a developer account and not notarised, which means that Apple did not check it.
 
-If the checksum is right and you trust the place that the file came from, you can allow this one program: open System Settings, go to Privacy & Security, and choose Open Anyway next to the message about `fleet`. Never turn this protection off for the whole computer.
+**With the installer you get no warning.** macOS only stops a program with the mark of a download, and `curl` does not give that mark. So macOS does not check the program for you either. A Mac that somebody manages for you can have stricter rules.
+
+**A browser does mark what it downloads,** and the mark stays on the program when you unpack it. macOS then refuses to start it, and says that it cannot check whether it is free of malware. That is a message about a missing signature. It does not mean that something was found. The easiest way out is the installer. If the checksum is right and you trust the place that the file came from, you can also allow this one program: open System Settings, go to Privacy & Security, and choose Open Anyway next to the message about `fleet`. Never turn this protection off for the whole computer.
+
+## Remove Fleet
+
+Do the first two while you still have the program:
+
+1. Skills that Fleet placed are links into its own folder. Take away the ones that you do not want to keep with [`fleet remove`](sync.md#remove-a-skill), and [general instructions](sync.md#general-instructions) with `fleet rollback`. Links that you leave lead to nothing after step 4.
+2. If another computer controls this one, run [`fleet pair revoke`](pairing.md#take-it-back).
+3. Delete the program: `rm ~/.local/bin/fleet`. Then delete the line that ends with `# added by Fleet Core` from your startup file. Leave it if you have other programs in `~/.local/bin`.
+4. Delete [the state folder](storage.md#where), on a Mac `~/Library/Application Support/fleet`. After that nothing can be undone any more.
+
+Your own texts in `~/.config/fleet` are not in there. Keep them, or delete them too.
+
+## Make a release
+
+This is for whoever maintains this repository.
+
+1. Set `version` in `Cargo.toml` and let that go to `main`.
+2. Push a tag with the same version, such as `v0.1.0`. [The workflow](../.github/workflows/release.yml) stops if they differ. Otherwise it builds both files, installs them on clean computers, has GitHub sign where they come from, and makes a draft.
+3. Read the draft on GitHub and publish it. Until then nobody else sees it, and the installer still gives the release before.
+
+**Turn on immutable releases before the first one** (Settings, then Releases). A published release and its tag can then not change any more, and `gh release verify v0.1.0` checks that. A draft can still change.
+
+Some of this cannot be tried while the repository is private. GitHub signs for private repositories only on its Enterprise plan, so the workflow stops there and makes no draft. And without an account nobody can download from a private repository. So after the first release, try the line at the top of this page on a Mac and on Linux, and `gh attestation verify`.
