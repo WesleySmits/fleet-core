@@ -229,6 +229,8 @@ fn read_part(folder: &Path, part: &RelativePath) -> Result<String, Reason> {
     }
     let text = String::from_utf8(bytes)
         .map_err(|_| named((ErrorCode::InvalidSyntax, "is not UTF-8".to_owned())))?;
+    // Some editors put a mark at the start, which would end up in the middle.
+    let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
     match text.trim_end() {
         "" => Err(named((ErrorCode::InvalidValue, "is empty".to_owned()))),
         text => Ok(text.to_owned()),

@@ -763,6 +763,23 @@ fn instructions_are_the_parts_in_the_order_of_the_list() {
     let turned = turned.replace("texts/codex.md", "texts/general.md");
     let turned = turned.replace("texts/x", "texts/codex.md");
     assert_eq!(text(&turned), "\nCodex.\n\nGeneral.\n");
+    // An editor can put a mark at the start, which is not a part of the text.
+    let dir = with_texts(&instructed());
+    let part = dir.path().join("texts/codex.md");
+    let read = || {
+        let desired = check(dir.path()).1.expect("no problems");
+        let mut all = desired.targets.into_values().flat_map(|t| t.instructions);
+        all.next().unwrap().1.text
+    };
+    fs::write(&part, "\u{feff}Codex.\u{feff}").unwrap();
+    assert_eq!(read(), "General.\n\nCodex.\u{feff}\n");
+    fs::write(&part, "\u{feff}\u{feff}Codex.").unwrap();
+    assert_eq!(read(), "General.\n\n\u{feff}Codex.\n");
+    fs::write(&part, "\u{feff} \n").unwrap();
+    let found = problems(dir.path());
+    let line = line_of(&instructed(), "# second");
+    let expected = [(File::Config, Some(line), ErrorCode::InvalidValue)];
+    assert_eq!(found, expected);
     let none = check(folder(CONFIG, &lock()).path()).1.unwrap();
     assert!(none.targets.values().all(|t| t.instructions.is_empty()));
 }
