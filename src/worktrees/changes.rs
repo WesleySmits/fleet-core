@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::ops::Bound;
-use std::os::unix::fs::MetadataExt as _;
+use std::os::unix::fs::{DirEntryExt as _, MetadataExt as _};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -243,8 +243,27 @@ pub fn gather(
         // What is in a new folder is told with that.
         let mut above = path.ancestors().skip(1);
         let is_told = above.any(|above| paths.get(above).is_some_and(|change| change.is_new));
-        if is_name && !is_told && !has_known_below(path) && is_there(folder, path)? {
-            replaced.insert(path.clone());
+        if !is_name || is_told || has_known_below(path) {
+            continue;
+        }
+        match in_its_place(folder, path)? {
+            InPlace::Nothing => {}
+            InPlace::Same => drop(replaced.insert(path.clone())),
+            InPlace::Other(real) => {
+                let mut around = real.ancestors().skip(1);
+                let is_new = |one: &Change| one.is_new;
+                if paths.contains_key(&real) || around.any(|one| paths.get(one).is_some_and(is_new))
+                {
+                    continue;
+                }
+                let message = format!(
+                    "{} is gone, but {} came in its place, which is the same name for this disk. \
+                     Git says nothing about that one",
+                    quoted(&path.to_string_lossy()),
+                    quoted(&real.to_string_lossy())
+                );
+                problems.push(Error::new(ErrorCode::NameConflict, message));
+            }
         }
     }
 
@@ -310,29 +329,51 @@ fn secrets(
     Ok(inside.map(Path::to_owned).collect())
 }
 
-/// Whether there is something in the place of a file that Git calls gone, such as a folder.
-/// What is behind a link is somewhere else. And on most disks of a Mac `Side` answers to
-/// `side`, but that is a name of its own, which Git tells about too.
-fn is_there(folder: &Path, path: &Path) -> Result<bool, Error> {
+/// What is in the place of a file that Git calls gone.
+enum InPlace {
+    /// Also if the way there is a link: that leads to somewhere else.
+    Nothing,
+    /// Something with exactly this name, such as a folder.
+    Same,
+    /// On most disks of a Mac `Side` answers to `side`, and one spelling of an accent to
+    /// the other. This is the path as the disk has it.
+    Other(PathBuf),
+}
+
+fn in_its_place(folder: &Path, path: &Path) -> Result<InPlace, Error> {
     let whole = folder.join(path);
-    if at(&whole)?.is_none() {
-        return Ok(false);
-    }
-    let (Some(above), Some(name)) = (path.parent(), path.file_name()) else {
-        return Ok(false);
+    let Some(there) = at(&whole)? else {
+        return Ok(InPlace::Nothing);
     };
-    let wrong = |e: std::io::Error| cannot_read(&whole, &e);
-    let real = folder.canonicalize().map_err(wrong)?.join(above);
-    // Only the disk knows how it writes a name.
-    if real.canonicalize().map_err(wrong)? != real {
-        return Ok(false);
-    }
-    for entry in fs::read_dir(&real).map_err(wrong)? {
-        if entry.map_err(wrong)?.file_name() == name {
-            return Ok(true);
+    let (Some(above), Some(name)) = (path.parent(), path.file_name()) else {
+        return Ok(InPlace::Nothing);
+    };
+    for one in above.ancestors().filter(|one| !one.as_os_str().is_empty()) {
+        if at(&folder.join(one))?.is_none_or(|stat| !stat.is_dir()) {
+            return Ok(InPlace::Nothing);
         }
     }
-    Ok(false)
+    let wrong = |e: std::io::Error| cannot_read(&whole, &e);
+    // Only the disk knows how it writes a name.
+    let root = folder.canonicalize().map_err(wrong)?;
+    let real = root.join(above).canonicalize().map_err(wrong)?;
+    let Ok(inside) = real.strip_prefix(&root) else {
+        return Ok(InPlace::Nothing);
+    };
+    let mut other = None;
+    for entry in fs::read_dir(&real).map_err(wrong)? {
+        let entry = entry.map_err(wrong)?;
+        if entry.file_name() == name {
+            return Ok(match inside == above {
+                true => InPlace::Same,
+                false => InPlace::Other(inside.join(name)),
+            });
+        }
+        if entry.ino() == there.ino() {
+            other = Some(inside.join(entry.file_name()));
+        }
+    }
+    Ok(other.map_or(InPlace::Nothing, InPlace::Other))
 }
 
 type Named = Result<Piece, ()>;

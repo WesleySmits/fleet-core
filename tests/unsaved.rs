@@ -264,6 +264,31 @@ fn a_file_with_a_new_name_in_other_capitals_is_not_also_the_old_one() {
     assert_eq!(found, expected);
 }
 
+/// Git reads the accent of a file on a Mac as one letter, and then it takes the folder for
+/// the file that is gone, and says nothing about what is in it.
+#[cfg(target_os = "macos")]
+#[test]
+fn what_came_in_the_place_of_a_file_in_another_spelling_is_a_problem() {
+    let shop = Shop::new();
+    let (file, folder) = ("caf\u{e9}", "cafe\u{301}");
+    shop.write(file, "old\n");
+    shop.git(&["add", "."]);
+    shop.git(&["commit", "-qm", "one more"]);
+    fs::remove_file(shop.at(file)).unwrap();
+    shop.write(&format!("{folder}/new"), "new\n");
+    let seen = look(&shop);
+    assert_eq!(named(&seen, file).kind, UnsavedKind::Deleted);
+    assert_eq!(seen.changes.state(), SourceState::Partial);
+    let problem = seen.changes.problems()[0].error.to_string();
+    assert!(problem.contains("came in its place"), "{problem}");
+
+    // If Git tells about the other one too, there is nothing more to say.
+    shop.git(&["config", "core.precomposeUnicode", "false"]);
+    let seen = look(&shop);
+    assert_eq!(named(&seen, folder).kind, UnsavedKind::New);
+    assert_eq!(seen.changes.state(), SourceState::Complete);
+}
+
 /// Git says that the commit has an empty file with that name.
 #[test]
 fn a_file_that_was_only_announced_and_is_gone_is_told() {
