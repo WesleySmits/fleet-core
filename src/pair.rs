@@ -10,9 +10,9 @@ use crate::contract::{self, Message, Version, decode, encode};
 use crate::error::{Error, ErrorCode};
 use crate::model::{
     Agreement, Change, Code, Enrolment, Exchange, Identity, MAX_TRIES, Millis, Nonce, OFFER_MS,
-    Offer, OwnerId, Pairing, PairingId, ProductId, Purpose, Seal, Target, TargetId, split,
+    Offer, OwnerId, Pairing, PairingId, ProductId, Purpose, Seal, Target, TargetId,
 };
-use crate::plan::{claim_identity, identity, open_folder, random, read_identity, real_root};
+use crate::plan::{Places, claim_identity, identity, random, read_identity, real_root};
 use crate::store::Store;
 use crate::version::platform;
 
@@ -66,32 +66,15 @@ pub fn prepare(
     let known = Store::open_existing(root)?.map(|store| read_identity(&store));
     let identity = identity(target, owner, known.transpose()?.flatten())?;
     let root = real_root(root)?;
-    let (mut products, mut seen) = (BTreeMap::new(), Vec::new());
-    for (name, folder) in folders {
-        let named = |e: Error| Error::new(e.code, format!("{name}: {e}: {folder}"));
-        let (folder, _) = open_folder(folder, &root).map_err(named)?;
-        // By device and number, because one folder can have more than one path.
-        if seen.contains(&(folder.device, folder.inode)) {
-            let message = format!("{name}: another product has this folder: {}", folder.path);
-            return Err(Error::new(ErrorCode::NameConflict, message));
-        }
-        seen.push((folder.device, folder.inode));
-        products.insert(name.clone(), folder.path);
-    }
-    let (mut instructions, mut seen) = (BTreeMap::new(), Vec::new());
-    for (name, file) in files {
-        let named = |e: Error| Error::new(e.code, format!("{name}: {e}: {file}"));
-        let (folder, link) = split(file).map_err(named)?;
-        let (folder, _) = open_folder(folder, &root).map_err(named)?;
-        let place = (folder.device, folder.inode, link);
-        let file = folder.at(&place.2);
-        if seen.contains(&place) {
-            let message = format!("{name}: another product has this file: {file}");
-            return Err(Error::new(ErrorCode::NameConflict, message));
-        }
-        seen.push(place);
-        instructions.insert(name.clone(), file);
-    }
+    let mut places = Places::default();
+    let mut real = |paths: &BTreeMap<ProductId, String>, is_file| {
+        let real = paths.iter().map(|(name, path)| {
+            let path = places.add(name, path, is_file, &root)?;
+            Ok((name.clone(), path))
+        });
+        real.collect::<Result<_, Error>>()
+    };
+    let (products, instructions) = (real(folders, false)?, real(files, true)?);
     Ok(Enrolment {
         pairing: PairingId::from_random(random()?),
         owner: identity.owner.clone(),

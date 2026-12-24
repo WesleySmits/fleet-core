@@ -20,7 +20,7 @@ use crate::error::{Error, ErrorCode};
 use crate::model::{
     Decision, Desired, DesiredTarget, Digest, Folder, Identity, InstanceId, LinkName, Millis,
     Observed, ObservedLink, OwnerId, OwnerRecord, Package, PackageName, Place, Plan, PlanBody,
-    ProductId, Recorded, Refusal, RunId, TargetId, decide,
+    ProductId, Recorded, Refusal, RunId, TargetId, decide, split,
 };
 use crate::rollback;
 use crate::store::{ADVICE, STORE_LOCK, Store, unfinished};
@@ -518,6 +518,41 @@ fn look(dir: &OwnedFd, name: &LinkName) -> Result<Place, Errno> {
 
 pub(crate) fn real_root(root: &Path) -> Result<PathBuf, Error> {
     real_path(root).map_err(|e| failed("the state folder", e))
+}
+
+/// The skills folders and instruction files of several products. One of them can have
+/// more than one path, which only the disk knows, so it is kept by device and number.
+#[derive(Default)]
+pub(crate) struct Places(BTreeMap<(u64, u64, Option<LinkName>), ProductId>);
+
+impl Places {
+    /// The real path of this skills folder or instruction file. An error if another
+    /// product has it, or if a plan could not be about it. `root` is the real path of
+    /// the state folder.
+    pub fn add(
+        &mut self,
+        product: &ProductId,
+        path: &str,
+        is_file: bool,
+        root: &Path,
+    ) -> Result<String, Error> {
+        let named = |e: Error| Error::new(e.code, format!("{product}: {e}: {path}"));
+        let (folder, file) = match is_file {
+            true => split(path).map(|(folder, name)| (folder, Some(name))),
+            false => Ok((path, None)),
+        }
+        .map_err(named)?;
+        let (folder, _) = open_folder(folder, root).map_err(named)?;
+        let real = file.as_ref().map(|name| folder.at(name));
+        let place = (folder.device, folder.inode, file);
+        match self.0.insert(place, product.clone()) {
+            None => Ok(real.unwrap_or(folder.path)),
+            Some(other) => {
+                let message = format!("this is the same place as that of {other}");
+                Err(named(Error::new(ErrorCode::NameConflict, message)))
+            }
+        }
+    }
 }
 
 /// The path without symbolic links, also of a folder that does not exist yet:

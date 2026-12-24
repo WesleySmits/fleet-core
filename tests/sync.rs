@@ -1609,3 +1609,54 @@ fn instructions_of_another_installation_are_never_taken_over() {
     }
     assert_eq!(snapshot(&world.path("home")), was);
 }
+
+/// Otherwise each sync would replace the text of one program with that of another.
+#[test]
+fn two_programs_never_get_the_same_file_under_two_paths() {
+    let world = instructed();
+    symlink(world.path(""), world.path("around")).unwrap();
+    let file = world.path("fleet.toml");
+    let text = fs::read_to_string(&file).unwrap();
+    let mut pairs = vec![("home/codex", "around/home/codex")];
+    if cfg!(target_os = "macos") {
+        // One folder for a Mac: composed and decomposed, and in capitals.
+        pairs.push(("home/caf\u{e9}", "home/cafe\u{301}"));
+        pairs.push(("home/caf\u{e9}", "home/caf\u{c9}"));
+    }
+    for (codex, claude) in pairs {
+        fs::create_dir_all(world.path(codex)).unwrap();
+        let mut text = text.clone();
+        for (program, folder) in [(0, claude), (1, codex)] {
+            let old = home(&world, program);
+            let new = format!("\"{}/AGENTS.md\"", world.path(folder).display());
+            text = text.replace(&format!("{old:?}"), &new);
+        }
+        fs::write(&file, &text).unwrap();
+        let check = world.fleet(&["config", "check"]);
+        assert_eq!(check.status.code(), Some(0), "{check:?}");
+        let was = (world.untouched(), snapshot(&world.path("home")));
+        for more in [&[][..], &["--dry-run"], &["--take-over"]] {
+            let (exit, refused) = read(&world.fleet(&[&["sync", "--json"], more].concat()));
+            let computer = &refused.computers[0];
+            let error = computer.error.as_ref().unwrap();
+            assert_eq!(error.code, ErrorCode::NameConflict, "{claude}: {error}");
+            assert_eq!((exit, computer.skills.len()), (Some(5), 0));
+            let now = (world.untouched(), snapshot(&world.path("home")));
+            assert_eq!(now, was, "{claude}");
+        }
+        // These have no way to place instructions.
+        let plan = [
+            "plan",
+            "desk",
+            "skill:alice/instructions",
+            "--product",
+            "codex",
+        ];
+        assert_ne!(world.fleet(&plan).status.code(), Some(0));
+        assert!(world.store().runs().unwrap().is_empty());
+    }
+
+    fs::write(&file, text).unwrap();
+    assert_eq!(sync(&world).0, Some(0));
+    assert_eq!(read_by_programs(&world), all_say("Be kind."));
+}

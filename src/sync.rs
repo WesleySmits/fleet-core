@@ -18,10 +18,11 @@ use crate::error::{Error, ErrorCode};
 use crate::inspect::untold;
 use crate::measure::clock;
 use crate::model::{
-    Desired, LinkChange, Millis, PackageName, Plan, ProductId, RunId, RunState, TargetId, reserved,
+    Desired, DesiredTarget, LinkChange, Millis, PackageName, Plan, ProductId, RunId, RunState,
+    TargetId, reserved,
 };
 use crate::overview::allow_many_files;
-use crate::plan::{self, Answer, Ask, is_here, propose, random, subject};
+use crate::plan::{self, Answer, Ask, Places, is_here, propose, random, real_root, subject};
 use crate::remote::{self, Ended, Finished};
 use crate::rollback;
 use crate::store::{ADVICE, STORE_LOCK, Store, unfinished};
@@ -246,6 +247,9 @@ pub fn sync(
             );
             return Err(Error::new(ErrorCode::WrongTarget, message));
         }
+        if wish.remove.is_none() {
+            apart(root, plan::target(desired, id)?)?;
+        }
         let propose = |ask: &Ask| {
             let about = subject(store, desired, sources, ask)?;
             propose(root, &about.desired, about.sources, ask.clone(), clock)
@@ -260,6 +264,20 @@ pub fn sync(
             told,
         )
     })
+}
+
+/// Refuses two instruction files that are one file on this disk: the text of one product
+/// would replace that of the other each time.
+fn apart(root: &Path, target: &DesiredTarget) -> Result<(), Error> {
+    let (root, mut places) = (real_root(root)?, Places::default());
+    for (product, text) in &target.instructions {
+        match places.add(product, &text.file, true, &root) {
+            Err(e) if e.code == ErrorCode::NameConflict => return Err(e),
+            // One that cannot be used is refused with its reason later.
+            _ => {}
+        }
+    }
+    Ok(())
 }
 
 /// Undoes every run of the sync with this ID, the newest first. The caller has
