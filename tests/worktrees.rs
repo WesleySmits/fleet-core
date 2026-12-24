@@ -561,6 +561,38 @@ fn a_program_is_seen_by_each_path_of_a_worktree() {
     assert_eq!(Path::new(&found.path), side);
 }
 
+/// Somebody can tell Git not to use a repository without files that it finds by itself.
+#[test]
+fn a_bare_repository_is_read_whatever_the_settings_say() {
+    let shop = shop();
+    let bare = shop.world.path("private/Projects/bare.git");
+    let from = shop.origin.to_str().unwrap();
+    let clone = ["clone", "--quiet", "--bare", from, bare.to_str().unwrap()];
+    git(&shop.world.path(""), &clone);
+    let side = shop.world.path("side");
+    let add = ["worktree", "add", "--quiet", "-b", "side"];
+    git(&bare, &[&add[..], &[side.to_str().unwrap()]].concat());
+    let settings = "[safe]\n\tbareRepository = explicit\n";
+    fs::write(shop.world.path("private/.gitconfig"), settings).unwrap();
+    let out = shop.world.fleet(&["worktrees", "--refresh", "--json"]);
+    let seen: Worktrees = decode(&out.stdout).unwrap();
+    let paths: Vec<_> = list(&seen).worktrees.iter().map(|one| &*one.path).collect();
+    assert!(paths.contains(&side.to_str().unwrap()), "{seen:?}");
+}
+
+/// `lsof` writes this name in a way that can also mean another one.
+#[test]
+#[cfg(target_os = "macos")]
+fn a_worktree_that_lsof_cannot_name_is_never_quiet() {
+    let shop = shop();
+    let side = shop.world.path("side\u{1}x");
+    let add = ["worktree", "add", "--quiet", "-b", "side"];
+    git(&shop.main, &[&add[..], &[side.to_str().unwrap()]].concat());
+    let found = shop.examine(&side);
+    assert_eq!(reasons(&found), [Reason::ActivityUnknown]);
+    assert_eq!(found.facts.processes, None);
+}
+
 #[test]
 fn a_program_that_uses_a_worktree_keeps_it() {
     let shop = shop();

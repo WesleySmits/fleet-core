@@ -331,6 +331,56 @@ fn another_spelling_of_a_name_is_no_new_file() {
     }
 }
 
+/// A second name elsewhere does not make another spelling a file of its own, and neither
+/// does staging it.
+#[test]
+fn another_spelling_with_a_hard_link_or_staged_is_no_new_file_either() {
+    for (is_linked, is_staged, is_edited) in [
+        (true, false, true),
+        (true, false, false),
+        (false, true, false),
+        (true, true, false),
+    ] {
+        let case = format!("{is_linked} {is_staged} {is_edited}");
+        let shop = Shop::new();
+        shop.write("same", "old\n");
+        shop.git(&["add", "."]);
+        shop.git(&["commit", "-qm", "one more"]);
+        if is_linked {
+            fs::hard_link(shop.at("same"), shop.world.path("elsewhere")).unwrap();
+        }
+        fs::rename(shop.at("same"), shop.at("between")).unwrap();
+        fs::rename(shop.at("between"), shop.at("Same")).unwrap();
+        if !shop.at("same").exists() {
+            // Here they are two files.
+            return;
+        }
+        if is_edited {
+            shop.write("Same", "new\n");
+        }
+        if is_staged {
+            shop.git(&["-c", "core.ignoreCase=false", "add", "Same"]);
+        }
+        let before = files(&shop.side);
+        let error = refused(ask(&shop, &saving(&shop))).to_string();
+        assert!(error.contains("same name"), "{case}: {error}");
+        assert_eq!(files(&shop.side), before, "{case}");
+    }
+}
+
+/// Two real names of one file both stay what they are.
+#[test]
+fn a_new_hard_link_to_a_file_of_the_commit_can_be_saved() {
+    let shop = Shop::new();
+    fs::hard_link(shop.at("changed"), shop.at("second")).unwrap();
+    let before = files(&shop.side);
+    let run = save(&shop);
+    assert_eq!(status(&shop), "");
+    assert!(shop.at("changed").exists() && !shop.at("second").exists());
+    done(ask(&shop, &restoring(&run)));
+    assert_eq!(files(&shop.side), before);
+}
+
 /// Both can be there on some disks, and then each is a file of its own.
 #[test]
 fn two_names_that_differ_in_capitals_or_accents_both_come_back() {

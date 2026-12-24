@@ -9,6 +9,7 @@ use std::os::unix::ffi::OsStrExt as _;
 use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 
+use super::changes::{InPlace, in_its_place};
 use super::look::at;
 use crate::error::Error;
 use crate::git::Git;
@@ -26,12 +27,9 @@ pub fn kept_as<'a>(
         let Some(stat) = at(&folder.join(path))? else {
             continue;
         };
-        // An ordinary hard link has two names that both stay what they are.
-        if stat.is_dir() || stat.nlink() == 1 {
-            files.insert((stat.dev(), stat.ino()), path);
-            small.insert(path.as_bytes().to_ascii_lowercase());
-            is_plain &= path.is_ascii();
-        }
+        files.insert((stat.dev(), stat.ino()), path);
+        small.insert(path.as_bytes().to_ascii_lowercase());
+        is_plain &= path.is_ascii();
     }
     let mut found = None;
     if files.is_empty() {
@@ -50,11 +48,23 @@ pub fn kept_as<'a>(
             if is_plain && name.is_ascii() && !small.contains(&name.to_ascii_lowercase()) {
                 continue;
             }
-            let there = at(&folder.join(part))?;
-            let same = there.and_then(|stat| files.get(&(stat.dev(), stat.ino())));
-            if let Some(same) = same.filter(|same| OsStr::new(same) != part) {
-                found = Some((part.to_string_lossy().into_owned(), (*same).to_owned()));
+            let Some(there) = at(&folder.join(part))? else {
+                continue;
+            };
+            let Some(same) = files.get(&(there.dev(), there.ino())) else {
+                continue;
+            };
+            let is_itself = OsStr::new(same) == part;
+            if is_itself && there.nlink() == 1 {
+                continue;
             }
+            // An ordinary hard link has two names that both stay what they are.
+            let other = match in_its_place(folder, part)? {
+                InPlace::Other(other) => other.to_string_lossy().into_owned(),
+                InPlace::Nothing if !is_itself => (*same).to_owned(),
+                InPlace::Nothing | InPlace::Same => continue,
+            };
+            found = Some((part.to_string_lossy().into_owned(), other));
         }
         before = path.into();
         Ok(())

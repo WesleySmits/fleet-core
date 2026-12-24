@@ -91,10 +91,9 @@ fn look(here: &Here<'_>, path: &str, tell: &mut Ask<'_>) -> Result<(SaveTask, He
     has_room(&shared, folder.device()?)?;
     let seen = gather(Path::new(path), here.home, tell)?;
     can_move(&seen, Path::new(path))?;
-    let new = seen.pieces.iter().filter(|piece| {
-        let change = &piece.change;
-        change.committed.is_none() && change.staged.is_none()
-    });
+    // One that is staged too: Git can keep it next to the old name.
+    let new = seen.pieces.iter();
+    let new = new.filter(|piece| piece.change.committed.is_none());
     let git = Git::find(Arc::new(AtomicBool::new(false)))?.within(LIMIT);
     let new = new.map(|piece| &*piece.unsaved.path);
     if let Some((kept, there)) = kept_as(&git, Path::new(path), new)? {

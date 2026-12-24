@@ -275,7 +275,7 @@ If the disk does not promise to keep what moved, but everything is in its place,
 fleet worktrees restore 5e6f708192a3b4c5d6e7f8091a2b3c4d
 ```
 
-The ID is in the list of `fleet worktrees saved`. All that is in the backup goes back to where it was, with the same contents, rights and times. What was deleted is deleted again: the version of the commit goes to the backup. **Nothing is staged again.** The plan says how many files were.
+The ID is in the list of `fleet worktrees saved`. All that is in the backup goes back to where it was, with the same contents, rights and times. What was deleted is deleted again: the version of the commit goes to the backup. **Nothing is staged again.**
 
 **It never overwrites anything.** A place has to be empty, or have exactly the version of the commit. If one place has something else, nothing goes back at all, and Fleet names it. Fleet looks again at each version of the commit after it moved that aside. If somebody just changed it, Fleet puts it back and stops.
 

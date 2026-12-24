@@ -330,7 +330,7 @@ fn secrets(
 }
 
 /// What is in the place of a file that Git calls gone.
-enum InPlace {
+pub enum InPlace {
     /// Also if the way there is a link: that leads to somewhere else.
     Nothing,
     /// Something with exactly this name, such as a folder.
@@ -340,7 +340,7 @@ enum InPlace {
     Other(PathBuf),
 }
 
-fn in_its_place(folder: &Path, path: &Path) -> Result<InPlace, Error> {
+pub fn in_its_place(folder: &Path, path: &Path) -> Result<InPlace, Error> {
     let whole = folder.join(path);
     let Some(there) = at(&whole)? else {
         return Ok(InPlace::Nothing);

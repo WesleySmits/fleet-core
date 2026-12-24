@@ -123,6 +123,14 @@ fn look(
         return Err(Error::new(ErrorCode::WrongTarget, message));
     }
     let worktree = Tree::open(path)?;
+    if worktree.device()? != backup.own.device()? {
+        let message = format!(
+            "{} is on another disk now than its backup. Fleet could only copy it, and does not do \
+             that",
+            quoted(&record.path)
+        );
+        return Err(Error::new(ErrorCode::NotPermitted, message));
+    }
     let (mut moves, mut moved, mut stamps) = (Vec::new(), Moved::default(), Vec::new());
     let (mut in_the_way, mut count) = (Vec::new(), 0);
     for (at, entry) in backup.manifest.entries.iter().enumerate() {

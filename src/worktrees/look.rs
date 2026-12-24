@@ -368,11 +368,20 @@ impl Around {
         let tasks = self.by_tasks.as_ref();
         found.facts.tasks = tasks.map(|all| all.get(path).copied().unwrap_or_default());
         let processes = self.by_processes.as_ref();
+        let processes = processes.filter(|_| can_be_seen(path));
         found.facts.processes = processes.map(|all| Processes {
             count: all.get(path).copied().unwrap_or_default(),
             has_other_users: self.has_other_users,
         });
     }
+}
+
+/// Whether the list of programs can name this folder. `lsof` writes most control characters
+/// as `^A`, and a real `^` in the same way.
+fn can_be_seen(path: &Path) -> bool {
+    let mut bytes = path.as_os_str().as_bytes().iter();
+    let is_odd = |byte: &u8| byte.is_ascii_control() && !b"\x08\t\n\x0c\r".contains(byte);
+    !cfg!(target_os = "macos") || !bytes.any(is_odd)
 }
 
 /// Whether this folder is the worktree that the repository means. A copy of one, or

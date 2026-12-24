@@ -29,7 +29,7 @@ const GIT: &str = "/usr/bin/git";
 /// name programs, the next two make Git start itself or reach for a network. With
 /// another value of the last two Git does not see a change that keeps the size and
 /// puts the time back.
-const SETTINGS: [&str; 7] = [
+const SETTINGS: [&str; 8] = [
     "core.fsmonitor=false",
     "core.hooksPath=/dev/null",
     "log.showSignature=false",
@@ -37,6 +37,8 @@ const SETTINGS: [&str; 7] = [
     "protocol.allow=never",
     "core.trustctime=true",
     "core.checkStat=default",
+    // Fleet names each repository itself, also one without files of its own.
+    "safe.bareRepository=all",
 ];
 
 const VARIABLES: [(&str, &str); 7] = [

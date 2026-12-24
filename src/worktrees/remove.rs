@@ -158,12 +158,11 @@ fn hold_own(
 /// worktree would lose something with it. Git follows such a link.
 fn is_alone(own: &Path) -> Result<(), Error> {
     let real = |path: &Path| path.canonicalize().ok();
-    let all = own.parent().unwrap_or(own);
-    let mut others: Vec<_> = ["objects", "refs", "logs", "config", "packed-refs"]
-        .map(|name| all.with_file_name(name))
-        .into();
-    for other in fs::read_dir(all).map_err(|e| unread(all, &e))? {
-        others.push(other.map_err(|e| unread(all, &e))?.path());
+    let mut others = Vec::new();
+    for around in own.ancestors().skip(1).take(2) {
+        for other in fs::read_dir(around).map_err(|e| unread(around, &e))? {
+            others.push(other.map_err(|e| unread(around, &e))?.path());
+        }
     }
     let own_real = real(own).ok_or_else(|| {
         let message = "what Git keeps for it cannot be found";
