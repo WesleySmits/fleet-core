@@ -5,7 +5,7 @@ pub mod about;
 #[cfg(any(target_os = "linux", test))]
 mod linux;
 #[cfg(target_os = "macos")]
-pub(crate) mod macos;
+mod macos;
 
 #[cfg(target_os = "linux")]
 use linux as system;

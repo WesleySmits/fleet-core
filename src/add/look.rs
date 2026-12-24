@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::contract::decode;
 use crate::error::{Error, ErrorCode};
+use crate::measure::about::boot;
 use crate::model::{Nonce, OwnerId, PairingId, ProductId, TargetId};
 use crate::pair::Present;
 use crate::plan::random;
@@ -42,7 +43,7 @@ pub struct Place {
 }
 
 /// What is at the path of Fleet.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub enum Program {
     Missing,
     /// Something that is not Fleet.
@@ -66,6 +67,9 @@ pub struct Seen {
     pub identity: Option<(TargetId, OwnerId)>,
     pub present: Present,
     pub controller: Option<TargetId>,
+    /// What no other computer has: the ID of the installation of Fleet, or as long as there
+    /// is none, that of the time since it started.
+    pub id: Option<String>,
     /// The program that asks runs on it too, for the same user.
     pub is_here: bool,
     /// The shell there prints a text of its own before the answer.
@@ -164,7 +168,8 @@ fn read(answer: &[u8], marker: &str, products: &[Product]) -> Result<Seen, Error
             .parse::<PairingId>()
             .map_or(Present::Damaged, Present::Pairing),
     };
-    let is_here = given("boot").map(str::to_owned) == boot()
+    let start = given("boot").map(str::to_owned);
+    let is_here = start == boot().ok()
         && given("node") == rustix::system::uname().nodename().to_str().ok()
         && std::env::home_dir()
             .and_then(|home| home.canonicalize().ok())
@@ -189,6 +194,7 @@ fn read(answer: &[u8], marker: &str, products: &[Product]) -> Result<Seen, Error
         identity,
         present,
         controller: given("controller").and_then(|name| name.parse().ok()),
+        id: given("installation").map(str::to_owned).or(start),
         is_here,
         is_noisy: at > 0,
         facts,
@@ -248,15 +254,4 @@ fn places(
         );
     }
     Ok((found, doubles))
-}
-
-/// A value that is new each time that this computer starts.
-fn boot() -> Option<String> {
-    #[cfg(target_os = "macos")]
-    return crate::measure::macos::sysctl_text(c"kern.bootsessionuuid").ok();
-    #[cfg(not(target_os = "macos"))]
-    {
-        let text = std::fs::read_to_string("/proc/sys/kernel/random/boot_id").ok()?;
-        Some(text.trim().to_owned())
-    }
 }

@@ -8,6 +8,7 @@ use fleet::config::{Location, absolute_path, host};
 use fleet::error::{Error, ErrorCode, quoted};
 use fleet::model::TakeOver;
 use fleet::pair::Present;
+use fleet::remote::this_computer;
 use fleet::store::state_root;
 use fleet::sync::{self, Synced};
 use lexopt::{Arg, ValueExt as _};
@@ -73,7 +74,9 @@ pub fn run(mut args: lexopt::Parser) -> Result<Reply, Error> {
             true => format!("add {}", plan.target),
             false => format!("change this for {}", plan.target),
         };
-        terminal::approve(&question(&plan, &location), &what, yes.as_ref())?;
+        let mut text = question(&plan, &location);
+        text.bind(&(this_computer(&root)?, plan.whole()))?;
+        terminal::approve(&text, &what, yes.as_ref())?;
         steps = plan.carry_out(&root)?;
     }
     finish(plan, steps, &location)

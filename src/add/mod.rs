@@ -543,6 +543,24 @@ impl Plan {
         self.pairing.is_none() && self.draft.is_none()
     }
 
+    /// All that a yes to this is for. A text for people leaves some of it out.
+    pub fn whole(&self) -> impl Serialize {
+        let (seen, target) = (&self.seen, &self.desired.targets[&self.target]);
+        (
+            (
+                &self.target,
+                &self.route,
+                target.platform.name(),
+                &target.products,
+            ),
+            (&target.skills, &target.extra),
+            (&seen.id, &seen.facts, &seen.path, &seen.program),
+            (&seen.identity, &seen.controller),
+            self.pairing.as_ref().map(|pairing| &pairing.invitation),
+            (self.is_new, self.draft.is_some()),
+        )
+    }
+
     /// Does what is missing. Every error says what is there then, and how to go on.
     pub fn carry_out(&self, root: &Path) -> Result<Vec<Step>, Error> {
         let id = &self.target;

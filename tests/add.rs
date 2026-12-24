@@ -255,6 +255,47 @@ fn an_agent_can_pass_on_the_yes_and_nothing_changes_before_that() {
     case.check();
 }
 
+/// The question does not say all of these.
+#[test]
+fn a_yes_is_for_that_installation_and_for_what_goes_there() {
+    let case = Case::new();
+    let code = || code_in(&case.add(&[]));
+    let first = code();
+    assert_eq!(code(), first);
+    let installed = |number: u8| {
+        let identity = Identity {
+            target: id(),
+            owner: "alice".parse().unwrap(),
+            instance: InstanceId::from_random([number; 16]),
+        };
+        fs::create_dir_all(case.two.laptop.root()).unwrap();
+        let path = case.two.laptop.root().join("identity.json");
+        fs::write(path, encode(&identity).unwrap()).unwrap();
+    };
+    let (file, config) = (case.two.desk.path("fleet.toml"), case.config());
+    let changes: [&dyn Fn(); 4] = [
+        &|| installed(1),
+        &|| installed(2),
+        // The new target gets the same profiles.
+        &|| {
+            let more = config.replace("[\"work\"]", "[\"work\", \"more\"]");
+            let more = format!("{more}\n\n[profiles.more]\nskills = [\"{SKILL}\"]\n");
+            fs::write(&file, more).unwrap();
+        },
+        &|| fs::create_dir(case.home(".gemini")).unwrap(),
+    ];
+    let mut codes = vec![first];
+    for change in changes {
+        change();
+        let new = code();
+        assert!(!codes.contains(&new), "{codes:?}");
+        codes.push(new);
+    }
+    let old = failed(&case.add(&["--yes", &codes[0]]));
+    assert_eq!(old.code, ErrorCode::NotApproved);
+    assert!(case.two.pairing().is_none());
+}
+
 /// Not on a screen, and not in an error when the answer with it is damaged.
 #[test]
 fn nobody_sees_the_code_of_the_pairing() {

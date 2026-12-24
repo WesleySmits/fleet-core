@@ -16,7 +16,7 @@ Give what you would type after `ssh`. Fleet looks what is there and changes noth
 2. adds the target to the end of `fleet.toml`, and leaves every other byte of it alone. The new target gets the profiles that this computer has
 3. places the skills there, as `fleet sync --target laptop` does
 
-An agent can [pass on your yes](operations.md#pass-on-a-yes) with `--yes CODE`.
+An agent can [pass on your yes](operations.md#pass-on-a-yes) with `--yes CODE`. The code is for that computer, user and home folder, the tools and folders, everything that it allows, and the profiles that go there. If one of these changes, it is worth nothing.
 
 | Option | For |
 |---|---|

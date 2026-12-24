@@ -39,6 +39,7 @@ look() {
         say paired "$(field pairing.json id '[0-9a-f]\{32\}')"
         say controller "$(field pairing.json controller '[a-z0-9-]*')"
     fi
+    say installation "$(field identity.json instance '[0-9a-f]\{32\}')"
     say target "$(field identity.json target '[a-z0-9-]*')"
     say owner "$(field identity.json owner '[a-z0-9-]*')"
 
