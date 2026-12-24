@@ -76,6 +76,9 @@ const MAX_IGNORED: usize = 4 * 1024 * 1024;
 /// More filters than this in one repository are no filters.
 const MAX_FILTERS: usize = 100;
 
+/// The same for hooks that have a name in the settings.
+const MAX_HOOKS: usize = 100;
+
 /// A file in which Git says where another folder is.
 const MAX_POINTER: u64 = 16 * 1024;
 
@@ -251,6 +254,33 @@ impl Git {
             tool = tool.args(["-c", setting]);
         }
         tool.args([OsString::from("-C"), folder.into()]).args(args)
+    }
+
+    /// The start of a question for which Git writes an index or a reference, also if that
+    /// is in a folder of Fleet. Git starts a hook for each of those. `core.hooksPath` only
+    /// stops the ones that are files: since 2.54 the settings can name others, and these
+    /// have to be turned off one by one.
+    pub fn without_hooks(&self, folder: &Path, args: &[&str]) -> Result<Tool, Error> {
+        let wanted = r"^hook\..*\.(command|event)$";
+        let named = ["config", "-z", "--name-only", "--get-regexp", wanted];
+        let told = self.ask(folder, &named)?;
+        let names = match told.code == Some(1) && told.output.is_empty() {
+            true => BTreeSet::new(),
+            false => hooks(&success(told)?),
+        };
+        if names.len() > MAX_HOOKS {
+            let message = format!("the settings of Git name more than {MAX_HOOKS} hooks");
+            return Err(Error::new(ErrorCode::NotPermitted, message));
+        }
+        // Not with `-c`: the name of a hook can hold a `=`.
+        let off = names.iter().map(|name| {
+            let mut off = OsString::from("--config-env=hook.");
+            off.push(name);
+            off.push(".enabled=FLEET_OFF");
+            off
+        });
+        let tool = self.tool(folder, &[]).env("FLEET_OFF", "false");
+        Ok(tool.args(off).args(args))
     }
 
     /// All checkouts of a repository.
@@ -721,6 +751,18 @@ fn settings(output: &[u8]) -> Settings {
     found
 }
 
+/// The names in settings like `hook.<name>.event`.
+fn hooks(output: &[u8]) -> BTreeSet<OsString> {
+    let keys = output.split(|b| *b == 0);
+    let names = keys.filter_map(|key| {
+        let name = key.strip_prefix(b"hook.")?;
+        // It can hold dots of its own.
+        let end = name.iter().rposition(|b| *b == b'.')?;
+        Some(OsStr::from_bytes(&name[..end]).into())
+    });
+    names.collect()
+}
+
 /// Reads a line like `H 100644 <contents> 0\t<path>`. The path is below the checkout.
 fn quiet_file(
     line: &[u8],
@@ -937,6 +979,47 @@ mod tests {
         let expected = expected.map(|(kind, path)| (kind, OsStr::from_bytes(path).into()));
         assert_eq!(quiet_files(&text).unwrap(), expected);
         assert!(quiet_files(&[b"a"]).is_err() && quiet_files(&[b""]).is_err());
+    }
+
+    #[test]
+    fn no_hook_of_the_settings_starts_when_git_writes_an_index() {
+        let folder = tempfile::tempdir().unwrap();
+        let folder = folder.path().canonicalize().unwrap();
+        let git = Git::find(Arc::default()).unwrap();
+        success(git.ask(&folder, &["init", "--quiet"]).unwrap()).unwrap();
+        let ran = folder.join("ran");
+        let names = [&b"a=b.c"[..], b"", b"Upper case", b"\xff"];
+        let mut settings = Vec::new();
+        for name in names {
+            let quoted = ran.display();
+            settings.extend([b"[hook \"", name, b"\"]\n"].concat());
+            settings.extend(format!("command = \"touch '{quoted}'; :\"\n").bytes());
+            // Also if the repository says that it has to run.
+            settings.extend(b"event = post-index-change\nenabled = true\n");
+        }
+        let file = folder.join(".git/config");
+        fs::write(&file, [fs::read(&file).unwrap(), settings].concat()).unwrap();
+
+        let args = ["read-tree", "--empty"];
+        success(
+            git.run(&git.without_hooks(&folder, &args).unwrap())
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(!ran.exists());
+        // An older Git does not know these hooks. Any other one shows that they work.
+        let told = success(git.ask(&folder, &["version"]).unwrap()).unwrap();
+        let version = String::from_utf8(told).unwrap();
+        let mut parts = version.split([' ', '.']).skip(2);
+        let mut number = || parts.next().unwrap().parse::<u32>().unwrap();
+        let knows_them = (number(), number()) >= (2, 54);
+        success(git.ask(&folder, &args).unwrap()).unwrap();
+        assert_eq!(ran.exists(), knows_them, "{version}");
+
+        let more = (0..=MAX_HOOKS).map(|at| format!("[hook \"{at}\"]\nevent = update\n"));
+        fs::write(&file, more.collect::<String>()).unwrap();
+        let error = git.without_hooks(&folder, &args).err().unwrap();
+        assert_eq!(error.code, ErrorCode::NotPermitted);
     }
 
     #[test]
