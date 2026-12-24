@@ -233,10 +233,16 @@ Fleet looks at this one worktree for the plan and again directly before it moves
 
 - one of these reasons is there: `main-checkout`, `folder-missing`, `task-active`, `in-use`, `recently-active`, `activity-unknown`, `incomplete`, `locked`, `operation-in-progress`, `conflicted`, `submodules`, `nested-repository`, `other-disk` or `hidden-changes`. A terminal that is in the folder is `in-use` too
 - **a file has another version ready for the next commit than there is in the folder** (`other` in the list). Then there are two versions, and Fleet can keep only one. Commit the one that is ready, or take the one in the folder with `git add`
+- **a file is staged or announced with `git add -N`, and is gone from the folder.** Only Git has something of it then. `git checkout-index` with its path brings it back, and never replaces a file
+- **the commit has a path that Git itself never gives a file**, such as `../x` or `sub/.git/config`. Fleet writes nothing there, and not one file moves
 - the worktree is on another disk than the Git folder of the project. Fleet moves by changing names, which works only on one disk
 - the disk cannot give a file a new name without replacing another one
-- Git knows a file by another name that this disk takes for the same one, such as `Cart.ts` and `cart.ts`, or an accent that is written in another way
-- a name is not UTF-8, or there are more than 2,000 changes. A new folder is one change
+- Git knows a file by another name that this disk takes for the same one, such as `Cart.ts` and `cart.ts`, or an accent that is written in another way. This is also so after `git mv cart.ts Cart.ts`. Give it the old name back, or commit the new one
+- a file belongs in a folder that is now a link or a file, also if Git ignores that
+- `fleet-saved` in the Git folder is a link, a file, or on another disk
+- a name is not UTF-8, there are more than 2,000 changes, or their paths together are too long for `manifest.json`, which can be 1 MiB. A new folder is one change
+
+If a folder came in the place of a file, that folder moves as it is, also if it is empty or if Git ignores what is in it.
 
 ### How it moves
 
@@ -246,12 +252,18 @@ Fleet looks at this one worktree for the plan and again directly before it moves
 - **Links are not followed.** If a folder becomes a link at that moment, nothing goes through it.
 - **What was staged is not staged any more.** This is the last thing that changes. If Fleet is stopped before that, Git can say that these files are staged and different. Put the backup back, and everything is as it was.
 
+**If something cannot move, the rest still does.** A folder that you may not write in, or a locked file, stays where it is. Then the step is `failed`, and says how many changes are in the backup and which command puts them back.
+
 If the step is `failed`, or Fleet was stopped, the ID of the operation is the ID of the backup. `fleet worktrees saved` shows what is in it.
+
+If the disk does not promise to keep what moved, but everything is in its place, the step is `done` and says so in `said`. This is the same for `restore`.
 
 ### What you cannot rely on
 
 - **Filters are not run**, because they are programs. A worktree with a filter counts as `hidden-changes`, so `save` leaves it. Only Git LFS is different: there the version of the commit comes back as Git keeps it, which is the small file that names the large one. `git lfs checkout` puts the large one back.
-- **Git can still call a file changed that is exactly as in the commit**, because of line endings. Fleet says so then. Nothing is lost.
+- **The version of the commit comes back exactly as Git keeps it**, also if `.gitattributes` has `ident` or `working-tree-encoding` for it. With `ident`, `$Id$` is not filled in, and Git does not call the file changed. With `working-tree-encoding` the file is in UTF-8, and Git calls it changed.
+- **Git can still call a file changed that is exactly as in the commit**, because of line endings or that encoding. Fleet says so then. Nothing is lost.
+- **There is a moment between the last look at what is staged and the change of the index**, of some milliseconds. What somebody stages exactly then is not staged any more. The file in the folder stays. If the staged version was another one than that, only a loose object in Git still has it, which `git fsck --lost-found` finds until Git cleans up.
 - **Only files move.** What Git itself keeps for this worktree is not in the backup: commits that are on no branch, `ORIG_HEAD`, refs below `refs/worktree`, and the message of a commit that you did not finish. A `save` changes nothing of it, but it goes if you remove the worktree.
 - **An accent in the name of a file can be written in another way after a `restore`** on a Mac, because Git does that. For the disk it is the same name.
 - **Empty folders can stay**, in which files were that Git ignores.
@@ -266,6 +278,8 @@ fleet worktrees restore 5e6f708192a3b4c5d6e7f8091a2b3c4d
 The ID is in the list of `fleet worktrees saved`. All that is in the backup goes back to where it was, with the same contents, rights and times. What was deleted is deleted again: the version of the commit goes to the backup. **Nothing is staged again.** The plan says how many files were.
 
 **It never overwrites anything.** A place has to be empty, or have exactly the version of the commit. If one place has something else, nothing goes back at all, and Fleet names it. Fleet looks again at each version of the commit after it moved that aside. If somebody just changed it, Fleet puts it back and stops.
+
+If a save or a restore was stopped halfway, the version of the commit can be in the backup already while Git made the same file again. Then Fleet moves the one in the backup to `twice`, and goes on.
 
 It also refuses if a task or a program is at work in the worktree, during a merge or a rebase, and for the main checkout. It does not matter that something happened recently, and Fleet does not look at the commit: you can have made new ones, as long as these files are the same in them.
 
@@ -283,11 +297,13 @@ Folders that are gone are made again, with the usual rights. If a restore was st
 
 `fleet worktrees saved` shows the backups that Fleet made of such changes, where they are, and how much is still in them.
 
-A backup is a folder `fleet-saved/<ID>` in the Git folder that all worktrees of a project share, mostly `.git`. It stays when the worktree is removed. **It goes when somebody deletes the project.** `manifest.json` in it says what was saved, and from where. `files` has what you made, under the same paths. `committed` has versions of the commit that are not in the worktree. So you can also take a file out yourself.
+A backup is a folder `fleet-saved/<ID>` in the Git folder that all worktrees of a project share, mostly `.git`. It stays when the worktree is removed. **It goes when somebody deletes the project.** `manifest.json` in it says what was saved, and from where. `files` has what you made, under the same paths. `committed` has versions of the commit that are not in the worktree, and `twice`, which is mostly not there, more of those. So you can also take a file out yourself.
 
 Fleet never deletes a backup, also not an empty one after a restore. You can delete its folder yourself. A folder in `fleet-saved` without a `manifest.json` is from an operation that was stopped before anything moved, and has nothing of yours.
 
-JSON is [`fleet.backups`](../tests/client/backups.json). If the folder of a backup is gone, `contents` is `null` and `problem` is `missing-file`. That is no failure of the command. If one cannot be read for another reason, the exit code is 1.
+JSON is [`fleet.backups`](../tests/client/backups.json). If the folder of a backup is gone, `contents` is `null` and `problem` is `missing-file`. That is no failure of the command. If one cannot be read for another reason, the exit code is 1. The others are still in the list. If the record of Fleet about it is damaged, `saved_at_ms`, `folder` and `path` are `null` too, and `problem` says where the backup itself is.
+
+**A backup moves with its project.** After `git worktree repair` in the project, which Git needs too, Fleet finds it at the new place.
 
 ## Size
 
