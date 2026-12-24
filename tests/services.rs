@@ -381,7 +381,7 @@ fn an_old_yes_does_not_count_for_a_list_that_needs_none() {
 #[test]
 fn a_yes_is_for_one_installation_of_fleet() {
     let world = World::new();
-    let _docker = Docker::new(&world);
+    let docker = Docker::new(&world);
     let ask = || {
         let out = world.fleet(&stop(&["temporary", "--json"]));
         let shown = String::from_utf8(out.stderr.clone()).unwrap();
@@ -404,6 +404,16 @@ fn a_yes_is_for_one_installation_of_fleet() {
     assert!(one.1.starts_with("Computer: desk, which is this one\n"));
     assert_eq!(one.1, other.1);
     assert!(one.0 != other.0 && one.0 != first.0);
+
+    // Without a question nobody needs to know which one it is.
+    fs::write(world.root().join("identity.json"), "damaged").unwrap();
+    let out = world.fleet(&stop(&["temporary", "--dry-run", "--json"]));
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    let asked = world.error(&stop(&["temporary"]));
+    assert_eq!(asked.0, ErrorCode::InvalidMessage);
+    assert_eq!(docker.stops(), 0);
+    let out = world.fleet(&stop(&["web", "--json"]));
+    assert_eq!(report(&out).outcome, Outcome::Done);
 }
 
 #[test]

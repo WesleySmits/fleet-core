@@ -76,7 +76,7 @@ pub fn carry_out_at(
     let mut line = Line::new(json);
     // Of a wish of which the rest goes on.
     let mut left_out = Vec::new();
-    let mut approve = |proposal: &Proposal, on: (&str, &str), now: &dyn Fn() -> Millis| {
+    let mut approve = |proposal: &Proposal, on: &On<'_>, now: &dyn Fn() -> Millis| {
         let Some(operation) = &proposal.operation else {
             return Ok(None);
         };
@@ -84,25 +84,31 @@ pub fn carry_out_at(
             return Ok(None);
         }
         left_out.clone_from(&proposal.refused);
-        let text = question(operation, &left_out, on)?;
-        approve(operation, &text, now, how.yes.as_ref()).map(Some)
+        // Only if there is a question. What needs no yes goes on without a name and an ID.
+        let text = || {
+            let (title, id) = on()?;
+            question(operation, &left_out, (&title, &id))
+        };
+        approve(operation, text, now, how.yes.as_ref()).map(Some)
     };
     let answered = match spot {
         Spot::Here(_) => {
-            let (name, id) = remote::this_computer(root)?;
-            let title = match title {
-                "" => format!("Computer: {name}, which is this one\n"),
-                title => title.to_owned(),
+            let on = || {
+                let (name, id) = remote::this_computer(root)?;
+                Ok(match title {
+                    "" => (format!("Computer: {name}, which is this one\n"), id),
+                    title => (title.to_owned(), id),
+                })
             };
-            let approve = |proposal: &Proposal, now: &dyn Fn() -> Millis| {
-                approve(proposal, (&title, &id), now)
-            };
+            let approve =
+                |proposal: &Proposal, now: &dyn Fn() -> Millis| approve(proposal, &on, now);
             here(root, wish, approve, &mut line)
         }
         Spot::There(desired, target, _) => {
             let heard = line.heard();
             let approve = |proposal: &Proposal, there: &Target, now: &dyn Fn() -> Millis| {
-                approve(proposal, (title, there.instance.as_str()), now)
+                let on = || Ok((title.to_owned(), there.instance.to_string()));
+                approve(proposal, &on, now)
             };
             remote::operate(root, desired, target, wish, LIMIT, approve, heard)
         }
@@ -114,7 +120,7 @@ pub fn carry_out_at(
             let run = report.operation.run.clone();
             let reply = reported(&report, title, spot.other());
             let mut reply = reply.map_err(|e| untold(&run, &e))?;
-            reply.text += &refused(&left_out);
+            reply.text += refused(&left_out).shown();
             if let (0, Some(first)) = (reply.exit, left_out.first()) {
                 reply.exit = first.error.code.exit_code();
             }
@@ -149,7 +155,7 @@ fn here(
 /// A yes that somebody gives is always checked, also if the list became one that needs none.
 fn approve(
     operation: &Operation,
-    text: &Text,
+    text: impl FnOnce() -> Result<Text, Error>,
     now: &dyn Fn() -> Millis,
     yes: Option<&Yes>,
 ) -> Result<Approval, Error> {
@@ -159,15 +165,19 @@ fn approve(
             true => "do this. It cannot be undone",
             false => "do this",
         };
+        let text = text()?;
         // How far another computer was.
         terminal::start_line()?;
-        terminal::approve(text, what, yes)?;
+        terminal::approve(&text, what, yes)?;
     }
     Ok(match is_final {
         true => Approval::confirmed(operation, now()),
         false => Approval::new(operation, now()),
     })
 }
+
+/// The top of the text about one computer, and the ID of that.
+type On<'a> = dyn Fn() -> Result<(String, String), Error> + 'a;
 
 /// What somebody says yes to. It is about one computer: how it is called at the top of the
 /// text, and its ID, because a name can move to another one.
@@ -176,8 +186,10 @@ fn question(
     left_out: &[Refused],
     (title, computer): (&str, &str),
 ) -> Result<Text, Error> {
-    let mut text = Text::from(title.to_owned() + &refused(left_out));
+    let mut text = Text::from(title);
+    text.append(&refused(left_out));
     text.append(&describe(operation));
+    let left_out: Vec<_> = left_out.iter().map(|r| (&r.what, r.error.code)).collect();
     let steps: Vec<_> = operation.body.steps.iter().map(lasting).collect();
     text.bind(&(computer, left_out, steps))?;
     Ok(text)
@@ -251,7 +263,7 @@ fn proposed(proposal: &Proposal, title: &str) -> Result<Reply, Error> {
     if let Some(operation) = &proposal.operation {
         text += describe(operation).shown();
     }
-    text += &refused(&proposal.refused);
+    text += refused(&proposal.refused).shown();
     text += "\nNothing was changed.\n";
     let mut reply = Reply::new(proposal, text)?;
     let refused = proposal.refused.first();
@@ -259,11 +271,12 @@ fn proposed(proposal: &Proposal, title: &str) -> Result<Reply, Error> {
     Ok(reply)
 }
 
-fn refused(all: &[Refused]) -> String {
-    let mut text = String::new();
+/// The reason can have what another program said, such as how long it waited.
+fn refused(all: &[Refused]) -> Text {
+    let mut text = Text::default();
     for Refused { what, error } in all {
-        let _ = writeln!(text, "Not possible: {}", quoted(what));
-        let _ = writeln!(text, "  {}: {error}", error.code);
+        let _ = write!(text, "Not possible: {}\n  {}: ", quoted(what), error.code);
+        text.append(&Text::passing(format!("{error}\n")));
     }
     text
 }
@@ -1070,35 +1083,42 @@ mod tests {
     #[test]
     fn a_yes_is_for_one_computer_and_for_what_is_left_out() {
         const DAY: Millis = 24 * 60 * 60 * 1000;
-        let left_out = |what: &str, why: &str| {
-            let error = Error::new(ErrorCode::NotPermitted, why);
+        let left_out = |what: &str, code, why: &str| {
+            let error = Error::new(code, why);
             let what = what.to_owned();
             [Refused { what, error }]
         };
         let yes = |at, left_out: &[Refused], title: &str, id: &str| {
             yes(at, Task::CleanFolder(folder()), left_out, (title, id))
         };
-        let first = yes(DAY, &left_out("a", "no"), "Target: laptop\n", "1");
+        use ErrorCode::{NotPermitted, TimedOut};
+        let laptop = "Target: laptop\n";
+        let known = left_out("a", TimedOut, "after 75012 ms");
+        let first = yes(DAY, &known, laptop, "1");
         for (other, holds) in [
             // Another plan, and "1 day ago" is "2 days ago" now.
+            (yes(2 * DAY, &known, laptop, "1"), true),
+            // The same reason in other words.
             (
-                yes(2 * DAY, &left_out("a", "no"), "Target: laptop\n", "1"),
+                yes(DAY, &left_out("a", TimedOut, "after 75019 ms"), laptop, "1"),
                 true,
             ),
             (
-                yes(DAY, &left_out("b", "no"), "Target: laptop\n", "1"),
+                yes(
+                    DAY,
+                    &left_out("a", NotPermitted, "after 75012 ms"),
+                    laptop,
+                    "1",
+                ),
                 false,
             ),
             (
-                yes(DAY, &left_out("a", "why"), "Target: laptop\n", "1"),
+                yes(DAY, &left_out("b", TimedOut, "after 75012 ms"), laptop, "1"),
                 false,
             ),
-            (yes(DAY, &[], "Target: laptop\n", "1"), false),
-            (yes(DAY, &left_out("a", "no"), "Target: desk\n", "1"), false),
-            (
-                yes(DAY, &left_out("a", "no"), "Target: laptop\n", "2"),
-                false,
-            ),
+            (yes(DAY, &[], laptop, "1"), false),
+            (yes(DAY, &known, "Target: desk\n", "1"), false),
+            (yes(DAY, &known, laptop, "2"), false),
         ] {
             assert_eq!(other == first, holds);
         }
