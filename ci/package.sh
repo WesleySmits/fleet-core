@@ -136,9 +136,12 @@ fi
 grep -qF "$needs or later" docs/verify.md || stop "the program needs $needs, and docs/verify.md does not say so"
 
 user=$(id -un)
-for private in "$root" "$crates" "$scratch" "$sysroot" "$HOME" /Users/ /home/ /Volumes/; do
+for private in "$root" "$crates" "$scratch" "$sysroot" "$HOME" /Users/ /home/; do
   ! grep -aqF -- "$private" "$program" || stop "the program contains the path $private"
 done
+# Every Mac has /System/Volumes, and Fleet looks there.
+times() { grep -aoF -- "$1" "$program" | wc -l; }
+[ "$(times /Volumes/)" -eq "$(times /System/Volumes/)" ] || stop "the program contains the path /Volumes/"
 [ "$user" = root ] || ! grep -aqwF -- "$user" "$program" || stop "the program contains the name of the user"
 
 read -r _ version _ _ platform <<<"$("$program" version)"
