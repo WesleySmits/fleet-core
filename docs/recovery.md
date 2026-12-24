@@ -88,9 +88,10 @@ The steps for a run with a damaged journal or plan:
 
 1. If `plans/<run>.json` can be read, it names the skills folder and the links under `changes`.
 2. Look in the skills folder for names that begin with `.fleet-<run>-`. A link into `releases/` in the state folder is of Fleet: remove it. So are `.fleet-<run>-a` and `.fleet-<run>-b` if they are links to each other. Anything else is yours: move it to where you want it.
-3. Move `runs/<run>`, `plans/<run>.json` and, if it names this run, `open.json` out of the state folder. Keep them until everything works.
-4. Run `fleet plan` for the skill. Where the run was halfway, it says `not-managed` and names the link, because the link and the record of who made it do not agree. Look at each one. If it leads into `releases/` and you do not need it, remove it.
-5. Run `fleet plan` and `fleet apply` again.
+3. If there is a folder `kept/<run>` in the state folder, look in it. A link into `releases/` is of Fleet: remove it. A folder or file in it is [yours](sync.md#take-over-what-is-exactly-the-same): if there is a link of Fleet in its old place, remove that link and move yours back.
+4. Move `runs/<run>`, `plans/<run>.json` and, if it names this run, `open.json` out of the state folder. Keep them until everything works.
+5. Run `fleet plan` for the skill. Where the run was halfway, it says `not-managed` and names the link, because the link and the record of who made it do not agree. Look at each one. If it leads into `releases/` and you do not need it, remove it.
+6. Run `fleet plan` and `fleet apply` again.
 
 This is safe because Fleet does not rely on the journal alone. It only touches a link if its text, the record of who made it and the files that it leads to agree, or if you asked to [take it over](sync.md#take-over-links-that-something-else-made). Without the journal it can refuse too much, but not overwrite something of yours.
 

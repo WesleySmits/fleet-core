@@ -37,7 +37,7 @@ The worker opens no port and uses no network. It starts no other program, except
 
 - **Where something goes** is only in the pairing. A request names a product, and the worker takes the folder that you offered for it. For general instructions that is the file that you offered, so the folder of that file with exactly that name: no other name there, no skill there, and no instructions in a skills folder. A run about another folder, for example one that you made on this computer yourself, is refused with `not-permitted`.
 - **What is wanted** has to be one skill with everything it requires and nothing else, or the name of one skill to remove. It is checked like a lock file: paths, sizes, digests and names.
-- **A link that Fleet did not make** is replaced only if the request asks to [take it over](sync.md#take-over-links-that-something-else-made), only in that folder and only where a skill of the request goes. A file or folder of yours stays in any case.
+- **A link that Fleet did not make** is replaced only if the request asks to [take it over](sync.md#take-over-links-that-something-else-made), only in that folder and only where a skill of the request goes. A file or folder of yours stays, unless the request asks for that or for `same` and it [is exactly the same](sync.md#take-over-what-is-exactly-the-same) as what comes in its place. This computer compares it itself and keeps it.
 - **Contents** are taken only if the plan of that run names them and they are not here yet. The plan says how large they are, at most 64 MiB for one package. They are stored only if their digest is right. Fleet starts nothing that is in a package.
 - **An approval** has to be for exactly this run, plan, action, computer and owner, and may not have expired. Then the worker checks everything again that `fleet apply` checks, so a file of yours stays where it is.
 
@@ -58,22 +58,22 @@ Only `objects` is followed by something else: the contents of the files in its `
 The documents follow [the contracts](contracts.md#json-documents). Requests are `fleet.request` and answers `fleet.reply`. This is a whole conversation, without the first five bytes of each message:
 
 ```json
-{"data":{"hello":{"program":"0.1.0","protocol":{"major":1,"minor":0},"session":{"nonce":"<64 digits>","pairing":"<32 digits>"}}},"schema":"fleet.request","version":{"major":1,"minor":2}}
-{"data":{"welcome":{"now_ms":1767225600000,"nonce":"<64 digits>","paired":{"proof":"<64 digits>","target":{"id":"laptop","instance":"<32 digits>"}},"platform":"macos-arm64","program":"0.1.0","protocol":{"major":1,"minor":0}}},"schema":"fleet.reply","version":{"major":1,"minor":2}}
-{"data":{"authenticate":{"proof":"<64 digits>"}},"schema":"fleet.request","version":{"major":1,"minor":2}}
-{"data":"authenticated","schema":"fleet.reply","version":{"major":1,"minor":2}}
-{"data":"observe","schema":"fleet.request","version":{"major":1,"minor":2}}
-{"data":{"status":{...}},"schema":"fleet.reply","version":{"major":1,"minor":2}}
-{"data":{"look":{"question":"computer"}},"schema":"fleet.request","version":{"major":1,"minor":2}}
-{"data":{"seen":{"computer":{...}}},"schema":"fleet.reply","version":{"major":1,"minor":2}}
-{"data":{"inspect":{"run":"65e814b7c0de4a5f9b1d2e3f40516273"}},"schema":"fleet.request","version":{"major":1,"minor":2}}
-{"data":{"run-report":{...}},"schema":"fleet.reply","version":{"major":1,"minor":2}}
+{"data":{"hello":{"program":"0.1.0","protocol":{"major":1,"minor":0},"session":{"nonce":"<64 digits>","pairing":"<32 digits>"}}},"schema":"fleet.request","version":{"major":1,"minor":3}}
+{"data":{"welcome":{"now_ms":1767225600000,"nonce":"<64 digits>","paired":{"proof":"<64 digits>","target":{"id":"laptop","instance":"<32 digits>"}},"platform":"macos-arm64","program":"0.1.0","protocol":{"major":1,"minor":0}}},"schema":"fleet.reply","version":{"major":1,"minor":3}}
+{"data":{"authenticate":{"proof":"<64 digits>"}},"schema":"fleet.request","version":{"major":1,"minor":3}}
+{"data":"authenticated","schema":"fleet.reply","version":{"major":1,"minor":3}}
+{"data":"observe","schema":"fleet.request","version":{"major":1,"minor":3}}
+{"data":{"status":{...}},"schema":"fleet.reply","version":{"major":1,"minor":3}}
+{"data":{"look":{"question":"computer"}},"schema":"fleet.request","version":{"major":1,"minor":3}}
+{"data":{"seen":{"computer":{...}}},"schema":"fleet.reply","version":{"major":1,"minor":3}}
+{"data":{"inspect":{"run":"65e814b7c0de4a5f9b1d2e3f40516273"}},"schema":"fleet.request","version":{"major":1,"minor":3}}
+{"data":{"run-report":{...}},"schema":"fleet.reply","version":{"major":1,"minor":3}}
 ```
 
 - All these digits are lowercase hexadecimal. [How the proofs are made](pairing.md#the-conversation).
 - `session` is `null` if the controller is not paired yet, and `paired` is `null` if the worker does not know the pairing.
 - `pair` has `controller`, `nonce` and `proof`. `paired` has `enrolment`, the fields of a `fleet.enrolment`, and `proof`.
-- `propose` has `ask`, with `target`, `product`, `skill` and, only if they are `true`, `take_over` and `remove`, and `desired`, with `owner`, the digests `config` and `lock`, and `packages`, each like in a plan. `apply` has `run` and `grant`. `objects` has `run` and `list`. `propose-operation` has `wish`, for example `{"stop-containers":{"containers":["web"]}}`, `{"delete-snapshots":{"snapshots":["…"]}}` with whole UUIDs, `{"thin-snapshots":{"bytes":20000000000}}` or `{"update-tools":{"tools":[{"name":"gh","formula":"gh","command":"gh"}],"is_all":false}}`, and `operate` has `approval`, with `run`, the digest `operation`, `is_confirmed` and `given_at_ms`. The other requests for changes only have `run`.
+- `propose` has `ask`, with `target`, `product`, `skill` and, only if they are `true`, `take_over`, `same` and `remove`, and `desired`, with `owner`, the digests `config` and `lock`, and `packages`, each like in a plan. `apply` has `run` and `grant`. `objects` has `run` and `list`. `propose-operation` has `wish`, for example `{"stop-containers":{"containers":["web"]}}`, `{"delete-snapshots":{"snapshots":["…"]}}` with whole UUIDs, `{"thin-snapshots":{"bytes":20000000000}}` or `{"update-tools":{"tools":[{"name":"gh","formula":"gh","command":"gh"}],"is_all":false}}`, and `operate` has `approval`, with `run`, the digest `operation`, `is_confirmed` and `given_at_ms`. The other requests for changes only have `run`.
 - `plan-answer` holds the fields of a `fleet.plan-answer`, `missing` is a list of digests, and `ended` has `applied` and `report`. In a plan that a controller asked for, `sources` is `null`.
 - `status` holds the fields of a `fleet.status` document and `run-report` those of a `fleet.run-report`. `proposed` holds those of a `fleet.proposal`, and `operation` those of a `fleet.operation-report`.
 - `progress` has `items`, `bytes` and `at`, which is `null` or what the worker is looking at. It is only there to show, and it can hold any character. It comes at least every ten seconds while a question takes that long, so silence means that something is wrong. It belongs to the `look`, `propose-operation` or `operate` that is being answered, and that answer or an `error` still follows.

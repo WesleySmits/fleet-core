@@ -1,7 +1,7 @@
 # Make every computer as the configuration says
 
 ```sh
-fleet sync [--target ID] [--take-over] [--dry-run] [--config PATH] [--json]
+fleet sync [--target ID] [--same] [--take-over] [--dry-run] [--config PATH] [--json]
 ```
 
 ## Add or change a skill
@@ -44,6 +44,7 @@ That takes the link of this one skill away from every product on every computer 
 - **While a profile still asks for it,** nothing is removed at all (`still-required`): the next `sync` would place it again.
 - **Where another skill that Fleet placed requires it,** it stays in that folder and the answer names that skill. From the other folders and computers it does go. What the removed skill itself required stays too. Remove those one by one, each before what it requires.
 - **Only what Fleet placed goes.** A file, folder or link of somebody else with the same name stays, and is `refused` as `not-managed`, so that you know it is still there. A skill of which the files were edited on that computer stays as well (`modified-release`).
+- **What was there before Fleet stays kept.** If Fleet [took over your folder](#take-over-what-is-exactly-the-same), it does not put it back: you asked to take the skill away. The answer says where the folder is. To have it in its old place again, first undo the `remove` and then the `sync` that took it over.
 - **Nothing is deleted next to `fleet.toml`.** To throw the skill away for good, delete its folder there together with its block in `fleet.lock`. Fleet also keeps the files in its own state folder, because the undo needs them.
 - **A program that is running** can have read the skill already. It is gone in a new session.
 
@@ -61,7 +62,7 @@ desk
 
 They are placed like a skill: `AGENTS.md` becomes a symbolic link to a read-only copy that Fleet keeps. So looking first, taking over a link and undoing work in the same way. Another computer needs a pairing that [names the file](pairing.md#pair).
 
-- **Your own file stays.** If there is an `AGENTS.md` that is not a link, Fleet refuses it and changes nothing. Put its text in a part, move the file away and run `sync` again.
+- **Your own file stays.** If there is an `AGENTS.md` that is not a link, Fleet refuses it and changes nothing. Put its text in a part, move the file away and run `sync` again. If the parts give exactly the text of the file, [`--same`](#take-over-what-is-exactly-the-same) does that move for you.
 - **Edit the parts, not the placed file.** Some editors put a new file in the place of the link. That one is yours from then on, and `sync` refuses to replace it. If somebody changes the read-only copy itself, `sync` says `modified-release` and leaves that alone too.
 - **`sync` does not take them away,** not even after you take them out of the configuration, and `fleet remove` is only for skills. [`fleet rollback`](#undo-it) with the ID of the `sync` that placed them does.
 - **`fleet explain` and `fleet plan` do not know about them yet.** To look first, use `fleet sync --dry-run`.
@@ -83,9 +84,31 @@ A program that placed your skills before can have left links in the folder. Flee
 With `--take-over`, Fleet puts its own link there. **Look first with `--take-over --dry-run`:** that names each link that would go, and where it leads. What a link leads to is never read, changed or removed.
 
 - [`fleet rollback`](#undo-it) puts back exactly the same link. If what it led to is gone by then, the link leads to nothing.
-- Only links are taken over. A file or a folder that Fleet did not make always stays, and so does the link of another installation of Fleet: one that goes through a release, `releases/` and 64 hexadecimal digits. If that installation is gone, remove such a link yourself.
+- Any link is taken over, but a file or a folder only if it [is exactly the same](#take-over-what-is-exactly-the-same). The link of another installation of Fleet always stays: one that goes through a release, `releases/` and 64 hexadecimal digits. If that installation is gone, remove such a link yourself.
 - Only for skills and instructions that the configuration asks for. All other links stay as they are.
 - **The other program does not know about it** and can put its own link back. Tell it to leave the skill alone first. If it did put one back, `sync` refuses that skill again, so you do find out.
+
+## Take over what is exactly the same
+
+You can have a skill in an ordinary folder, and the same skill in the configuration. Then `fleet sync --same` puts the link of Fleet in the place of that folder. It does the same for an instruction file.
+
+```text
+desk
+  placed: example/format-note for codex
+    in the place of the same "/home/example/.codex/skills/format-note", kept in "/home/example/.local/state/fleet/kept/65e814b7c0de4a5f9b1d2e3f40516273/format-note"
+```
+
+**Fleet compares first.** The folder has to hold exactly the files of the skill: the same names, the same contents, and the same files that can be executed. A `.DS_Store` file does not count. If there is anything else, such as one more file, a link, an empty folder or a `.git`, or if Fleet cannot read all of it, the skill is refused and the answer says what differs. `--same --dry-run` names each path that would go.
+
+**Fleet deletes and copies nothing.** It moves the folder as a whole to [its state folder](storage.md#what-is-in-it), in the same moment as the link gets the name. Nothing is left in the skills folder that a program could take for a second skill. After the move Fleet compares once more. If somebody edited the folder in between, it goes back and the skill is a `conflict`.
+
+- [`fleet rollback`](#undo-it) moves the same folder back, with its times, permissions, extended attributes and `.DS_Store`. What you changed in the kept folder comes back too.
+- **An undo overwrites nothing.** If something new has the name, the folder stays kept and the answer says where it is.
+- An update of the skill, and an undo of only that update, do not touch what is kept. Fleet never throws it away. If you are sure that you do not need it, you can delete it yourself. The `sync` that took it over can then not be undone.
+- **A link that Fleet did not make** is replaced only if it leads to exactly the same. Fleet reads that when it makes the plan, and does not change or keep it: only the link goes. Any other link stays. [`--take-over`](#take-over-links-that-something-else-made) replaces those too, and does everything that `--same` does.
+- **The state folder has to be on the same disk.** Otherwise the folder cannot be moved in one moment, so it stays (`unsafe-storage`). A folder that you may not write in stays as well (`not-permitted`).
+- Fleet knows the kept folder by its number on the disk (its inode). After you restored the state folder from a backup, that is another one. Then Fleet refuses to put it back, and you have to move it yourself. The answer names the place.
+- [A paired computer](pairing.md) with an older Fleet refuses `--same` with `unsupported-version` and changes nothing.
 
 ## The configuration is the permission
 
@@ -99,8 +122,8 @@ Everything else is the same as with `apply`. Each skill is a run of its own, wit
 
 - **The configuration has a problem,** such as a mistake in a name. No skill is placed anywhere, and the report is that of `fleet config pin`. The lock file can have been updated for other skills.
 - **`fleet.lock` cannot be updated,** for example because you saved it at that moment (`busy`). No skill is placed either. Run `fleet sync` again.
-- **Something that Fleet did not make is in the way.** It stays, unless it is a link and you ask to [take it over](#take-over-links-that-something-else-made). That skill is `refused` with the path and the reason, and all others go on.
-- **Something comes in the way during a run.** That skill is `conflict`. What is not of Fleet stays, but a part of what the run did can stay too, and a link that the run took over can be gone. `fleet inspect RUN` says what it left, and where that link led.
+- **Something that Fleet did not make is in the way.** It stays, unless you ask to take over [a link](#take-over-links-that-something-else-made) or [what is exactly the same](#take-over-what-is-exactly-the-same). That skill is `refused` with the path and the reason, and all others go on.
+- **Something comes in the way during a run.** That skill is `conflict`. What is not of Fleet stays, but a part of what the run did can stay too, and a link that the run took over can be gone. `fleet inspect RUN` says what it left, where that link led, and where a folder that it took over is kept.
 - **A computer is off.** That is an `error` at that computer. All computers are done at the same time, so the others do not wait for it.
 - **The connection breaks after a run was allowed to start.** That skill is `unknown`, with the ID of its run, and nothing more is tried on that computer. `fleet inspect RUN` tells how it ended, [once there is a connection](remote.md#when-the-connection-is-lost).
 - **An earlier run on a computer is not finished.** Nothing is tried there. The error names the command that solves it, [`fleet reconcile RUN`](recovery.md#after-an-interruption).
@@ -139,7 +162,7 @@ If a later `sync` changed the same skill, that one has to be undone first. The a
 |---|---|
 | `target` | Its name in the configuration |
 | `error` | Why nothing was done there, or nothing more after `skills`. `null` if all had their turn |
-| `skills` | For each skill, and for instructions under the name `<owner>/instructions`: `product`, `skill`, `outcome`, `run` and `reason`, and `taken_over` with the `path` and the old text (`to`) of each link that Fleet did not make and replaced. It is left out if there are none |
+| `skills` | For each skill, and for instructions under the name `<owner>/instructions`: `product`, `skill`, `outcome`, `run` and `reason`, and two that are left out if they are empty. `taken_over` has the `path` and the old text (`to`) of each link that Fleet did not make and replaced. For a folder or file, `kept` is `true` and `to` is where it is now; with `--dry-run` only the folder in which it would be kept. `still_kept`, after a `remove`, has the paths of what Fleet took over there before and still keeps |
 | `not_tried` | How many skills are missing in `skills` |
 
 `outcome` is `unchanged`, `changed`, `refused`, `conflict` or `unknown`, and with `--dry-run` `planned` instead of `changed`. `run` is `null` if nothing was started, and `reason` is there for the last three. After `unknown`, `error` can be `null` while `not_tried` is not 0.
