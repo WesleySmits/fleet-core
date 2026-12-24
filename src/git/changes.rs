@@ -37,13 +37,6 @@ pub struct Change {
     pub is_new: bool,
 }
 
-impl Change {
-    /// Git only knows that it will come (`git add -N`): no version has its contents.
-    pub fn is_announced(&self) -> bool {
-        self.is_staged && self.committed.is_none() && self.staged.is_none()
-    }
-}
-
 /// All changes in one checkout, below its folder.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Changes {

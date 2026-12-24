@@ -11,12 +11,12 @@ use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
-use rustix::fs::{Mode, OFlags, RenameFlags, symlinkat};
+use rustix::fs::{FileType, Mode, OFlags, RenameFlags, symlinkat};
 use rustix::io::Errno;
 
 use super::backup::{self, Backup, COMMITTED, FILES, FOLDER, MANIFEST};
 use super::changes::{Gathered, Piece, gather, path_of};
-use super::look::LIMIT;
+use super::look::{LIMIT, at};
 use super::names::kept_as;
 use super::stop::{self, nobody_works_in};
 use super::tree::{Rights, Tree, failed};
@@ -27,8 +27,8 @@ use crate::git::{self, Git, Version};
 use crate::hands::outdated;
 use crate::look::{Here, Progress, each};
 use crate::model::{
-    ABOUT, BackupRecord, CheckoutId, Committed, Digest, Form, MAX_SAVED, Manifest, Moved, Refused,
-    RunId, SaveTask, SavedEntry, Staged, Task, clash, is_inside,
+    ABOUT, BackupRecord, CheckoutId, Committed, Digest, Form, MAX_SAVED, Manifest, Millis, Moved,
+    Refused, RunId, SaveTask, SavedEntry, Staged, Task, clash, is_inside,
 };
 use crate::operate::{After, Ask, Found, Tell};
 use crate::store::{Store, dir};
@@ -88,6 +88,7 @@ fn look(here: &Here<'_>, path: &str, tell: &mut Ask<'_>) -> Result<(SaveTask, He
         );
         return Err(Error::new(ErrorCode::NotPermitted, message));
     }
+    has_room(&shared, folder.device()?)?;
     let seen = gather(Path::new(path), here.home, tell)?;
     can_move(&seen, Path::new(path))?;
     let new = seen.pieces.iter().filter(|piece| {
@@ -99,7 +100,7 @@ fn look(here: &Here<'_>, path: &str, tell: &mut Ask<'_>) -> Result<(SaveTask, He
     if let Some((kept, there)) = kept_as(&git, Path::new(path), new)? {
         let message = format!(
             "Git knows {} as {}, and for this disk both are the same name. Give it the old name \
-             back, or use 'git mv' for the new one",
+             back, or commit the new one",
             quoted(&there),
             quoted(&kept)
         );
@@ -120,12 +121,90 @@ fn look(here: &Here<'_>, path: &str, tell: &mut Ask<'_>) -> Result<(SaveTask, He
         staged: staged as u32,
         contents: Digest::of(format!("{:?}", seen.pieces).as_bytes()),
     };
+    fits(&seen, &task)?;
     let held = Held {
         seen,
         folder,
         shared,
     };
     Ok((task, held))
+}
+
+/// The backups have to be in a folder that Fleet made, on the disk of the worktree.
+fn has_room(shared: &Tree, disk: u64) -> Result<(), Error> {
+    let path = shared.at(FOLDER);
+    let there = shared.stat(FOLDER).map_err(|e| failed(&path, e))?;
+    let shown = quoted(&path.to_string_lossy());
+    match there {
+        None => Ok(()),
+        #[allow(clippy::unnecessary_cast)]
+        Some(stat) if FileType::from_raw_mode(stat.st_mode).is_dir() => {
+            if stat.st_dev as u64 == disk {
+                return Ok(());
+            }
+            let message = format!("{shown} is on another disk than this worktree");
+            Err(Error::new(ErrorCode::NotPermitted, message))
+        }
+        Some(_) => {
+            let message = format!(
+                "{shown}, where the backup would be, is a link or a file, and Fleet did not make \
+                 it. Move it away first"
+            );
+            Err(Error::new(ErrorCode::UnsafePath, message))
+        }
+    }
+}
+
+/// An error if the list of the backup would be too long to read back. The versions of the
+/// commit are not known yet, so this counts the most that each of them can take.
+fn fits(seen: &Gathered, planned: &SaveTask) -> Result<(), Error> {
+    let committed = seen.pieces.iter().map(|piece| {
+        let version = piece.change.committed.as_ref()?;
+        Some(Committed {
+            object: version.object.clone(),
+            form: form(&version.mode)?,
+            bytes: u64::MAX,
+            digest: planned.contents.clone(),
+        })
+    });
+    let run = RunId::from_random([u8::MAX; 16]);
+    let manifest = manifest(seen, &run, planned, Millis::MAX, committed);
+    encode(&manifest).map(drop).map_err(|_| {
+        let message = format!(
+            "the paths of these {} changes are too long together to write them down. Is there a \
+             folder that Git should ignore?",
+            seen.pieces.len()
+        );
+        Error::new(ErrorCode::MessageTooLarge, message)
+    })
+}
+
+fn manifest(
+    seen: &Gathered,
+    run: &RunId,
+    planned: &SaveTask,
+    saved_at_ms: Millis,
+    committed: impl IntoIterator<Item = Option<Committed>>,
+) -> Manifest {
+    let entries = seen.pieces.iter().zip(committed);
+    let entries = entries.map(|(piece, committed)| SavedEntry {
+        path: piece.unsaved.path.clone(),
+        kind: piece.unsaved.kind,
+        is_folder: piece.unsaved.is_folder,
+        was_staged: is_staged(piece),
+        disk_bytes: piece.unsaved.disk_bytes,
+        committed,
+    });
+    Manifest {
+        about: ABOUT.into(),
+        backup: run.clone(),
+        saved_at_ms,
+        worktree: planned.worktree.clone(),
+        path: planned.path.clone(),
+        branch: planned.branch.clone(),
+        head: planned.head.clone(),
+        entries: entries.collect(),
+    }
 }
 
 fn is_staged(piece: &Piece) -> bool {
@@ -170,6 +249,15 @@ fn can_move(seen: &Gathered, folder: &Path) -> Result<(), Error> {
     for piece in &seen.pieces {
         let path = &piece.unsaved.path;
         if piece.unsaved.staged == Staged::Other {
+            if piece.stamp.is_none() {
+                let message = format!(
+                    "{} is staged or announced, and is gone from the folder. A backup has no room \
+                     for what only Git has; commit it, or bring it back with 'git \
+                     checkout-index' and its path",
+                    shown(path)
+                );
+                return refuse(ErrorCode::NotPermitted, message);
+            }
             let message = format!(
                 "{} is staged, and has other contents in the folder. A backup has room for one of \
                  these; commit the staged one, or take the one in the folder with 'git add'",
@@ -200,6 +288,30 @@ fn can_move(seen: &Gathered, folder: &Path) -> Result<(), Error> {
             shown(below)
         );
         return refuse(ErrorCode::NameConflict, message);
+    }
+    let committed = seen.pieces.iter();
+    for piece in committed.filter(|piece| piece.change.committed.is_some()) {
+        let path = &piece.unsaved.path;
+        // Git can say nothing about it, because a rule ignores it.
+        for above in Path::new(path).ancestors().skip(1) {
+            let there = at(&folder.join(above))?;
+            if there.is_some_and(|stat| !stat.is_dir()) {
+                let message = format!(
+                    "{} belongs in a folder, but a link or a file is there now. Fleet cannot put \
+                     the version of the commit back",
+                    shown(path)
+                );
+                return refuse(ErrorCode::NameConflict, message);
+            }
+        }
+        if piece.stamp.is_none() && at(&folder.join(path))?.is_some() {
+            let message = format!(
+                "for Git {} is gone, but this disk still finds it, by a name with other capitals \
+                 or accents. Give it the old name back, or commit the new one",
+                shown(path)
+            );
+            return refuse(ErrorCode::NameConflict, message);
+        }
     }
     Ok(())
 }
@@ -276,26 +388,7 @@ impl Save<'_> {
                 "something in this worktree changed just now, so nothing moved",
             ));
         }
-        let entries = self.seen.pieces.iter().zip(committed);
-        let manifest = Manifest {
-            about: ABOUT.into(),
-            backup: run.clone(),
-            saved_at_ms: (here.clock)(),
-            worktree: planned.worktree.clone(),
-            path: planned.path.clone(),
-            branch: planned.branch.clone(),
-            head: planned.head.clone(),
-            entries: entries
-                .map(|(piece, committed)| SavedEntry {
-                    path: piece.unsaved.path.clone(),
-                    kind: piece.unsaved.kind,
-                    is_folder: piece.unsaved.is_folder,
-                    was_staged: is_staged(piece),
-                    disk_bytes: piece.unsaved.disk_bytes,
-                    committed,
-                })
-                .collect(),
-        };
+        let manifest = manifest(self.seen, run, planned, (here.clock)(), committed);
         manifest.check(run)?;
         let paths = self.seen.pieces.iter().map(|piece| &*piece.unsaved.path);
         self.files.hand_over(paths.clone())?;
@@ -495,8 +588,6 @@ impl Save<'_> {
             match now.paths.get(path) {
                 // One that Git says nothing about is as in the commit.
                 None => before.staged == before.committed,
-                // Git calls one that was only announced empty once it is gone.
-                Some(change) if before.is_announced() && !change.is_staged => true,
                 Some(change) => change.staged == before.staged,
             }
         };
@@ -576,9 +667,6 @@ fn is_all_saved(run: &RunId, planned: &SaveTask) -> Result<bool, Error> {
     let now = git.changes(Path::new(&planned.path))?;
     Ok(!staged.any(|one| {
         let change = now.paths.get(Path::new(&one.path));
-        // One that was only announced is still in the index, and Git does not call it staged.
-        change.is_some_and(|change| {
-            change.is_staged || change.staged.is_some() != one.committed.is_some()
-        })
+        change.is_some_and(|change| change.is_staged)
     }))
 }

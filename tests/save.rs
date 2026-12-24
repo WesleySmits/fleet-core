@@ -492,6 +492,52 @@ fn what_nobody_can_put_back_as_it_was_stays() {
         |shop| (0..=MAX_SAVED).for_each(|n| shop.write(&format!("n{n}"), "")),
         "too many",
     );
+    refuse(
+        "a link in the place of a folder, and Git has to ignore it",
+        |shop| {
+            fs::rename(shop.at("deep"), shop.world.path("outside")).unwrap();
+            symlink(shop.world.path("outside"), shop.at("deep")).unwrap();
+            fs::write(shop.main.join(".git/info/exclude"), "deep\n").unwrap();
+        },
+        "a link or a file is there now",
+    );
+    refuse(
+        "a file that was announced and is gone",
+        |shop| {
+            shop.write("soon", "soon\n");
+            shop.git(&["add", "--intent-to-add", "soon"]);
+            fs::remove_file(shop.at("soon")).unwrap();
+        },
+        "is gone from the folder",
+    );
+    refuse(
+        "a file that was staged and is gone",
+        |shop| {
+            shop.write("soon", "soon\n");
+            shop.git(&["add", "soon"]);
+            fs::remove_file(shop.at("soon")).unwrap();
+        },
+        "git checkout-index",
+    );
+    refuse(
+        "paths that are too long together",
+        |shop| {
+            let folder = format!("{}/{}", "a".repeat(240), "b".repeat(240));
+            shop.write(&format!("{folder}/one"), "");
+            shop.git(&["add", "."]);
+            shop.git(&["commit", "-qm", "long"]);
+            let name = "c".repeat(200);
+            (0..1900).for_each(|n| shop.write(&format!("{folder}/{name}{n}"), ""));
+        },
+        "too long together",
+    );
+    // Only a disk for which both are the same name still finds the old one.
+    #[cfg(target_os = "macos")]
+    refuse(
+        "another spelling that Git knows",
+        |shop| drop(shop.git(&["mv", "changed", "Changed"])),
+        "this disk still finds it",
+    );
     // A Mac has no such names.
     #[cfg(target_os = "linux")]
     refuse(
@@ -553,6 +599,43 @@ fn a_path_in_the_commit_never_leads_out_of_the_backup() {
     shop.git(&["commit", "-qam", "a link that leads out"]);
     shop.go_to_commit_with(&["link", "evil"]);
     refuse(&shop, "through a link");
+}
+
+#[test]
+fn a_backup_goes_nowhere_but_in_the_git_folder() {
+    let shop = Shop::new();
+    shop.write("new", "new\n");
+    let (saved, away) = (shop.main.join(".git/fleet-saved"), shop.world.path("away"));
+    fs::create_dir(&away).unwrap();
+    symlink(&away, &saved).unwrap();
+    let error = refused(ask(&shop, &saving(&shop))).to_string();
+    assert!(error.contains("is a link or a file"), "{error}");
+    assert_eq!(fs::read_dir(&away).unwrap().count(), 0);
+    fs::remove_file(&saved).unwrap();
+    fs::write(&saved, "").unwrap();
+    let error = refused(ask(&shop, &saving(&shop))).to_string();
+    assert!(error.contains("is a link or a file"), "{error}");
+    fs::remove_file(&saved).unwrap();
+    save(&shop);
+}
+
+/// Git says only that the file is gone.
+#[test]
+fn a_folder_in_the_place_of_a_file_comes_back_as_it_was() {
+    for inside in [&[][..], &["node_modules/x/index.js"], &["new", ".env"]] {
+        let shop = Shop::new();
+        fs::remove_file(shop.at("changed")).unwrap();
+        fs::create_dir(shop.at("changed")).unwrap();
+        for name in inside {
+            shop.write(&format!("changed/{name}"), "mine\n");
+        }
+        let before = files(&shop.side);
+        let run = save(&shop);
+        assert_eq!(status(&shop), "", "{inside:?}");
+        assert_eq!(fs::read(shop.at("changed")).unwrap(), b"old\n");
+        done(ask(&shop, &restoring(&run)));
+        assert_eq!(files(&shop.side), before, "{inside:?}");
+    }
 }
 
 #[test]
