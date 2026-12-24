@@ -17,19 +17,19 @@ use std::cell::{Cell, RefCell};
 use std::fs;
 use std::io::{self, Read, Write};
 use std::os::unix::fs::PermissionsExt;
-use std::process::Child;
+use std::process::{Child, Output};
 use std::rc::Rc;
 use std::sync::Barrier;
 use std::thread;
 
-use fleet::contract::{decode, digest};
+use fleet::contract::{decode, digest, encode};
 use fleet::error::{Error, ErrorCode};
 use fleet::measure::clock;
 use fleet::model::*;
-use fleet::pair::{self, Offered, Revoked};
+use fleet::pair::{self, Invitation, Invited, Offered, Present, Revoked};
 use fleet::worker::{Client, Reply, Request, Welcome, serve};
 use talk::*;
-use terminal::{Done, Terminal, contains};
+use terminal::{Done, Terminal, contains, names};
 use world::*;
 
 /// The target, and what must not be printed there.
@@ -1054,4 +1054,143 @@ mod crash {
             killed
         });
     }
+}
+
+/// What the controller sends to the hidden command, and what comes back.
+fn invited(one: &One, line: &[u8]) -> Output {
+    let mut command = one.laptop.command(&["pair", "invite", "--json"]);
+    command.stdin(std::process::Stdio::piped());
+    command.stdout(std::process::Stdio::piped());
+    command.stderr(std::process::Stdio::piped());
+    let mut child = command.spawn().unwrap();
+    // It stays open, as over `ssh`.
+    let mut input = child.stdin.take().unwrap();
+    input.write_all(&[line, b"\n"].concat()).unwrap();
+    let out = child.wait_with_output().unwrap();
+    one.hidden.print(stderr(&out));
+    out
+}
+
+fn invitation(one: &One) -> Invitation {
+    let path = |below: &str| one.laptop.path(below).to_str().unwrap().to_owned();
+    let codex = "codex".parse::<ProductId>().unwrap();
+    Invitation {
+        target: id(),
+        owner: "alice".parse().unwrap(),
+        products: [(codex.clone(), path("private/.agents/skills"))].into(),
+        instructions: [(codex, path("private/.codex/AGENTS.md"))].into(),
+        changes: Change::ALL.to_vec(),
+        replaces: Present::Nothing,
+    }
+}
+
+/// Who is logged in already can get an offer without a person here, and only for what
+/// was here when somebody said yes.
+#[test]
+fn a_controller_that_is_logged_in_asks_for_an_offer_itself() {
+    let one = One::new();
+    let wanted = invitation(&one);
+    fs::create_dir(one.laptop.path("private/.codex")).unwrap();
+    let out = invited(&one, &encode(&wanted).unwrap());
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    assert_eq!(stderr(&out), "");
+    let answer: Invited = decode(&out.stdout).unwrap();
+    one.hidden.hide(answer.code.shown());
+    assert_eq!(answer.enrolment.products, wanted.products);
+    assert_eq!(answer.enrolment.instructions, wanted.instructions);
+    assert_eq!(answer.enrolment.changes, Change::ALL);
+    let folder = one.laptop.path("private/.agents/skills");
+    assert_eq!(names(&folder), [""; 0]);
+    let first = one.accept(&answer.code).unwrap().enrolment.pairing;
+
+    // Now there is a pairing, which this controller has to know about.
+    let before = one.laptop.state();
+    let other = PairingId::from_random([1; 16]);
+    for replaces in [Present::Nothing, Present::Damaged, Present::Pairing(other)] {
+        let mut wanted = invitation(&one);
+        wanted.replaces = replaces;
+        wanted.products.insert(
+            "other".parse().unwrap(),
+            one.laptop.path("private/more").to_str().unwrap().into(),
+        );
+        let out = invited(&one, &encode(&wanted).unwrap());
+        assert_eq!(out.status.code(), Some(5), "{out:?}");
+        assert_eq!(decode::<Error>(&out.stdout).unwrap().code, ErrorCode::Busy);
+        assert_eq!(one.laptop.state(), before);
+        assert!(!one.laptop.path("private/more").exists());
+    }
+    // It works until the new one does.
+    let mut wanted = wanted;
+    wanted.replaces = Present::Pairing(first.clone());
+    let out = invited(&one, &encode(&wanted).unwrap());
+    let answer: Invited = decode(&out.stdout).unwrap();
+    one.hidden.hide(answer.code.shown());
+    assert_eq!(one.pairing().unwrap().id, first);
+    let second = one.accept(&answer.code).unwrap().enrolment.pairing;
+    assert_eq!(one.pairing().unwrap().id, second);
+
+    // A damaged one lets nobody in. Only who does not know that something is there is told.
+    fs::write(one.laptop.root().join("pairing.json"), "{}").unwrap();
+    for replaces in [Present::Pairing(second), Present::Damaged] {
+        wanted.replaces = replaces;
+        let out = invited(&one, &encode(&wanted).unwrap());
+        let answer: Invited = decode(&out.stdout).unwrap();
+        one.hidden.hide(answer.code.shown());
+    }
+    let out = invited(&one, &encode(&invitation(&one)).unwrap());
+    assert_eq!(decode::<Error>(&out.stdout).unwrap().code, ErrorCode::Busy);
+
+    // Without `--json` there is an offer, but nobody sees its code.
+    let mut command = one.laptop.command(&["pair", "invite"]);
+    let input = one.laptop.path("invitation");
+    fs::write(&input, encode(&wanted).unwrap()).unwrap();
+    command.stdin(fs::File::open(&input).unwrap());
+    let out = command.output().unwrap();
+    one.hidden
+        .hide(stored_offer(&one.laptop).unwrap().code.shown());
+    one.hidden.print(stdout(&out) + &stderr(&out));
+    assert!(stdout(&out).starts_with("The offer is stored."), "{out:?}");
+}
+
+/// A key can be limited to `fleet worker`. Whoever has that key gets no other rights
+/// with it than those that a person gave.
+#[test]
+fn a_worker_gives_nobody_an_offer() {
+    let one = One::new();
+    let wanted = String::from_utf8(encode(&invitation(&one)).unwrap()).unwrap();
+    let data = wanted.split_once("\"data\":").unwrap().1;
+    let data = data.split_once(",\"schema\"").unwrap().0;
+    let as_request = |name: &str| {
+        format!(
+            "{{\"data\":{{\"{name}\":{data}}},\"schema\":\"fleet.request\",\
+             \"version\":{{\"major\":1,\"minor\":2}}}}"
+        )
+    };
+    let paired = one.pair();
+    let before = one.laptop.state();
+    for line in [
+        wanted.clone(),
+        as_request("invite"),
+        as_request("invitation"),
+    ] {
+        // From somebody unknown, and from the controller that is paired.
+        for known in [false, true] {
+            let mut child = worker(&one.laptop).spawn().unwrap();
+            let mut input = child.stdin.take().unwrap();
+            let mut output = child.stdout.take().unwrap();
+            match known {
+                true => drop(opened(&mut input, &mut output, &paired)),
+                false => {
+                    input.write_all(&hello()).unwrap();
+                    next(&mut output);
+                }
+            }
+            input.write_all(&frame(b'J', line.as_bytes())).unwrap();
+            let answer = next(&mut output);
+            assert!(matches!(&answers(&answer)[..], [Reply::Error(_)]));
+            drop(input);
+            child.wait().unwrap();
+        }
+    }
+    assert_eq!(one.laptop.state(), before);
 }

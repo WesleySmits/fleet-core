@@ -88,7 +88,7 @@ A target that is another computer has `transport = "ssh"` and says how to get th
 [targets.laptop]
 platform = "linux-x86_64"
 transport = "ssh"
-ssh = "laptop"                              # a host or alias, as in: ssh laptop
+ssh = "laptop"                              # as in: ssh laptop; "alice@laptop" works too
 fleet = "/home/example/.local/bin/fleet"    # where Fleet is on that computer
 ssh_config = "/Users/example/ssh/work"      # may be left out: use this file, not your own settings
 profiles = ["work"]
@@ -115,7 +115,7 @@ To let [`fleet projects`](projects.md) look in other folders than `Projects` in 
 projects = ["/Users/example/Projects", "/Volumes/Example/work"]     # absolute; on that computer
 ```
 
-User, port, address and key belong in your SSH configuration, not here. The paths of the skills folders are those on that computer.
+The port, address and key belong in your SSH configuration, not here. So does the user, unless you write it as `user@host`. The paths of the skills folders are those on that computer.
 
 ### Development tools
 
@@ -157,7 +157,7 @@ Lists and tables may be left out when they are empty, and so may `ssh_config`, t
 
 - **Paths in the lock** consist of ASCII letters, digits, `.`, `_`, `-` and `/`, without `..` or empty parts. No part of a source or pinned file may be a symbolic link.
 - **Names in the lock** are written exactly as on disk, including upper and lower case. A Mac would find `skill.md` for `SKILL.md`, but another computer would not.
-- **`ssh`** consists of ASCII letters, digits, `.`, `_` and `-`, and does not start with `-`. **`fleet`** is an absolute path of the same characters and `/`. The shell on the other computer sees it, so it can hold nothing that a shell takes for more than a word. Both have at most 255 characters.
+- **`ssh`** is a host, or a user and a host with one `@` between them. Each consists of ASCII letters, digits, `.`, `_` and `-`, and does not start with `-`. **`fleet`** is an absolute path of the same characters and `/`. The shell on the other computer sees it, so it can hold nothing that a shell takes for more than a word. Both have at most 255 characters.
 - **A `formula`** is one of Homebrew itself: no tap, no cask and no path. Like a `command`, it starts with a lowercase letter or digit, and has only those, `@`, `.`, `_`, `+` and `-`, at most 100.
 - **A target that is this computer** cannot have `ssh`, `fleet` or `ssh_config`.
 - **A repeated entry** in `profiles`, `skills` or `requires` is refused.

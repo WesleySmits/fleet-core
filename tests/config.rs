@@ -216,6 +216,9 @@ fn a_target_over_ssh_says_how_to_reach_it() {
     let more = "ssh_config = \"/Users/example/my ssh/config\"";
     assert_eq!(route(&ssh(&host, &fleet, more)), Some(expected));
     route(&ssh(&"a".repeat(255), "/fleet", ""));
+    let with_user = "Alice_1.b-c@Desk_1.example-a";
+    let found = route(&ssh(with_user, "/fleet", "")).unwrap();
+    assert_eq!(found.host, with_user);
 }
 
 #[test]
@@ -288,7 +291,14 @@ fn a_route_can_hold_no_option_and_nothing_that_a_shell_takes_for_more() {
         "",
         "-v",
         "-oProxyCommand=x",
-        "alice@desk",
+        "alice@",
+        "@desk",
+        "-lalice@desk",
+        "alice@-v",
+        "alice@bob@desk",
+        "alice:x@desk",
+        "a b@desk",
+        "$(x)@desk",
         "desk:22",
         "[::1]",
         "a b",

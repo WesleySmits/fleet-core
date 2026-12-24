@@ -2,8 +2,10 @@ use std::collections::BTreeMap;
 use std::env::var_os;
 use std::ffi::OsStr;
 use std::fmt::Write as _;
+use std::io::{BufRead as _, BufReader, Read as _, stdin};
 
-use fleet::error::{Error, quoted};
+use fleet::contract::{MAX_MESSAGE_BYTES, decode};
+use fleet::error::{Error, ErrorCode, quoted};
 use fleet::measure::clock;
 use fleet::model::{Change, Code, OFFER_MS, ProductId};
 use fleet::pair::{self, Offered};
@@ -24,6 +26,7 @@ pub fn run(mut args: Parser) -> Result<Reply, Error> {
         Some("offer") => offer(args),
         Some("accept") => accept(args),
         Some("revoke") => revoke(args),
+        Some("invite") => invite(args),
         _ => Err(usage(
             "expected 'fleet pair offer', 'fleet pair accept' or 'fleet pair revoke'",
         )),
@@ -114,6 +117,22 @@ fn offer(mut args: Parser) -> Result<Reply, Error> {
     };
     let text = "The offer is stored. 'fleet pair revoke' takes it back.\n";
     Reply::new(&offered, text.into())
+}
+
+/// For another Fleet that is logged in here, so the usage does not name it. It gets what
+/// it wants as one line of input, and the answer has the code of the offer. That is only
+/// in the document, which `--json` asks for, and never in a text for people.
+fn invite(args: Parser) -> Result<Reply, Error> {
+    no_more(args)?;
+    let mut line = Vec::new();
+    // The other side does not close its end, so this cannot wait for that.
+    BufReader::new(stdin().take(MAX_MESSAGE_BYTES as u64 + 1))
+        .read_until(b'\n', &mut line)
+        .map_err(|e| Error::new(ErrorCode::Internal, format!("cannot read the input: {e}")))?;
+    let root = state_root(|name| var_os(name))?;
+    let invited = pair::invite(&root, &decode(&line)?, clock)?;
+    let text = "The offer is stored. 'fleet pair revoke' takes it back.\n";
+    Reply::new(&invited, text.into())
 }
 
 /// What the controller may do then, for the person who has to allow it.

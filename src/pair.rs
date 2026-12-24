@@ -1,6 +1,8 @@
 //! What a target knows about its controller: an offer that waits for the code,
 //! and then the pairing. `docs/pairing.md` explains it for people.
 
+mod invite;
+
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -15,6 +17,8 @@ use crate::model::{
 use crate::plan::{Places, claim_identity, identity, random, read_identity, real_root};
 use crate::store::Store;
 use crate::version::platform;
+
+pub use invite::{Invitation, Invited, Present, invite};
 
 const OFFER: &str = "offer.json";
 const PAIRING: &str = "pairing.json";
@@ -93,6 +97,16 @@ pub fn offer(
     enrolment: Enrolment,
     clock: impl FnOnce() -> Millis,
 ) -> Result<Offer, Error> {
+    offer_if(root, enrolment, clock, |_| Ok(()))
+}
+
+/// The same, unless `check` refuses. No pairing can change between the two.
+fn offer_if(
+    root: &Path,
+    enrolment: Enrolment,
+    clock: impl FnOnce() -> Millis,
+    check: impl FnOnce(&Store) -> Result<(), Error>,
+) -> Result<Offer, Error> {
     let store = Store::open(root)?;
     let wanted = Identity {
         target: enrolment.target.id.clone(),
@@ -102,6 +116,7 @@ pub fn offer(
     let target = claim_identity(&store, wanted)?.target();
     let code = Code::from_random(random()?);
     let _lock = store.lock(LOCK)?;
+    check(&store)?;
     let now = clock();
     let offer = Offer {
         enrolment: Enrolment {

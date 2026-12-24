@@ -487,14 +487,16 @@ fn is_plain(text: &str, also: &[u8]) -> bool {
     text.len() <= 255 && text.bytes().all(plain)
 }
 
-/// A name or alias that `ssh` knows. The first character keeps it from being an
-/// option.
+/// A name or alias that `ssh` knows, also with a user. Neither can be an option or hold
+/// anything that a shell takes for more, because `ssh` can pass both on to one.
 fn host(text: &str) -> Result<String, Error> {
-    if is_plain(text, b"") && !text.is_empty() && !text.starts_with('-') {
+    let is_name = |part: &str| is_plain(part, b"") && !part.is_empty() && !part.starts_with('-');
+    if text.len() <= 255 && text.splitn(2, '@').all(is_name) {
         return Ok(text.to_owned());
     }
-    let expected = "expected a host of letters, digits, '.', '_' and '-', which does not start \
-                    with '-'. Your SSH configuration can hold the user, port and address";
+    let expected = "expected a host of letters, digits, '.', '_' and '-', with or without \
+                    'user@' in front of it. Neither starts with '-'. Your SSH configuration can \
+                    hold the port and address";
     Err(invalid(expected))
 }
 

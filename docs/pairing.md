@@ -74,6 +74,14 @@ The offer names each kind before you type `yes`, and the pairing keeps that list
 
 A target has one controller. A new pairing replaces the old one. The controller then forgets what it measured under that name before. A pairing belongs to one user on the target.
 
+## An offer without a person at the target
+
+Whoever can log in on the target with a full SSH account can do everything there that its user can, also write the files of a pairing. So a question at the target protects nothing against somebody with that access. For that case there is a command that another Fleet starts over SSH, `fleet pair invite --json`. It is not in `fleet help`, because it is of no use to a person.
+
+It reads one `fleet.pair-invitation` on one line of standard input: the target, the owner, the folders, the instruction files, the other changes, and which pairing is there now. Then it makes the folders that do not exist, stores the same offer as `fleet pair offer`, and answers with one `fleet.pair-invited`. That has the code, and nothing else ever shows it. The pairing that was there keeps working until the code is used. If there is another one than the controller expects, there is no offer (`busy`).
+
+**The worker cannot do this.** If you limit a key to `fleet worker`, with `command="…"` in `authorized_keys`, whoever has that key can use the pairing that you made and never give itself another one.
+
 ## Take it back
 
 On the **target**:
