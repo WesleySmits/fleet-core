@@ -628,6 +628,10 @@ mod days_later {
             terminal.answer("\n");
         }
         let done = terminal.end();
+        if act.is_some() {
+            // Such as a refusal, because the computer was too busy to tell what runs.
+            println!("{name} {at} was not reached: {}", done.text());
+        }
         act.is_none().then_some(done)
     }
 
@@ -866,7 +870,7 @@ mod days_later {
             let (rest, side) = (shop.rest(), kept(&shop.side, &[]));
             let kill = [("FLEET_CRASH_AT", at.to_string())];
             let done = quickly(shop.command(), &kill).end();
-            assert!(done.signal.is_some(), "{at} {name}");
+            assert!(done.signal.is_some(), "{at} {name}: {}", done.text());
             same(&shop.rest(), &rest, name);
 
             let (state, error) = ended(&reconciled(&shop));
