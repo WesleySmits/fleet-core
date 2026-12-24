@@ -2,6 +2,7 @@
 //! who types their name. `docs/tools.md` says what each value means. It never starts one
 //! of them, and Homebrew is only asked for what it knows already.
 
+use std::fmt;
 use std::fs;
 use std::io::ErrorKind;
 use std::os::unix::fs::PermissionsExt as _;
@@ -71,6 +72,13 @@ pub enum State {
     Elsewhere,
     /// Something could not be read. The problems say what.
     Unknown,
+}
+
+/// The same word as in JSON.
+impl fmt::Display for State {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.serialize(f)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

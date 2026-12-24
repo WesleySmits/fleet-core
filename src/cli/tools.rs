@@ -41,7 +41,7 @@ fn text(all: &Tools) -> String {
             text,
             "{:<16} {:<10} {}",
             tool.name.as_str(),
-            word(tool.state),
+            tool.state.to_string(),
             versions(tool)
         );
         let _ = writeln!(text, "  {}", command(tool));
@@ -54,16 +54,6 @@ fn text(all: &Tools) -> String {
         }
     }
     text + &state("Homebrew", &all.homebrew) + &state("Tools", &all.tools)
-}
-
-fn word(state: State) -> &'static str {
-    match state {
-        State::Right => "right",
-        State::Outdated => "outdated",
-        State::Missing => "missing",
-        State::Elsewhere => "elsewhere",
-        State::Unknown => "unknown",
-    }
 }
 
 fn versions(tool: &ToolState) -> String {
