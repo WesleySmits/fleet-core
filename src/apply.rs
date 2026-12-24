@@ -20,7 +20,7 @@ use crate::model::{
     Action, Actor, ChangeState, Digest, Direction, Event, Folder, Grant, History, Identity,
     IntactLink, LeftAlone, LinkChange, Millis, Observed, OwnerRecord, Package, Place, Plan,
     PlanAction, Prepared, Request, Resource, ResourceKind, Run, RunId, RunState, StateChange, Step,
-    authorize, release_path,
+    authorize, link_to, release_path,
 };
 use crate::plan::{
     Answer, IDENTITY, Outcome, observe, open_folder, owner_path, plan_path, read_identity,
@@ -111,7 +111,10 @@ pub fn apply(
         let resource = Resource {
             owner: identity.owner.clone(),
             target: identity.target(),
-            kind: ResourceKind::Skill,
+            kind: match change.name.is_instructions() {
+                true => ResourceKind::Instructions,
+                false => ResourceKind::Skill,
+            },
             path: body.folder.at(&change.name),
         };
         let request = Request {
@@ -220,16 +223,16 @@ fn lock_folder(
 ) -> Result<Result<(Folder, OwnedFd), Error>, Error> {
     let (found, folder) = match open_folder(&plan.body.folder.path, &real_root(root)?) {
         Ok((found, folder)) if is_right(&found) => (found, folder),
-        Ok(_) => return Ok(Err(outdated("the skills folder was replaced"))),
+        Ok(_) => return Ok(Err(outdated("the folder was replaced"))),
         Err(reason) => return Ok(Err(reason)),
     };
     match flock(&folder, FlockOperation::NonBlockingLockExclusive) {
         Ok(()) => Ok(Ok((found, folder))),
         Err(Errno::WOULDBLOCK) => {
-            let message = "another Fleet process is changing the skills folder; try again later";
+            let message = "another Fleet process is changing this folder; try again later";
             Err(Error::new(ErrorCode::Busy, message))
         }
-        Err(e) => Err(failed("the skills folder cannot be locked", e)),
+        Err(e) => Err(failed("the folder cannot be locked", e)),
     }
 }
 
@@ -369,7 +372,7 @@ impl<'a> Work<'a> {
         match &observed.folder {
             Err(refusal) => return Err((refusal.reason.clone(), Vec::new())),
             Ok(found) if *found != self.found || observed.releases != body.releases => {
-                let reason = outdated("the skills folder or the state folder was replaced");
+                let reason = outdated("the folder with the links or the state folder was replaced");
                 return Err((reason, Vec::new()));
             }
             Ok(_) => {}
@@ -396,9 +399,9 @@ impl<'a> Work<'a> {
             // The state folder can have moved. Then the links lead nowhere, while
             // this process still has it open.
             let found = found.and_then(|run| match tree {
-                Some(tree) if !self.store.is_reached(tree, folder, name.as_str())? => Err(
-                    outdated("it does not lead to the release that Fleet checked"),
-                ),
+                Some(tree) if !self.store.is_reached(tree, folder, name)? => Err(outdated(
+                    "it does not lead to the release that Fleet checked",
+                )),
                 _ => Ok(run),
             });
             match found {
@@ -530,11 +533,12 @@ impl<'a> Work<'a> {
             stuck.extend((is_undone && is_edited).then_some(ErrorCode::ModifiedRelease));
         }
         for link in &self.plan.body.relies_on {
-            let (name, text) = (link.name.as_str(), self.release(&link.tree));
+            let name = link.name.as_str();
+            let text = link_to(&self.plan.body.releases, &link.name, &link.tree);
             let is_intact = link::holds(folder, name, Some(&text)) == Ok(true)
-                && self.store.is_reached(&link.tree, folder, name) == Ok(true)
+                && self.store.is_reached(&link.tree, folder, &link.name) == Ok(true)
                 && self.required(link).is_some()
-                && !edited.contains(&text);
+                && !edited.contains(&self.release(&link.tree));
             left.extend((!is_intact).then(|| self.path(name)));
         }
         left.extend(edited);
@@ -743,7 +747,7 @@ fn sides(change: &LinkChange, direction: Direction) -> (&Option<Digest>, &Option
 }
 
 fn flush(folder: &OwnedFd) -> Result<(), Stopped> {
-    sync(folder).map_err(|e| Stopped(failed("the skills folder cannot be flushed", e)))
+    sync(folder).map_err(|e| Stopped(failed("the folder cannot be flushed", e)))
 }
 
 /// After a flush that failed, only another process may go on.

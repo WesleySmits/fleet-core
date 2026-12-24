@@ -1356,7 +1356,7 @@ mod interrupted {
                 }
                 told += &String::from_utf8(out.stdout).unwrap();
             }
-            for part in ["the skills folder cannot be flushed", "owners: "] {
+            for part in ["the folder cannot be flushed", "owners: "] {
                 assert!(told.contains(part), "{told}");
             }
 
@@ -1371,7 +1371,7 @@ mod interrupted {
                 if case.history() != before {
                     break;
                 }
-                failed += u32::from(stdout(&out).contains("the skills folder cannot be flushed"));
+                failed += u32::from(stdout(&out).contains("the folder cannot be flushed"));
             }
             assert_eq!(failed, 2);
         }

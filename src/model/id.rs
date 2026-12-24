@@ -20,6 +20,19 @@ pub(super) fn is_name(text: &str) -> bool {
         })
 }
 
+/// The name under which a program looks for its instructions, such as `AGENTS.md`.
+/// Only upper case, because a Mac disk that ignores case has room for one spelling.
+fn is_instruction_file(text: &str) -> bool {
+    text.len() <= MAX_NAME
+        && text
+            .strip_suffix(".md")
+            .is_some_and(|name| !name.is_empty() && name.bytes().all(|b| b.is_ascii_uppercase()))
+}
+
+fn is_link_name(text: &str) -> bool {
+    is_name(text) || is_instruction_file(text)
+}
+
 fn is_package_name(text: &str) -> bool {
     text.split_once('/')
         .is_some_and(|(publisher, name)| is_name(publisher) && is_name(name))
@@ -102,8 +115,9 @@ text_type!(
     PackageName, is_package_name, "a package name like publisher/name"
 );
 text_type!(
-    /// The name of a link in a skills folder.
-    LinkName, is_name, "a link name of lowercase letters, digits and hyphens"
+    /// The name of a link in a skills folder, or of a link to an instruction file.
+    LinkName, is_link_name,
+    "a link name of lowercase letters, digits and hyphens, or one like AGENTS.md"
 );
 text_type!(
     /// One planned change. The plan, its execution, its evidence and its
@@ -131,6 +145,14 @@ impl PackageName {
 
     pub fn link(&self) -> LinkName {
         LinkName(self.link_name().to_owned())
+    }
+}
+
+impl LinkName {
+    /// Whether this is a link to one file with instructions, and not to the folder of a
+    /// skill.
+    pub fn is_instructions(&self) -> bool {
+        is_instruction_file(&self.0)
     }
 }
 
@@ -223,6 +245,28 @@ mod tests {
         assert!("example/format-note".parse::<PackageName>().is_ok());
         for bad in ["format-note", "a/b/c", "/b", "a/", "../b", "a/.."] {
             assert!(bad.parse::<PackageName>().is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn a_link_is_named_like_a_skill_or_like_an_instruction_file() {
+        for (name, is_instructions) in [("format-note", false), ("CLAUDE.md", true)] {
+            let name: LinkName = name.parse().unwrap();
+            assert_eq!(name.is_instructions(), is_instructions);
+        }
+        for bad in [
+            ".md",
+            "claude.md",
+            "Claude.md",
+            "CLAUDE.MD",
+            "CLAUDE",
+            "A-B.md",
+            "A1.md",
+            "A.B.md",
+            "../A.md",
+            &format!("{}.md", "A".repeat(61)),
+        ] {
+            assert!(bad.parse::<LinkName>().is_err(), "{bad}");
         }
     }
 

@@ -8,6 +8,7 @@ mod parse;
 mod pin;
 mod reader;
 
+use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::io::{self, Read as _};
 use std::path::{Path, PathBuf};
@@ -18,7 +19,7 @@ pub use self::pin::{Change, PinReport, Pinned, PinnedPackage, pin};
 use self::reader::At;
 use crate::contract::Message;
 use crate::error::{Error, ErrorCode, printable};
-use crate::model::{Desired, RelativePath};
+use crate::model::{Desired, MAX_INSTRUCTIONS_BYTES, RelativePath, join};
 
 /// Always next to the configuration.
 const LOCK_FILE: &str = "fleet.lock";
@@ -181,7 +182,63 @@ pub fn load(location: &Location) -> Checked {
 
 fn read_config(location: &Location, problems: &mut Vec<Problem>) -> Option<parse::Config> {
     let text = read(File::Config, Path::new(&location.path), problems)?;
-    parse::config(&text, problems)
+    let mut config = parse::config(&text, problems)?;
+    read_instructions(location.folder(), &mut config, problems);
+    Some(config)
+}
+
+/// Reads the parts of all general instructions and puts them together. No message says
+/// what is in them.
+fn read_instructions(folder: &Path, config: &mut parse::Config, problems: &mut Vec<Problem>) {
+    let mut known = BTreeMap::new();
+    for part in config.instructions().flat_map(|draft| &draft.parts) {
+        let read = || read_part(folder, &part.value);
+        known.entry(part.value.clone()).or_insert_with(read);
+    }
+    for draft in config.instructions() {
+        let (mut texts, mut size) = (Vec::new(), 0);
+        for part in &draft.parts {
+            let mut refuse = |(code, message): Reason| {
+                problems.push(Problem::new(File::Config, Some(part.line), code, message));
+            };
+            match &known[&part.value] {
+                Ok(text) => {
+                    // With the empty line after it.
+                    size += text.len() + 2;
+                    texts.push(text.as_str());
+                }
+                Err(reason) => refuse(reason.clone()),
+            }
+            if size > MAX_INSTRUCTIONS_BYTES {
+                refuse(too_long(&part.value));
+                break;
+            }
+        }
+        draft.text = Some(join(texts));
+    }
+}
+
+/// One part without the empty lines at its end.
+fn read_part(folder: &Path, part: &RelativePath) -> Result<String, Reason> {
+    look(folder, part, false)?;
+    let named = |(code, reason): Reason| (code, format!("{part} {reason}"));
+    let path = folder.join(part.as_str());
+    let bytes = read_bytes(&path, MAX_INSTRUCTIONS_BYTES).map_err(named)?;
+    if bytes.len() > MAX_INSTRUCTIONS_BYTES {
+        return Err(too_long(part));
+    }
+    let text = String::from_utf8(bytes)
+        .map_err(|_| named((ErrorCode::InvalidSyntax, "is not UTF-8".to_owned())))?;
+    match text.trim_end() {
+        "" => Err(named((ErrorCode::InvalidValue, "is empty".to_owned()))),
+        text => Ok(text.to_owned()),
+    }
+}
+
+fn too_long(part: &RelativePath) -> Reason {
+    let most = MAX_INSTRUCTIONS_BYTES;
+    let message = format!("with {part} the instructions are larger than {most} bytes");
+    (ErrorCode::MessageTooLarge, message)
 }
 
 /// Everything about the text of a lock file, on its own and with the rest.
@@ -209,17 +266,23 @@ fn read(file: File, path: &Path, problems: &mut Vec<Problem>) -> Option<String> 
 /// What is wrong, to be put after the name of the file or folder.
 pub(crate) type Reason = (ErrorCode, String);
 
-fn read_text(path: &Path) -> Result<String, (Option<u32>, Reason)> {
+/// The contents, or one byte more than `most` of a file that is larger.
+fn read_bytes(path: &Path, most: usize) -> Result<Vec<u8>, Reason> {
     // Looked at first, because opening a pipe would wait for a writer.
-    let found = std::fs::metadata(path).map_err(|e| (None, unreadable(&e)))?;
+    let found = std::fs::metadata(path).map_err(|e| unreadable(&e))?;
     if !found.is_file() {
         let reason = "is not a regular file".to_owned();
-        return Err((None, (ErrorCode::InvalidValue, reason)));
+        return Err((ErrorCode::InvalidValue, reason));
     }
     let mut bytes = Vec::new();
     std::fs::File::open(path)
-        .and_then(|file| file.take(MAX_FILE_BYTES as u64 + 1).read_to_end(&mut bytes))
-        .map_err(|e| (None, unreadable(&e)))?;
+        .and_then(|file| file.take(most as u64 + 1).read_to_end(&mut bytes))
+        .map_err(|e| unreadable(&e))?;
+    Ok(bytes)
+}
+
+fn read_text(path: &Path) -> Result<String, (Option<u32>, Reason)> {
+    let bytes = read_bytes(path, MAX_FILE_BYTES).map_err(|reason| (None, reason))?;
     check_size(&bytes).map_err(|reason| (None, reason))?;
     String::from_utf8(bytes).map_err(|e| {
         let before = &e.as_bytes()[..e.utf8_error().valid_up_to()];

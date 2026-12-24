@@ -36,7 +36,7 @@ pub fn max_entries(name: &str) -> usize {
     match name {
         "targets" => 100,
         "tools" => MAX_TOOLS,
-        "requires" | "products" | "projects" => 20,
+        "requires" | "products" | "projects" | "parts" => 20,
         _ => 1000,
     }
 }
@@ -175,17 +175,50 @@ impl<'p> Reader<'p> {
         name: &str,
         convert: impl Fn(&DeValue<'_>) -> Result<T, Error>,
     ) -> BTreeMap<T, u32> {
+        let elements = self.elements(table, name).unwrap_or_default();
+        let names = self.distinct(name, elements, convert).into_iter();
+        names.map(|(name, (_, line))| (name, line)).collect()
+    }
+
+    /// At least one name, in the order of the list. `None` if any was refused.
+    pub fn list<T: Ord + Display>(
+        &mut self,
+        table: &mut Table<'_>,
+        name: &str,
+        convert: impl Fn(&DeValue<'_>) -> Result<T, Error>,
+    ) -> Option<Vec<At<T>>> {
+        let elements = self.elements(table, name)?;
+        let count = elements.len();
+        if count == 0 {
+            let message = format!("{name}: expected at least one");
+            self.problem(table.line, ErrorCode::MissingField, message);
+        }
+        let names = self.distinct(name, elements, convert);
+        let mut names: Vec<_> = names.into_iter().collect();
+        names.sort_by_key(|(_, (position, _))| *position);
+        let names = names.into_iter();
+        let names: Vec<_> = names.map(|(value, (_, line))| At { value, line }).collect();
+        (count > 0 && names.len() == count).then_some(names)
+    }
+
+    /// Each with its position and line.
+    fn distinct<T: Ord + Display>(
+        &mut self,
+        name: &str,
+        elements: Vec<At<DeValue<'_>>>,
+        convert: impl Fn(&DeValue<'_>) -> Result<T, Error>,
+    ) -> BTreeMap<T, (usize, u32)> {
         let mut names = BTreeMap::new();
-        for At { value, line } in self.elements(table, name).unwrap_or_default() {
+        for (position, At { value, line }) in elements.into_iter().enumerate() {
             let Some(At { value, .. }) = self.accept(name, line, convert(&value)) else {
                 continue;
             };
-            if let Some(first) = names.get(&value) {
+            if let Some((_, first)) = names.get(&value) {
                 let value = quote(&value.to_string());
                 let message = format!("{name}: {value} is already listed on line {first}");
                 self.problem(line, ErrorCode::InvalidValue, message);
             } else {
-                names.insert(value, line);
+                names.insert(value, (position, line));
             }
         }
         names
@@ -215,6 +248,12 @@ impl<'p> Reader<'p> {
             Some((key.into_inner().into_owned(), inner))
         });
         Some(tables.collect())
+    }
+
+    /// `[name]`, which may be left out.
+    pub fn inner<'i>(&mut self, table: &mut Table<'i>, name: &str) -> Option<Table<'i>> {
+        let At { value, line } = self.take(table, name)?;
+        self.table(name, line, value)
     }
 
     fn table<'i>(&mut self, name: &str, line: u32, value: DeValue<'i>) -> Option<Table<'i>> {

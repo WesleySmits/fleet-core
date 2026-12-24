@@ -82,7 +82,7 @@ impl Folder {
 }
 
 /// One link in the folder. A tree stands for a link to exactly
-/// [`release_path`], `None` for no link, or for the link in `foreign`.
+/// [`link_to`], `None` for no link, or for the link in `foreign`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LinkChange {
@@ -110,7 +110,7 @@ impl LinkChange {
     /// The text of the link before and after, `None` for no link.
     pub fn texts(&self, releases: &str) -> [Option<String>; 2] {
         [&self.before, &self.after].map(|tree| match tree {
-            Some(tree) => Some(release_path(releases, tree)),
+            Some(tree) => Some(link_to(releases, &self.name, tree)),
             None => self.foreign.clone(),
         })
     }
@@ -168,7 +168,7 @@ impl PlanBody {
     /// two packages can have the same files.
     pub fn package(&self, name: &LinkName, tree: &Digest) -> Option<&Package> {
         let mut packages = self.packages.iter();
-        packages.find(|p| p.name.link_name() == name.as_str() && p.tree == *tree)
+        packages.find(|p| p.link() == *name && p.tree == *tree)
     }
 
     /// The packages that the new links lead to.
@@ -273,8 +273,17 @@ impl Message for OwnerRecord {
     const SCHEMA: &'static str = "fleet.owner-record";
 }
 
-/// The text of a link to a release. Fleet recognizes its links by this exact
-/// text.
+/// The text of a link with this name to a release: to its folder for a skill, and to
+/// the file in it for instructions. Fleet recognizes its links by this exact text.
+pub fn link_to(releases: &str, name: &LinkName, tree: &Digest) -> String {
+    let release = release_path(releases, tree);
+    match name.is_instructions() {
+        true => format!("{release}/{name}"),
+        false => release,
+    }
+}
+
+/// The folder of a release.
 pub fn release_path(releases: &str, tree: &Digest) -> String {
     format!("{releases}/{}", tree.hex())
 }
@@ -294,7 +303,7 @@ fn leads_to_a_release(to: &str) -> bool {
 /// What is on disk for one plan or question. Nothing in it was judged yet.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Observed {
-    /// The skills folder, or why Fleet cannot use it.
+    /// The folder with the links, or why Fleet cannot use it.
     pub folder: Result<Folder, Refusal>,
     pub releases: String,
     /// Empty if the folder cannot be used.
@@ -369,8 +378,8 @@ impl Observed {
     pub(super) fn installed(&self) -> impl Iterator<Item = (&LinkName, &Package)> {
         self.links.iter().filter_map(|(name, link)| {
             let package = &link.recorded.as_ref().ok()?.as_ref()?.record.package;
-            let text = release_path(&self.releases, &package.tree);
-            let is_there = link.place == Place::Link(text) && package.name.link() == *name;
+            let text = link_to(&self.releases, name, &package.tree);
+            let is_there = link.place == Place::Link(text) && package.link() == *name;
             is_there.then_some((name, package))
         })
     }
@@ -403,8 +412,8 @@ impl Observed {
         if record.path != folder.at(name) {
             return unknown("Fleet's record of it is about another path");
         }
-        if record.package.name.link() != *name {
-            return unknown("Fleet's record of it is about a skill with another name");
+        if record.package.link() != *name {
+            return unknown("Fleet's record of it is about something with another name");
         }
         Ok(recorded)
     }
@@ -435,7 +444,7 @@ impl Observed {
             (None, _) => Ok(None),
             (Some(_), None) => unknown("it leads to a release, but Fleet has no record of it"),
             (Some(to), Some(Recorded { record, release })) => {
-                if *to != release_path(&self.releases, &record.package.tree) {
+                if *to != link_to(&self.releases, name, &record.package.tree) {
                     return unknown("it leads to another release than Fleet put there");
                 }
                 release.clone().map(|()| Some(record))
@@ -471,7 +480,7 @@ pub fn decide(
     let (mut changes, mut packages, mut refused) = (Vec::new(), Vec::new(), Vec::new());
     let (mut relies_on, mut installed_as) = (Vec::new(), Vec::new());
     for package in desired.closure(skill)? {
-        let name = package.name.link();
+        let name = package.link();
         let foreign = match take_over {
             true => observed.foreign(&name, identity),
             false => Ok(None),

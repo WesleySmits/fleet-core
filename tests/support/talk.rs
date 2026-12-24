@@ -80,7 +80,16 @@ pub fn offered_as(world: &World, target: &str, owner: &str) -> Offer {
     let folder = world.path("skills").to_str().unwrap().to_owned();
     let folders = [("codex".parse().unwrap(), folder)].into();
     let (target, owner) = (target.parse().unwrap(), owner.parse().unwrap());
-    let enrolment = pair::prepare(&world.root(), &target, &owner, &folders, &Change::ALL).unwrap();
+    let none = Default::default();
+    let enrolment = pair::prepare(
+        &world.root(),
+        &target,
+        &owner,
+        &folders,
+        &none,
+        &Change::ALL,
+    );
+    let enrolment = enrolment.unwrap();
     pair::offer(&world.root(), enrolment, clock).unwrap()
 }
 

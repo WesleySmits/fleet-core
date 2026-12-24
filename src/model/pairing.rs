@@ -11,8 +11,8 @@ use sha2::Sha256;
 
 use super::id::text_type;
 use super::{
-    Change, DesiredTarget, Digest, Millis, OwnerId, PairingId, PlanBody, ProductId, Target,
-    TargetId,
+    Change, DesiredTarget, Digest, Millis, OwnerId, Package, PairingId, PlanBody, ProductId,
+    ResourceKind, Target, TargetId, split,
 };
 use crate::contract::{Message, Version};
 use crate::error::{Error, ErrorCode, quoted};
@@ -218,6 +218,10 @@ pub struct Enrolment {
     pub platform: String,
     /// For each product the skills folder, without symbolic links.
     pub products: BTreeMap<ProductId, String>,
+    /// For each product the file for its general instructions, in a folder without symbolic
+    /// links. It is left out if there are none, as in every pairing from before this existed.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub instructions: BTreeMap<ProductId, String>,
     /// The kinds of [other changes](super::Operation) that the controller may plan and
     /// carry out. It is left out if there are none, as in every pairing from before this
     /// existed, so that an older program can still read those.
@@ -227,8 +231,8 @@ pub struct Enrolment {
 
 impl Message for Enrolment {
     const SCHEMA: &'static str = "fleet.enrolment";
-    /// 1.1 added `changes`.
-    const VERSION: Version = Version { major: 1, minor: 1 };
+    /// 1.1 added `changes`, 1.2 `instructions`.
+    const VERSION: Version = Version { major: 1, minor: 2 };
 }
 
 impl Enrolment {
@@ -268,6 +272,24 @@ impl Enrolment {
             }
         }
         Ok(())
+    }
+
+    /// Refuses another instruction file than was agreed on. This is no part of
+    /// [`check`](Self::check), so that skills still arrive if only this differs.
+    pub fn check_instructions(&self, product: &ProductId, file: &str) -> Result<(), Error> {
+        let agreed = self.instructions.get(product);
+        if agreed.is_some_and(|agreed| agreed == file) {
+            return Ok(());
+        }
+        let agreed = agreed.map_or("no file".into(), |agreed| quoted(agreed));
+        let id = &self.target.id;
+        let message = format!(
+            "the pairing with {id} allows {agreed} for the instructions of {product}, not {}; to \
+             allow it, run 'fleet pair offer' there with '--instructions {product}=FILE' and \
+             everything that it had before, and 'fleet pair accept {id}' here",
+            quoted(file)
+        );
+        Err(Error::new(ErrorCode::NotPermitted, message))
     }
 }
 
@@ -314,8 +336,8 @@ pub struct Offer {
 
 impl Message for Offer {
     const SCHEMA: &'static str = "fleet.pair-offer";
-    /// 1.1 added `changes` to the enrolment.
-    const VERSION: Version = Version { major: 1, minor: 1 };
+    /// 1.1 added `changes` to the enrolment, 1.2 `instructions`.
+    const VERSION: Version = Version { major: 1, minor: 2 };
 }
 
 impl Offer {
@@ -348,6 +370,9 @@ pub struct Pairing {
     /// The user that this is for.
     pub uid: u32,
     pub products: BTreeMap<ProductId, String>,
+    /// As in the [enrolment](Enrolment::instructions).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub instructions: BTreeMap<ProductId, String>,
     /// As in the [enrolment](Enrolment::changes).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub changes: Vec<Change>,
@@ -355,22 +380,56 @@ pub struct Pairing {
 
 impl Message for Pairing {
     const SCHEMA: &'static str = "fleet.pairing";
-    /// 1.1 added `changes`.
-    const VERSION: Version = Version { major: 1, minor: 1 };
+    /// 1.1 added `changes`, 1.2 `instructions`.
+    const VERSION: Version = Version { major: 1, minor: 2 };
 }
 
 impl Pairing {
-    /// Refuses a plan for another folder than the controller was let in for. One
-    /// that was made on the target itself can be about any.
+    /// Refuses a plan for another place than the controller was let in for. One
+    /// that was made on the target itself can be about any. A folder with an instruction
+    /// file is not one for skills, and the reverse.
     pub fn check(&self, plan: &PlanBody) -> Result<(), Error> {
-        if self.products.get(&plan.product) == Some(&plan.folder.path) {
+        let folder = &plan.folder;
+        let skills = self.products.get(&plan.product);
+        let file = self.instructions.get(&plan.product);
+        let changed = plan.changes.iter().map(|change| &change.name);
+        let mut names = changed.chain(plan.relies_on.iter().map(|link| &link.name));
+        let is_allowed = !plan.changes.is_empty()
+            && names.all(|name| match name.is_instructions() {
+                true => file == Some(&folder.at(name)),
+                false => skills == Some(&folder.path),
+            });
+        if is_allowed {
             return Ok(());
         }
         let message = format!(
-            "the pairing does not let the controller change the skills of {} in {}",
+            "the pairing does not let the controller change {} for {} in {}",
+            plan.skill,
             plan.product,
-            quoted(&plan.folder.path)
+            quoted(&folder.path)
         );
+        Err(Error::new(ErrorCode::NotPermitted, message))
+    }
+
+    /// The folder for each product, if these packages were to be placed. The controller
+    /// has no say in it.
+    pub fn folders(
+        &self,
+        product: Option<&ProductId>,
+        packages: &[Package],
+    ) -> Result<BTreeMap<ProductId, String>, Error> {
+        let is_text = |package: &&Package| package.kind == ResourceKind::Instructions;
+        let Some(package) = packages.iter().find(is_text) else {
+            return Ok(self.products.clone());
+        };
+        let agreed = product.and_then(|id| self.instructions.get_key_value(id));
+        if let Some((product, file)) = agreed {
+            let (folder, name) = split(file)?;
+            if name == package.link() {
+                return Ok([(product.clone(), folder.to_owned())].into());
+            }
+        }
+        let message = "the pairing does not let the controller place these instructions";
         Err(Error::new(ErrorCode::NotPermitted, message))
     }
 
@@ -396,8 +455,8 @@ pub struct Paired {
 
 impl Message for Paired {
     const SCHEMA: &'static str = "fleet.paired";
-    /// 1.1 added `changes` to the enrolment.
-    const VERSION: Version = Version { major: 1, minor: 1 };
+    /// 1.1 added `changes` to the enrolment, 1.2 `instructions`.
+    const VERSION: Version = Version { major: 1, minor: 2 };
 }
 
 #[cfg(test)]
@@ -465,6 +524,7 @@ mod tests {
                 "/Users/example/.codex/skills".into(),
             )]
             .into(),
+            instructions: BTreeMap::new(),
             changes: Vec::new(),
         }
     }
@@ -648,6 +708,7 @@ mod tests {
                 ssh_config: None,
             }),
             products: enrolment().products,
+            instructions: BTreeMap::new(),
             skills: BTreeMap::new(),
             extra: BTreeMap::new(),
             projects: Vec::new(),

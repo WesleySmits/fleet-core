@@ -2,7 +2,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
-use super::{DevTool, Digest, OwnerId, Package, PackageName, ProductId, TargetId};
+use super::{
+    DevTool, Digest, Instructions, OwnerId, Package, PackageName, ProductId, ResourceKind,
+    TargetId, reserved, split,
+};
 use crate::error::{Error, ErrorCode};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -46,6 +49,8 @@ pub struct DesiredTarget {
     pub route: Option<Route>,
     /// For each product the absolute folder where its skill links are placed.
     pub products: BTreeMap<ProductId, String>,
+    /// For each product that has them, its general instructions.
+    pub instructions: BTreeMap<ProductId, Instructions>,
     /// What goes to every product.
     pub skills: Selection,
     /// The profiles of [`Desired`] that go to one product on top of that.
@@ -71,6 +76,47 @@ pub struct Desired {
 }
 
 impl Desired {
+    /// If `name` stands for the instructions of this product: these, and what the owner
+    /// wants as if that was all, with the folder of the file as the skills folder. So
+    /// everything that places a skill places them too.
+    pub fn instructions(
+        &self,
+        id: &TargetId,
+        product: Option<&ProductId>,
+        name: &PackageName,
+    ) -> Result<Option<(Self, &Instructions)>, Error> {
+        let target = self.targets.get(id);
+        let found = target.zip(product).and_then(|(target, product)| {
+            Some((target, product, target.instructions.get(product)?))
+        });
+        let Some((target, product, instructions)) = found else {
+            return Ok(None);
+        };
+        if reserved(&self.owner)? != *name {
+            return Ok(None);
+        }
+        let (folder, _) = split(&instructions.file)?;
+        let only = DesiredTarget {
+            platform: target.platform,
+            route: target.route.clone(),
+            products: [(product.clone(), folder.into())].into(),
+            instructions: BTreeMap::new(),
+            skills: [(name.clone(), BTreeSet::new())].into(),
+            extra: BTreeMap::new(),
+            projects: Vec::new(),
+        };
+        let only = Self {
+            config: self.config.clone(),
+            lock: self.lock.clone(),
+            owner: self.owner.clone(),
+            profiles: BTreeMap::new(),
+            targets: [(id.clone(), only)].into(),
+            packages: [(name.clone(), instructions.package(&self.owner)?)].into(),
+            tools: Vec::new(),
+        };
+        Ok(Some((only, instructions)))
+    }
+
     /// Everything that goes to one of these products of the target.
     pub fn selected<'a>(
         &self,
@@ -163,12 +209,18 @@ impl Wanted {
         for package in &self.packages {
             package.check()?;
         }
+        let is_text = |p: &Package| p.kind == ResourceKind::Instructions;
+        if self.packages.iter().any(is_text) && count != 1 {
+            let message = "instructions neither require anything nor are required";
+            return Err(Error::new(ErrorCode::InvalidValue, message));
+        }
         let packages = self.packages.into_iter().map(|p| (p.name.clone(), p));
         let skills = (!remove).then(|| (skill.clone(), BTreeSet::new()));
         let target = DesiredTarget {
             platform,
             route: None,
             products,
+            instructions: BTreeMap::new(),
             skills: skills.into_iter().collect(),
             extra: BTreeMap::new(),
             projects: Vec::new(),

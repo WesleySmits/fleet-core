@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     Desired, Enrolment, Folder, Identity, IntactLink, LinkChange, Millis, Package, PackageName,
-    Plan, PlanAction, PlanBody, ProductId, Route,
+    Plan, PlanAction, PlanBody, ProductId, Route, split,
 };
 use crate::contract::{Message, Version};
 use crate::error::{Error, ErrorCode};
@@ -50,7 +50,7 @@ impl Enrolment {
         let found = &plan.body;
         let (mut changes, mut relies_on, mut packages) = (Vec::new(), Vec::new(), Vec::new());
         for package in desired.closure(skill)? {
-            let (name, tree) = (package.name.link(), package.tree.clone());
+            let (name, tree) = (package.link(), package.tree.clone());
             let Some(change) = found.changes.iter().find(|change| change.name == name) else {
                 relies_on.push(IntactLink { name, tree });
                 continue;
@@ -72,10 +72,9 @@ impl Enrolment {
         }
         let expected = PlanBody {
             action: PlanAction::Install,
-            changes,
             relies_on,
             packages,
-            ..self.asked(found, desired, product, skill)?
+            ..self.asked(found, desired, product, skill, changes)?
         };
         self.compare(plan, &expected, now)
     }
@@ -95,28 +94,29 @@ impl Enrolment {
         let there = there.filter(|package| package.name == *skill);
         let there = there.ok_or_else(|| other("what is there now"))?;
         there.check()?;
+        let changes = vec![LinkChange {
+            name,
+            before: Some(there.tree.clone()),
+            after: None,
+            foreign: None,
+        }];
         let expected = PlanBody {
             action: PlanAction::Remove,
-            changes: vec![LinkChange {
-                name,
-                before: Some(there.tree.clone()),
-                after: None,
-                foreign: None,
-            }],
             packages: vec![there.clone()],
-            ..self.asked(found, desired, product, skill)?
+            ..self.asked(found, desired, product, skill, changes)?
         };
         self.compare(plan, &expected, now)
     }
 
-    /// What every plan for this question has to say, without the action, the links and
-    /// the packages.
+    /// What every plan with these changes for this question has to say, without the
+    /// action, the links that stay and the packages.
     fn asked(
         &self,
         found: &PlanBody,
         desired: &Desired,
         product: &ProductId,
         skill: &PackageName,
+        changes: Vec<LinkChange>,
     ) -> Result<PlanBody, Error> {
         Ok(PlanBody {
             action: PlanAction::Install,
@@ -126,9 +126,9 @@ impl Enrolment {
             skill: skill.clone(),
             config: desired.config.clone(),
             lock: desired.lock.clone(),
-            folder: self.folder(found, product)?,
+            folder: self.folder(found, product, &changes)?,
             releases: found.releases.clone(),
-            changes: Vec::new(),
+            changes,
             relies_on: Vec::new(),
             packages: Vec::new(),
         })
@@ -138,12 +138,13 @@ impl Enrolment {
     pub fn check_rollback(&self, plan: &Plan, done: &Plan, now: Millis) -> Result<(), Error> {
         let (found, done_body) = (&plan.body, &done.body);
         let changes = done_body.changes.iter().rev().map(LinkChange::reversed);
+        let changes: Vec<_> = changes.collect();
         let expected = PlanBody {
             action: PlanAction::Rollback {
                 reverses: done.run.clone(),
             },
-            folder: self.folder(found, &done_body.product)?,
-            changes: changes.collect(),
+            folder: self.folder(found, &done_body.product, &changes)?,
+            changes,
             // Only the target knows what else is there. Nothing happens to it.
             relies_on: found.relies_on.clone(),
             ..done_body.clone()
@@ -156,11 +157,21 @@ impl Enrolment {
     }
 
     /// The folder that was agreed on. Its device and inode are for the target.
-    fn folder(&self, found: &PlanBody, product: &ProductId) -> Result<Folder, Error> {
-        let path = self.products.get(product).cloned();
+    fn folder(
+        &self,
+        found: &PlanBody,
+        product: &ProductId,
+        changes: &[LinkChange],
+    ) -> Result<Folder, Error> {
+        let is_text = changes.iter().any(|change| change.name.is_instructions());
+        let file = self.instructions.get(product);
+        let path = match is_text {
+            true => file.and_then(|file| Some(split(file).ok()?.0)),
+            false => self.products.get(product).map(String::as_str),
+        };
         let path = path.ok_or_else(|| other("the product"))?;
         Ok(Folder {
-            path,
+            path: path.into(),
             ..found.folder.clone()
         })
     }
@@ -176,7 +187,7 @@ impl Enrolment {
             ("the skill", found.skill == expected.skill),
             ("the configuration", found.config == expected.config),
             ("the lock file", found.lock == expected.lock),
-            ("the skills folder", found.folder == expected.folder),
+            ("the folder", found.folder == expected.folder),
             ("the releases", found.releases == expected.releases),
             (
                 "the links",
@@ -203,7 +214,7 @@ impl Desired {
         let closure = self.closure(skill)?;
         let is_wanted = |there: &Package| {
             let mut wanted = closure.iter();
-            wanted.any(|p| p.name.link() == there.name.link() && p.tree == there.tree)
+            wanted.any(|p| p.link() == there.link() && p.tree == there.tree)
         };
         match installed_as.iter().all(is_wanted) {
             true => Ok(()),

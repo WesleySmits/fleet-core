@@ -1,6 +1,7 @@
 //! Makes a plan for this computer: looks at what is there, lets `model` decide,
 //! and stores the result. Nothing here writes outside the state folder.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{self, Read as _};
@@ -107,7 +108,7 @@ pub fn propose(
         )?
     } else {
         let packages = desired.closure(skill)?;
-        let links: Vec<_> = packages.iter().map(|p| (p.name.link(), Some(*p))).collect();
+        let links: Vec<_> = packages.iter().map(|p| (p.link(), Some(*p))).collect();
         let observed = observe(store.as_ref(), root, folder, &links)?;
         decide(desired, &identity, product, skill, &observed, ask.take_over)?
     };
@@ -140,6 +141,41 @@ pub fn propose(
         keep(&store, plan)?;
     }
     Ok(answer)
+}
+
+/// What one question is about.
+pub(crate) struct Subject<'a> {
+    pub desired: Cow<'a, Desired>,
+    /// The folder of the lock file. `None` for instructions, which are in no lock file.
+    pub sources: Option<&'a str>,
+    /// Where the instructions go, if it is about these.
+    pub file: Option<&'a str>,
+}
+
+/// Finds out whether a question is about instructions. If so, their text is stored
+/// first: the parts can change before the plan is carried out.
+pub(crate) fn subject<'a>(
+    store: &Store,
+    desired: &'a Desired,
+    sources: &'a str,
+    ask: &Ask,
+) -> Result<Subject<'a>, Error> {
+    let found = desired.instructions(&ask.target, ask.product.as_ref(), &ask.skill)?;
+    let Some((only, instructions)) = found else {
+        return Ok(Subject {
+            desired: Cow::Borrowed(desired),
+            sources: Some(sources),
+            file: None,
+        });
+    };
+    for file in only.packages.values().flat_map(|package| &package.files) {
+        store.store_object(&file.sha256, file.size, instructions.text.as_bytes())?;
+    }
+    Ok(Subject {
+        desired: Cow::Owned(only),
+        sources: None,
+        file: Some(&instructions.file),
+    })
 }
 
 /// Stores a plan, so that it can be carried out.
@@ -328,7 +364,7 @@ pub(crate) fn identity(
     })
 }
 
-/// Looks at these names in the skills folder and at what Fleet knows about
+/// Looks at these names in the folder and at what Fleet knows about
 /// them. Each comes with the package that would go there, if there is one.
 pub fn observe(
     store: Option<&Store>,
@@ -394,13 +430,13 @@ pub fn read_owner(store: &Store, path: &str) -> Result<Option<OwnerRecord>, Erro
     })
 }
 
-/// Opens the skills folder itself. Folders above it may be links; its real path
+/// Opens the folder with the links itself. Folders above it may be links; its real path
 /// goes into the plan. `root` is the real path of the state folder.
 pub(crate) fn open_folder(path: &str, root: &Path) -> Result<(Folder, OwnedFd), Error> {
-    let refuse = |code, reason: &str| Err(Error::new(code, format!("the skills folder {reason}")));
+    let refuse = |code, reason: &str| Err(Error::new(code, format!("the folder {reason}")));
     let unusable = |e: io::Error| {
         let (code, reason) = config::unreadable(&e);
-        Error::new(code, format!("the skills folder {reason}"))
+        Error::new(code, format!("the folder {reason}"))
     };
     let found = std::fs::symlink_metadata(path).map_err(unusable)?;
     if found.is_symlink() {

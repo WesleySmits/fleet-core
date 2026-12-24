@@ -24,6 +24,8 @@ pub enum Action {
 #[serde(rename_all = "kebab-case")]
 pub enum ResourceKind {
     Skill,
+    /// The general instructions of one program.
+    Instructions,
 }
 
 /// Something that one owner has on one target. Take the owner from what the

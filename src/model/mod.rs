@@ -9,6 +9,7 @@ mod folder;
 mod grant;
 mod history;
 mod id;
+mod instructions;
 mod journal;
 mod listing;
 mod merge;
@@ -45,6 +46,8 @@ pub use id::{
     Actor, ActorId, ActorKind, InstanceId, LinkName, OwnerId, PackageName, PairingId, ProductId,
     RunId, Target, TargetId,
 };
+pub use instructions::{Instructions, MAX_INSTRUCTIONS_BYTES};
+pub(crate) use instructions::{join, reserved, split};
 pub use journal::{
     ChangeState, Direction, Event, History, LeftAlone, MAX_RECORDS, Prepared, Record, StateChange,
     Step,
@@ -64,7 +67,7 @@ pub use pairing::{
 };
 pub use plan::{
     Decision, Folder, Identity, IntactLink, LinkChange, Observed, ObservedLink, OwnerRecord,
-    PLAN_MS, Place, Plan, PlanAction, PlanBody, Recorded, Refusal, decide, decide_removal,
+    PLAN_MS, Place, Plan, PlanAction, PlanBody, Recorded, Refusal, decide, decide_removal, link_to,
     release_path,
 };
 pub use preference::{

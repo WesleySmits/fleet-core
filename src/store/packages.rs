@@ -17,7 +17,8 @@ use super::{Lock, Store, dir, failed, io_failed, is_file, not_durable};
 use crate::crash;
 use crate::error::{Error, ErrorCode};
 use crate::model::{
-    Digest, MAX_PACKAGE_BYTES, Package, PackageFile, RelativePath, RunId, path_clashes, tree_digest,
+    Digest, LinkName, MAX_PACKAGE_BYTES, Package, PackageFile, RelativePath, RunId, path_clashes,
+    tree_digest,
 };
 
 const READ_ONLY: Mode = Mode::from_bits_retain(0o444);
@@ -252,14 +253,28 @@ impl Store {
     }
 
     /// Whether `name` in this folder leads to the release that all functions here
-    /// use, and not to another one or to where the state folder was before.
-    pub fn is_reached(&self, tree: &Digest, folder: &OwnedFd, name: &str) -> Result<bool, Error> {
+    /// use, and not to another one or to where the state folder was before. For
+    /// instructions that is the file in the release.
+    pub fn is_reached(
+        &self,
+        tree: &Digest,
+        folder: &OwnedFd,
+        name: &LinkName,
+    ) -> Result<bool, Error> {
         let failed = |e| failed(&format!("the release {tree}"), e);
         let Some(release) = self.find(&["releases", tree.hex()]).map_err(failed)? else {
             return Ok(false);
         };
-        let release = fs::fstat(&release).map_err(failed)?;
-        match fs::statat(folder, name, AtFlags::empty()) {
+        let file = name.is_instructions().then_some(name.as_str());
+        let release = match file {
+            None => fs::fstat(&release),
+            Some(file) => match fs::statat(&release, file, AtFlags::SYMLINK_NOFOLLOW) {
+                Err(Errno::NOENT) => return Ok(false),
+                stat => stat,
+            },
+        };
+        let release = release.map_err(failed)?;
+        match fs::statat(folder, name.as_str(), AtFlags::empty()) {
             Ok(there) => Ok((there.st_dev, there.st_ino) == (release.st_dev, release.st_ino)),
             Err(Errno::NOENT | Errno::NOTDIR | Errno::LOOP) => Ok(false),
             Err(e) => Err(failed(e)),

@@ -5,7 +5,7 @@ use std::str::FromStr;
 use serde::{Deserialize, Serialize};
 
 use super::id::text_type;
-use super::{Digest, PackageName, ResourceKind};
+use super::{Digest, LinkName, MAX_INSTRUCTIONS_BYTES, PackageName, ResourceKind};
 use crate::contract::{self, Message};
 use crate::error::{Error, ErrorCode};
 
@@ -79,13 +79,17 @@ impl Package {
                 "the version or license is not a short text",
             );
         }
-        if !self
-            .files
-            .iter()
-            .any(|file| file.path.as_str() == SKILL_FILE)
-        {
-            let why = format!("the skill has no {SKILL_FILE}");
-            return refuse(ErrorCode::MissingFile, &why);
+        let is_skill_file = |file: &PackageFile| file.path.as_str() == SKILL_FILE;
+        match self.kind {
+            ResourceKind::Skill if !self.files.iter().any(is_skill_file) => {
+                let why = format!("the skill has no {SKILL_FILE}");
+                return refuse(ErrorCode::MissingFile, &why);
+            }
+            ResourceKind::Instructions if !self.is_one_text() => {
+                let why = "instructions are one file like AGENTS.md and nothing else";
+                return refuse(ErrorCode::InvalidValue, why);
+            }
+            _ => {}
         }
         if !path_clashes(self.files.iter().map(|file| &file.path)).is_empty() {
             let why = "some files cannot exist side by side on every file system";
@@ -98,6 +102,22 @@ impl Package {
             );
         }
         Ok(())
+    }
+
+    fn is_one_text(&self) -> bool {
+        matches!(&self.files[..], [file] if !file.executable
+            && file.size <= MAX_INSTRUCTIONS_BYTES as u64)
+            && self.link().is_instructions()
+            && self.name.link_name() == "instructions"
+            && self.requires.is_empty()
+    }
+
+    /// The name of the link to it: that of the skill, or of the file with instructions.
+    pub fn link(&self) -> LinkName {
+        let file = self.files.first();
+        let file = file.filter(|_| self.kind == ResourceKind::Instructions);
+        let name = file.and_then(|file| file.path.as_str().parse().ok());
+        name.unwrap_or_else(|| self.name.link())
     }
 
     /// The order of the files in the lock file says nothing about what is

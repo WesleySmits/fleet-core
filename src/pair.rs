@@ -10,7 +10,7 @@ use crate::contract::{self, Message, Version, decode, encode};
 use crate::error::{Error, ErrorCode};
 use crate::model::{
     Agreement, Change, Code, Enrolment, Exchange, Identity, MAX_TRIES, Millis, Nonce, OFFER_MS,
-    Offer, OwnerId, Pairing, PairingId, ProductId, Purpose, Seal, Target, TargetId,
+    Offer, OwnerId, Pairing, PairingId, ProductId, Purpose, Seal, Target, TargetId, split,
 };
 use crate::plan::{claim_identity, identity, open_folder, random, read_identity, real_root};
 use crate::store::Store;
@@ -34,8 +34,8 @@ pub struct Offered {
 
 impl Message for Offered {
     const SCHEMA: &'static str = "fleet.pair-offered";
-    /// 1.1 added `changes` to the enrolment.
-    const VERSION: Version = Version { major: 1, minor: 1 };
+    /// 1.1 added `changes` to the enrolment, 1.2 `instructions`.
+    const VERSION: Version = Version { major: 1, minor: 2 };
 }
 
 /// The answer to `fleet pair revoke`: what was there and is gone now.
@@ -53,12 +53,14 @@ impl Message for Revoked {
 }
 
 /// What this computer would say about itself. Stores nothing. The folders pass
-/// the rules of a plan, and come back without symbolic links.
+/// the rules of a plan, and come back without symbolic links. So do the instruction
+/// files, whose folders have to pass the same rules.
 pub fn prepare(
     root: &Path,
     target: &TargetId,
     owner: &OwnerId,
     folders: &BTreeMap<ProductId, String>,
+    files: &BTreeMap<ProductId, String>,
     changes: &[Change],
 ) -> Result<Enrolment, Error> {
     let known = Store::open_existing(root)?.map(|store| read_identity(&store));
@@ -76,12 +78,27 @@ pub fn prepare(
         seen.push((folder.device, folder.inode));
         products.insert(name.clone(), folder.path);
     }
+    let (mut instructions, mut seen) = (BTreeMap::new(), Vec::new());
+    for (name, file) in files {
+        let named = |e: Error| Error::new(e.code, format!("{name}: {e}: {file}"));
+        let (folder, link) = split(file).map_err(named)?;
+        let (folder, _) = open_folder(folder, &root).map_err(named)?;
+        let place = (folder.device, folder.inode, link);
+        let file = folder.at(&place.2);
+        if seen.contains(&place) {
+            let message = format!("{name}: another product has this file: {file}");
+            return Err(Error::new(ErrorCode::NameConflict, message));
+        }
+        seen.push(place);
+        instructions.insert(name.clone(), file);
+    }
     Ok(Enrolment {
         pairing: PairingId::from_random(random()?),
         owner: identity.owner.clone(),
         target: identity.target(),
         platform: platform().into(),
         products,
+        instructions,
         changes: changes.to_vec(),
     })
 }
@@ -178,6 +195,7 @@ pub(crate) fn enrol(
         secret: second.secret(&offer.code),
         uid: uid(),
         products: offer.enrolment.products.clone(),
+        instructions: offer.enrolment.instructions.clone(),
         changes: offer.enrolment.changes.clone(),
     };
     let pairing = encode(&pairing)?;

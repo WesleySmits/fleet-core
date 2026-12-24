@@ -1,10 +1,11 @@
 use std::collections::BTreeMap;
 use std::env::var_os;
+use std::ffi::OsStr;
 use std::fmt::Write as _;
 
 use fleet::error::{Error, quoted};
 use fleet::measure::clock;
-use fleet::model::{Change, Code, Enrolment, OFFER_MS, ProductId};
+use fleet::model::{Change, Code, OFFER_MS, ProductId};
 use fleet::pair::{self, Offered};
 use fleet::remote::{self, LIMIT};
 use fleet::store::state_root;
@@ -31,7 +32,7 @@ pub fn run(mut args: Parser) -> Result<Reply, Error> {
 
 fn offer(mut args: Parser) -> Result<Reply, Error> {
     let (mut target, mut owner, mut folders) = (None, None, BTreeMap::new());
-    let mut changes: &[Change] = &[];
+    let (mut files, mut changes) = (BTreeMap::new(), &[][..]);
     while let Some(arg) = args.next().map_err(usage)? {
         match arg {
             Arg::Long("target") => {
@@ -44,10 +45,11 @@ fn offer(mut args: Parser) -> Result<Reply, Error> {
             }
             Arg::Long("product") => {
                 let value = args.value().map_err(usage)?;
-                let (name, folder) = value.parse_with(product).map_err(usage)?;
-                if folders.insert(name.clone(), folder).is_some() {
-                    return Err(usage(format!("--product {name} was given twice")));
-                }
+                add(&mut folders, "--product", &value)?;
+            }
+            Arg::Long("instructions") => {
+                let value = args.value().map_err(usage)?;
+                add(&mut files, "--instructions", &value)?;
             }
             Arg::Long("allow-changes") => changes = &Change::ALL,
             other => return Err(usage(other.unexpected())),
@@ -55,17 +57,26 @@ fn offer(mut args: Parser) -> Result<Reply, Error> {
     }
     let (Some(target), Some(owner)) = (target, owner) else {
         let expected = "fleet pair offer --target ID --owner ID [--product NAME=FOLDER] \
-                        [--allow-changes]";
+                        [--instructions NAME=FILE] [--allow-changes]";
         return Err(usage(format!("expected '{expected}'")));
     };
     let root = state_root(|name| var_os(name))?;
-    let enrolment = pair::prepare(&root, &target, &owner, &folders, changes)?;
+    let enrolment = pair::prepare(&root, &target, &owner, &folders, &files, changes)?;
     let plans = match folders.is_empty() {
         true => String::new(),
         false => format!(
             "  - carry out plans that {owner} approves over there, in exactly these folders. That \
              can also replace a link there that Fleet did not make:\n{}",
-            listed(&enrolment)
+            listed(&enrolment.products)
+        ),
+    };
+    let texts = match files.is_empty() {
+        true => String::new(),
+        false => format!(
+            "  - place the general instructions of these products, which tell an AI agent what to \
+             do,\n    in exactly these files. That can also replace a link there that Fleet did not \
+             make:\n{}",
+            listed(&enrolment.instructions)
         ),
     };
     let changes = changes
@@ -77,7 +88,7 @@ fn offer(mut args: Parser) -> Result<Reply, Error> {
          Whoever types the code on another computer, and can log in here over SSH, may do this \
          from then on without asking here again:\n\
          \x20 - read what is on this computer and how busy it is, and what runs did\n\
-         {plans}{changes}\n'fleet pair revoke' on this computer ends it.\n",
+         {plans}{texts}{changes}\n'fleet pair revoke' on this computer ends it.\n",
         enrolment.platform
     );
     if let Some(controller) = pair::controller(&root)? {
@@ -137,18 +148,25 @@ fn allowed(change: Change) -> &'static str {
     }
 }
 
-/// Reads `NAME=FOLDER`.
-fn product(text: &str) -> Result<(ProductId, String), Error> {
-    let (name, folder) = text
-        .split_once('=')
-        .ok_or_else(|| usage("expected a product and its skills folder like codex=/path"))?;
-    Ok((name.parse()?, folder.to_owned()))
+/// Reads `NAME=PATH`.
+fn add(paths: &mut BTreeMap<ProductId, String>, option: &str, value: &OsStr) -> Result<(), Error> {
+    let expected = || {
+        usage(format!(
+            "{option}: expected a product and a path like codex=/path"
+        ))
+    };
+    let text = value.to_str().ok_or_else(expected)?;
+    let (name, path) = text.split_once('=').ok_or_else(expected)?;
+    let name: ProductId = name.parse().map_err(usage)?;
+    match paths.insert(name.clone(), path.to_owned()) {
+        None => Ok(()),
+        Some(_) => Err(usage(format!("{option} {name} was given twice"))),
+    }
 }
 
-fn listed(enrolment: &Enrolment) -> String {
-    let line =
-        |(name, folder): (&ProductId, &String)| format!("      {name}: {}\n", quoted(folder));
-    enrolment.products.iter().map(line).collect()
+fn listed(paths: &BTreeMap<ProductId, String>) -> String {
+    let line = |(name, path): (&ProductId, &String)| format!("      {name}: {}\n", quoted(path));
+    paths.iter().map(line).collect()
 }
 
 fn accept(mut args: Parser) -> Result<Reply, Error> {
@@ -170,12 +188,19 @@ fn accept(mut args: Parser) -> Result<Reply, Error> {
     let question = format!("The code that 'fleet pair offer' shows on {target} (stays hidden): ");
     let code: Code = terminal::hidden(&question)?.parse()?;
     let enrolment = remote::accept(&root, desired, &target, &code, LIMIT)?;
+    let files = match enrolment.instructions.is_empty() {
+        true => String::new(),
+        false => format!(
+            "Its instruction files:\n{}",
+            listed(&enrolment.instructions)
+        ),
+    };
     let text = format!(
-        "Paired with {target}, a {} computer that belongs to {}. Its skills folders:\n{}\
+        "Paired with {target}, a {} computer that belongs to {}. Its skills folders:\n{}{files}\
          'fleet status --target {target} --refresh' measures it.\n",
         quoted(&enrolment.platform),
         enrolment.owner,
-        listed(&enrolment)
+        listed(&enrolment.products)
     );
     Reply::new(&enrolment, text)
 }

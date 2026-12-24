@@ -7,9 +7,9 @@ use super::reader::{At, Reader, Table, flag, number, quote, text};
 use super::{File, Problem};
 use crate::error::{Error, ErrorCode, printable};
 use crate::model::{
-    Desired, DesiredTarget, DevTool, Digest, MAX_PACKAGE_BYTES, OwnerId, Package, PackageFile,
-    PackageName, Platform, ProductId, RelativePath, ResourceKind, Route, SKILL_FILE, Selection,
-    TargetId, is_label, link_clashes, path_clashes, tree_digest, walk,
+    Desired, DesiredTarget, DevTool, Digest, Instructions, MAX_PACKAGE_BYTES, OwnerId, Package,
+    PackageFile, PackageName, Platform, ProductId, RelativePath, ResourceKind, Route, SKILL_FILE,
+    Selection, TargetId, is_label, link_clashes, path_clashes, reserved, split, tree_digest, walk,
 };
 
 /// `fleet.toml` as far as it could be read. Whatever is missing was reported.
@@ -32,6 +32,21 @@ struct TargetDraft {
     /// The profiles of one product only, for each product that has them.
     extra: BTreeMap<ProductId, BTreeMap<String, u32>>,
     projects: Vec<String>,
+    instructions: BTreeMap<ProductId, InstructionsDraft>,
+}
+
+pub struct InstructionsDraft {
+    file: At<String>,
+    pub parts: Vec<At<RelativePath>>,
+    /// The parts together. Somebody who reads files has to fill this in.
+    pub text: Option<String>,
+}
+
+impl Config {
+    pub fn instructions(&mut self) -> impl Iterator<Item = &mut InstructionsDraft> {
+        let targets = self.targets.iter_mut();
+        targets.flat_map(|target| target.instructions.values_mut())
+    }
 }
 
 /// `fleet.lock` as far as it could be read. Whatever is missing was reported.
@@ -117,20 +132,30 @@ fn target(
     let mut products = BTreeMap::new();
     let mut extra = BTreeMap::new();
     let mut folders = BTreeMap::new();
+    let mut files = BTreeMap::new();
+    let mut instructions = BTreeMap::new();
     let tables = reader.named_tables(&mut table, "products");
     for (name, mut table) in tables.unwrap_or_default() {
         let id = reader.accept(&quote(&name), table.line, name.parse::<ProductId>());
         let folder = reader.field(&mut table, "skills", text(absolute_path));
         let own = self::profiles(reader, &mut table, known);
+        let text = self::instructions(reader, &mut table);
         reader.finish(table);
         let (Some(id), Some(folder)) = (id, folder) else {
             continue;
         };
-        // An ordinary Mac disk ignores case, so these would be one folder.
-        let key = folder.value.to_ascii_lowercase();
-        if let Some(other) = folders.insert(key, id.value.clone()) {
-            let message = format!("{} and {other} use the same skills folder", id.value);
-            reader.problem(folder.line, ErrorCode::NameConflict, message);
+        let mut only_one = |taken: &mut BTreeMap<_, _>, path: &At<String>, what| {
+            // An ordinary Mac disk ignores case, so these would be one.
+            let key = path.value.to_ascii_lowercase();
+            if let Some(other) = taken.insert(key, id.value.clone()) {
+                let message = format!("{} and {other} use the same {what}", id.value);
+                reader.problem(path.line, ErrorCode::NameConflict, message);
+            }
+        };
+        only_one(&mut folders, &folder, "skills folder");
+        if let Some(text) = text {
+            only_one(&mut files, &text.file, "instruction file");
+            instructions.insert(id.value.clone(), text);
         }
         if !own.is_empty() {
             extra.insert(id.value.clone(), own);
@@ -146,7 +171,20 @@ fn target(
         profiles,
         extra,
         projects: projects.into_keys().collect(),
+        instructions,
     }
+}
+
+fn instructions(reader: &mut Reader<'_>, table: &mut Table<'_>) -> Option<InstructionsDraft> {
+    let mut table = reader.inner(table, "instructions")?;
+    let file = reader.field(&mut table, "file", text(instruction_file));
+    let parts = reader.list(&mut table, "parts", text(relative_path));
+    reader.finish(table);
+    Some(InstructionsDraft {
+        file: file?,
+        parts: parts?,
+        text: None,
+    })
 }
 
 fn profiles(
@@ -278,8 +316,35 @@ fn pin(reader: &mut Reader<'_>, name: Option<PackageName>, mut table: Table<'_>)
     }
 }
 
+/// The general instructions have a name like a skill, so no skill can have it.
+fn keep_reserved(config: &Config, lock: &Lock, problems: &mut Vec<Problem>) {
+    let reserved = config.owner.as_ref().map(|owner| reserved(&owner.value));
+    let Some(Ok(name)) = reserved else {
+        return;
+    };
+    let pinned = lock
+        .pins
+        .iter()
+        .filter(|pin| pin.name.as_ref() == Some(&name));
+    let pinned = pinned.map(|pin| (File::Lock, pin.line));
+    let listed = config
+        .profiles
+        .values()
+        .filter_map(|skills| skills.get(&name));
+    for (file, line) in listed.map(|line| (File::Config, *line)).chain(pinned) {
+        let message = format!("{name} is the name of the general instructions, not of a skill");
+        problems.push(Problem::new(
+            file,
+            Some(line),
+            ErrorCode::NameConflict,
+            message,
+        ));
+    }
+}
+
 /// Checks what the two files say about each other.
 pub fn combine(config: Config, lock: Lock, problems: &mut Vec<Problem>) -> Option<Desired> {
+    keep_reserved(&config, &lock, problems);
     let mut problem = |file, line, code, message: String| {
         problems.push(Problem::new(file, Some(line), code, message));
     };
@@ -347,7 +412,7 @@ pub fn combine(config: Config, lock: Lock, problems: &mut Vec<Problem>) -> Optio
         return None;
     }
     let mut targets = BTreeMap::new();
-    for target in &config.targets {
+    for target in config.targets {
         let mut skills = Selection::new();
         for profile in target.profiles.keys() {
             for name in config.profiles.get(profile)?.keys() {
@@ -355,17 +420,22 @@ pub fn combine(config: Config, lock: Lock, problems: &mut Vec<Problem>) -> Optio
                 profiles.insert(profile.clone());
             }
         }
-        let extra = target.extra.iter();
-        let extra = extra.map(|(product, own)| (product.clone(), own.keys().cloned().collect()));
+        let extra = target.extra.into_iter();
+        let extra = extra.map(|(product, own)| (product, own.into_keys().collect()));
+        let instructions = target.instructions.into_iter().map(|(product, draft)| {
+            let (file, text) = (draft.file.value, draft.text?);
+            Some((product, Instructions { file, text }))
+        });
         let value = DesiredTarget {
-            platform: target.platform.as_ref()?.value,
-            route: target.route.clone()?,
-            products: target.products.clone(),
+            platform: target.platform?.value,
+            route: target.route?,
+            products: target.products,
+            instructions: instructions.collect::<Option<_>>()?,
             skills,
             extra: extra.collect(),
-            projects: target.projects.clone(),
+            projects: target.projects,
         };
-        targets.insert(target.id.as_ref()?.value.clone(), value);
+        targets.insert(target.id?.value, value);
     }
     let packages = lock.pins.into_iter().map(|pin| {
         let package = pin.package?;
@@ -441,6 +511,12 @@ fn absolute_path(text: &str) -> Result<String, Error> {
         let expected = "expected an absolute path without '~', invisible characters, or empty, '.' or '..' parts";
         Err(Error::new(ErrorCode::UnsafePath, expected))
     }
+}
+
+fn instruction_file(text: &str) -> Result<String, Error> {
+    let file = absolute_path(text)?;
+    split(&file)?;
+    Ok(file)
 }
 
 fn sha256(text: &str) -> Result<Digest, Error> {

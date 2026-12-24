@@ -118,7 +118,7 @@ pub(crate) fn remove_probes(dir: &OwnedFd, names: [&str; 2]) -> Result<(), Error
 /// `replaced` had to find the name taken.
 fn judge(dir: &OwnedFd, names: [&str; 2], moved: [Result<(), Errno>; 2]) -> Result<(), Error> {
     let [one, two] = names;
-    let message = "the disk with the skills folder cannot exchange two links safely";
+    let message = "the disk with this folder cannot exchange two links safely";
     let is_unsafe = Err(Error::new(ErrorCode::UnsafeStorage, message));
     for result in moved {
         match result {

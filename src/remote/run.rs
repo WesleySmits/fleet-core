@@ -16,7 +16,7 @@ use crate::model::{
     Desired, Digest, Enrolment, Grant, Millis, Package, Paired, Plan, PlanAction, PlanBody, Route,
     RunId, Sent, TargetId, Wanted,
 };
-use crate::plan::{Answer, Ask, Outcome, asked};
+use crate::plan::{Answer, Ask, Outcome, Subject, asked, subject};
 use crate::rollback::left_nothing;
 use crate::ssh::{Connection, PATIENCE, talk};
 use crate::store::{ADVICE, Store};
@@ -81,7 +81,7 @@ pub fn plan(
     limit: Duration,
 ) -> Result<Answer, Error> {
     install_with(root, desired, ask, limit, |talk, ask| {
-        let answer = talk.propose(desired, sources, ask)?;
+        let answer = talk.propose(desired, Some(sources), ask)?;
         if let Outcome::Planned(plan) = &answer.outcome {
             talk.keep(plan)?;
         }
@@ -99,7 +99,7 @@ pub fn install(
     approve: impl Approve,
 ) -> Result<Finished, Error> {
     install_with(root, desired, ask, limit, |talk, ask| {
-        let answer = talk.propose(desired, sources, ask)?;
+        let answer = talk.propose(desired, Some(sources), ask)?;
         talk.finish(answer, approve, |_| Ok(()))
     })
 }
@@ -167,12 +167,30 @@ pub fn install_all(
     id: &TargetId,
     asks: &[Ask],
     start: Option<impl Fn(&Ask, &RunId) -> Result<(), Error>>,
-    told: impl FnMut(&Ask, Ended),
+    mut told: impl FnMut(&Ask, Ended),
 ) -> Result<(), Error> {
     let route = route(desired, id)?;
     let (paired, _) = known(store, desired, id)?;
-    let propose = |talk: &mut Talk, ask: &Ask| talk.propose(desired, sources, ask);
-    each(store, route, &paired, asks, propose, start, told)
+    let find = |ask: &Ask| {
+        let about = subject(store, desired, sources, ask)?;
+        if let (Some(product), Some(file)) = (&ask.product, about.file) {
+            paired.enrolment.check_instructions(product, file)?;
+        }
+        Ok(about)
+    };
+    let mut allowed = Vec::new();
+    for ask in asks {
+        match find(ask) {
+            Ok(about) => allowed.push((ask, about)),
+            Err(e) => told(ask, (None, Err(e))),
+        }
+    }
+    let propose = |talk: &mut Talk, (ask, about): &(&Ask, Subject)| {
+        talk.propose(&about.desired, about.sources, ask)
+    };
+    let start = start.map(|start| move |(ask, _): &(&Ask, Subject), run: &RunId| start(ask, run));
+    let told = |(ask, _): &(&Ask, Subject), ended| told(ask, ended);
+    each(store, route, &paired, &allowed, propose, start, told)
 }
 
 /// Undoes all of these runs on one computer, in this order. Those of which nothing
@@ -399,7 +417,13 @@ impl Talk<'_> {
         self.said_ms.saturating_add(passed)
     }
 
-    fn propose(&mut self, desired: &Desired, sources: &str, ask: &Ask) -> Result<Answer, Error> {
+    /// `sources` is `None` if everything that can be lacking there is stored here already.
+    fn propose(
+        &mut self,
+        desired: &Desired,
+        sources: Option<&str>,
+        ask: &Ask,
+    ) -> Result<Answer, Error> {
         let (product, _) = asked(desired, ask)?;
         let wanted = Wanted::new(desired, &ask.skill, ask.remove)?;
         self.connection.more_time();
@@ -421,7 +445,7 @@ impl Talk<'_> {
                         .check_install(plan, desired, product, skill, take_over, now)?,
                 }
                 self.is_new(&plan.run)?;
-                plan.sources = Some(sources.into());
+                plan.sources = sources.map(Into::into);
             }
             // There is nothing to compare: it is not there, or so they say.
             Outcome::Unchanged(_) if ask.remove => {}

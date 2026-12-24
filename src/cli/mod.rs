@@ -62,7 +62,8 @@ Commands:
   explain TARGET skill:NAME [--product ID] [--config PATH]
                                   Say why a skill is or is not there
   inspect RUN                     Say what a run or operation did and what is there now
-  pair offer --target ID --owner ID [--product NAME=FOLDER]... [--allow-changes]
+  pair offer --target ID --owner ID [--product NAME=FOLDER]... [--instructions NAME=FILE]...
+             [--allow-changes]
                                   Let another computer manage this one, and show the code for it
   pair accept TARGET [--config PATH]
                                   Use that code on the other computer

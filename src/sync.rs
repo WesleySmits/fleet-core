@@ -18,10 +18,10 @@ use crate::error::{Error, ErrorCode};
 use crate::inspect::untold;
 use crate::measure::clock;
 use crate::model::{
-    Desired, LinkChange, Millis, PackageName, Plan, ProductId, RunId, RunState, TargetId,
+    Desired, LinkChange, Millis, PackageName, Plan, ProductId, RunId, RunState, TargetId, reserved,
 };
 use crate::overview::allow_many_files;
-use crate::plan::{self, Answer, Ask, is_here, propose, random};
+use crate::plan::{self, Answer, Ask, is_here, propose, random, subject};
 use crate::remote::{self, Ended, Finished};
 use crate::rollback;
 use crate::store::{ADVICE, STORE_LOCK, Store, unfinished};
@@ -167,9 +167,10 @@ pub struct Wish<'a> {
     pub is_dry_run: bool,
 }
 
-/// Places everything that the configuration asks for, or removes one skill that it does
-/// not ask for any more. `sources` is the folder of the
-/// lock file. The caller has [`LOCK`] since before it read the configuration.
+/// Places everything that the configuration asks for: the skills, and after those of a
+/// product its instructions. Or removes one skill that it does not ask for any more.
+/// `sources` is the folder of the lock file. The caller has [`LOCK`] since before it
+/// read the configuration.
 pub fn sync(
     root: &Path,
     store: &Store,
@@ -181,6 +182,14 @@ pub fn sync(
     let Wish {
         only, is_dry_run, ..
     } = wish;
+    let instructions = [reserved(&desired.owner)?];
+    if let Some(name) = wish.remove.filter(|name| instructions.contains(name)) {
+        let message = format!(
+            "{name} is no skill but the general instructions; 'fleet rollback' with the ID of \
+             the sync that placed them takes them away"
+        );
+        return Err(Error::new(ErrorCode::InvalidValue, message));
+    }
     if let Some(id) = only {
         plan::target(desired, id)?;
     }
@@ -194,7 +203,7 @@ pub fn sync(
         .filter(|(id, _)| is_here(root, desired, id).is_ok());
     let here: Vec<_> = here.map(|(id, _)| id.as_str()).collect();
     let jobs = all.into_iter().map(|(id, target)| {
-        let skills = |product: &ProductId| {
+        let asks = |product: &ProductId| {
             let ask = |skill: &PackageName| Ask {
                 target: id.clone(),
                 product: Some(product.clone()),
@@ -206,11 +215,13 @@ pub fn sync(
                 return vec![ask(skill)];
             }
             let selected = desired.selected(target, [product]);
-            selected.keys().map(ask).collect::<Vec<_>>()
+            let text = target.instructions.contains_key(product);
+            let text = instructions.iter().filter(|_| text);
+            selected.keys().chain(text).map(ask).collect::<Vec<_>>()
         };
         (
             id.clone(),
-            target.products.keys().flat_map(skills).collect::<Vec<_>>(),
+            target.products.keys().flat_map(asks).collect::<Vec<_>>(),
         )
     });
     let jobs: Vec<_> = jobs.collect();
@@ -235,7 +246,10 @@ pub fn sync(
             );
             return Err(Error::new(ErrorCode::WrongTarget, message));
         }
-        let propose = |ask: &Ask| propose(root, desired, Some(sources), ask.clone(), clock);
+        let propose = |ask: &Ask| {
+            let about = subject(store, desired, sources, ask)?;
+            propose(root, &about.desired, about.sources, ask.clone(), clock)
+        };
         let start = |ask: &Ask, run: &RunId| log.add(ask, run, false);
         each(
             store,

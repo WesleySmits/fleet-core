@@ -31,7 +31,7 @@ pub fn reverse(
         Err(refusal) => return Ok(Decision::Refused(vec![refusal.clone()])),
     };
     if folder.path != body.folder.path {
-        let reason = outdated("the skills folder is at another place now".into());
+        let reason = outdated("the folder is at another place now".into());
         let path = body.folder.path.clone();
         return Ok(Decision::Refused(vec![Refusal { path, reason }]));
     }
@@ -65,10 +65,11 @@ pub fn reverse(
         }
     }
 
-    // What there would be.
+    // What there would be. Instructions neither require anything nor are required, and
+    // all of them in one folder have the same name.
     let changed: BTreeMap<_, _> = body.changes.iter().map(|c| (&c.name, c)).collect();
     let there = observed.installed();
-    let there = there.filter(|(name, _)| !changed.contains_key(name));
+    let there = there.filter(|(name, _)| !changed.contains_key(name) && !name.is_instructions());
     let mut there: BTreeMap<_, _> = there.map(|(_, p)| (&p.name, p)).collect();
     let staying: BTreeSet<&PackageName> = there.keys().copied().collect();
     let mut returning = Vec::new();

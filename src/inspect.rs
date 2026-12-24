@@ -34,7 +34,7 @@ pub struct RunReport {
     pub changed_at_ms: Option<Millis>,
     /// Why the run did not succeed.
     pub reason: Option<Error>,
-    /// The skills folder. The links are in it.
+    /// The links are in it.
     pub folder: String,
     pub links: Vec<LinkReport>,
     /// Full paths of what was in the way or could not be put back.
