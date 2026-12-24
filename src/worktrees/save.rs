@@ -28,7 +28,7 @@ use crate::hands::outdated;
 use crate::look::{Here, Progress, each};
 use crate::model::{
     ABOUT, BackupRecord, CheckoutId, Committed, Digest, Form, MAX_SAVED, Manifest, Millis, Moved,
-    Refused, RunId, SaveTask, SavedEntry, Staged, Task, clash, is_inside,
+    Refused, RunId, SaveTask, SavedEntry, Staged, Task, can_be_link, clash, is_inside,
 };
 use crate::operate::{After, Ask, Found, Tell};
 use crate::store::{Store, dir};
@@ -221,6 +221,18 @@ fn can_move(seen: &Gathered, folder: &Path) -> Result<(), Error> {
         let message = format!("{} is no path that Fleet writes to", quoted(path));
         return refuse(ErrorCode::UnsafePath, message);
     }
+    let is_link = |piece: &&Piece| {
+        let version = piece.change.committed.as_ref();
+        version.is_some_and(|version| form(&version.mode) == Some(Form::Link))
+    };
+    let mut links = seen.pieces.iter().filter(is_link);
+    if let Some(link) = links.find(|piece| !can_be_link(&piece.unsaved.path)) {
+        let message = format!(
+            "{} is a link in the commit, and Git takes no link with that name",
+            shown(&link.unsaved.path)
+        );
+        return refuse(ErrorCode::UnsafePath, message);
+    }
     if let Some(problem) = seen.problems.first() {
         let message = format!("not everything in it is known, so nothing moves: {problem}");
         return refuse(problem.code, message);
@@ -339,7 +351,6 @@ pub fn save(
     let own = all.make_new(run.as_str())?;
     let save = Save {
         git: &git,
-        run,
         worktree: &held.folder,
         files: own.make(FILES)?,
         committed: own.make(COMMITTED)?,
@@ -358,7 +369,6 @@ pub fn save(
 
 struct Save<'a> {
     git: &'a Git,
-    run: &'a RunId,
     worktree: &'a Tree,
     own: Tree,
     files: Tree,
@@ -497,7 +507,7 @@ impl Save<'_> {
     /// cannot move does not hold up the others.
     fn go(&self, tell: &mut Tell<'_>) -> Result<Option<String>, Error> {
         let mut troubles = Vec::new();
-        let (mut unstage, mut moved) = (Vec::new(), 0);
+        let mut unstage = Vec::new();
         for (at, piece) in self.seen.pieces.iter().enumerate() {
             tell(Progress {
                 items: at as u64,
@@ -509,7 +519,6 @@ impl Save<'_> {
                 Ok(()) => {}
                 Err(e) => troubles.push(e),
             }
-            moved += usize::from(self.has_moved(piece));
         }
         let paths = self.seen.pieces.iter().map(|piece| &*piece.unsaved.path);
         for tree in [&self.files, &self.committed, self.worktree] {
@@ -522,26 +531,8 @@ impl Save<'_> {
         troubles.extend(self.unstage(&unstage).err());
         crash::point("after changing the index");
         match stop::together(troubles) {
-            // Only the start of a long text is kept, so what somebody can do comes first.
-            Some(e) if moved > 0 => {
-                let (all, run) = (self.seen.pieces.len(), self.run);
-                let message = format!(
-                    "{moved} of {all} changes are in the backup now. 'fleet worktrees saved' shows \
-                     where, and 'fleet worktrees restore {run}' puts them back. {e}"
-                );
-                Err(Error::new(e.code, message))
-            }
             Some(e) => Err(e),
             None => Ok(self.still_changed()),
-        }
-    }
-
-    /// Whether the backup has something of this one that a restore puts back.
-    fn has_moved(&self, piece: &Piece) -> bool {
-        let path = &*piece.unsaved.path;
-        match piece.stamp {
-            Some(_) => self.files.stat(path).is_ok_and(|there| there.is_some()),
-            None => self.committed.stat(path).is_ok_and(|there| there.is_none()),
         }
     }
 
@@ -645,41 +636,58 @@ impl Save<'_> {
 
 /// Whether everything is in the backup, by looking.
 pub fn is_saved(run: &RunId, planned: &SaveTask) -> Result<After, Error> {
-    let is_done = is_all_saved(run, planned)?;
-    // Not the same command: what was staged can have moved already, and then a second one
-    // refuses.
-    let left = "What is not in the worktree any more is in the backup, and 'fleet worktrees \
-                restore' with the ID of this operation puts that back";
-    Ok(After {
-        is_done,
-        left: (!is_done).then(|| left.into()),
-        ..After::default()
-    })
-}
-
-fn is_all_saved(run: &RunId, planned: &SaveTask) -> Result<bool, Error> {
     // Without it nobody can tell: its disk can be away.
     let shared = Tree::open(Path::new(&planned.git_dir))?;
     let folder = shared.at(FOLDER).join(run.as_str());
+    let not_yet = |left: &str, part| After {
+        left: Some(left.into()),
+        part,
+        ..After::default()
+    };
+    let nothing = "Nothing moved. The same command starts again";
     let backup = match Backup::open(&folder, run, &planned.path) {
         Ok(backup) => backup,
         // It was stopped before there was a list, so nothing moved.
-        Err(e) if e.code == ErrorCode::MissingFile => return Ok(false),
+        Err(e) if e.code == ErrorCode::MissingFile => return Ok(not_yet(nothing, None)),
         Err(e) => return Err(e),
     };
+    let (mut moved, mut is_done, mut unseen) = (0, true, None);
     for entry in &backup.manifest.entries {
-        let is_back = || {
-            backup
-                .committed
-                .stat(&entry.path)
-                .map(|seen| seen.is_none())
-        };
-        let is_back = entry.committed.is_none()
-            || is_back().map_err(|e| failed(&backup.committed.at(&entry.path), e))?;
-        if !is_back || entry.has_file() && !backup.has(entry)? {
-            return Ok(false);
+        match backup.has(entry) {
+            Ok(true) => moved += 1,
+            Ok(false) => is_done = false,
+            Err(e) => unseen = Some(e),
+        }
+        if entry.committed.is_some() {
+            match backup.committed.stat(&entry.path) {
+                Ok(aside) => is_done &= aside.is_none(),
+                Err(e) => unseen = Some(failed(&backup.committed.at(&entry.path), e)),
+            }
         }
     }
+    let least = if unseen.is_some() { "at least " } else { "" };
+    // One that is not in the backup is enough to know that it is not done.
+    if is_done {
+        if let Some(e) = unseen {
+            return Err(e);
+        }
+        if is_unstaged(&backup, planned)? {
+            return Ok(true.into());
+        }
+    }
+    if moved == 0 && least.is_empty() {
+        return Ok(not_yet(nothing, None));
+    }
+    // Not the same command: what was staged can have moved already, and then a second one
+    // refuses.
+    let left = "What is not in the worktree any more is in the backup with the ID of this \
+                operation, and can be put back";
+    let all = backup.manifest.entries.len();
+    let part = format!("{least}{moved} of {all} changes are in the backup now");
+    Ok(not_yet(left, (moved > 0).then_some(part)))
+}
+
+fn is_unstaged(backup: &Backup, planned: &SaveTask) -> Result<bool, Error> {
     let mut staged = backup.manifest.entries.iter().filter(|one| one.was_staged);
     if staged.clone().next().is_none() {
         return Ok(true);

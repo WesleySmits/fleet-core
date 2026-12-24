@@ -91,7 +91,7 @@ pub use status::{
     Attempt, BasisPoints, FRESH_MS, Failure, Measured, Observation, Reading, Ticks, Usage,
 };
 pub use task::{CheckoutTasks, Elsewhere, Tasks};
-pub use unsaved::{Staged, Unsaved, UnsavedKind, is_inside};
+pub use unsaved::{Staged, Unsaved, UnsavedKind, can_be_link, is_inside};
 
 /// Milliseconds since the Unix epoch, UTC. Field names end in `_ms`.
 pub type Millis = u64;

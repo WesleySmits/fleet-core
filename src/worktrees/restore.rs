@@ -157,7 +157,8 @@ fn look(
         return Err(Error::new(ErrorCode::AlreadyExists, message));
     }
     if moves.is_empty() {
-        let message = "all of this backup is in the worktree again already";
+        let message = "nothing in this backup is left to put back. It was put back already, or \
+                       never moved";
         return Err(Error::new(ErrorCode::InvalidValue, message));
     }
     let task = RestoreTask {

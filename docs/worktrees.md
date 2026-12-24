@@ -206,7 +206,7 @@ The ID is in the list of `fleet worktrees`. Fleet looks at that moment, and stor
 
 `staged` says whether it is ready for the next commit. It is `other` if the version that is ready is not the one in the folder. Then there are two versions that no commit has. It is also `other` for a new file that was staged, or announced with `git add -N`, and that is gone from the folder.
 
-For `git status` a file is only gone if a folder came in its place. It says nothing about what is in that folder. Fleet does.
+For `git status` a file is only gone if a folder came in its place. It says nothing about what is in that folder. Fleet does. If the disk has that folder with another spelling, such as an accent that is written in another way, Fleet only says that it is there, and the list is `partial`.
 
 **Git does not say everything.** It is silent about a file of which it was told to look away, about one that a filter changes, and about what is in a submodule. `hidden` has how many of these there are and the first five, and the table says so too. Then nobody knows whether they changed.
 
@@ -234,7 +234,7 @@ Fleet looks at this one worktree for the plan and again directly before it moves
 - one of these reasons is there: `main-checkout`, `folder-missing`, `task-active`, `in-use`, `recently-active`, `activity-unknown`, `incomplete`, `locked`, `operation-in-progress`, `conflicted`, `submodules`, `nested-repository`, `other-disk` or `hidden-changes`. A terminal that is in the folder is `in-use` too
 - **a file has another version ready for the next commit than there is in the folder** (`other` in the list). Then there are two versions, and Fleet can keep only one. Commit the one that is ready, or take the one in the folder with `git add`
 - **a file is staged or announced with `git add -N`, and is gone from the folder.** Only Git has something of it then. `git checkout-index` with its path brings it back, and never replaces a file
-- **the commit has a path that Git itself never gives a file**, such as `../x` or `sub/.git/config`. Fleet writes nothing there, and not one file moves
+- **the commit has a path that Git itself never gives a file**, such as `../x` or `sub/.git/config`, or a link with the name `.gitmodules`. Fleet writes nothing there, and not one file moves
 - the worktree is on another disk than the Git folder of the project. Fleet moves by changing names, which works only on one disk
 - the disk cannot give a file a new name without replacing another one
 - Git knows a file by another name that this disk takes for the same one, such as `Cart.ts` and `cart.ts`, or an accent that is written in another way. This is also so after `git mv cart.ts Cart.ts`. Give it the old name back, or commit the new one
@@ -252,7 +252,7 @@ If a folder came in the place of a file, that folder moves as it is, also if it 
 - **Links are not followed.** If a folder becomes a link at that moment, nothing goes through it.
 - **What was staged is not staged any more.** This is the last thing that changes. If Fleet is stopped before that, Git can say that these files are staged and different. Put the backup back, and everything is as it was.
 
-**If something cannot move, the rest still does.** A folder that you may not write in, or a locked file, stays where it is. Then the step is `failed`, and says how many changes are in the backup and which command puts them back.
+**If something cannot move, the rest still does.** A folder that you may not write in, or a locked file, stays where it is. Then the step is `failed`, and `said` has how many changes are in the backup. Fleet shows the command that puts them back. Without `said` nothing moved.
 
 If the step is `failed`, or Fleet was stopped, the ID of the operation is the ID of the backup. `fleet worktrees saved` shows what is in it.
 

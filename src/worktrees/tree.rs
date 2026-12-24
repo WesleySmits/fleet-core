@@ -40,7 +40,14 @@ pub enum Rights {
 impl Tree {
     /// The path has no link in it.
     pub fn open(path: &Path) -> Result<Self, Error> {
-        let root = open_exactly(path).map_err(|e| failed(path, e))?;
+        let root = open_exactly(path).map_err(|e| match e {
+            Errno::NOENT => {
+                let shown = quoted(&path.to_string_lossy());
+                let message = format!("{shown} is not there. Its disk can be away");
+                Error::new(ErrorCode::MissingFile, message)
+            }
+            e => failed(path, e),
+        })?;
         Ok(Self {
             root,
             path: path.into(),

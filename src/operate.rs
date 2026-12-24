@@ -93,6 +93,9 @@ pub struct After {
     /// If it is not done: what is left, and what somebody can do about it. This is told
     /// if no error says it, or only one from when nobody could tell what is left.
     pub left: Option<String>,
+    /// If it is not done: which part of it is, if there is any and it can be put back. See
+    /// [`StepRecord::said`].
+    pub part: Option<String>,
 }
 
 impl From<bool> for After {
@@ -232,6 +235,7 @@ fn steps(
                 tell(Progress::default());
                 let mut after = hands.is_done(at, task, ended.is_ok());
                 let left = after.as_mut().ok().and_then(|after| after.left.take());
+                let part = after.as_mut().ok().and_then(|after| after.part.take());
                 let (is_done, gone) = looked(after);
                 let (said, tried) = match (ended, left) {
                     (Ok(said), None) => (said, Ok(())),
@@ -243,7 +247,7 @@ fn steps(
                 // What is there counts. But what went wrong on the way has to be told.
                 let said = match (&tried, &is_done) {
                     (Err(e), Ok(true)) if task.can_remark() => Some(e.to_string()),
-                    _ => said,
+                    _ => part.or(said),
                 };
                 let goes_on = task.goes_on_after(&tried);
                 let (state, error) = judge(Some(tried), is_done, goes_on);
@@ -328,6 +332,7 @@ fn settle_one(
             };
             tried = Some(Err(Error::new(ErrorCode::Interrupted, message)));
         }
+        let part = after.as_ref().ok().and_then(|after| after.part.clone());
         let (is_done, gone) = looked(after);
         let now = clock();
         // Counts from its start, or else from the first time that nobody could tell.
@@ -345,7 +350,8 @@ fn settle_one(
             }
             continue;
         }
-        let said = step.said.clone();
+        // What it said about a part does not count any more.
+        let said = part.or_else(|| step.said.clone().filter(|_| !task.can_remark()));
         let record = StepRecord::new(state, now, error);
         course.steps[index] = record.with_said(said).with_gone(gone);
         has_changed = true;

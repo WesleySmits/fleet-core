@@ -212,7 +212,7 @@ fn backups(seen: &Backups) -> String {
             let _ = match left {
                 0 => writeln!(
                     text,
-                    "    Holds: nothing any more, all {all} are in the worktree"
+                    "    Holds: nothing to put back. All {all} were put back, or never moved"
                 ),
                 _ => {
                     let bytes = size(contents.left_bytes);

@@ -62,30 +62,105 @@ pub fn is_inside(path: &str) -> bool {
         && !path.contains('\0')
 }
 
-/// All names that a disk of a Mac or of Windows takes for `.git`. These are the rules of
-/// Git (`core.protectHFS` and `core.protectNTFS`), and here they always count.
-fn is_git_folder(name: &str) -> bool {
-    // A Mac leaves these out when it compares two names.
+/// Whether Git takes a link with this path. It refuses `.gitmodules`, in every spelling
+/// that a disk takes for it, because the link could name any file as the list of
+/// submodules. It takes `.gitignore` and `.gitattributes`.
+pub fn can_be_link(path: &str) -> bool {
+    !path.split('/').any(is_modules_file)
+}
+
+fn is_modules_file(name: &str) -> bool {
+    let name = compared(name);
+    if let Some(rest) = name.strip_prefix(".gitmodules") {
+        return is_end(rest);
+    }
+    // Windows gives a long name a short one too: `gitmod~1`, or if that is taken the start
+    // of `gi7eba` with a number, 8 characters together.
+    let Some((start, end)) = name.split_once('~') else {
+        return false;
+    };
+    let count = end.bytes().take_while(u8::is_ascii_digit).count();
+    let (number, rest) = end.split_at(count);
+    let is_short = match start {
+        "gitmod" => matches!(number, "1" | "2" | "3" | "4"),
+        _ => {
+            "gi7eba".starts_with(start) && start.len() + 1 + count == 8 && !number.starts_with('0')
+        }
+    };
+    is_short && is_end(rest)
+}
+
+/// Windows leaves out dots and spaces at the end, and after a `:` it is the same file.
+fn is_end(rest: &str) -> bool {
+    let rest = rest.trim_start_matches(['.', ' ']);
+    rest.is_empty() || rest.starts_with(':')
+}
+
+/// A name as a Mac compares it.
+fn compared(name: &str) -> String {
     let is_ignored = |c: &char| {
         matches!(*c, '\u{200c}'..='\u{200f}' | '\u{202a}'..='\u{202e}'
             | '\u{206a}'..='\u{206f}' | '\u{feff}')
     };
     let name: String = name.chars().filter(|c| !is_ignored(c)).collect();
-    let name = name.to_ascii_lowercase();
+    name.to_ascii_lowercase()
+}
+
+/// All names that a disk of a Mac or of Windows takes for `.git`. These are the rules of
+/// Git (`core.protectHFS` and `core.protectNTFS`), and here they always count.
+fn is_git_folder(name: &str) -> bool {
+    let name = compared(name);
     let rest = [".git", "git~1"]
         .iter()
         .find_map(|git| name.strip_prefix(git));
-    // Windows leaves out dots and spaces at the end, and after a `:` it is still the
-    // same folder.
-    rest.is_some_and(|rest| {
-        let rest = rest.trim_start_matches(['.', ' ']);
-        rest.is_empty() || rest.starts_with([':', '\\'])
-    })
+    rest.is_some_and(|rest| is_end(rest) || rest.trim_start_matches(['.', ' ']).starts_with('\\'))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Asked of Git itself, with `git update-index --cacheinfo 120000,…`.
+    #[test]
+    fn git_refuses_only_some_names_for_a_link() {
+        for good in [
+            "link",
+            ".gitignore",
+            "a/.gitattributes",
+            ".mailmap",
+            "gitmodules",
+            ".gitmodulesx",
+            "gitmod~5",
+            "gitmod~10",
+            "~1",
+            "gi7eba~0",
+            "gi7eba~",
+            "gi7eba~12",
+            "gi7ebb~1",
+            "gi7eb~1",
+            "gi~1234",
+            "gi~123456",
+            "gi7e~12x",
+        ] {
+            assert!(can_be_link(good), "{good}");
+        }
+        for wrong in [
+            ".gitmodules",
+            "a/.GitModules",
+            ".gitmodules. .",
+            ".gitmodules::$DATA",
+            ".git\u{200c}modules",
+            "GITMOD~4",
+            "gitmod~1 .",
+            "GI7EBA~9",
+            "gi7eba~1.",
+            "gi7eb~10",
+            "gi~12345",
+            "~1000000",
+        ] {
+            assert!(!can_be_link(wrong), "{wrong:?}");
+        }
+    }
 
     #[test]
     fn a_path_has_only_names_that_git_gives_a_file() {

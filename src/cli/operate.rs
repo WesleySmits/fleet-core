@@ -477,7 +477,13 @@ fn reported(
             let _ = writeln!(text, "    {}: {error}", error.code);
         }
         text += &step.map_or(String::new(), |step| chosen(task, step));
-        if step.is_some_and(|step| step.state == StepState::Done) {
+        // Of a save that failed, a part can be in the backup.
+        let has_part = |step: &StepRecord| {
+            matches!(task, Task::SaveWorktree(_))
+                && step.state == StepState::Failed
+                && step.said.is_some()
+        };
+        if step.is_some_and(|step| step.state == StepState::Done || has_part(step)) {
             remedies.extend(remedy(task, &operation.run, other));
         }
     }
@@ -551,7 +557,9 @@ fn told(state: StepState) -> &'static str {
 
 #[cfg(test)]
 mod tests {
-    use fleet::model::{Course, OperationBody, SnapshotTask, ThinTask};
+    use fleet::model::{
+        CheckoutId, Course, Digest, OperationBody, SnapshotTask, ThinTask, UnsavedKind,
+    };
 
     use super::*;
 
@@ -597,6 +605,47 @@ mod tests {
         let (_, last) = text.split_once("THIS CANNOT BE UNDONE").unwrap();
         assert!(last.contains(UUID) && last.contains("14:30:12"), "{text}");
         assert!(text.contains(NAME) && text.contains("disk3s5"), "{text}");
+    }
+
+    /// The command has to work on the computer where somebody reads it.
+    #[test]
+    fn a_save_that_failed_shows_how_to_put_back_what_moved() {
+        let path = "/home/example/side";
+        let mut moved = Moved::default();
+        moved.add("new", UnsavedKind::New, Some(4096));
+        let task = Task::SaveWorktree(SaveTask {
+            worktree: CheckoutId::of(path),
+            path: path.into(),
+            git_dir: "/home/example/shop/.git".into(),
+            branch: None,
+            head: None,
+            moved,
+            staged: 0,
+            contents: Digest::of(b""),
+        });
+        let run = RunId::from_random([1; 16]);
+        let operation = Operation::new(run.clone(), OperationBody::new(1, vec![task])).unwrap();
+        let laptop: TargetId = "laptop".parse().unwrap();
+        let text = |said: Option<&str>, other| {
+            let mut course = Course::new(&operation, &Approval::confirmed(&operation, 1), 1);
+            let error = Error::new(ErrorCode::NotPermitted, "a folder is locked");
+            let step = StepRecord::new(StepState::Failed, 1, Some(error));
+            course.steps = vec![step.with_said(said.map(str::to_owned))];
+            course.ended_at_ms = Some(1);
+            let report = OperationReport::new(operation.clone(), Some(course)).unwrap();
+            reported(&report, "", other).unwrap().text
+        };
+        let back = format!("fleet worktrees restore {run}");
+        let part = Some("1 of 2 changes are in the backup now");
+        assert!(text(part, None).contains(&format!("{back}\n")));
+        let there = text(part, Some(&laptop));
+        assert!(
+            there.contains(&format!("{back} --target laptop\n")),
+            "{there}"
+        );
+        assert!(there.contains("1 of 2 changes"), "{there}");
+        // Nothing moved, so there is nothing to put back.
+        assert!(!text(None, None).contains("restore"));
     }
 
     /// `tmutil` says "fine", and nobody can check that it did what it was asked.

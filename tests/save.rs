@@ -246,7 +246,9 @@ fn after_a_save_the_worktree_is_clean_and_a_restore_brings_back_every_byte() {
 
     // The other way round once more.
     let error = refused(ask(&shop, &restoring(&run)));
-    assert!(error.to_string().contains("already"), "{error}");
+    assert!(error.to_string().contains("put back already"), "{error}");
+    let list = shop.world.both(&["worktrees", "saved"]).0;
+    assert!(list.contains("nothing to put back"), "{list}");
     let again = save(&shop);
     assert_eq!(status(&shop), "");
     done(ask(&shop, &restoring(&again)));
@@ -599,6 +601,14 @@ fn a_path_in_the_commit_never_leads_out_of_the_backup() {
     shop.git(&["commit", "-qam", "a link that leads out"]);
     shop.go_to_commit_with(&["link", "evil"]);
     refuse(&shop, "through a link");
+    // Git refuses these only at the end, when it changes the index.
+    for name in [".gitmodules", ".GitModules", "sub/gitmod~1"] {
+        let shop = Shop::new();
+        let path: Vec<_> = name.split('/').collect();
+        shop.go_to_commit_with_link(&path, "120000", "HEAD:link");
+        let error = refuse(&shop, name).to_string();
+        assert!(error.contains("takes no link"), "{name}: {error}");
+    }
 }
 
 #[test]
@@ -671,13 +681,15 @@ fn what_cannot_move_stays_and_the_rest_can_be_put_back() {
     let now = files(&shop.side);
     flag("nouchg");
     assert_eq!(step.state, StepState::Failed, "{step:?}");
+    let part = format!("{moves} of 4 changes are in the backup now");
+    assert_eq!(step.said.as_ref(), Some(&part));
+    // Only the program knows on which computer somebody types it.
     let error = step.error.unwrap().to_string();
-    let start = format!("{moves} of 4 changes are in the backup now");
-    assert!(error.contains(&start), "{error}");
-    assert!(
-        error.contains(&format!("worktrees restore {run}")),
-        "{error}"
-    );
+    assert!(!error.contains("fleet worktrees"), "{error}");
+    let text = shop.world.both(&["inspect", run.as_str()]).0;
+    for part in [part, format!("fleet worktrees restore {run}\n")] {
+        assert!(text.contains(&part), "{part}: {text}");
+    }
     for name in stays {
         assert_eq!(now[name], before[name], "{name}");
     }
@@ -1238,6 +1250,7 @@ mod interrupted {
     #[test]
     fn a_save_that_is_killed_anywhere_can_be_put_back_exactly() {
         let counted = std::sync::Mutex::new((0, 0));
+        let [moved, nothing] = [0, 0].map(std::sync::atomic::AtomicUsize::new);
         let names = names_of(false);
         let last = names
             .iter()
@@ -1260,7 +1273,22 @@ mod interrupted {
                     StepState::Done => assert_eq!(status(&shop), "", "{what}"),
                     StepState::Failed => {
                         let error = step.error.as_ref().unwrap().to_string();
-                        assert!(error.contains("worktrees restore"), "{what}: {error}");
+                        let text = shop.world.both(&["inspect", &run]).0;
+                        let part = "changes are in the backup now";
+                        let has_part = step.said.as_ref().is_some_and(|said| said.contains(part));
+                        assert_eq!(has_part, has_moved, "{what}: {step:?}");
+                        assert_eq!(
+                            error.contains("Nothing moved"),
+                            !has_moved,
+                            "{what}: {error}"
+                        );
+                        let has_command = text.contains("fleet worktrees restore");
+                        assert_eq!(has_command, has_moved, "{what}: {text}");
+                        if has_moved {
+                            moved.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        } else {
+                            nothing.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        }
                     }
                     ref other => panic!("{what}: {other:?}"),
                 }
@@ -1278,6 +1306,7 @@ mod interrupted {
             counted.0 += usize::from(has_moved);
             counted.1 += usize::from(is_unstaged);
         });
+        assert!(moved.into_inner() > 5 && nothing.into_inner() > 5);
         let (moved, unstaged) = counted.into_inner().unwrap();
         assert!(moved > 10 && unstaged > 1, "{moved} {unstaged}");
     }
@@ -1563,11 +1592,20 @@ mod interrupted {
         fs::rename(&here, &away).unwrap();
         let unknown = step();
         assert_eq!(unknown.state, StepState::Unknown, "{unknown:?}");
+        let error = unknown.error.unwrap().to_string();
+        assert!(error.contains("Its disk can be away"), "{error}");
         fs::rename(&away, &here).unwrap();
+        // A folder in the backup that nobody can look in now.
+        let is_root = rustix::process::geteuid().is_root();
+        let deep = folder_of(&shop, &run.parse().unwrap()).join("committed/deep");
+        chmod(&deep, 0o000);
         let failed = step();
+        chmod(&deep, 0o700);
         assert_eq!(failed.state, StepState::Failed, "{failed:?}");
         let error = failed.error.unwrap().to_string();
-        assert!(error.contains("worktrees restore"), "{error}");
+        assert!(error.contains("can be put back"), "{error}");
+        let said = failed.said.unwrap();
+        assert!(is_root || said.starts_with("at least 1 of"), "{said}");
         put_all_back(&shop, &before, "the disk is back");
     }
 

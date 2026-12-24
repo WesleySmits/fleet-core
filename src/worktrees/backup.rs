@@ -219,7 +219,7 @@ impl Backup {
         Self::open(folder, &record.backup, &record.path).map_err(|e| match is_gone {
             true => {
                 let message = format!(
-                    "{e}. If somebody moved the project, the backup {}. After 'git worktree \
+                    "{e}. If somebody moved the project instead, the backup {}. After 'git worktree \
                      repair' in the project Fleet finds it again",
                     is_in(&record.backup)
                 );

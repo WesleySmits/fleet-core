@@ -545,7 +545,8 @@ pub struct StepRecord {
     /// What there is to say about a step that ended without an error. If macOS chose what
     /// to do, these are the words of its program, and nobody can tell more. After a save
     /// it is what Git still calls changed. After a save or a restore it is also what went
-    /// wrong although the step is done.
+    /// wrong although the step is done. If a save failed or was stopped, it is how much of
+    /// it is in the backup, and `None` if that is nothing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub said: Option<String>,
 }
