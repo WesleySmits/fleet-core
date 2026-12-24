@@ -224,6 +224,62 @@ fn an_offer_is_only_about_folders_that_a_plan_can_use() {
 }
 
 #[test]
+fn an_offer_is_only_about_instruction_files_that_a_plan_can_place() {
+    let one = One::new();
+    let laptop = &one.laptop;
+    fs::create_dir(laptop.path("home")).unwrap();
+    std::os::unix::fs::symlink(laptop.path("home"), laptop.path("link")).unwrap();
+    std::os::unix::fs::symlink(laptop.path(""), laptop.path("around")).unwrap();
+    let prepare = |files: &[(&str, &str)]| {
+        let path = |file: &str| laptop.path(file).to_str().unwrap().to_owned();
+        let files = files.iter().map(|(n, f)| (n.parse().unwrap(), path(f)));
+        let (target, owner, none) = (id(), "alice".parse().unwrap(), Default::default());
+        pair::prepare(
+            &laptop.root(),
+            &target,
+            &owner,
+            &none,
+            &files.collect(),
+            &[],
+        )
+    };
+    use ErrorCode::*;
+    for (files, code) in [
+        (&[("codex", "missing/AGENTS.md")][..], MissingFile),
+        (&[("codex", "link/AGENTS.md")], UnsafePath),
+        (&[("codex", "private/AGENTS.md")], UnsafePath),
+        (&[("codex", "home/config.toml")], InvalidValue),
+        (&[("codex", "home/agents.md")], InvalidValue),
+        (&[("codex", "home")], InvalidValue),
+        (
+            &[
+                ("codex", "home/AGENTS.md"),
+                ("other", "around/home/AGENTS.md"),
+            ],
+            NameConflict,
+        ),
+    ] {
+        let error = prepare(files).unwrap_err();
+        assert_eq!(error.code, code, "{files:?}: {error}");
+    }
+    let good = prepare(&[
+        ("claude", "home/CLAUDE.md"),
+        ("codex", "around/home/AGENTS.md"),
+    ]);
+    let files: Vec<_> = good.unwrap().instructions.into_values().collect();
+    let real = ["home/CLAUDE.md", "home/AGENTS.md"].map(|file| laptop.path(file));
+    assert_eq!(files, real.each_ref().map(|file| file.to_str().unwrap()));
+    assert!(!laptop.root().exists());
+
+    let args = ["pair", "offer", "--target", "laptop", "--owner", "alice"];
+    for wrong in ["codex", "=/x/AGENTS.md"] {
+        let args = [&args[..], &["--instructions", wrong]].concat();
+        let out = laptop.fleet(&args);
+        assert_eq!(out.status.code(), Some(2), "{out:?}");
+    }
+}
+
+#[test]
 fn a_wrong_code_is_counted_and_the_fifth_ends_the_offer() {
     let one = One::new();
     let wrong = Code::from_random([9; 16]);
