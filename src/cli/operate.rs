@@ -12,47 +12,70 @@ use fleet::hands::System;
 use fleet::inspect::untold;
 use fleet::measure::clock;
 use fleet::model::{
-    Approval, FolderTask, Millis, Moved, NamedSnapshot, OPERATION_MS, Operation, OperationReport,
-    Outcome, Proposal, Recovery, RestoreTask, RunId, SaveTask, StepRecord, StepState, TargetId,
-    Task, VolumeAt, Wish, WorktreeTask,
+    Approval, DevTool, FolderTask, FormulaChange, Millis, Moved, NamedSnapshot, OPERATION_MS,
+    Operation, OperationReport, Outcome, Proposal, Recovery, Refused, RestoreTask, RunId, SaveTask,
+    StepRecord, StepState, TargetId, Task, UpdateTask, VolumeAt, Wish, WorktreeTask,
 };
 use fleet::operate::{self, Answered};
 use fleet::remote::{self, LIMIT};
 use fleet::store::Store;
+use fleet::tools::is_old;
 
 use super::look::{Line, Place, Spot, since, size};
 use super::{Reply, plan, terminal};
 
-/// Plans what is wished for and carries it out. If any part of it is refused, or for
-/// `--dry-run`, it only shows the plan.
+/// Plans what is wished for and carries it out. For `--dry-run` it only shows the plan, and
+/// also if a part of it is refused, unless the rest can go on without that.
 pub fn carry_out(place: Place, wish: &Wish, is_dry_run: bool, json: bool) -> Result<Reply, Error> {
-    place.find(|root, spot, title| {
-        let mut line = Line::new(json);
-        let approve = |proposal: &Proposal, now: &dyn Fn() -> Millis| {
-            let Some(operation) = &proposal.operation else {
-                return Ok(None);
-            };
-            if is_dry_run || !proposal.refused.is_empty() {
-                return Ok(None);
-            }
-            approve(operation, title, now).map(Some)
+    place.find(|root, spot, title| carry_out_at(root, &spot, title, wish, is_dry_run, json))
+}
+
+/// The same for a computer that was found already.
+pub fn carry_out_at(
+    root: &Path,
+    spot: &Spot<'_>,
+    title: &str,
+    wish: &Wish,
+    is_dry_run: bool,
+    json: bool,
+) -> Result<Reply, Error> {
+    let mut line = Line::new(json);
+    // Of a wish of which the rest goes on.
+    let mut left_out = Vec::new();
+    let approve = |proposal: &Proposal, now: &dyn Fn() -> Millis| {
+        let Some(operation) = &proposal.operation else {
+            return Ok(None);
         };
-        let answered = match &spot {
-            Spot::Here(_) => here(root, wish, approve, &mut line),
-            Spot::There(desired, target, _) => {
-                let heard = line.heard();
-                remote::operate(root, desired, target, wish, LIMIT, approve, heard)
-            }
-        };
-        line.clear();
-        match answered? {
-            Answered::Proposal(proposal) => proposed(&proposal, title),
-            Answered::Report(report) => {
-                let run = report.operation.run.clone();
-                reported(&report, title, spot.other()).map_err(|e| untold(&run, &e))
-            }
+        if is_dry_run || !(proposal.refused.is_empty() || wish.can_be_partial()) {
+            return Ok(None);
         }
-    })
+        left_out.clone_from(&proposal.refused);
+        let title = title.to_owned() + &idle(wish, proposal) + &refused(&left_out);
+        approve(operation, &title, now).map(Some)
+    };
+    let answered = match spot {
+        Spot::Here(_) => here(root, wish, approve, &mut line),
+        Spot::There(desired, target, _) => {
+            let heard = line.heard();
+            remote::operate(root, desired, target, wish, LIMIT, approve, heard)
+        }
+    };
+    line.clear();
+    match answered? {
+        Answered::Proposal(proposal) => {
+            proposed(&proposal, &(title.to_owned() + &idle(wish, &proposal)))
+        }
+        Answered::Report(report) => {
+            let run = report.operation.run.clone();
+            let reply = reported(&report, title, spot.other());
+            let mut reply = reply.map_err(|e| untold(&run, &e))?;
+            reply.text += &refused(&left_out);
+            if let (0, Some(first)) = (reply.exit, left_out.first()) {
+                reply.exit = first.error.code.exit_code();
+            }
+            Ok(reply)
+        }
+    }
 }
 
 fn here(
@@ -136,20 +159,47 @@ fn proposed(proposal: &Proposal, title: &str) -> Result<Reply, Error> {
     if let Some(operation) = &proposal.operation {
         text += &describe(operation);
     }
-    for refused in &proposal.refused {
-        let _ = writeln!(
-            text,
-            "Not possible: {}\n  {}: {}",
-            quoted(&refused.what),
-            refused.error.code,
-            refused.error
-        );
-    }
+    text += &refused(&proposal.refused);
     text += "\nNothing was changed.\n";
     let mut reply = Reply::new(proposal, text)?;
     let refused = proposal.refused.first();
     reply.exit = refused.map_or(0, |refused| refused.error.code.exit_code());
     Ok(reply)
+}
+
+/// The tools of which the answer says nothing, because they need nothing.
+fn idle(wish: &Wish, proposal: &Proposal) -> String {
+    let Wish::UpdateTools { tools, .. } = wish else {
+        return String::new();
+    };
+    let steps = proposal.operation.iter().flat_map(|o| &o.body.steps);
+    let planned: Vec<_> = steps.collect();
+    let is_idle = |tool: &&DevTool| {
+        let is_it = |task: &&Task| matches!(task, Task::UpdateTool(t) if t.formula == tool.formula);
+        let name = tool.name.as_str();
+        !planned.iter().any(is_it) && !proposal.refused.iter().any(|r| r.what == name)
+    };
+    let idle: Vec<_> = tools
+        .iter()
+        .filter(is_idle)
+        .map(|t| t.name.as_str())
+        .collect();
+    match idle.is_empty() {
+        true => String::new(),
+        false => format!(
+            "Nothing to do for: {}. 'fleet tools' shows them\n",
+            idle.join(", ")
+        ),
+    }
+}
+
+fn refused(all: &[Refused]) -> String {
+    let mut text = String::new();
+    for Refused { what, error } in all {
+        let _ = writeln!(text, "Not possible: {}", quoted(what));
+        let _ = writeln!(text, "  {}: {error}", error.code);
+    }
+    text
 }
 
 fn describe(operation: &Operation) -> String {
@@ -209,6 +259,7 @@ fn describe_task(task: &Task, now: Millis) -> String {
         Task::RemoveWorktree(task) => text += &describe_worktree(task, now),
         Task::SaveWorktree(task) => text += &describe_save(task),
         Task::RestoreWorktree(task) => text += &describe_restore(task, now),
+        Task::UpdateTool(task) => text += &describe_update(task, now),
     }
     text
 }
@@ -230,6 +281,11 @@ fn name(task: &Task) -> String {
             format!("Move what is in no commit out of {}", quoted(&task.path))
         }
         Task::RestoreWorktree(task) => format!("Put a backup back in {}", quoted(&task.path)),
+        Task::UpdateTool(task) => {
+            let is_new = task.own().is_ok_and(|own| own.from.is_none());
+            let verb = if is_new { "Install" } else { "Update" };
+            format!("{verb} {} with Homebrew", task.formula)
+        }
     }
 }
 
@@ -257,6 +313,14 @@ fn lost(task: &Task) -> String {
         | Task::RemoveWorktree(_)
         | Task::SaveWorktree(_)
         | Task::RestoreWorktree(_) => String::new(),
+        Task::UpdateTool(task) => task.changes.iter().map(changed).collect(),
+    }
+}
+
+fn changed(one: &FormulaChange) -> String {
+    match &one.from {
+        Some(from) => format!("    {} {from} -> {}\n", one.formula, one.to),
+        None => format!("    {} {}, which is new\n", one.formula, one.to),
     }
 }
 
@@ -362,6 +426,32 @@ fn describe_worktree(task: &WorktreeTask, now: Millis) -> String {
     text
 }
 
+/// `now` is the clock of the computer that has this Homebrew.
+fn describe_update(task: &UpdateTask, now: Millis) -> String {
+    let mut text = "    All that changes:\n".to_owned();
+    for one in &task.changes {
+        text += &format!("  {}", changed(one));
+    }
+    if !task.stay.is_empty() {
+        let stay: Vec<_> = task.stay.iter().map(|name| printable(name)).collect();
+        let _ = writeln!(
+            text,
+            "    These use some of it, and stay as they are: {}.\n    \
+             If one does not work any more after this, 'brew upgrade NAME' can help.",
+            stay.join(", ")
+        );
+    }
+    if is_old(now, task.listed_at_ms) {
+        let _ = writeln!(
+            text,
+            "    Homebrew got its list of versions {}, so there can be newer ones. 'brew update'\n    \
+             gets a new list.",
+            since(now, task.listed_at_ms)
+        );
+    }
+    text
+}
+
 fn describe_save(task: &SaveTask) -> String {
     let commit = task.head.as_deref().unwrap_or("no commit yet");
     let commit = printable(commit.get(..12).unwrap_or(commit));
@@ -437,7 +527,8 @@ fn remedy(task: &Task, run: &RunId, other: Option<&TargetId>) -> Option<String> 
         | Task::ThinSnapshots(_)
         | Task::CleanFolder(_)
         | Task::RemoveWorktree(_)
-        | Task::RestoreWorktree(_) => None,
+        | Task::RestoreWorktree(_)
+        | Task::UpdateTool(_) => None,
     }
 }
 

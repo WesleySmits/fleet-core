@@ -35,7 +35,10 @@ pub mod worktree;
 pub use backup::{ABOUT, BackupRecord, Committed, Form, MAX_SAVED, Manifest, SavedEntry, clash};
 pub use desired::{Desired, DesiredTarget, Platform, Route, Selection, Wanted};
 pub(crate) use desired::{link_clashes, walk};
-pub use devtool::{CommandName, DevTool, Formula, MAX_TOOLS, ToolName, check_tools};
+pub use devtool::{
+    CommandName, DevTool, Formula, FormulaChange, FormulaVersion, MAX_TOOLS, ToolName, UpdateTask,
+    check_tools,
+};
 pub use digest::Digest;
 pub use folder::FolderTask;
 pub use grant::{
@@ -57,7 +60,7 @@ pub use merge::{Merge, MergeState};
 pub use operation::{
     Approval, Change, ContainerTask, Course, MAX_STEPS, OPERATION_MS, Operation, OperationBody,
     OperationReport, Outcome, Proposal, Recovery, Refused, SNAPSHOT_MS, SentOperation, StepRecord,
-    StepState, Task, Unsettled, Wish, is_id_of, judge,
+    StepState, Task, UPDATE_MS, Unsettled, Wish, is_id_of, judge,
 };
 pub use package::{MAX_PACKAGE_BYTES, Package, PackageFile, RelativePath, tree_digest};
 pub(crate) use package::{SKILL_FILE, is_label, path_clashes};

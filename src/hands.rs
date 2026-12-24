@@ -11,6 +11,7 @@ use crate::measure;
 use crate::model::{ContainerTask, MAX_STEPS, Millis, Refused, RunId, Task, Wish, is_id_of};
 use crate::operate::{After, Ask, Found, Hands, Ready, Tell};
 use crate::snapshots::Disks;
+use crate::tools::Brew;
 use crate::worktrees::{remove, restore, save};
 
 /// What Docker does if the container says nothing about it.
@@ -23,6 +24,7 @@ pub struct System<'a> {
     /// The state folder.
     root: &'a Path,
     pub disks: Disks,
+    pub brew: Brew,
     /// A test can look at a worktree as somebody will in a few days.
     pub clock: fn() -> Millis,
     /// What the last check found. The step that follows changes only that.
@@ -42,6 +44,7 @@ impl<'a> System<'a> {
             home,
             root,
             disks: Disks::default(),
+            brew: Brew::default(),
             clock: measure::clock,
             held: RefCell::default(),
         }
@@ -73,6 +76,9 @@ impl Hands for System<'_> {
             Wish::RemoveWorktrees { worktrees } => remove::find(&self.here(), worktrees, tell),
             Wish::SaveWorktree { worktree } => save::find(&self.here(), worktree, tell),
             Wish::RestoreWorktree { backup } => restore::find(&self.here(), backup, tell),
+            Wish::UpdateTools { tools, is_all } => {
+                self.brew.find_updates(&self.here(), tools, *is_all, tell)
+            }
         }
     }
 
@@ -112,6 +118,7 @@ impl Hands for System<'_> {
                 self.held.replace(Some(Held::Restore(Box::new(held))));
                 Ok(Ready::Yes)
             }
+            Task::UpdateTool(planned) => self.brew.check_update(planned, tell),
         }
     }
 
@@ -159,6 +166,10 @@ impl Hands for System<'_> {
                 Some(Held::Restore(held)) => restore::restore(*held, tell).map(|()| None),
                 _ => Err(outdated("nobody looked at this worktree first")),
             },
+            Task::UpdateTool(planned) => {
+                let name = planned.formula.as_str();
+                self.brew.update(planned, &mut || beat(name))
+            }
         }
     }
 
@@ -174,6 +185,7 @@ impl Hands for System<'_> {
             Task::RemoveWorktree(planned) => remove::is_done(planned),
             Task::SaveWorktree(planned) => save::is_saved(run, planned),
             Task::RestoreWorktree(planned) => restore::is_restored(planned).map(After::from),
+            Task::UpdateTool(planned) => self.brew.is_updated(planned),
         }
     }
 }

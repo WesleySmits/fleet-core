@@ -587,7 +587,7 @@ fn a_pairing_from_before_this_existed_stops_nothing() {
     let file = two.laptop.root().join("pairing.json");
     let text = fs::read_to_string(&file).unwrap();
     let old = text.replace(
-        r#""changes":["stop-containers","delete-snapshots","thin-snapshots","clean-folders","remove-worktrees","save-worktrees","restore-worktrees"],"#,
+        r#""changes":["stop-containers","delete-snapshots","thin-snapshots","clean-folders","remove-worktrees","save-worktrees","restore-worktrees","update-tools"],"#,
         "",
     );
     assert_ne!(old, text);

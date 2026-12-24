@@ -145,6 +145,10 @@ fn allowed(change: Change) -> &'static str {
         Change::RestoreWorktrees => {
             "put such a backup back in its worktree. That never overwrites anything"
         }
+        Change::UpdateTools => {
+            "let Homebrew install and update the development tools that are named over there, with \
+             what those need. Not what a database or a service here uses. That CANNOT BE UNDONE"
+        }
     }
 }
 

@@ -110,6 +110,9 @@ Commands:
   tools [--target ID] [--config PATH]
                                   Show which tools of your configuration Homebrew has, which
                                   are missing or outdated, and what else has the same command
+  tools update [NAME...] [--target ID] [--config PATH] [--dry-run]
+                                  Let Homebrew install and update these tools, or all that
+                                  are missing or outdated. It cannot be undone
   version                         Show the program version, protocol version and platform
   worker                          Answer another Fleet program over standard input and output.
                                   It has no --json: every answer is a document already

@@ -7,8 +7,8 @@ use std::collections::BTreeSet;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    CheckoutId, Digest, FolderTask, MAX_CLOCK_SKEW_MS, Millis, RestoreTask, Route, RunId, SaveTask,
-    SnapshotTask, Target, ThinTask, WorktreeTask,
+    CheckoutId, DevTool, Digest, FolderTask, MAX_CLOCK_SKEW_MS, Millis, RestoreTask, Route, RunId,
+    SaveTask, SnapshotTask, Target, ThinTask, UpdateTask, WorktreeTask,
 };
 use crate::contract::{self, Message};
 use crate::error::{Error, ErrorCode, quoted};
@@ -56,6 +56,12 @@ pub enum Wish {
     RestoreWorktree {
         backup: RunId,
     },
+    /// Lets Homebrew install what is missing and update what is outdated.
+    UpdateTools {
+        tools: Vec<DevTool>,
+        /// Nobody named them. So one that something else manages is no mistake.
+        is_all: bool,
+    },
 }
 
 /// The kinds of changes that the owner of a computer can let another one ask for.
@@ -69,10 +75,11 @@ pub enum Change {
     RemoveWorktrees,
     SaveWorktrees,
     RestoreWorktrees,
+    UpdateTools,
 }
 
 impl Change {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::StopContainers,
         Self::DeleteSnapshots,
         Self::ThinSnapshots,
@@ -80,6 +87,7 @@ impl Change {
         Self::RemoveWorktrees,
         Self::SaveWorktrees,
         Self::RestoreWorktrees,
+        Self::UpdateTools,
     ];
 }
 
@@ -93,11 +101,18 @@ impl Wish {
             Self::RemoveWorktrees { .. } => Change::RemoveWorktrees,
             Self::SaveWorktree { .. } => Change::SaveWorktrees,
             Self::RestoreWorktree { .. } => Change::RestoreWorktrees,
+            Self::UpdateTools { .. } => Change::UpdateTools,
         }
     }
 
+    /// Whether the rest can go on if a part is refused. Only if none of it is what somebody
+    /// chose to lose.
+    pub fn can_be_partial(&self) -> bool {
+        matches!(self, Self::UpdateTools { .. })
+    }
+
     /// An error unless each thing that was asked for is planned or refused, and nothing
-    /// else is. Another computer could forget one.
+    /// else is. Another computer could forget one. Only a tool can also need nothing.
     pub fn check(&self, proposal: &Proposal) -> Result<(), Error> {
         let steps = proposal.operation.iter().flat_map(|o| &o.body.steps);
         let steps: Vec<_> = steps.collect();
@@ -127,6 +142,14 @@ impl Wish {
                 };
                 all.map(one).collect()
             }
+            Self::UpdateTools { tools, is_all } => {
+                let all = tools.iter().filter(|tool| is_open(tool.name.as_str()));
+                let one = |tool: &DevTool| Self::UpdateTools {
+                    tools: vec![tool.clone()],
+                    is_all: *is_all,
+                };
+                all.map(one).collect()
+            }
             Self::ThinSnapshots { .. }
             | Self::SaveWorktree { .. }
             | Self::RestoreWorktree { .. } => match proposal.refused.len() {
@@ -143,7 +166,7 @@ impl Wish {
         // Two things with the name of one that was asked for are one too many.
         let message = if !steps.iter().all(is_asked) || asked.iter().any(|one| count(one) > 1) {
             "the computer there plans something else than it was asked"
-        } else if asked.iter().any(|one| count(one) == 0) {
+        } else if !self.can_be_partial() && asked.iter().any(|one| count(one) == 0) {
             "the computer there says nothing about a part of what it was asked"
         } else {
             return Ok(());
@@ -172,6 +195,9 @@ impl Wish {
             (Self::RestoreWorktree { backup }, Task::RestoreWorktree(task)) => {
                 *backup == task.backup
             }
+            (Self::UpdateTools { tools, .. }, Task::UpdateTool(task)) => {
+                tools.iter().any(|tool| tool.formula == task.formula)
+            }
             _ => false,
         }
     }
@@ -188,6 +214,10 @@ pub fn is_id_of(what: &str, id: &str) -> bool {
 
 /// How long a program gets to remove snapshots.
 pub const SNAPSHOT_MS: Millis = 5 * 60_000;
+
+/// How long Homebrew gets for one tool, with all that it needs. It only downloads and
+/// unpacks: a plan that has to build something is refused.
+pub const UPDATE_MS: Millis = 30 * 60_000;
 
 /// What can be done about it afterwards.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -212,6 +242,7 @@ pub enum Task {
     RemoveWorktree(WorktreeTask),
     SaveWorktree(SaveTask),
     RestoreWorktree(RestoreTask),
+    UpdateTool(UpdateTask),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -261,6 +292,7 @@ impl Task {
             Self::RemoveWorktree(step) => step.check(),
             Self::SaveWorktree(step) => step.check(),
             Self::RestoreWorktree(step) => step.check(),
+            Self::UpdateTool(step) => step.check(),
         }
     }
 
@@ -273,6 +305,7 @@ impl Task {
             Self::RemoveWorktree(_) => Change::RemoveWorktrees,
             Self::SaveWorktree(_) => Change::SaveWorktrees,
             Self::RestoreWorktree(_) => Change::RestoreWorktrees,
+            Self::UpdateTool(_) => Change::UpdateTools,
         }
     }
 
@@ -283,7 +316,8 @@ impl Task {
             Self::DeleteSnapshot(_)
             | Self::ThinSnapshots(_)
             | Self::CleanFolder(_)
-            | Self::RemoveWorktree(_) => Recovery::Irreversible,
+            | Self::RemoveWorktree(_)
+            | Self::UpdateTool(_) => Recovery::Irreversible,
             Self::SaveWorktree(_) | Self::RestoreWorktree(_) => Recovery::Reversible,
         }
     }
@@ -299,13 +333,17 @@ impl Task {
             Self::RemoveWorktree(step) => &step.path,
             Self::SaveWorktree(step) => &step.path,
             Self::RestoreWorktree(step) => &step.path,
+            Self::UpdateTool(step) => step.formula.as_str(),
         }
     }
 
     /// Whether a step of it can say something although it is done, such as that the disk
     /// does not promise to keep it.
     pub fn can_remark(&self) -> bool {
-        matches!(self, Self::SaveWorktree(_) | Self::RestoreWorktree(_))
+        matches!(
+            self,
+            Self::SaveWorktree(_) | Self::RestoreWorktree(_) | Self::UpdateTool(_)
+        )
     }
 
     /// Whether a step of it can have this about what is gone, and these words after it
@@ -339,6 +377,8 @@ impl Task {
             // The program goes on without Fleet, and macOS can go on without the program.
             // Twice the time that the program gets.
             Self::DeleteSnapshot(_) | Self::ThinSnapshots(_) => 2 * SNAPSHOT_MS,
+            // Homebrew goes on without Fleet.
+            Self::UpdateTool(_) => 2 * UPDATE_MS,
             // Fleet does this itself, so it stops with Fleet.
             Self::CleanFolder(_)
             | Self::RemoveWorktree(_)
@@ -354,10 +394,12 @@ impl Task {
             Self::StopContainer(_) => true,
             // If these end by themselves, an error is a refusal. Only one that was cut off
             // says nothing, also if that was because it said too much.
-            Self::DeleteSnapshot(_) | Self::ThinSnapshots(_) => tried.as_ref().is_err_and(|e| {
-                use ErrorCode::{Interrupted, MessageTooLarge, TimedOut};
-                matches!(e.code, TimedOut | Interrupted | MessageTooLarge)
-            }),
+            Self::DeleteSnapshot(_) | Self::ThinSnapshots(_) | Self::UpdateTool(_) => {
+                tried.as_ref().is_err_and(|e| {
+                    use ErrorCode::{Interrupted, MessageTooLarge, TimedOut};
+                    matches!(e.code, TimedOut | Interrupted | MessageTooLarge)
+                })
+            }
             // Fleet did it itself, and it ended.
             Self::CleanFolder(_)
             | Self::RemoveWorktree(_)
@@ -562,7 +604,8 @@ pub struct StepRecord {
     /// to do, these are the words of its program, and nobody can tell more. After a save
     /// it is what Git still calls changed. After a save or a restore it is also what went
     /// wrong although the step is done. If a save failed or was stopped, it is how much of
-    /// it is in the backup, and `None` if that is nothing.
+    /// it is in the backup, and `None` if that is nothing. After an update of a tool it is
+    /// what is not as it was planned, and after one that failed what was changed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub said: Option<String>,
 }

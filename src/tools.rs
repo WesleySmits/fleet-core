@@ -19,6 +19,8 @@ use crate::model::{
 };
 use crate::tool::{self, Tool};
 
+mod change;
+
 /// The answer to `fleet tools`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -119,15 +121,20 @@ pub enum Manager {
 /// After this Homebrew itself does not trust what it knows without asking.
 const OLD_MS: Millis = 7 * 24 * 60 * 60 * 1000;
 
+/// Whether there can well be newer versions than in a list of this moment.
+pub fn is_old(now: Millis, listed_at: Millis) -> bool {
+    now.saturating_sub(listed_at) > OLD_MS
+}
+
 impl Tools {
     pub fn has_failed(&self) -> bool {
         self.homebrew.has_failed() || self.tools.has_failed()
     }
 
-    /// Whether there can well be newer versions than Homebrew knows.
+    /// See [`is_old`].
     pub fn is_old(&self) -> bool {
         let homebrew = self.homebrew.data();
-        homebrew.is_some_and(|one| self.now_ms.saturating_sub(one.updated_at_ms) > OLD_MS)
+        homebrew.is_some_and(|one| is_old(self.now_ms, one.updated_at_ms))
     }
 }
 
@@ -158,6 +165,11 @@ const QUIET: [&str; 6] = [
     "HOMEBREW_NO_ENV_HINTS",
     "HOMEBREW_FORBID_PACKAGES_FROM_PATHS",
 ];
+
+fn quiet(brew: &Path) -> Tool {
+    let tool = Tool::new(brew);
+    QUIET.iter().fold(tool, |tool, name| tool.env(*name, "1"))
+}
 
 type Tell<'a> = &'a mut dyn FnMut(Progress) -> Result<(), Error>;
 
@@ -205,6 +217,14 @@ pub fn read(
 }
 
 impl Brew {
+    /// The program, and the folder of all that it installs.
+    fn place(&self) -> Result<(PathBuf, PathBuf), Error> {
+        let places: Vec<_> = self.prefixes.iter().map(|p| p.join("bin/brew")).collect();
+        let brew = tool::first(&places)?;
+        let prefix = brew.ancestors().nth(2).unwrap_or(brew);
+        Ok((brew.into(), prefix.into()))
+    }
+
     /// Homebrew itself, and what it knows about each formula. About one that it cannot
     /// tell anything about there is a problem.
     fn known(
@@ -214,9 +234,7 @@ impl Brew {
         problems: &mut Problems,
         go_on: &mut dyn FnMut() -> Result<(), Error>,
     ) -> Result<(Homebrew, Vec<Known>), Error> {
-        let places: Vec<_> = self.prefixes.iter().map(|p| p.join("bin/brew")).collect();
-        let brew = tool::first(&places)?;
-        let prefix = brew.ancestors().nth(2).unwrap_or(brew);
+        let (brew, prefix) = self.place()?;
         let homebrew = Homebrew {
             prefix: prefix.display().to_string(),
             updated_at_ms: updated_at(home)?,
@@ -224,7 +242,7 @@ impl Brew {
         let mut names: Vec<_> = tools.iter().map(|tool| tool.formula.as_str()).collect();
         names.sort_unstable();
         names.dedup();
-        let known = ask(brew, &names, problems, go_on)?;
+        let known = ask(&brew, &names, problems, go_on)?;
         Ok((homebrew, known))
     }
 
@@ -380,10 +398,7 @@ fn ask(
             problems.add(Error::new(ErrorCode::TimedOut, message));
             break;
         }
-        let env = QUIET
-            .iter()
-            .fold(Tool::new(brew), |tool, name| tool.env(*name, "1"));
-        let told = env
+        let told = quiet(brew)
             .args(["info", "--json=v2", "--formula"])
             .args(names)
             .limit(left)

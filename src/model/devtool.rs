@@ -6,6 +6,7 @@ use std::str::FromStr;
 
 use serde::{Deserialize, Serialize};
 
+use super::Millis;
 use super::id::{is_name, text_type};
 use crate::error::{Error, ErrorCode};
 
@@ -33,6 +34,23 @@ text_type!(
     CommandName, is_word, "a command of lowercase letters, digits, '@', '.', '_', '+' and '-'"
 );
 
+/// The name of the folder of one version, which is all that Homebrew calls a version.
+fn is_version(text: &str) -> bool {
+    text.len() <= 100
+        && text
+            .as_bytes()
+            .first()
+            .is_some_and(u8::is_ascii_alphanumeric)
+        && text
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._+-".contains(&b))
+}
+
+text_type!(
+    /// Such as `3.13.2_1`.
+    FormulaVersion, is_version, "a version of a formula, such as 3.13.2_1"
+);
+
 /// One of them. It says nothing about a version: the newest one is right.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -52,6 +70,52 @@ pub fn check_tools(tools: &[DevTool]) -> Result<(), Error> {
     Ok(())
 }
 
+/// What Homebrew does to one formula.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FormulaChange {
+    pub formula: Formula,
+    /// `None` if it is not installed yet.
+    pub from: Option<FormulaVersion>,
+    pub to: FormulaVersion,
+}
+
+/// Lets Homebrew install or update one formula, with all that it needs.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UpdateTask {
+    pub formula: Formula,
+    /// All that Homebrew changes for it, and itself too.
+    pub changes: Vec<FormulaChange>,
+    /// What is installed, uses something that is replaced, and stays as it is. These can
+    /// hold any character.
+    pub stay: Vec<String>,
+    /// When Homebrew got its list of versions.
+    pub listed_at_ms: Millis,
+}
+
+impl UpdateTask {
+    /// What happens to the formula itself.
+    pub fn own(&self) -> Result<&FormulaChange, Error> {
+        let mut own = self.changes.iter().filter(|c| c.formula == self.formula);
+        own.next().ok_or_else(|| {
+            let message = format!("nothing in this changes {}", self.formula);
+            Error::new(ErrorCode::InvalidValue, message)
+        })
+    }
+
+    pub(super) fn check(&self) -> Result<(), Error> {
+        self.own()?;
+        let once: BTreeSet<_> = self.changes.iter().map(|c| &c.formula).collect();
+        let is_change = |c: &FormulaChange| c.from.as_ref() != Some(&c.to);
+        if once.len() == self.changes.len() && self.changes.iter().all(is_change) {
+            return Ok(());
+        }
+        let message = "this names a formula twice, or one that stays as it is";
+        Err(Error::new(ErrorCode::InvalidValue, message))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -68,6 +132,17 @@ mod tests {
         ] {
             assert!(wrong.parse::<Formula>().is_err(), "{wrong:?}");
             assert!(wrong.parse::<CommandName>().is_err(), "{wrong:?}");
+        }
+    }
+
+    /// It becomes a part of a path, and people see it before they say yes.
+    #[test]
+    fn a_version_is_only_the_name_of_a_folder() {
+        for right in ["9.1_1", "2026-08-13", "1.0.0RC1", "3"] {
+            assert!(right.parse::<FormulaVersion>().is_ok(), "{right}");
+        }
+        for wrong in ["", ".", "..", "../9", "1/2", "-1", "1 2", "1\u{1b}"] {
+            assert!(wrong.parse::<FormulaVersion>().is_err(), "{wrong:?}");
         }
     }
 

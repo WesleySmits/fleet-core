@@ -2,26 +2,41 @@ use std::fmt::Write as _;
 
 use fleet::error::{Error, ErrorCode, quoted};
 use fleet::look::{Question, Seen, mixed_up};
+use fleet::model::{DevTool, Wish};
 use fleet::tools::{Manager, Program, State, ToolState, Tools};
-use lexopt::Arg;
+use lexopt::{Arg, ValueExt as _};
 
 use super::look::{Place, look, since, state};
+use super::operate::carry_out_at;
 use super::{Reply, usage};
 
-/// `fleet tools`. The exit code is 1 if Homebrew is there and could not be asked.
+/// `fleet tools`, and `fleet tools update`. When it only looks, the exit code is 1 if
+/// Homebrew is there and could not be asked.
 pub fn run(mut args: lexopt::Parser, json: bool) -> Result<Reply, Error> {
-    let mut place = Place::default();
+    let (mut place, mut is_dry_run, mut words) = (Place::default(), false, Vec::new());
     while let Some(arg) = args.next().map_err(usage)? {
         match arg {
             Arg::Long("target") => place.target(&mut args)?,
             Arg::Long("config") => place.config(&mut args)?,
+            Arg::Long("dry-run") => is_dry_run = true,
+            Arg::Value(word) => words.push(word.string().map_err(usage)?),
             other => return Err(usage(other.unexpected())),
         }
+    }
+    let is_update = words.first().is_some_and(|word| word == "update");
+    if !is_update && (is_dry_run || !words.is_empty()) {
+        return Err(usage(
+            "expected 'fleet tools' or 'fleet tools update [NAME...]'",
+        ));
     }
     place.find_with_config(|root, spot, title, desired| {
         if desired.tools.is_empty() {
             let message = "the configuration names no tools. Add one, such as [tools.gh]";
             return Err(Error::new(ErrorCode::MissingField, message));
+        }
+        if is_update {
+            let wish = wish(&desired.tools, &words[1..])?;
+            return carry_out_at(root, &spot, title, &wish, is_dry_run, json);
         }
         let tools = desired.tools.clone();
         let seen = look(root, &spot, |_| Question::Tools { tools }, json)?;
@@ -31,6 +46,21 @@ pub fn run(mut args: lexopt::Parser, json: bool) -> Result<Reply, Error> {
         let mut reply = Reply::new(&all, title.to_owned() + &text(&all))?;
         reply.exit = u8::from(all.has_failed());
         Ok(reply)
+    })
+}
+
+/// The tools with these names, or all of them.
+fn wish(all: &[DevTool], names: &[String]) -> Result<Wish, Error> {
+    let is_known = |name: &&String| all.iter().any(|tool| tool.name.as_str() == *name);
+    if let Some(name) = names.iter().find(|name| !is_known(name)) {
+        let message = format!("the configuration names no tool {}", quoted(name));
+        return Err(Error::new(ErrorCode::InvalidValue, message));
+    }
+    let is_asked = |tool: &&DevTool| names.iter().any(|name| name == tool.name.as_str());
+    let asked = all.iter().filter(|tool| names.is_empty() || is_asked(tool));
+    Ok(Wish::UpdateTools {
+        tools: asked.cloned().collect(),
+        is_all: names.is_empty(),
     })
 }
 
