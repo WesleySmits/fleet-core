@@ -23,7 +23,7 @@ Showing them reads everything at this moment and changes nothing. With `--target
 
 All APFS volumes that are mounted, except for those below `/System/` that only macOS itself uses. `/System/Volumes/Data` has your files, so that one is there. If two volumes have the same UUID, such as a disk and an exact copy of it, also if one of them is not mounted, `diskutil` may not know which one Fleet asks about. They can then be `failed`, or both show the snapshots of one of them. Fleet removes nothing from either. Take one of the two away and look again.
 
-macOS does not tell what is on a volume that is not mounted, such as a disk that is locked, so Fleet does not show it at all.
+macOS does not tell what is on a volume that is not mounted, such as a disk that is locked, so Fleet does not show it at all. That is also so if only a snapshot of it is mounted.
 
 ## JSON
 
@@ -56,6 +56,7 @@ Both are [an operation](operations.md): planned, looked at again, written down, 
 `fleet snapshots delete UUID...` removes the snapshots that you name by their whole UUID, on any mounted volume of that computer. If one of them is wrong, nothing is removed at all.
 
 - **The plan is about the UUID of the volume and the UUID of the snapshot.** Directly before removing it Fleet looks again. If the volume is another one, or at another place, or if another snapshot has the name now, the step is `blocked`, with `outdated-plan`. A snapshot that is gone already is `already`.
+- **One that is mounted stays**, because somebody can be getting files back from it. Fleet refuses it with `not-permitted`.
 - **`done` means that the whole list of that volume could be read, and the snapshot is not in it.** What the program said is not enough. If the volume is not mounted any more, or a part of its list cannot be read, it is `unknown`, and `fleet reconcile RUN` looks again.
 
 ### Let macOS choose: `free`

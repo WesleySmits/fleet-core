@@ -8,6 +8,7 @@ mod git;
 mod look;
 mod remove;
 
+use std::io::ErrorKind;
 use std::path::Path;
 
 pub use look::{Contents, Held, hold};
@@ -101,7 +102,13 @@ pub fn check(
                 "it was deleted or moved, and something else is there now; look at it, and plan \
                  it again",
             ),
-            Err(_) => Ok(None),
+            Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
+                Ok(None)
+            }
+            Err(e) => refuse(
+                ErrorCode::Unreadable,
+                format!("it is gone, and nobody can see what is there now: {e}"),
+            ),
         };
     }
     let (now, held) = look::look(places, &planned.asked, path, &mut |progress| {

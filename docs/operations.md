@@ -36,7 +36,7 @@ Each step stands alone. If one is blocked or fails, the others go on.
 | `failed` | It was tried, and it is not done, or only in part. `fleet reconcile` still finds out if it was done later than anybody expected. It cannot tell who did it, so a container that somebody stopped by hand in the meantime is `done` too |
 | `unknown` | It was tried, and nobody can tell yet. It cannot be looked up now, or something else, such as Docker, can still be doing it |
 
-The whole is `not-started`, `unfinished`, `done`, `partly`, `not-done` or `unknown`.
+The whole is `not-started`, `unfinished`, `done`, `partly`, `not-done` or `unknown`. `not-done` means that no step is `done`. One that is `failed` can have done a part: of a folder or a worktree, files can be gone. Its error says so.
 
 ## If Fleet is stopped halfway
 

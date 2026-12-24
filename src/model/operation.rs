@@ -725,7 +725,7 @@ pub enum Outcome {
     Done,
     /// Some of it is.
     Partly,
-    /// None of it is.
+    /// No step is. One that failed can still have done a part of what it had to.
     NotDone,
     /// Nobody can tell what one of the steps did.
     Unknown,

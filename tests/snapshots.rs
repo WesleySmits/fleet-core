@@ -440,6 +440,35 @@ fn a_volume_at_another_place_or_twice_blocks() {
 }
 
 #[test]
+fn a_mounted_snapshot_and_a_copy_that_is_not_mounted_block_too() {
+    let used = format!(
+        "<key>MountedSnapshots</key><array><dict><key>SnapshotBSD</key><string>disk3s5s1</string>\
+         <key>SnapshotMountPoint</key><string>/Volumes/Example/back</string><key>SnapshotUUID</key>\
+         <string>{}</string></dict></array></dict>",
+        uuid(1)
+    );
+    let copy = format!(
+        "</dict><dict><key>DeviceIdentifier</key><string>disk9s1</string><key>VolumeUUID</key>\
+         <string>{}</string></dict>",
+        uuid(5)
+    );
+    for (more, code) in [
+        (used, ErrorCode::NotPermitted),
+        (copy, ErrorCode::NameConflict),
+    ] {
+        let mac = Mac::new();
+        let operation = mac.planned(&delete(&[1]));
+        let list = fs::read_to_string(mac.stand.folder.join("list")).unwrap();
+        mac.stand.set("list", &list.replacen("</dict>", &more, 1));
+        assert_eq!(
+            step(&mac.approved(&operation)),
+            (StepState::Blocked, Some(code))
+        );
+        assert!(mac.changes().is_empty());
+    }
+}
+
+#[test]
 fn a_snapshot_with_the_same_name_and_another_uuid_blocks() {
     let mac = Mac::new();
     let operation = mac.planned(&delete(&[1]));

@@ -82,6 +82,10 @@ pub struct Mounted {
     /// What `diskutil` has to be asked for. It wants something that is mounted, and of
     /// the system that is only a snapshot.
     asked: String,
+    /// Another volume has the same UUID, also if that one is not mounted.
+    has_double: bool,
+    /// The UUIDs of its snapshots that are mounted themselves, so something uses them.
+    used: Vec<String>,
 }
 
 impl Disks {
@@ -201,6 +205,8 @@ struct MountedSnapshot {
     device: Option<String>,
     #[serde(rename = "SnapshotMountPoint")]
     mount_point: Option<String>,
+    #[serde(rename = "SnapshotUUID")]
+    uuid: Option<String>,
 }
 
 /// The mounted APFS volumes in the answer of `diskutil list -plist`, without those
@@ -212,15 +218,21 @@ fn mounted(answer: &[u8]) -> Result<(Vec<Mounted>, Problems), Error> {
     // in the place of that of the volume.
     let snapshots = entries.iter().flat_map(|entry| &entry.snapshots);
     let snapshots: Vec<_> = snapshots.filter_map(|s| s.device.clone()).collect();
+    let volumes = entries.iter().filter(|e| !snapshots.contains(&e.device));
+    let uuids: Vec<_> = volumes.filter_map(|entry| entry.uuid.clone()).collect();
     let (mut found, mut problems) = (Vec::new(), Problems::default());
     for entry in entries {
         if snapshots.contains(&entry.device) {
             continue;
         }
+        let used = entry.snapshots.iter().filter_map(|s| s.uuid.clone());
+        let used = used.collect();
         let mut place = entry.mount_point.map(|at| (at, None));
         if place.is_none() {
-            // The system runs from a snapshot, and its volume is not mounted itself.
-            let mut mounted = entry.snapshots.into_iter();
+            // The system runs from a snapshot, and its volume is not mounted itself. At any
+            // other place somebody mounted only a snapshot, to get a file back.
+            let mounted = entry.snapshots.into_iter();
+            let mut mounted = mounted.filter(|s| s.mount_point.as_deref() == Some("/"));
             place = mounted.find_map(|s| Some((s.mount_point?, Some(s.device?))));
         }
         let Some((mount_point, snapshot)) = place.filter(|(at, _)| matters(at)) else {
@@ -237,6 +249,8 @@ fn mounted(answer: &[u8]) -> Result<(Vec<Mounted>, Problems), Error> {
         found.push(Mounted {
             // The UUID stays the same if the devices get other numbers in the meantime.
             asked: snapshot.unwrap_or_else(|| uuid.clone()),
+            has_double: uuids.iter().filter(|one| **one == uuid).count() > 1,
+            used,
             uuid,
             name: entry.name.unwrap_or_default(),
             mount_point,
@@ -354,6 +368,33 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_volume_of_which_only_a_snapshot_is_mounted_is_not_there() {
+        let used = |at: &str| {
+            format!(
+                "<dict>{}{}{}</dict>",
+                field("SnapshotBSD", "disk5s1s1"),
+                field("SnapshotMountPoint", at),
+                field("SnapshotUUID", &uuid(2))
+            )
+        };
+        let answer = |place| {
+            listing(&[
+                entry("disk3s5", Some(DATA), 5, ""),
+                entry("disk5s1", place, 7, &used("/Volumes/Example/back")),
+                entry("disk5s1s1", Some("/Volumes/Example/back"), 9, ""),
+                entry("disk6s1", None, 5, ""),
+            ])
+        };
+        let (found, _) = mounted_of(&answer(None));
+        assert_eq!(found.len(), 1);
+        // Nor is a copy that is not mounted, but nobody can tell them apart.
+        assert!(found[0].has_double);
+        let (found, _) = mounted_of(&answer(Some("/Volumes/Example")));
+        assert_eq!(found[1].used, [uuid(2)]);
+        assert!(!found[1].has_double);
+    }
+
     fn mounted_of(answer: &[u8]) -> (Vec<Mounted>, Problems) {
         mounted(answer).unwrap()
     }
@@ -415,6 +456,8 @@ mod tests {
             mount_point: "/Volumes/Example".into(),
             device: "disk5s1".into(),
             asked: uuid(number),
+            has_double: false,
+            used: Vec::new(),
         };
         let many = (0..20_000).map(|n| Snapshot::new(uuid(n), "\u{1}".repeat(20), None));
         let all = [

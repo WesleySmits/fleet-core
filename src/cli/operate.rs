@@ -440,6 +440,12 @@ fn remedy(task: &Task, run: &RunId, other: Option<&TargetId>) -> Option<String> 
     }
 }
 
+/// These go file by file, and what went before it stopped does not come back.
+fn can_have_lost(task: &Task, step: &StepRecord) -> bool {
+    matches!(task, Task::CleanFolder(_) | Task::RemoveWorktree(_))
+        && step.state == StepState::Failed
+}
+
 /// `other` is the computer that it is about, if that is not this one.
 fn reported(
     report: &OperationReport,
@@ -460,6 +466,9 @@ fn reported(
             Outcome::Done if steps().any(|(task, step)| is_only_told(task, step)) => ENDED,
             Outcome::Done => "done, and read back",
             Outcome::Partly => "done in part",
+            Outcome::NotDone if steps().any(|(task, step)| can_have_lost(task, step)) => {
+                "not done, or only in part"
+            }
             Outcome::NotDone => "not done",
             Outcome::Unknown => "unknown. Of at least one step nobody can tell yet what it did",
         }

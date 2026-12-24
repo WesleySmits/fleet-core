@@ -77,15 +77,14 @@ impl Disks {
     /// The volume with this UUID. A copy of a disk can have the same one, and then
     /// nobody can tell whose snapshots `diskutil` shows.
     fn only(&self, uuid: &str) -> Result<Option<Mounted>, Error> {
-        let volumes = self.volumes()?.0.into_iter();
-        let mut same = volumes.filter(|volume| volume.uuid == uuid);
-        match (same.next(), same.next()) {
-            (_, Some(_)) => {
+        let mut volumes = self.volumes()?.0.into_iter();
+        match volumes.find(|volume| volume.uuid == uuid) {
+            Some(volume) if volume.has_double => {
                 let message = "two volumes have the same UUID, such as a copy of a disk; take \
                                one of them away first";
                 Err(Error::new(ErrorCode::NameConflict, message))
             }
-            (one, None) => Ok(one),
+            one => Ok(one),
         }
     }
 
@@ -121,8 +120,9 @@ impl Disks {
         }
         let (volumes, problems) = self.all(clock)?;
         let mut is_whole = problems.is_empty();
-        let mut all = Vec::new();
+        let (mut all, mut used) = (Vec::new(), Vec::new());
         for (volume, _, held) in volumes {
+            used.extend(volume.used.iter().cloned());
             match held {
                 Ok((snapshots, problems)) => {
                     is_whole &= problems.is_empty();
@@ -133,7 +133,8 @@ impl Disks {
         }
         let mut found = Found::default();
         for what in wanted {
-            match pick(&all, what, is_whole) {
+            let task = pick(&all, what, is_whole);
+            match task.and_then(|task| not_used(&used, &task.uuid).map(|()| task)) {
                 Ok(task) => {
                     let task = Task::DeleteSnapshot(task);
                     if !found.steps.contains(&task) {
@@ -150,7 +151,9 @@ impl Disks {
     }
 
     pub(crate) fn check_delete(&self, planned: &SnapshotTask) -> Result<Ready, Error> {
-        let all = self.complete(&self.same(&planned.volume)?)?;
+        let volume = self.same(&planned.volume)?;
+        not_used(&volume.used, &planned.uuid)?;
+        let all = self.complete(&volume)?;
         match all.iter().find(|one| one.uuid == planned.uuid) {
             Some(one) if one.name == planned.name => Ok(Ready::Yes),
             Some(_) => Err(outdated("this snapshot has another name now")),
@@ -185,8 +188,10 @@ impl Disks {
         let volumes = self.volumes()?.0;
         tool::first(&[&self.tmutil])?;
         let place = |at: &str| volumes.iter().find(|volume| volume.mount_point == at);
-        // An older Mac has everything on one volume.
-        let volume = place(DATA).or_else(|| place("/")).ok_or_else(|| {
+        // An older Mac has everything on one volume, and does not run from a snapshot. On any
+        // other a very busy `diskutil` can leave out where the files of the users are.
+        let whole = || place("/").filter(|volume| volume.asked == volume.uuid);
+        let volume = place(DATA).or_else(whole).ok_or_else(|| {
             let message = "Fleet cannot find the volume with the files of the users";
             Error::new(ErrorCode::Unreadable, message)
         })?;
@@ -282,6 +287,15 @@ fn change(tool: Tool, by_hand: &str, beat: &mut dyn FnMut()) -> Result<String, E
         }
     };
     Err(Error::new(code, message))
+}
+
+/// Somebody can be getting files back from one that is mounted.
+fn not_used(used: &[String], uuid: &str) -> Result<(), Error> {
+    if !used.iter().any(|one| one == uuid) {
+        return Ok(());
+    }
+    let message = "this snapshot is mounted, so something uses it; unmount it first";
+    Err(Error::new(ErrorCode::NotPermitted, message))
 }
 
 /// The snapshot with this UUID, if Fleet may remove it.

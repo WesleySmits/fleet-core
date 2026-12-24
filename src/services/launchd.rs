@@ -25,11 +25,11 @@ pub fn user() -> Result<Found, Nobody> {
     }
 }
 
-/// One that is in both counts once, as it runs.
+/// One that is in both counts once: as it runs, or else as it went wrong.
 fn joined(mut services: Vec<Service>, others: Vec<Service>) -> Vec<Service> {
     for other in others {
         match services.iter_mut().find(|known| known.name == other.name) {
-            Some(known) if known.pid.is_none() && other.pid.is_some() => *known = other,
+            Some(known) if other.state < known.state => *known = other,
             Some(_) => {}
             None => services.push(other),
         }
@@ -113,20 +113,33 @@ mod tests {
     fn a_service_of_both_sessions_counts_once() {
         let service = |name: &str, pid: Option<u32>| Service {
             name: name.into(),
-            state: ServiceState::Idle,
+            state: match pid {
+                Some(_) => ServiceState::Running,
+                None => ServiceState::Idle,
+            },
             origin: Origin::Other,
             pid,
             last_exit: None,
         };
-        let windows = vec![service("a", None), service("b", Some(1))];
+        let failed = || Service {
+            state: ServiceState::Failed,
+            ..service("d", None)
+        };
+        let windows = vec![
+            service("a", None),
+            service("b", Some(1)),
+            service("d", None),
+        ];
         let always = vec![
             service("a", Some(2)),
             service("b", None),
             service("c", None),
+            failed(),
         ];
         let all = [
             service("a", Some(2)),
             service("b", Some(1)),
+            failed(),
             service("c", None),
         ];
         assert_eq!(joined(windows, always), all);
