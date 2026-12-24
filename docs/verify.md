@@ -33,10 +33,10 @@ These numbers come from the program itself, which names the oldest system that i
 3. It puts the program at `~/.local/bin/fleet`, in one step: you have the old program or the new one, never half of one.
 4. If typing `fleet` would not find it, it adds one line to the file that your shell reads for every new window: `.zshrc` for zsh, `.bashrc` for bash on Linux, and `.bash_profile`, `.bash_login` or `.profile` for bash on a Mac. The line ends with `# added by Fleet Core` and is added once.
 
-If something is wrong, it says so in one sentence and leaves everything as it was, also after Ctrl-C. It never uses `sudo`.
+If something is wrong, it says so and changes nothing, also after Ctrl-C. At most an empty folder `~/.local/bin` stays. It never uses `sudo`, and stops if you do. If it is killed or the computer goes off, a folder `~/.local/bin/.fleet-install.*` can stay behind. You can delete that.
 
 - **Something else named `fleet` stays.** There are other programs with that name. If one is at `~/.local/bin/fleet`, the installer stops. If one is somewhere else and comes first, the installer says where, and does not touch your startup file.
-- **A startup file that is a link stays as it is,** and so does one that cannot be written, or that of another shell. Then the installer says what you can do yourself.
+- **A startup file that is a link stays as it is,** and so does one that cannot be written or found, or that of another shell. Then the installer says what you can do yourself.
 
 To read it before you run it, download it first:
 
@@ -46,12 +46,7 @@ less install.sh
 sh install.sh
 ```
 
-Two settings go before `sh`, as in `curl ... | FLEET_INSTALL_NO_PATH=1 sh`:
-
-| Setting | Meaning |
-| --- | --- |
-| `FLEET_INSTALL_NO_PATH=1` | Leave my startup file alone |
-| `FLEET_INSTALL_FROM=URL` | Take the files from this folder, which starts with `https://` or `file://`. The checksum is compared there too |
+With `curl ... | FLEET_INSTALL_NO_PATH=1 sh` it leaves your startup file alone.
 
 ## Without the installer
 
@@ -80,15 +75,18 @@ It does **not** prove who made it. Somebody who can replace the file can replace
 
 ## Check where it comes from
 
-GitHub signs a statement for each file of a release: which repository, which commit and which workflow made it. With [the GitHub command line](https://cli.github.com), after `gh auth login`, you can check that for a file that you downloaded:
+GitHub signs a statement for each file of a release: which repository, tag and workflow made it. With [the GitHub command line](https://cli.github.com), after `gh auth login`, you can check that for a file that you downloaded. Give the version that you expect:
 
 ```sh
-gh attestation verify fleet-0.1.0-macos-arm64.tar.gz --repo WesleySmits/fleet-core
+gh attestation verify fleet-0.1.0-macos-arm64.tar.gz \
+  --repo WesleySmits/fleet-core \
+  --signer-workflow WesleySmits/fleet-core/.github/workflows/release.yml \
+  --source-ref refs/tags/v0.1.0
 ```
 
 That works for `install.sh` and `SHA256SUMS` too, but not for the unpacked program. The installer does not do this check, because most people do not have `gh`.
 
-It proves that the file was built on a computer of GitHub from a commit in this repository, and not replaced later. It does not prove that the source at that commit is good.
+It proves that the release workflow of this repository signed exactly these bytes, when it ran for that tag. Leave out the last two lines, and it also accepts what another workflow or branch signed, or an older release under a new name. It does not prove that the source is good: whoever may push a tag to this repository can have files signed like this.
 
 You can check more if you know Rust. The same commit gives the same bytes in any folder, if the compiler, the linker and the system are the same too. You need Rust with its sources (`rustup component add rust-src`) and `jq`, and on Linux also `objdump` and `shasum`. This makes the file for your system again, in a folder that must not exist yet:
 
@@ -100,7 +98,7 @@ ci/package.sh target/files
 
 Apple does not know this program: it is not signed with a developer account and not notarised, which means that Apple did not check it.
 
-**With the installer you get no warning.** macOS only stops a program with the mark of a download, and `curl` does not give that mark. So macOS does not check the program for you either. A Mac that somebody manages for you can have stricter rules.
+**With the installer you get no warning.** macOS only stops a program with the mark of a download, and `curl` does not give that mark. So no warning does not mean that Apple checked the program. A Mac that somebody manages for you can have stricter rules.
 
 **A browser does mark what it downloads,** and the mark stays on the program when you unpack it. macOS then refuses to start it, and says that it cannot check whether it is free of malware. That is a message about a missing signature. It does not mean that something was found. The easiest way out is the installer. If the checksum is right and you trust the place that the file came from, you can also allow this one program: open System Settings, go to Privacy & Security, and choose Open Anyway next to the message about `fleet`. Never turn this protection off for the whole computer.
 
@@ -120,8 +118,8 @@ Your own texts in `~/.config/fleet` are not in there. Keep them, or delete them 
 This is for whoever maintains this repository.
 
 1. Set `version` in `Cargo.toml` and let that go to `main`.
-2. Push a tag with the same version, such as `v0.1.0`. [The workflow](../.github/workflows/release.yml) stops if they differ. Otherwise it builds both files, installs them on clean computers, has GitHub sign where they come from, and makes a draft.
-3. Read the draft on GitHub and publish it. Until then nobody else sees it, and the installer still gives the release before.
+2. If there is a draft of the same version already, delete it first. Then push a tag with the same version, such as `v0.1.0`. [The workflow](../.github/workflows/release.yml) stops if they differ, if the tag moves in the meantime, or if its commit is not in `main`. Otherwise it builds both files, installs them on clean computers, has GitHub sign where they come from, and makes a draft.
+3. Read the draft on GitHub and publish it. Until then nobody else sees it, and the installer still gives the release before. A version with a `-`, such as `v1.0.0-rc.1`, is marked as a prerelease, and the installer never gives that.
 
 **Turn on immutable releases before the first one** (Settings, then Releases). A published release and its tag can then not change any more, and `gh release verify v0.1.0` checks that. A draft can still change.
 

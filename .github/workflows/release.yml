@@ -40,11 +40,17 @@ jobs:
       contents: write # the draft
       id-token: write # who signs the attestation: this workflow
       attestations: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ github.ref_name }}
     steps:
+      - name: The tag did not move, and its commit is in main
+        run: |
+          [ "$(gh api "repos/$GH_REPO/commits/tags/$TAG" --jq .sha)" = "$GITHUB_SHA" ]
+          [ "$(gh api "repos/$GH_REPO/compare/main...$GITHUB_SHA" --jq .ahead_by)" = 0 ]
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
       - name: Put the files together, with one list of checksums
-        env:
-          TAG: ${{ github.ref_name }}
         run: |
           mkdir release
           mv "package-linux/fleet-${TAG#v}-linux-x86_64.tar.gz" package-linux/install.sh release/
@@ -57,11 +63,9 @@ jobs:
         with:
           subject-path: release/*
       - name: Make the draft
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          TAG: ${{ github.ref_name }}
-        run: >
-          gh release create "$TAG" --draft --verify-tag --title "Fleet ${TAG#v}"
-          --notes "[How to install, check and remove Fleet](https://github.com/$GH_REPO/blob/$TAG/docs/verify.md)"
-          release/*
+        run: |
+          # A version such as 1.0.0-rc.1 must not become the one that the installer gives.
+          kind=(); case $TAG in *-*) kind=(--prerelease) ;; esac
+          gh release create "$TAG" --draft --verify-tag "${kind[@]}" --title "Fleet ${TAG#v}" \
+            --notes "[How to install, check and remove Fleet](https://github.com/$GH_REPO/blob/$TAG/docs/verify.md)" \
+            release/*

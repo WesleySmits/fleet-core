@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Runs install.sh against made-up releases in a local folder, with a throwaway home
-# folder. Whatever is refused must leave that folder exactly as it was. Takes seconds.
+# folder. Whatever is refused must change nothing in that folder. Takes seconds.
 set -euo pipefail
 install=$(cd "$(dirname "$0")/.." && pwd)/install.sh
 scratch=$(mktemp -d)
@@ -58,9 +58,10 @@ pack() {
   sums
 }
 
+# With ~/.local/bin, because the installer may leave that behind when it is empty.
 fresh() {
   rm -rf "$home"
-  mkdir "$home"
+  mkdir -p "$home/.local/bin"
   system Darwin arm64
   release 2.0.0
 }
@@ -68,7 +69,7 @@ fresh() {
 # Usage: run [NAME=VALUE...]
 run() {
   : >"$scratch/started"
-  env -u ZDOTDIR -u FLEET_INSTALL_NO_PATH HOME="$home" PATH="$bin:/usr/bin:/bin:/usr/sbin:/sbin" \
+  env -u ZDOTDIR -u SUDO_USER -u FLEET_INSTALL_NO_PATH HOME="$home" PATH="$bin:/usr/bin:/bin:/usr/sbin:/sbin" \
     SHELL=/bin/zsh TMPDIR="$scratch/tmp" FLEET_INSTALL_FROM="file://$releases" "$@" sh <"$install" >"$scratch/said" 2>&1
 }
 
@@ -116,6 +117,7 @@ lines() { grep -cxF "$line" "$home/$1" || :; }
 # --- What works ---
 
 fresh
+rm -r "$home/.local"
 printf 'alias ll="ls -l"' >"$home/.zshrc"
 installs 2.0.0 "a fresh installation"
 says "New windows find it, because of a line in $home/.zshrc"
@@ -130,6 +132,13 @@ release 2.1.0
 installs 2.1.0 "a newer version" PATH="$home/.local/bin:$bin:/usr/bin:/bin:/usr/sbin:/sbin"
 [ "$(tail -n 1 "$scratch/said")" = "Type next: fleet share" ] || fail "it does not say what is next"
 ! grep -q PATH "$scratch/said" || fail "it speaks of PATH when that is right"
+echo "# $line" >"$home/.zshrc"
+installs 2.1.0 "PATH is only right in this window" PATH="$home/.local/bin:$bin:/usr/bin:/bin:/usr/sbin:/sbin"
+says "If a new window does not find it, add this line to $home/.zshrc: ${line% # *}"
+[ "$(lines .zshrc)" = 0 ] || fail "the line was added although this window finds fleet"
+installs 2.1.0 "the line is there as a comment"
+installs 2.1.0 "the line is there as a comment and as a line"
+[ "$(lines .zshrc)" = 1 ] || fail "with a comment, the line has to be added once"
 
 fresh
 fake fleet "touch '$scratch/stranger'"
@@ -146,18 +155,42 @@ says "Type next: ~/.local/bin/fleet share"
 fresh
 installs 2.0.0 "a shell that is not known" SHELL=/usr/bin/fish
 [ "$(ls -A "$home")" = .local ] || fail "a startup file was made for an unknown shell"
+says "fish_add_path ~/.local/bin"
+fresh
+echo 'ZDOTDIR=$HOME/zsh' >"$home/.zshenv"
+installs 2.0.0 "a folder for zsh that only zsh knows"
+[ ! -e "$home/.zshrc" ] || fail "zsh does not read this .zshrc"
+says "add this line to the startup file of your shell"
+fresh
+mkdir "$home/zsh"
+installs 2.0.0 "another folder for zsh" ZDOTDIR="$home/zsh"
+[ "$(lines zsh/.zshrc)" = 1 ] || fail "zsh does not read this line"
 
 fresh
 echo "# mine" >"$home/settings"
 ln -s settings "$home/.zshrc"
 installs 2.0.0 "a startup file that is a link"
 [ "$(cat "$home/settings")" = "# mine" ] && [ -h "$home/.zshrc" ] || fail "a linked startup file was changed"
-says "$home/.zshrc was left alone"
+says "no startup file was changed. To change that, add this line to $home/.zshrc"
 fresh
 echo "# mine" >"$home/.zshrc"
 chmod 400 "$home/.zshrc"
 installs 2.0.0 "a startup file that cannot be written"
-says "$home/.zshrc was left alone"
+says "no startup file was changed. To change that, add this line to $home/.zshrc"
+
+# As on a full disk: a file can have 8 KiB, and not a byte more. macOS does not stop
+# somebody who adds to a file, so there the startup file is not tried.
+full() { (trap '' XFSZ && ulimit -f 8 && run); }
+if [ "$(uname)" = Linux ]; then
+  fresh
+  head -c 8180 /dev/zero | tr '\0' '#' >"$home/.zshrc"
+  echo >>"$home/.zshrc"
+  full || fail "no room for the line: not installed"
+  [ "$(wc -c <"$home/.zshrc")" -gt 8181 ] || fail "nothing of the line was written, so this tests nothing"
+  says "Adding a line to $home/.zshrc went wrong. Look at the end of that file."
+  says "Type next: ~/.local/bin/fleet share"
+  count=$((count + 1))
+fi
 
 fresh
 installs 2.0.0 "bash on a Mac" SHELL=/bin/bash
@@ -184,6 +217,11 @@ for computer in "Darwin x86_64" "Linux aarch64" "Linux x86_64 0 1" "MINGW64_NT-1
 done
 system Darwin arm64
 refuses "without sudo" "the home folder of somebody else" HOME=/usr
+fake id "echo 0"
+refuses "without sudo" "sudo with the home folder of root" SUDO_USER=alice
+installs 2.0.0 "root without sudo"
+rm "$bin/id"
+fresh
 refuses "has to start with https://" "a download that is not protected" FLEET_INSTALL_FROM=http://example.com
 
 fresh
@@ -212,7 +250,7 @@ release 2.0.0
 made=$scratch/made/fleet-2.0.0-macos-arm64
 mv "$made" "$scratch/made/elsewhere"
 pack elsewhere
-refuses "does not contain Fleet" "a program in another folder"
+refuses "could not be unpacked" "a program in another folder"
 mv "$scratch/made/elsewhere" "$made"
 cp "$made/fleet" "$home/a program"
 mv "$made/fleet" "$scratch/made/fleet"
@@ -227,6 +265,13 @@ program 1.9.0 macos-arm64 >"$made/fleet"
 pack fleet-2.0.0-macos-arm64
 refuses "does not start here" "a program that says another version"
 
+head -c 100000 /dev/zero >>"$made/fleet"
+pack fleet-2.0.0-macos-arm64
+! full || fail "no room for the program: not refused"
+says "could not be unpacked"
+grep -qi "too large\|wrote only\|write" "$scratch/said" || fail "it hides what tar says"
+[ -z "$(ls -A "$home/.local/bin")" ] || fail "no room for the program: something was left behind"
+
 # Only the program is unpacked, wherever the rest wants to go.
 fresh
 echo planted >"$scratch/made/planted"
@@ -236,7 +281,6 @@ installs 2.0.0 "an archive with paths that lead out"
 [ ! -e "$scratch/made/planted" ] || fail "a file was unpacked outside its folder"
 
 fresh
-mkdir -p "$home/.local/bin"
 echo "touch '$scratch/stranger'" >"$home/.local/bin/fleet"
 chmod +x "$home/.local/bin/fleet"
 refuses "is not a program of Fleet Core" "a fleet of somebody else"
@@ -252,6 +296,7 @@ mkdir "$home/.local/bin/fleet"
 refuses "is not a program of Fleet Core" "a folder"
 
 fresh
+rm -r "$home/.local"
 chmod 500 "$home"
 refuses "cannot be made" "a home folder that cannot be written"
 chmod 700 "$home"
@@ -263,6 +308,7 @@ chmod 700 "$home/.local/bin"
 # --- What stops halfway ---
 
 fresh
+rm -r "$home/.local"
 text=$(cat "$install") part=
 while IFS= read -r next; do
   # At the end of a line, and in the middle of the next one.
@@ -273,6 +319,37 @@ while IFS= read -r next; do
   part+=$next$'\n'
 done <<<"$text"
 [ -z "$(ls -A "$home")" ] || fail "a part of install.sh does something"
+
+# A server that goes silent. Only the 30 seconds are made 1 here, and curl gets http.
+cat >"$scratch/silent" <<'TEXT'
+use IO::Socket::INET;
+my $server = IO::Socket::INET->new(LocalAddr => "127.0.0.1", Listen => 1) or die;
+open my $port, ">", "$ARGV[0].new"; print $port $server->sockport; close $port;
+rename "$ARGV[0].new", $ARGV[0];
+alarm 20;
+my $client = $server->accept; <$client>;
+print $client "HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n\r\nabc"; $client->flush;
+sleep 20;
+TEXT
+perl "$scratch/silent" "$scratch/port" &
+server=$!
+until [ -s "$scratch/port" ]; do kill -0 "$server" && sleep 0.1; done
+cat >"$bin/curl" <<TEXT
+#!/usr/bin/env bash
+case \$* in *tar.gz)
+  set -- "\${@/#=file/=http}"
+  set -- "\${@/#30/1}"
+  set -- "\${@/#file:*/http://127.0.0.1:$(cat "$scratch/port")/}" --noproxy '*' ;;
+esac
+exec /usr/bin/curl "\$@"
+TEXT
+chmod +x "$bin/curl"
+fresh
+refuses "could not be downloaded" "a server that goes silent"
+says "too slow"
+kill "$server"
+wait "$server" 2>/dev/null || :
+rm "$bin/curl"
 
 # A download that never ends. Ctrl-C goes to everything in the terminal, so this does too.
 rm "$file" && mkfifo "$file"
@@ -290,7 +367,7 @@ for signal in HUP:129 INT:130 TERM:143; do
   job=$!
   # Waits until curl has opened the file.
   exec 3>"$file"
-  [ -n "$(ls -A "$home")" ] || fail "nothing was going on yet"
+  [ -n "$(ls -A "$home/.local/bin")" ] || fail "nothing was going on yet"
   kill -s "${signal%:*}" -- "-$job"
   # Ends the download for whoever is still there. That is so if this test itself was
   # started with &, because Ctrl-C is ignored then.
@@ -298,7 +375,7 @@ for signal in HUP:129 INT:130 TERM:143; do
   status=0
   wait "$job" 2>/dev/null || status=$?
   [ "$status" = "${signal#*:}" ] || fail "$signal: it ended with $status"
-  [ -z "$(ls -A "$home")" ] || fail "$signal: something was left behind"
+  [ -z "$(ls -A "$home/.local/bin")" ] || fail "$signal: something was left behind"
   count=$((count + 1))
 done
 set +m

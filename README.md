@@ -4,7 +4,7 @@ An open source control centre for developers to manage their computers, developm
 
 Fleet Core is in early development. Nothing here is ready for use yet.
 
-## Build
+## Install
 
 There is no release yet. From the first one on, this line installs Fleet, and the same line brings it up to date:
 
@@ -13,6 +13,8 @@ curl -fsSL https://github.com/WesleySmits/fleet-core/releases/latest/download/in
 ```
 
 It runs on Macs with Apple Silicon and on Linux x86-64. [What it does, how to check it and how to remove Fleet](docs/verify.md).
+
+## Build
 
 Fleet is one program without a runtime, service or account. You can also build it yourself, with Rust 1.99:
 

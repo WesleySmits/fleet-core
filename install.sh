@@ -5,12 +5,14 @@
 #
 # It puts one file at ~/.local/bin/fleet, and adds one line to the startup file of
 # your shell if new windows would not find it there. If anything is wrong, it stops
-# and leaves everything as it was. More in docs/verify.md.
+# and changes nothing. More in docs/verify.md.
 #
 # FLEET_INSTALL_NO_PATH=1   leaves the startup file alone
 # FLEET_INSTALL_FROM=URL    takes the files from another https:// or file:// folder
 
 set -eu
+
+docs=https://github.com/WesleySmits/fleet-core/blob/main/docs/verify.md
 
 # Nothing runs before the last line, so half a download does nothing.
 main() {
@@ -22,20 +24,19 @@ main() {
     esac
     # With sudo, files of another user would come in this home folder. -O and -ef are not
     # in POSIX, but every sh of these systems has them.
-    [ -O "${HOME:-}" ] || stop "The home folder is not yours. Run this as yourself, without sudo."
+    [ -O "${HOME:-}" ] && { [ "$(id -u)" -ne 0 ] || [ -z "${SUDO_USER:-}" ]; } ||
+        stop "Run this as yourself, without sudo, and with your own home folder."
     platform=$(platform)
     [ -n "$platform" ] ||
         stop "It runs on Macs with Apple Silicon, and on 64-bit Intel or AMD computers with a Linux that has glibc. This is $(uname -sm)."
 
     bin=$HOME/.local/bin
     program=$bin/fleet
-    made='' scratch='' installed=''
-    trap clean_up EXIT
+    scratch=''
+    trap '[ -z "$scratch" ] || rm -rf "$scratch"' EXIT
     trap 'exit 129' HUP
     trap 'exit 130' INT
     trap 'exit 143' TERM
-    [ -d "$HOME/.local" ] || made=.local
-    [ -d "$bin" ] || made="$made bin"
     mkdir -p "$bin" 2>/dev/null || stop "$bin cannot be made."
     # In the same folder, so that the last step is one rename.
     scratch=$(mktemp -d "$bin/.fleet-install.XXXXXX" 2>/dev/null) || stop "$bin cannot be written."
@@ -55,19 +56,18 @@ main() {
         stop "$file is not the file that its checksum was made from. Try again later."
 
     # To standard output, so that nothing in the archive can choose where it is written.
-    tar -xzOf "$scratch/$file" "$folder/fleet" >"$scratch/fleet" 2>/dev/null && is_ours "$scratch/fleet" ||
-        stop "$file does not contain Fleet."
+    tar -xzOf "$scratch/$file" "$folder/fleet" >"$scratch/fleet" || stop "$file could not be unpacked."
+    is_ours "$scratch/fleet" || stop "$file does not contain Fleet."
     chmod 755 "$scratch/fleet"
     case $("$scratch/fleet" version) in
     "fleet $version ("*" $platform)") ;;
-    *) stop "The program does not start here. docs/verify.md says which systems it needs." ;;
+    *) stop "The program does not start here. Which systems it needs: $docs" ;;
     esac
 
     if [ -h "$program" ] || { [ -e "$program" ] && ! is_ours "$program"; }; then
         stop "$program is already there and is not a program of Fleet Core. Move it away and try again."
     fi
     mv -f "$scratch/fleet" "$program" || stop "$program cannot be written."
-    installed=yes
     echo "Installed Fleet $version at $program"
     say_next
 }
@@ -75,13 +75,6 @@ main() {
 stop() {
     echo "Fleet was not installed. $1" >&2
     exit 1
-}
-
-clean_up() {
-    [ -z "$scratch" ] || rm -rf "$scratch"
-    [ -z "$installed" ] || return 0
-    case $made in *bin) rmdir "$bin" 2>/dev/null || : ;; esac
-    case $made in .local*) rmdir "$HOME/.local" 2>/dev/null || : ;; esac
 }
 
 platform() {
@@ -93,8 +86,9 @@ platform() {
     esac
 }
 
+# Gives up after half a minute without a byte.
 download() {
-    curl -fsSL --proto "$scheme" --connect-timeout 20 -o "$scratch/$1" "$from/$1" ||
+    curl -fsSL --proto "$scheme" --connect-timeout 20 --speed-limit 1 --speed-time 30 -o "$scratch/$1" "$from/$1" ||
         stop "$from/$1 could not be downloaded."
 }
 
@@ -108,37 +102,42 @@ is_ours() {
     [ -f "$1" ] && LC_ALL=C grep -aqF 'fleet.run-report' "$1" 2>/dev/null
 }
 
-# At most two lines.
+# At most two lines. The PATH of this process says little about that of a new window:
+# a program that started this can have its own.
 say_next() {
-    found=$(command -v fleet) || found=''
-    if [ "$found" -ef "$program" ]; then
-        echo "Type next: fleet share"
-        return
-    elif [ -n "$found" ]; then
-        echo "Typing fleet starts another program, which comes first in PATH: $found"
-        echo "Type next: ~/.local/bin/fleet share"
-        return
-    fi
-    # Later windows need this line, and so does the one that is open now.
     line='export PATH="$HOME/.local/bin:$PATH"'
     startup=$(startup_file)
-    if [ -n "${FLEET_INSTALL_NO_PATH:-}" ] || [ -z "$startup" ]; then
-        echo "Your shell does not look in ~/.local/bin yet. Add that folder to PATH."
-        echo "Type next: ~/.local/bin/fleet share"
-    elif add_line; then
+    case ${SHELL:-} in
+    */fish) how="type: fish_add_path ~/.local/bin" ;;
+    */zsh | */bash) how="add this line to ${startup:-the startup file of your shell}: $line" ;;
+    *) how="add ~/.local/bin to PATH in the startup file of your shell" ;;
+    esac
+    found=$(command -v fleet) || found=''
+    next='~/.local/bin/fleet share'
+    if [ "$found" -ef "$program" ]; then
+        has_line || echo "If a new window does not find it, $how"
+        next='fleet share'
+    elif [ -n "$found" ]; then
+        echo "Typing fleet starts another program, which comes first in PATH: $found"
+    elif has_line || { can_add_line && add_line; }; then
         echo "New windows find it, because of a line in $startup. In this window, type first: $line"
-        echo "Type next: fleet share"
+        next='fleet share'
+    elif can_add_line; then
+        echo "Adding a line to $startup went wrong. Look at the end of that file. This has to be there: $line"
     else
-        echo "$startup was left alone. Add this line to it, and type it here too: $line"
-        echo "Type next: fleet share"
+        echo "New windows do not find it yet, and no startup file was changed. To change that, $how"
     fi
+    echo "Type next: $next"
 }
 
-# The file that the shell of the user reads for every new terminal window. Nothing
-# for a shell that is not known here.
+# The file that the shell of the user reads for every new terminal window. Nothing if
+# that is not known.
 startup_file() {
     case ${SHELL:-} in
-    */zsh) echo "${ZDOTDIR:-$HOME}/.zshrc" ;;
+    */zsh)
+        # Without export, only zsh itself knows which folder .zshenv chooses.
+        [ -z "${ZDOTDIR:-}" ] && grep -qs ZDOTDIR "$HOME/.zshenv" || echo "${ZDOTDIR:-$HOME}/.zshrc"
+        ;;
     */bash)
         # A Mac opens login shells. Those read only the first of these that is there.
         if [ "$platform" = macos-arm64 ]; then
@@ -154,14 +153,19 @@ startup_file() {
     esac
 }
 
-# Once. A link often leads into a repository with settings, which is not ours to change.
+has_line() {
+    [ -n "$startup" ] && grep -v '^[[:space:]]*#' "$startup" 2>/dev/null | grep -qF "$line"
+}
+
+# A link often leads into a repository with settings, which is not ours to change.
+can_add_line() {
+    [ -z "${FLEET_INSTALL_NO_PATH:-}" ] && [ -n "$startup" ] && [ ! -h "$startup" ] &&
+        { true >>"$startup"; } 2>/dev/null
+}
+
 add_line() {
-    [ ! -h "$startup" ] || return 1
-    ! grep -qF "$line" "$startup" 2>/dev/null || return 0
-    {
-        [ -z "$(tail -c 1 "$startup")" ] || echo >>"$startup"
+    { [ -z "$(tail -c 1 "$startup")" ] || echo >>"$startup"; } &&
         echo "$line # added by Fleet Core" >>"$startup"
-    } 2>/dev/null
 }
 
 main

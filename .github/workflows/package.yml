@@ -10,6 +10,7 @@ on:
     paths:
       - ci/package.sh
       - ci/package-test.sh
+      - install.sh
       - .github/workflows/package.yml
 
 permissions:
