@@ -79,12 +79,8 @@ impl Disks {
     fn only(&self, uuid: &str) -> Result<Option<Mounted>, Error> {
         let mut volumes = self.volumes()?.0.into_iter();
         match volumes.find(|volume| volume.uuid == uuid) {
-            Some(volume) if volume.has_double => {
-                let message = "two volumes have the same UUID, such as a copy of a disk; take \
-                               one of them away first";
-                Err(Error::new(ErrorCode::NameConflict, message))
-            }
-            one => Ok(one),
+            Some(volume) => not_double(&volume).map(|()| Some(volume)),
+            None => Ok(None),
         }
     }
 
@@ -120,13 +116,12 @@ impl Disks {
         }
         let (volumes, problems) = self.all(clock)?;
         let mut is_whole = problems.is_empty();
-        let (mut all, mut used) = (Vec::new(), Vec::new());
-        for (volume, _, held) in volumes {
-            used.extend(volume.used.iter().cloned());
+        let mut all = Vec::new();
+        for (volume, _, held) in &volumes {
             match held {
                 Ok((snapshots, problems)) => {
                     is_whole &= problems.is_empty();
-                    all.extend(snapshots.into_iter().map(|one| (at(&volume), one)));
+                    all.extend(snapshots.iter().map(|one| (at(volume), one.clone())));
                 }
                 Err(_) => is_whole = false,
             }
@@ -134,7 +129,16 @@ impl Disks {
         let mut found = Found::default();
         for what in wanted {
             let task = pick(&all, what, is_whole);
-            match task.and_then(|task| not_used(&used, &task.uuid).map(|()| task)) {
+            let task = task.and_then(|task| {
+                for (volume, ..) in &volumes {
+                    if volume.uuid == task.volume.uuid {
+                        not_double(volume)?;
+                        not_used(volume, &task.uuid)?;
+                    }
+                }
+                Ok(task)
+            });
+            match task {
                 Ok(task) => {
                     let task = Task::DeleteSnapshot(task);
                     if !found.steps.contains(&task) {
@@ -152,7 +156,7 @@ impl Disks {
 
     pub(crate) fn check_delete(&self, planned: &SnapshotTask) -> Result<Ready, Error> {
         let volume = self.same(&planned.volume)?;
-        not_used(&volume.used, &planned.uuid)?;
+        not_used(&volume, &planned.uuid)?;
         let all = self.complete(&volume)?;
         match all.iter().find(|one| one.uuid == planned.uuid) {
             Some(one) if one.name == planned.name => Ok(Ready::Yes),
@@ -195,6 +199,7 @@ impl Disks {
             let message = "Fleet cannot find the volume with the files of the users";
             Error::new(ErrorCode::Unreadable, message)
         })?;
+        not_double(volume)?;
         let snapshots = of_time_machine(&self.complete(volume)?);
         let mut found = Found::default();
         if snapshots.is_empty() {
@@ -289,9 +294,20 @@ fn change(tool: Tool, by_hand: &str, beat: &mut dyn FnMut()) -> Result<String, E
     Err(Error::new(code, message))
 }
 
+/// A copy of a disk can have the same UUID, and then nobody can tell whose snapshots
+/// `diskutil` shows.
+fn not_double(volume: &Mounted) -> Result<(), Error> {
+    if !volume.has_double {
+        return Ok(());
+    }
+    let message = "two volumes have the same UUID, such as a copy of a disk; take one of them \
+                   away first";
+    Err(Error::new(ErrorCode::NameConflict, message))
+}
+
 /// Somebody can be getting files back from one that is mounted.
-fn not_used(used: &[String], uuid: &str) -> Result<(), Error> {
-    if !used.iter().any(|one| one == uuid) {
+fn not_used(volume: &Mounted, uuid: &str) -> Result<(), Error> {
+    if !volume.used.iter().any(|one| one == uuid) {
         return Ok(());
     }
     let message = "this snapshot is mounted, so something uses it; unmount it first";

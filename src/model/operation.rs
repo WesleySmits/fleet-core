@@ -102,8 +102,11 @@ impl Wish {
         let steps = proposal.operation.iter().flat_map(|o| &o.body.steps);
         let steps: Vec<_> = steps.collect();
         let refused = |what: &str| proposal.refused.iter().any(|r| r.what == what);
-        let is_answered =
-            |what: &String, one: Self| refused(what) || steps.iter().any(|task| one.covers(task));
+        // Two things with the name of one that was asked for are one too many.
+        let is_answered = |what: &String, one: Self| {
+            let count = steps.iter().filter(|task| one.covers(task)).count();
+            count == 1 || count == 0 && refused(what)
+        };
         let is_whole = match self {
             Self::StopContainers { containers } => containers.iter().all(|what| {
                 let containers = vec![what.clone()];
@@ -125,16 +128,8 @@ impl Wish {
                 is_answered(&what.to_string(), Self::RemoveWorktrees { worktrees })
             }),
         };
-        let most = match self {
-            Self::StopContainers { containers } => containers.len(),
-            Self::DeleteSnapshots { snapshots } => snapshots.len(),
-            Self::CleanFolders { paths } => paths.len(),
-            Self::RemoveWorktrees { worktrees } => worktrees.len(),
-            _ => 1,
-        };
         let message = match is_whole {
-            // Two things with the name of one that was asked for are one too many.
-            _ if steps.len() > most || !steps.iter().all(|task| self.covers(task)) => {
+            _ if !steps.iter().all(|task| self.covers(task)) => {
                 "the computer there plans something else than it was asked"
             }
             true => return Ok(()),
@@ -878,18 +873,32 @@ mod tests {
             panic!()
         };
         step.id = "b".repeat(64);
-        let wish = Wish::StopContainers {
-            containers: vec!["example-web".into()],
-        };
-        let check = |steps| {
-            wish.check(&Proposal {
+        let check = |names: &[&str], refused: &[&str], steps| {
+            let containers = names.iter().map(|name| name.to_string()).collect();
+            let refused = refused.iter().map(|name| Refused {
+                what: name.to_string(),
+                error: Error::new(ErrorCode::InvalidValue, "example"),
+            });
+            let proposal = Proposal {
                 operation: Some(operation(steps)),
-                refused: Vec::new(),
-            })
+                refused: refused.collect(),
+            };
+            let checked = Wish::StopContainers { containers }.check(&proposal);
+            checked.map_err(|e| e.code)
         };
-        assert!(check(vec![one.clone()]).is_ok());
-        let error = check(vec![one, two]).unwrap_err();
-        assert_eq!(error.code, ErrorCode::InvalidMessage);
+        let (web, id) = ("example-web", "a".repeat(12));
+        for names in [&[web][..], &[web, web], &[web, &id]] {
+            assert_eq!(check(names, &[], vec![one.clone()]), Ok(()));
+        }
+        let both = vec![one, two];
+        for (names, refused) in [
+            (&[web][..], &[][..]),
+            (&[web, web], &[]),
+            (&[web, "db"], &["db"]),
+        ] {
+            let checked = check(names, refused, both.clone());
+            assert_eq!(checked, Err(ErrorCode::InvalidMessage), "{names:?}");
+        }
     }
 
     fn uuid(number: u8) -> String {

@@ -137,13 +137,14 @@ impl Work<'_> {
         };
         let report = operate::carry_out(&store, &hands, approval, &clock, tell)?;
         let run = &approval.run;
-        if pair::find(self.root, self.pairing)?.is_none() {
+        let paired = pair::find(self.root, self.pairing);
+        if let Err(e) = paired.and_then(|pairing| pairing.ok_or_else(not_paired)) {
             let steps = report.course.iter().flat_map(|course| &course.steps);
             let mut states = steps.map(|step| step.state);
             let not_begun = |state| matches!(state, StepState::Waiting | StepState::Blocked);
             return Err(match states.all(not_begun) {
-                true => not_paired(),
-                false => operate::untold(run, &not_paired()),
+                true => e,
+                false => operate::untold(run, &e),
             });
         }
         let reply = Reply::Operation(Box::new(report));

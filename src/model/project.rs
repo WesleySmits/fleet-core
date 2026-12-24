@@ -198,11 +198,11 @@ pub fn attention(checkout: &Checkout, has_remote: bool) -> Vec<Attention> {
 pub fn remote_name(url: &str) -> Option<String> {
     let is_plain = |text: &str| !text.is_empty() && !text.contains(char::is_control);
     let named = |host: &str, path: &str| {
-        let path = path.split(['?', '#']).next().unwrap_or_default();
         // Written wrongly, so a secret can be in any part of it.
         if host.contains(['?', '#']) || path.contains('@') {
             return None;
         }
+        let path = path.split(['?', '#']).next().unwrap_or_default();
         let path = path.trim_matches('/');
         let path = path.strip_suffix(".git").unwrap_or(path);
         (is_plain(host) && is_plain(path)).then(|| format!("{host}/{path}"))
@@ -214,10 +214,15 @@ pub fn remote_name(url: &str) -> Option<String> {
         let (server, path) = rest.split_once('/')?;
         // A password can hold an `@` that nobody escaped.
         let host = server.rsplit('@').next().unwrap_or_default();
-        let host = match host.strip_prefix('[') {
-            Some(address) => address.split(']').next().unwrap_or_default(),
-            None => host.split(':').next().unwrap_or_default(),
+        let (host, port) = match host.strip_prefix('[') {
+            Some(address) => address.split_once(']')?,
+            None => host.split_at(host.find(':').unwrap_or(host.len())),
         };
+        // Anything else than a number can be a password of which the host was forgotten.
+        let port = port.strip_prefix(':').unwrap_or(port);
+        if !port.bytes().all(|byte| byte.is_ascii_digit()) {
+            return None;
+        }
         return named(host, path);
     }
     // `user@host:path`. Anything with a `/` before the colon is a local path, and
@@ -346,6 +351,10 @@ pub(crate) mod tests {
             ("https://token@example.com", None),
             ("https://example.com?token=secret/shop", None),
             ("alice:secret@example.com:shop.git", None),
+            ("alice:secret?x@example.com:shop.git", None),
+            ("https://alice:sec/ret#x@example.com/shop", None),
+            ("https://alice:secret/shop", None),
+            ("ssh://[2001:db8::1]secret/shop", None),
             ("https://example.com/", None),
             ("ext::sh -c secret% %S", None),
             ("/srv/git/a:b.git", None),

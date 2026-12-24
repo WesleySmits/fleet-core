@@ -99,7 +99,7 @@ fn look(here: &Here<'_>, path: &str, tell: &mut Ask<'_>) -> Result<(SaveTask, He
     if let Some((kept, there)) = kept_as(&git, Path::new(path), new)? {
         let message = format!(
             "Git knows {} as {}, and for this disk both are the same name. Give it the old name \
-             back, or commit the new one",
+             back, also for Git if it is staged, or commit the new one",
             quoted(&there),
             quoted(&kept)
         );

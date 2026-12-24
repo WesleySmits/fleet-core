@@ -86,7 +86,8 @@ fn approve(
     if operation.body.recovery != Recovery::Irreversible {
         return Ok(Approval::new(operation, now()));
     }
-    let text = title.to_owned() + &describe(operation);
+    // How far another computer was can still be on this line.
+    let text = format!("\r\x1b[K{title}{}", describe(operation));
     terminal::approve(&text, "do this. It cannot be undone")?;
     Ok(Approval::confirmed(operation, now()))
 }

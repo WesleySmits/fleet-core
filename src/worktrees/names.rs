@@ -27,7 +27,8 @@ pub fn kept_as<'a>(
         let Some(stat) = at(&folder.join(path))? else {
             continue;
         };
-        files.insert((stat.dev(), stat.ino()), path);
+        let names: &mut Vec<_> = files.entry((stat.dev(), stat.ino())).or_default();
+        names.push(path);
         small.insert(path.as_bytes().to_ascii_lowercase());
         is_plain &= path.is_ascii();
     }
@@ -51,20 +52,26 @@ pub fn kept_as<'a>(
             let Some(there) = at(&folder.join(part))? else {
                 continue;
             };
-            let Some(same) = files.get(&(there.dev(), there.ino())) else {
+            let Some(names) = files.get(&(there.dev(), there.ino())) else {
                 continue;
             };
-            let is_itself = OsStr::new(same) == part;
-            if is_itself && there.nlink() == 1 {
+            let is_part = |name: &&&str| OsStr::new(name) == part;
+            let another = names.iter().find(|name| !is_part(name));
+            if another.is_none() && there.nlink() == 1 {
                 continue;
             }
-            // An ordinary hard link has two names that both stay what they are.
-            let other = match in_its_place(folder, part)? {
-                InPlace::Other(other) => other.to_string_lossy().into_owned(),
-                InPlace::Nothing if !is_itself => (*same).to_owned(),
-                InPlace::Nothing | InPlace::Same => continue,
-            };
-            found = Some((part.to_string_lossy().into_owned(), other));
+            // An ordinary hard link has names that all stay what they are. So the disk has to
+            // have each of them, also the one that Git was told and the disk lost again.
+            for name in names.iter().map(Path::new).chain([part]) {
+                let other = match in_its_place(folder, name)? {
+                    InPlace::Other(other) => other.to_string_lossy().into_owned(),
+                    InPlace::Nothing if name == part && another.is_some() => {
+                        another.map_or_else(String::new, |name| (*name).to_owned())
+                    }
+                    InPlace::Nothing | InPlace::Same => continue,
+                };
+                found = Some((name.to_string_lossy().into_owned(), other));
+            }
         }
         before = path.into();
         Ok(())

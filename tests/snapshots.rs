@@ -465,6 +465,18 @@ fn a_mounted_snapshot_and_a_copy_that_is_not_mounted_block_too() {
             (StepState::Blocked, Some(code))
         );
         assert!(mac.changes().is_empty());
+        // And nobody is asked for a yes if it is so already.
+        let refused =
+            |wish: &Wish| match propose(&mac.store, &mac.hands(), wish, &clock, &mut |_| Ok(())) {
+                Ok(proposal) => {
+                    let first = proposal.refused.first();
+                    first.map(|refused| refused.error.code)
+                }
+                Err(e) => Some(e.code),
+            };
+        assert_eq!(refused(&delete(&[1])), Some(code));
+        let is_double = code == ErrorCode::NameConflict;
+        assert_eq!(refused(&FREE), is_double.then_some(code));
     }
 }
 

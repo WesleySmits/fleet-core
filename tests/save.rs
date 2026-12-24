@@ -365,6 +365,15 @@ fn another_spelling_with_a_hard_link_or_staged_is_no_new_file_either() {
         let error = refused(ask(&shop, &saving(&shop))).to_string();
         assert!(error.contains("same name"), "{case}: {error}");
         assert_eq!(files(&shop.side), before, "{case}");
+        // The old name on the disk does not change what is staged.
+        if is_staged {
+            fs::rename(shop.at("Same"), shop.at("between")).unwrap();
+            fs::rename(shop.at("between"), shop.at("same")).unwrap();
+            let error = refused(ask(&shop, &saving(&shop))).to_string();
+            assert!(error.contains("same name"), "{case}: {error}");
+            shop.git(&["reset", "-q"]);
+            assert_eq!(status(&shop), "", "{case}");
+        }
     }
 }
 
