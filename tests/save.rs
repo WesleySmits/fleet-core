@@ -1232,13 +1232,16 @@ mod interrupted {
 
     /// Puts all backups back that have something, until everything is as before.
     fn put_all_back(shop: &Shop, before: &BTreeMap<String, Version>, what: &str) {
+        let mut refused = Vec::new();
         for one in backups(shop).backups {
-            let Answered::Report(report) = ask(shop, &restoring(&one.backup)) else {
-                continue;
-            };
-            assert_eq!(report.outcome, Outcome::Done, "{what}: {report:?}");
+            match ask(shop, &restoring(&one.backup)) {
+                Answered::Report(report) => {
+                    assert_eq!(report.outcome, Outcome::Done, "{what}: {report:?}");
+                }
+                Answered::Proposal(proposal) => refused.push(proposal),
+            }
         }
-        assert_eq!(end(shop), *before, "{what}");
+        assert_eq!(end(shop), *before, "{what}, refused: {refused:?}");
     }
 
     fn last_run(shop: &Shop) -> Option<String> {
