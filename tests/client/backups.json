@@ -28,6 +28,17 @@
           "code": "missing-file",
           "message": "/home/example/Projects/old/.git/fleet-saved/fedcba9876543210fedcba9876543210 is not there"
         }
+      },
+      {
+        "backup": "00112233445566778899aabbccddeeff",
+        "saved_at_ms": null,
+        "folder": null,
+        "path": null,
+        "contents": null,
+        "problem": {
+          "code": "invalid-message",
+          "message": "cannot use the stored backups/00112233445566778899aabbccddeeff.json: it is no JSON"
+        }
       }
     ],
     "left_out": 0

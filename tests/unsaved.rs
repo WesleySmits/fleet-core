@@ -518,6 +518,33 @@ fn a_backup_that_cannot_be_read_does_not_hide_the_others() {
     assert!(seen.backups[1].contents.is_none(), "{text}");
 }
 
+#[test]
+fn a_damaged_record_does_not_hide_the_others() {
+    let shop = Shop::new();
+    let [one, two, three] = [1, 2, 3].map(|number| backup(&shop, number));
+    let record = |of: &BackupRecord| {
+        let name = format!("backups/{}.json", of.backup);
+        shop.world.root().join(name)
+    };
+    let good = fs::read(record(&two)).unwrap();
+    for wrong in [b"{".to_vec(), Vec::new(), fs::read(record(&three)).unwrap()] {
+        fs::write(record(&two), &wrong).unwrap();
+        let (text, code, seen) = saved(&shop);
+        assert_eq!((code, seen.backups.len()), (Some(1), 3), "{text}");
+        for other in [&one, &three] {
+            let other = seen.backups.iter().find(|seen| seen.backup == other.backup);
+            assert!(other.unwrap().contents.is_some(), "{text}");
+        }
+        let damaged = seen.backups.iter().find(|seen| seen.backup == two.backup);
+        let problem = damaged.unwrap().problem.as_ref().unwrap().to_string();
+        let place = format!("fleet-saved/{}", two.backup);
+        assert!(problem.contains(&place), "{problem}");
+        assert!(text.contains(two.backup.as_str()), "{text}");
+    }
+    fs::write(record(&two), good).unwrap();
+    assert_eq!(saved(&shop).1, Some(0));
+}
+
 /// The fields and values that a client can count on, and no others.
 #[test]
 fn clients_can_rely_on_this_document() {

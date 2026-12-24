@@ -688,6 +688,40 @@ fn what_cannot_move_stays_and_the_rest_can_be_put_back() {
 }
 
 #[test]
+fn a_backup_moves_with_its_project() {
+    let shop = Shop::new();
+    shop.write("new", "new\n");
+    let before = files(&shop.side);
+    let run = save(&shop);
+    let moved = shop.world.path("private/Projects/store");
+    fs::rename(&shop.main, &moved).unwrap();
+    let saved = || {
+        let (text, out) = shop.world.both(&["worktrees", "saved"]);
+        assert_eq!(out.status.code(), Some(0), "{text}");
+        let mut seen: Backups = decode(&out.stdout).unwrap();
+        seen.backups.remove(0)
+    };
+    let lost = saved();
+    let problem = lost.problem.unwrap();
+    assert_eq!(problem.code, ErrorCode::MissingFile);
+    let problem = problem.to_string();
+    for part in [&format!("fleet-saved/{run}"), "git worktree repair"] {
+        assert!(problem.contains(part), "{problem}");
+    }
+    git(&moved, &["worktree", "repair"]);
+    let found = saved();
+    assert!(found.folder.unwrap().contains("/store/"));
+    assert_eq!(found.contents.unwrap().left, 1);
+    done(ask(&shop, &restoring(&run)));
+    // Git changed where its folder is.
+    let rest = |mut all: BTreeMap<_, _>| {
+        all.remove(".git");
+        all
+    };
+    assert_eq!(rest(files(&shop.side)), rest(before));
+}
+
+#[test]
 fn a_program_that_works_in_it_keeps_it_as_it_is() {
     let shop = Shop::new();
     shop.write("new", "new\n");

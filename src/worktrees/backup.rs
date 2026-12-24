@@ -1,5 +1,6 @@
 //! Finds the backups that [`save`](super::save) made, and what is still in them.
 
+use std::io::ErrorKind;
 use std::path::Path;
 
 use rustix::fs::{FileType, readlinkat};
@@ -10,6 +11,7 @@ use sha2::{Digest as _, Sha256};
 use super::tree::{Tree, failed};
 use crate::contract::{self, Message, Room};
 use crate::error::{Error, ErrorCode};
+use crate::git;
 use crate::look::Here;
 use crate::model::{BackupRecord, Committed, Digest, Form, Manifest, Millis, RunId, SavedEntry};
 use crate::status::load;
@@ -44,11 +46,12 @@ impl Message for Backups {
 #[serde(deny_unknown_fields)]
 pub struct BackupSeen {
     pub backup: RunId,
-    pub saved_at_ms: Millis,
+    /// This and the next two are `None` if Fleet cannot read what it wrote down about it.
+    pub saved_at_ms: Option<Millis>,
     /// Where it is.
-    pub folder: String,
+    pub folder: Option<String>,
     /// The worktree that it came from. That can be gone.
-    pub path: String,
+    pub path: Option<String>,
     /// `None` if it could not be read, and `problem` says why.
     pub contents: Option<BackupContents>,
     pub problem: Option<Error>,
@@ -74,7 +77,18 @@ pub fn answer(here: &Here<'_>) -> Result<Backups, Error> {
             let Some(Ok(run)) = name.strip_suffix(".json").map(str::parse::<RunId>) else {
                 continue;
             };
-            backups.extend(find(&store, &run)?.map(seen));
+            // One that is damaged hides no other.
+            match find(&store, &run) {
+                Ok(record) => backups.extend(record.map(seen)),
+                Err(e) => backups.push(BackupSeen {
+                    backup: run,
+                    saved_at_ms: None,
+                    folder: None,
+                    path: None,
+                    contents: None,
+                    problem: Some(e),
+                }),
+            }
         }
     }
     backups.sort_by(|a, b| (b.saved_at_ms, &b.backup).cmp(&(a.saved_at_ms, &a.backup)));
@@ -94,9 +108,9 @@ fn seen(record: BackupRecord) -> BackupSeen {
     };
     BackupSeen {
         backup: record.backup,
-        saved_at_ms: record.saved_at_ms,
-        folder: record.folder,
-        path: record.path,
+        saved_at_ms: Some(record.saved_at_ms),
+        folder: Some(record.folder),
+        path: Some(record.path),
         contents,
         problem,
     }
@@ -108,14 +122,36 @@ pub(super) fn record_path(run: &RunId) -> String {
 
 /// `None` if Fleet made no backup with this ID here.
 pub fn find(store: &Store, run: &RunId) -> Result<Option<BackupRecord>, Error> {
-    let record = load::<BackupRecord>(store, &record_path(run))?;
-    match record {
+    let record = load::<BackupRecord>(store, &record_path(run)).and_then(|record| match record {
         Some(record) if record.backup != *run => {
             let message = format!("{} is about another backup", store.at(&record_path(run)));
             Err(Error::new(ErrorCode::ContentMismatch, message))
         }
-        record => Ok(record),
+        record => Ok(record.map(located)),
+    });
+    record.map_err(|e| {
+        let message = format!("{e}. The backup itself {}", is_in(run));
+        Error::new(e.code, message)
+    })
+}
+
+/// Where somebody can look without Fleet.
+fn is_in(run: &RunId) -> String {
+    format!("is in '{FOLDER}/{run}' in the Git folder of its project")
+}
+
+/// The backup moves with the project. Then the worktree knows where that is.
+fn located(mut record: BackupRecord) -> BackupRecord {
+    let is_there = |path: &Path| path.symlink_metadata().is_ok();
+    if !is_there(Path::new(&record.folder))
+        && let Ok(dirs) = git::dirs(Path::new(&record.path))
+    {
+        let folder = dirs.shared.join(FOLDER).join(record.backup.as_str());
+        if let Some(folder) = folder.to_str().filter(|_| is_there(&folder)) {
+            record.folder = folder.into();
+        }
     }
+    record
 }
 
 type SeenVersion = (Form, u64, Digest);
@@ -172,7 +208,21 @@ pub struct Backup {
 
 impl Backup {
     pub fn of(record: &BackupRecord) -> Result<Self, Error> {
-        Self::open(Path::new(&record.folder), &record.backup, &record.path)
+        let folder = Path::new(&record.folder);
+        let is_gone = folder
+            .symlink_metadata()
+            .is_err_and(|e| e.kind() == ErrorKind::NotFound);
+        Self::open(folder, &record.backup, &record.path).map_err(|e| match is_gone {
+            true => {
+                let message = format!(
+                    "{e}. If somebody moved the project, the backup {}. After 'git worktree \
+                     repair' in the project Fleet finds it again",
+                    is_in(&record.backup)
+                );
+                Error::new(e.code, message)
+            }
+            false => e,
+        })
     }
 
     /// `from` is the path of the worktree that it has to be of.

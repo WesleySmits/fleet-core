@@ -199,10 +199,14 @@ fn backups(seen: &Backups) -> String {
         problem,
     } in &seen.backups
     {
-        let when = since(seen.now_ms, *saved_at_ms);
-        let _ = writeln!(text, "{backup}  saved {when}");
-        let _ = writeln!(text, "    From:  {}", printable(path));
-        let _ = writeln!(text, "    Is in: {}", printable(folder));
+        let when = saved_at_ms.map(|at| format!("saved {}", since(seen.now_ms, at)));
+        let when = when.unwrap_or("nobody can tell when".into());
+        let _ = writeln!(text, "{backup}  {when}");
+        for (name, value) in [("From: ", path), ("Is in:", folder)] {
+            if let Some(value) = value {
+                let _ = writeln!(text, "    {name} {}", printable(value));
+            }
+        }
         if let Some(contents) = contents {
             let (left, all) = (contents.left, contents.changes);
             let _ = match left {
