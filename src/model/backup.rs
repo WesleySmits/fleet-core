@@ -2,11 +2,11 @@
 //! `docs/worktrees.md` explains the folder that it is in.
 
 use std::collections::BTreeSet;
-use std::path::{Component, Path, PathBuf};
+use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-use super::{CheckoutId, Digest, Millis, RunId, UnsavedKind};
+use super::{CheckoutId, Digest, Millis, RunId, UnsavedKind, is_inside};
 use crate::contract::Message;
 use crate::error::{Error, ErrorCode, quoted};
 
@@ -121,19 +121,6 @@ impl Manifest {
     }
 }
 
-/// Only names, and never what Git itself keeps in a checkout.
-fn is_inside(path: &str) -> bool {
-    let parts: Vec<_> = Path::new(path).components().collect();
-    let is_name = |part: &Component<'_>| matches!(part, Component::Normal(_));
-    let is_git = |part: &Component<'_>| part.as_os_str().eq_ignore_ascii_case(".git");
-    let plain: PathBuf = parts.iter().collect();
-    !parts.is_empty()
-        && parts.iter().all(is_name)
-        && !is_git(&parts[0])
-        && plain.as_os_str() == path
-        && !path.contains('\0')
-}
-
 /// The first path that is in another one of these. They have to be sorted.
 pub fn clash<'a>(paths: impl Iterator<Item = &'a str>) -> Option<(&'a str, &'a str)> {
     let mut known = BTreeSet::<&str>::new();
@@ -208,7 +195,7 @@ mod tests {
         manifest().check(&run).unwrap();
         assert!(manifest().check(&RunId::from_random([2; 16])).is_err());
         type Change = fn(&mut Manifest);
-        let changes: [Change; 14] = [
+        let changes: [Change; 16] = [
             |one| one.path = "/home/example/other".into(),
             |one| {
                 one.path = "side".into();
@@ -221,6 +208,8 @@ mod tests {
             |one| one.entries[2].path = "b/c/".into(),
             |one| one.entries[2].path = "b\0".into(),
             |one| one.entries[0].path = ".GIT/config".into(),
+            |one| one.entries[2].path = "b/.git/config".into(),
+            |one| one.entries[2].path = "b/GIT~1/config".into(),
             |one| one.entries[0].path = String::new(),
             |one| one.entries.swap(0, 1),
             |one| one.entries[1].path = "a/c".into(),

@@ -28,7 +28,7 @@ use crate::hands::outdated;
 use crate::look::{Here, Progress, each};
 use crate::model::{
     ABOUT, BackupRecord, CheckoutId, Committed, Digest, Form, MAX_SAVED, Manifest, Moved, Refused,
-    RunId, SaveTask, SavedEntry, Staged, Task, clash,
+    RunId, SaveTask, SavedEntry, Staged, Task, clash, is_inside,
 };
 use crate::operate::{After, Ask, Found, Tell};
 use crate::store::{Store, dir};
@@ -135,6 +135,13 @@ fn is_staged(piece: &Piece) -> bool {
 /// Refuses what would not come back as it was, or what nobody knows completely.
 fn can_move(seen: &Gathered, folder: &Path) -> Result<(), Error> {
     let refuse = |code, message: String| Err(Error::new(code, message));
+    let shown = |path: &str| super::changes::shown(folder, path);
+    // Before anything else: what leads out of the worktree also leads out of the backup.
+    let mut paths = seen.pieces.iter().map(|piece| &*piece.unsaved.path);
+    if let Some(path) = paths.find(|path| !is_inside(path)) {
+        let message = format!("{} is no path that Fleet writes to", quoted(path));
+        return refuse(ErrorCode::UnsafePath, message);
+    }
     if let Some(problem) = seen.problems.first() {
         let message = format!("not everything in it is known, so nothing moves: {problem}");
         return refuse(problem.code, message);
@@ -142,7 +149,7 @@ fn can_move(seen: &Gathered, folder: &Path) -> Result<(), Error> {
     if let Some(first) = seen.hidden.first.first() {
         let message = format!(
             "Git does not say whether {} changed, so nobody knows what a backup needs",
-            super::changes::shown(folder, first)
+            shown(first)
         );
         return refuse(ErrorCode::NotPermitted, message);
     }
@@ -159,7 +166,6 @@ fn can_move(seen: &Gathered, folder: &Path) -> Result<(), Error> {
         );
         return refuse(ErrorCode::MessageTooLarge, message);
     }
-    let shown = |path: &str| super::changes::shown(folder, path);
     let mut files = BTreeSet::new();
     for piece in &seen.pieces {
         let path = &piece.unsaved.path;

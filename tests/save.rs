@@ -505,6 +505,56 @@ fn what_nobody_can_put_back_as_it_was_stays() {
     );
 }
 
+/// Git never makes such a commit, but anybody can, and then only move the branch to it.
+#[test]
+fn a_path_in_the_commit_never_leads_out_of_the_backup() {
+    let hook = ["hooks", "post-commit"];
+    let up = |count| [&vec![".."; count][..], &hook].concat();
+    let mut paths = vec![up(1), up(2), up(3), up(4)];
+    let names = [
+        ".git",
+        ".GIT",
+        "git~1",
+        ".git ",
+        ".git.",
+        ".g\u{200c}it",
+        ".git::$DATA",
+    ];
+    for name in names {
+        paths.push([&[name][..], &hook].concat());
+        paths.push([&["sub", name][..], &hook].concat());
+    }
+    let refuse = |shop: &Shop, what: &str| {
+        shop.write("new", "new\n");
+        let before = snapshot(&shop.world.path("private/Projects"));
+        let side = snapshot(&shop.side);
+        let error = refused(ask(shop, &saving(shop)));
+        assert_eq!(snapshot(&shop.side), side, "{what}: {error}");
+        let after = snapshot(&shop.world.path("private/Projects"));
+        assert_eq!(after, before, "{what}: {error}");
+        assert!(!shop.world.path("evil").exists(), "{what}: {error}");
+        error
+    };
+    for path in paths {
+        let shop = Shop::new();
+        shop.go_to_commit_with(&path);
+        let error = refuse(&shop, &path.join("/"));
+        assert_eq!(error.code, ErrorCode::UnsafePath, "{path:?}: {error}");
+    }
+    let shop = Shop::new();
+    let evil = shop.world.path("evil");
+    shop.go_to_commit_with(&[evil.to_str().unwrap()]);
+    let error = refuse(&shop, "from the root");
+    assert_eq!(error.code, ErrorCode::UnsafePath, "{error}");
+    // A link, and a file that would go through it.
+    let shop = Shop::new();
+    fs::remove_file(shop.at("link")).unwrap();
+    symlink(shop.world.path(""), shop.at("link")).unwrap();
+    shop.git(&["commit", "-qam", "a link that leads out"]);
+    shop.go_to_commit_with(&["link", "evil"]);
+    refuse(&shop, "through a link");
+}
+
 #[test]
 fn a_program_that_works_in_it_keeps_it_as_it_is() {
     let shop = Shop::new();
@@ -818,12 +868,15 @@ fn a_backup_that_somebody_changed_leads_nowhere_else() {
     let manifest = folder_of(&shop, &run).join("manifest.json");
     let good = fs::read(&manifest).unwrap();
     let text = String::from_utf8(good.clone()).unwrap();
-    for wrong in ["../new", "/new", ".git/new", "a/../new"] {
-        fs::write(&manifest, text.replace("\"new\"", &format!("{wrong:?}"))).unwrap();
-        if fs::read(&manifest).unwrap() == good {
-            panic!("nothing changed");
-        }
-        refused(ask(&shop, &restoring(&run)));
+    for wrong in ["../new", "/new", ".git/new", "a/../new", "a/.Git/new"] {
+        let other = text.replace("\"path\":\"new\"", &format!("\"path\":{wrong:?}"));
+        assert_ne!(other, text);
+        fs::write(&manifest, other).unwrap();
+        let error = refused(ask(&shop, &restoring(&run))).to_string();
+        assert!(
+            error.contains("a path that Fleet does not write"),
+            "{error}"
+        );
     }
     let side = shop.side.to_str().unwrap();
     let other = text.replace(&format!("{side:?}"), &format!("{:?}", shop.main));

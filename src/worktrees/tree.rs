@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 use std::ffi::OsStr;
 use std::fs::File;
 use std::os::fd::{AsFd as _, OwnedFd};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use rustix::fs::{
     AtFlags, Mode, OFlags, RenameFlags, Stat, mkdirat, openat, renameat_with, statat, unlinkat,
@@ -139,6 +139,11 @@ impl Tree {
 
     fn walk<'a>(&self, below: &'a str, make: Option<Rights>) -> Result<Spot<'a>, Errno> {
         let path = Path::new(below);
+        // `..` and `/` lead out of this folder, like a link.
+        let is_name = |part| matches!(part, Component::Normal(_));
+        if !path.components().all(is_name) {
+            return Err(Errno::LOOP);
+        }
         let name = path.file_name().ok_or(Errno::INVAL)?;
         let mut folder = dir::open(&self.root, ".", OFlags::DIRECTORY)?;
         for part in path.parent().into_iter().flatten() {
@@ -198,7 +203,7 @@ pub fn failed(path: &Path, e: Errno) -> Error {
         Errno::NOENT => (ErrorCode::MissingFile, "is not there".into()),
         Errno::LOOP | Errno::NOTDIR => (
             ErrorCode::UnsafePath,
-            "has a link or a file on the way".into(),
+            "has a link or a file on the way, or leads out of the folder".into(),
         ),
         Errno::EXIST => (ErrorCode::AlreadyExists, "is there already".into()),
         Errno::XDEV => (ErrorCode::NotPermitted, "is on another disk".into()),
@@ -210,4 +215,35 @@ pub fn failed(path: &Path, e: Errno) -> Error {
         e => (ErrorCode::Internal, format!("gave an error ({e})")),
     };
     Error::new(code, format!("{shown} {why}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_path_that_leads_out_of_the_folder_is_never_followed() {
+        let around = tempfile::tempdir().unwrap();
+        let path = around.path().canonicalize().unwrap();
+        std::fs::create_dir(path.join("in")).unwrap();
+        let tree = Tree::open(&path.join("in")).unwrap();
+        let outside = path.join("out/x");
+        for wrong in [
+            "..",
+            "../out/x",
+            "a/../../out/x",
+            outside.to_str().unwrap(),
+            "/",
+            "",
+        ] {
+            assert!(tree.spot(wrong).is_err(), "{wrong}");
+            for rights in [Rights::Private, Rights::Usual] {
+                assert!(tree.made_spot(wrong, rights).is_err(), "{wrong}");
+            }
+        }
+        // Not even a folder on the way was made.
+        assert_eq!(std::fs::read_dir(&path).unwrap().count(), 1);
+        assert_eq!(std::fs::read_dir(path.join("in")).unwrap().count(), 0);
+        assert!(tree.made_spot("a/b", Rights::Private).is_ok());
+    }
 }
