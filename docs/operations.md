@@ -1,10 +1,10 @@
 # Operations
 
-An operation changes something on a computer that is not a skill, such as stopping a container. This page has the rules for all of them. These are the kinds: [stopping a Docker container](services.md#stop-a-docker-container), [removing snapshots of a Mac](snapshots.md#remove-snapshots), [deleting a folder that can be made again](disk.md#delete-some-of-it), [removing a worktree](worktrees.md#remove-one), and [moving the changes in a worktree to a backup](worktrees.md#move-them-to-a-backup) and [putting them back](worktrees.md#put-a-backup-back). Skills keep [their own way](plan.md), because a skill can always be put back as a whole. What an operation did can often not be put back.
+An operation changes something on a computer that is not a skill, such as stopping a container. This page has the rules for all of them. These are the kinds: [stopping a Docker container](services.md#stop-a-docker-container), [removing snapshots of a Mac](snapshots.md#remove-snapshots), [deleting a folder that can be made again](disk.md#delete-some-of-it), [removing a worktree](worktrees.md#remove-one), [moving the changes in a worktree to a backup](worktrees.md#move-them-to-a-backup) [putting them back](worktrees.md#put-a-backup-back), and [installing and updating development tools](tools.md#update-them). Skills keep [their own way](plan.md), because a skill can always be put back as a whole. What an operation did can often not be put back.
 
 ## What Fleet always does
 
-1. **Plan.** You name what you want. The computer that it is about looks up exactly what that is there, and stores it as a plan. Nothing changes yet. What cannot be done, or not safely, is refused with a reason.
+1. **Plan.** You name what you want. The computer that it is about looks up exactly what that is there, and stores it as a plan. Nothing changes yet. What cannot be done, or not safely, is refused with a reason. Then nothing at all happens, except with [tools](tools.md#update-them): there the rest goes on.
 2. **Allow.** The approval is for that one plan, by its digest. Both the plan and the approval last at most 15 minutes.
 3. **Look again.** Directly before each step Fleet checks that it is still the same thing. If not, that step is `blocked` and nothing happens to it.
 4. **Write down, then do.** The step is in the journal before it is taken.

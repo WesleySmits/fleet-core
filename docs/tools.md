@@ -61,6 +61,83 @@ Fleet starts `/opt/homebrew/bin/brew`, or else `/usr/local/bin/brew`, with `info
 - **A formula that Homebrew does not know costs only itself.** That tool is `unknown`, and the others are still there. The same goes for a formula of a tap, and for an alias: `nvim` has to be written as `neovim`, because an alias can go to another formula later.
 - Without Homebrew, such as on Linux, the source `homebrew` is `absent`. That is no failure, and `found` is still there.
 
+## Update them
+
+```sh
+fleet tools update                 # all that are missing or outdated
+fleet tools update jq gh           # only these
+fleet tools update --dry-run       # shows the plan and changes nothing
+fleet tools update --target laptop
+```
+
+```text
+This is what Fleet would do:
+  Update jq with Homebrew
+    All that changes:
+      oniguruma 6.9.9 -> 6.9.10
+      jq 1.8.0 -> 1.8.1
+    These use some of it, and stay as they are: php.
+    If one does not work any more after this, 'brew upgrade NAME' can help.
+
+THIS CANNOT BE UNDONE:
+  Update jq with Homebrew
+    oniguruma 6.9.9 -> 6.9.10
+    jq 1.8.0 -> 1.8.1
+```
+
+**Fleet cannot put an old version back.** So it shows every formula that changes, and you have to type `yes`. Without a terminal it is refused with `approval-required`. A paired computer has to be paired with [`--allow-changes`](pairing.md#what-the-target-allows).
+
+It is [an operation](operations.md): planned, looked at again, written down, done and read back. Each tool is one step.
+
+- **A name has to be in the configuration.** Another one is refused with `invalid-value`, before anything is planned.
+- **The plan is what Homebrew itself says that it would do**, with `--dry-run`. Its text has to have the form that Fleet knows, line by line. If there is anything else in it, that tool is refused. That is also so for a formula that Homebrew would have to build.
+- **Only the tool and what it needs change.** Homebrew can also update other formulae that use the tool, but Fleet switches that off. The plan names what is installed, uses something that gets another version, and stays as it is.
+- **Directly before each step Fleet asks Homebrew again.** If a formula or a version is different from the plan, the step is `blocked`, with `outdated-plan`. Only what an earlier step did already may be missing.
+- **`done` means that the folders of Homebrew have the new version of the tool.** What Homebrew said is not enough. If more changed than was planned, or less, the report says which.
+- **Fleet never gives `brew update`, and never cleans up.** So it can only update to what Homebrew knows. If that is more than a week old, the plan says so. Old versions stay on the disk until you give `brew cleanup`.
+
+### What is refused
+
+If one tool is refused, the others go on. The answer says why, and the exit code is not 0.
+
+| Why | Code |
+|---|---|
+| A database would change, whether it runs or not: Cassandra, CouchDB, Elasticsearch, InfluxDB, MariaDB, Memcached, MongoDB, MySQL, Neo4j, OpenSearch, Percona Server, PostgreSQL, Redis or Valkey | `not-permitted` |
+| A formula would change that is in use as a service: `brew services list` has it with any other status than `none`, or its program runs now | `not-permitted` |
+| Something would change that such a database or service uses, because that can break it. If a formula does not say what it uses, Fleet takes it that it uses everything | `not-permitted` |
+| It is [`elsewhere`](#the-states), and you named it. Without names it is only left out | `not-permitted` |
+| It is pinned. `brew unpin NAME` ends that | `not-permitted` |
+| It is `unknown` | `unreadable` |
+| Homebrew said something that Fleet does not understand | `internal` |
+
+A service that Homebrew does not tell about, such as one of a tap that it does not trust, counts as in use.
+
+### If it stops halfway
+
+Homebrew gets 30 minutes for each tool. After that, or if Fleet is stopped, it can go on by itself. The step is then `unknown`. `fleet reconcile RUN` looks at the folders again, and says `failed` if the new version is still not there after an hour. If only a part of what the tool needs was changed, the report names that part. It stays, and the next plan goes on from there.
+
+### Update in JSON
+
+The answer is a `fleet.proposal` or a `fleet.operation-report`, with the same exit codes as [stopping a container](services.md#json). A step in the plan is `update-tool`:
+
+| Field | Meaning |
+|---|---|
+| `formula` | The formula of the tool |
+| `changes` | All that changes, each with `formula`, `from`, which is `null` if it is new, and `to` |
+| `stay` | The names of what is installed, uses something that gets another version, and stays |
+| `listed_at_ms` | When Homebrew got its list of versions |
+
+- A tool that needs nothing is not in the answer at all.
+- `said` in the report has what is not as it was planned, or what was changed if the step failed.
+- What was refused is only in the proposal, so look at that first, with `--dry-run`. If the rest was done, only the exit code of the report says that something was left out.
+
+### What you cannot rely on
+
+- **That everything still works afterwards.** Something in the list of what stays can need the old version.
+- **That Fleet knows every service.** One that you start in another way than with `brew services` counts only while its program runs, and only if it was started from the folders of Homebrew. If you changed what a formula is linked to by hand, Fleet does not know that.
+- **That nothing changes between the last look and the step.** If somebody gives `brew update` in that moment, Homebrew can install a newer version. The step is not `done` then, and the report says what is there.
+- **That your own settings of Homebrew do not count.** A file `brew.env` can switch something on that Fleet switches off. It counts for the plan just as it does for the step, and what Fleet does not understand is refused.
+
 ## JSON
 
 `--json` prints a `fleet.tools` document with `now_ms` and two sources. `homebrew` has its folder, `prefix`, and `updated_at_ms`. `tools` has the tools by name:

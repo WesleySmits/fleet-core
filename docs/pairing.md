@@ -68,6 +68,7 @@ A folder with an instruction file is not a folder for skills: being allowed to p
 - [remove the Git worktrees](worktrees.md#remove-one) that somebody names there, if Fleet on the target finds that nothing in them is lost. The branches stay, and the worktrees are gone then. Only a Mac does this
 - [move the changes that no commit has from a worktree to a backup](worktrees.md#move-them-to-a-backup) on the target
 - [put such a backup back](worktrees.md#put-a-backup-back). That never overwrites anything
+- [let Homebrew install and update the development tools](tools.md#update-them) that somebody names there, with what those need. Fleet on the target refuses what a database or a service there uses. An old version cannot be put back
 
 The offer names each kind before you type `yes`, and the pairing keeps that list. A pairing without it, also one from before this existed, refuses such a change with `not-permitted`. If a later version of Fleet can do something new, an old pairing does not allow it. To add or take away the permission, make a new offer and accept it.
 

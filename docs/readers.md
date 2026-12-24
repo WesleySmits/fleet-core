@@ -52,7 +52,7 @@ These are the programs:
 
 | Program | For |
 |---|---|
-| `/bin/ps`, only on macOS | [Processes](processes.md) and [which programs use a worktree](worktrees.md#programs) |
+| `/bin/ps`, only on macOS | [Processes](processes.md), [which programs use a worktree](worktrees.md#programs) and [which tools cannot be updated](tools.md#what-is-refused) |
 | `/bin/launchctl`, or `systemctl` on Linux | [Services](services.md) |
 | `docker` | [Containers](services.md#if-docker-does-not-answer) |
 | `/usr/bin/git` | [Projects](projects.md#how-it-asks-git) and [whether work is merged](worktrees.md#is-the-work-merged) |
@@ -60,5 +60,5 @@ These are the programs:
 | `/usr/sbin/lsof`, on a Mac | [Which programs use a worktree](worktrees.md#programs) |
 | `/usr/bin/xcode-select`, on a Mac | Whether Git is there, without opening a window that offers to install it |
 | `/usr/sbin/diskutil` | [The snapshots of a Mac](snapshots.md#where-it-comes-from), also to remove one |
-| `/opt/homebrew/bin/brew` or `/usr/local/bin/brew` | [Development tools](tools.md#what-homebrew-knows) |
+| `/opt/homebrew/bin/brew` or `/usr/local/bin/brew` | [Development tools](tools.md#what-homebrew-knows), also to [update them](tools.md#update-them) |
 | `/usr/bin/tmutil` | [Letting macOS remove snapshots](snapshots.md#let-macos-choose-free) |
