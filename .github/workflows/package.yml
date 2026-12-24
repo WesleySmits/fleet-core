@@ -2,6 +2,8 @@ name: package
 
 on:
   workflow_dispatch:
+  # For release.yml. There, github.event_name is that of the tag.
+  workflow_call:
   pull_request:
     branches: [main]
     types: [opened, synchronize, reopened, ready_for_review]
@@ -22,8 +24,8 @@ jobs:
     if: ${{ !github.event.pull_request.draft }}
     strategy:
       matrix:
-        # macOS minutes cost ten times as much, so only somebody who asks gets them.
-        system: &systems ${{ fromJSON(github.event_name == 'workflow_dispatch' && '["linux", "macos"]' || '["linux"]') }}
+        # macOS minutes cost ten times as much, so only a release and somebody who asks get them.
+        system: &systems ${{ fromJSON(github.event_name == 'pull_request' && '["linux"]' || '["linux", "macos"]') }}
     # The oldest Linux here, so that the program asks for no newer glibc.
     runs-on: ${{ matrix.system == 'linux' && 'ubuntu-22.04' || 'macos-15' }}
     timeout-minutes: 10
@@ -38,6 +40,7 @@ jobs:
       - name: Another folder gives the same bytes, and a wrong package is refused
         if: matrix.system == 'linux'
         run: ci/package-test.sh package
+      - run: cp install.sh package/
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: package-${{ matrix.system }}
@@ -66,6 +69,13 @@ jobs:
           env -i "$(echo "$PWD"/fleet-*/fleet)" version 2>said
           # Linux says it here if the program asks for something that is not there.
           [ ! -s said ] || { cat said; exit 1; }
+      - name: Install in an empty home folder
+        run: |
+          mkdir home
+          export HOME="$PWD/home" FLEET_INSTALL_FROM="file://$PWD"
+          sh install.sh
+          "$HOME/.local/bin/fleet" version
+          [ "$(uname)" != Darwin ] || codesign --verify --strict "$HOME/.local/bin/fleet"
       - name: One changed byte is noticed
         run: |
           file=$(echo fleet-*.tar.gz)
