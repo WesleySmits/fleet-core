@@ -7,10 +7,11 @@ use std::path::Path;
 use crate::apply::stored;
 use crate::contract::{decode, encode};
 use crate::error::{Error, ErrorCode};
+use crate::link;
 use crate::model::{
     Decision, Digest, Identity, LinkName, Maker, Millis, Observed, OwnerRecord, Package,
-    PackageName, Plan, PlanAction, ProductId, RunId, RunState, decide_removal, recorded_in,
-    reverse,
+    PackageName, Plan, PlanAction, ProductId, RunId, RunState, Side, TakeOver, decide_removal,
+    kept_path, recorded_in, reverse,
 };
 use crate::plan::{Answer, Outcome, keep, observe, random, settled};
 use crate::store::{ADVICE, Store, unfinished};
@@ -125,9 +126,55 @@ fn look(store: &Store, root: &Path, done: &Plan, identity: &Identity) -> Result<
     });
     let mut names: Vec<(LinkName, Option<&Package>)> = packages.collect();
     add_recorded(store, &body.folder.path, &mut names)?;
-    let observed = observe(Some(store), root, &body.folder.path, &names)?;
+    let may = TakeOver::Links;
+    let mut observed = observe(Some(store), root, &body.folder.path, &names, may)?;
+    for change in &body.changes {
+        if let (Some(kept), Some(link)) = (change.takes(), observed.links.get_mut(&change.name)) {
+            let run = kept.run.as_ref().unwrap_or(&done.run);
+            link.same = Some(
+                is_kept(store, run, &change.name, kept.inode)?
+                    .then_some(())
+                    .ok_or_else(|| {
+                        let path = kept_path(&observed.releases, run, &change.name);
+                        let message = format!("what this run took over is not in {path} any more");
+                        Error::new(ErrorCode::NotManaged, message)
+                    }),
+            );
+        }
+    }
     let makers = makers(store, done, &observed);
     reverse(done, identity, &observed, &makers)
+}
+
+/// Whether what this run took over is still in the state folder.
+pub(crate) fn is_kept(
+    store: &Store,
+    run: &RunId,
+    name: &LinkName,
+    inode: u64,
+) -> Result<bool, Error> {
+    let Some(kept) = store.kept(run)? else {
+        return Ok(false);
+    };
+    link::has(&kept, name.as_str(), &Side::Kept(inode))
+        .map_err(|e| Error::new(ErrorCode::Internal, format!("kept/{run}/{name}: {e}")))
+}
+
+/// The full paths of everything that Fleet took over under this name and still keeps.
+/// This only tells people, so a plan that cannot be read is no reason to stop.
+fn still_kept(store: &Store, folder: &str, name: &LinkName) -> Result<Vec<String>, Error> {
+    let runs = store
+        .list("kept")?
+        .into_iter()
+        .filter_map(|run| run.parse().ok());
+    let path = |run: RunId| {
+        let body = stored(store, &run, Millis::MAX).ok()?.0.body;
+        let mut changes = body.changes.iter();
+        let kept = changes.find(|change| change.name == *name)?.takes()?;
+        let is_there = body.folder.path == folder && is_kept(store, &run, name, kept.inode).ok()?;
+        is_there.then(|| kept_path(&body.releases, &run, name))
+    };
+    Ok(runs.filter_map(path).collect())
 }
 
 /// What removing this skill would change. See [`decide_removal`].
@@ -143,11 +190,15 @@ pub(crate) fn remove(
     let mut names = vec![(skill.link(), None)];
     // The records have the real path. Without one, there is a refusal below.
     let real = std::fs::canonicalize(folder).ok();
+    let mut kept = Vec::new();
     if let (Some(store), Some(real)) = (store, real.as_deref().and_then(Path::to_str)) {
         add_recorded(store, real, &mut names)?;
+        kept = still_kept(store, real, &skill.link())?;
     }
-    let observed = observe(store, root, folder, &names)?;
-    Ok(decide_removal(identity, product, skill, files, &observed))
+    let observed = observe(store, root, folder, &names, TakeOver::Nothing)?;
+    Ok(decide_removal(
+        identity, product, skill, files, &observed, kept,
+    ))
 }
 
 /// Every other link in this folder that Fleet has a record of.

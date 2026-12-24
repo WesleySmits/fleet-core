@@ -94,25 +94,67 @@ pub struct LinkChange {
     /// that a plan from before this existed keeps its digest.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub foreign: Option<String>,
+    /// The folder or file of somebody else in the place of that side. Never together
+    /// with `foreign`, and left out in the same way.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kept: Option<Kept>,
+}
+
+/// A folder with the name of a skill, or a file with that of instructions, that Fleet did
+/// not make. Fleet moves it to its state folder as a whole and can move it back.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Kept {
+    /// The run that took it over, `None` for the run of this plan.
+    pub run: Option<RunId>,
+    /// Tells it from everything else that can get the same name.
+    pub inode: u64,
+}
+
+/// What has the name on one side of a change.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Side {
+    Nothing,
+    /// A link with this text.
+    Link(String),
+    /// The folder or file with this inode.
+    Kept(u64),
 }
 
 impl LinkChange {
-    /// What undoes it.
-    pub fn reversed(&self) -> Self {
+    /// What undoes it. `run` is the one that made this change.
+    pub fn reversed(&self, run: &RunId) -> Self {
+        let kept = self.kept.as_ref().map(|kept| Kept {
+            run: Some(kept.run.as_ref().unwrap_or(run).clone()),
+            inode: kept.inode,
+        });
         Self {
             name: self.name.clone(),
             before: self.after.clone(),
             after: self.before.clone(),
             foreign: self.foreign.clone(),
+            kept,
         }
     }
 
-    /// The text of the link before and after, `None` for no link.
-    pub fn texts(&self, releases: &str) -> [Option<String>; 2] {
-        [&self.before, &self.after].map(|tree| match tree {
-            Some(tree) => Some(link_to(releases, &self.name, tree)),
-            None => self.foreign.clone(),
+    /// What has the name before and after.
+    pub fn sides(&self, releases: &str) -> [Side; 2] {
+        [&self.before, &self.after].map(|tree| match (tree, &self.foreign, &self.kept) {
+            (Some(tree), ..) => Side::Link(link_to(releases, &self.name, tree)),
+            (_, Some(text), _) => Side::Link(text.clone()),
+            (.., Some(kept)) => Side::Kept(kept.inode),
+            _ => Side::Nothing,
         })
+    }
+
+    /// The folder or file that this takes away.
+    pub fn takes(&self) -> Option<&Kept> {
+        self.kept.as_ref().filter(|_| self.before.is_none())
+    }
+
+    /// The folder or file that this puts back.
+    pub fn returns(&self) -> Option<&Kept> {
+        self.kept.as_ref().filter(|_| self.after.is_none())
     }
 
     /// The link that Fleet did not make, if this takes it away.
@@ -155,12 +197,17 @@ pub struct PlanBody {
     pub relies_on: Vec<IntactLink>,
     /// What each tree in `changes`, before or after, consists of.
     pub packages: Vec<Package>,
+    /// Only for a removal: the full paths of what Fleet took over here before and keeps.
+    /// It is left out if there is none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub still_kept: Vec<String>,
 }
 
 impl Message for PlanBody {
     const SCHEMA: &'static str = "fleet.plan-body";
-    /// 1.1 added `foreign` to a change, the action `remove`, and links like `AGENTS.md`.
-    const VERSION: Version = Version { major: 1, minor: 1 };
+    /// 1.1 added `foreign` to a change, the action `remove`, and links like `AGENTS.md`, 1.2
+    /// `kept` to a change and `still_kept`.
+    const VERSION: Version = Version { major: 1, minor: 2 };
 }
 
 impl PlanBody {
@@ -198,8 +245,9 @@ pub struct Plan {
 
 impl Message for Plan {
     const SCHEMA: &'static str = "fleet.plan";
-    /// 1.1 added `foreign` to a change, the action `remove`, and links like `AGENTS.md`.
-    const VERSION: Version = Version { major: 1, minor: 1 };
+    /// 1.1 added `foreign` to a change, the action `remove`, and links like `AGENTS.md`, 1.2
+    /// `kept` to a change and `still_kept`.
+    const VERSION: Version = Version { major: 1, minor: 2 };
 }
 
 impl Plan {
@@ -283,6 +331,18 @@ pub fn link_to(releases: &str, name: &LinkName, tree: &Digest) -> String {
     }
 }
 
+/// The folder in the state folder with everything that was taken over. It is next to that
+/// with the releases.
+pub fn kept_folder(releases: &str) -> String {
+    let root = releases.strip_suffix("releases").unwrap_or(releases);
+    format!("{root}kept")
+}
+
+/// Where a run keeps the folder or file that had this name.
+pub fn kept_path(releases: &str, run: &RunId, name: &LinkName) -> String {
+    format!("{}/{run}/{name}", kept_folder(releases))
+}
+
 /// The folder of a release.
 pub fn release_path(releases: &str, tree: &Digest) -> String {
     format!("{releases}/{}", tree.hex())
@@ -318,6 +378,21 @@ pub struct ObservedLink {
     /// Why the release that the lock file asks for cannot be used as it is on
     /// disk. One that is not there yet is no problem.
     pub blocked: Option<Error>,
+    /// Whether the folder or file, or what the link leads to, is exactly what would
+    /// come in its place. For one that has to come back: whether it is still kept.
+    /// `None` if nobody looked.
+    pub same: Option<Result<(), Error>>,
+}
+
+/// How much of what Fleet did not make it may replace.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TakeOver {
+    #[default]
+    Nothing,
+    /// What is exactly the same as what comes in its place.
+    Same,
+    /// That, and every link.
+    Links,
 }
 
 /// What Fleet last did at one path.
@@ -331,12 +406,26 @@ pub struct Recorded {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Place {
     Absent,
-    File,
-    Folder,
+    /// With its inode.
+    File(u64),
+    /// With its inode.
+    Folder(u64),
     /// Such as a socket.
     Other,
     /// The text of the link, whatever it leads to.
     Link(String),
+}
+
+impl Place {
+    /// Whether this is what there is on that side of a change.
+    pub fn is(&self, side: &Side) -> bool {
+        match (self, side) {
+            (Self::Absent, Side::Nothing) => true,
+            (Self::Link(to), Side::Link(text)) => to == text,
+            (Self::File(there) | Self::Folder(there), Side::Kept(inode)) => there == inode,
+            _ => false,
+        }
+    }
 }
 
 /// Why nothing can be done at one path. It was left alone.
@@ -369,6 +458,22 @@ impl Observed {
                 Err(Error::new(ErrorCode::ForeignOwner, message))
             }
             Place::Link(to) => Ok(Some(to)),
+            _ => Ok(None),
+        }
+    }
+
+    /// The inode of a folder or file that Fleet did not make and that is exactly what
+    /// comes in its place, or `None` if there is no such thing or nobody compared it. An
+    /// error says why it has to be left alone.
+    pub fn same(&self, name: &LinkName, identity: &Identity) -> Result<Option<u64>, Error> {
+        let Some(link) = self.links.get(name) else {
+            return Ok(None);
+        };
+        match (&link.place, &link.same) {
+            (Place::File(inode) | Place::Folder(inode), Some(same)) => {
+                self.known(name, link, identity)?;
+                same.clone().map(|()| Some(*inode))
+            }
             _ => Ok(None),
         }
     }
@@ -431,8 +536,8 @@ impl Observed {
         let link = self.links.get(name).ok_or_else(not_looked)?;
         let to = match &link.place {
             Place::Absent => None,
-            Place::File => return unknown("a file that Fleet did not make is in the way"),
-            Place::Folder => return unknown("a folder that Fleet did not make is in the way"),
+            Place::File(_) => return unknown("a file that Fleet did not make is in the way"),
+            Place::Folder(_) => return unknown("a folder that Fleet did not make is in the way"),
             Place::Other => return unknown("something that Fleet did not make is in the way"),
             Place::Link(to) if self.is_foreign(link) => {
                 return unknown(&format!("a link that Fleet did not make leads to {to:?}"));
@@ -463,15 +568,47 @@ pub enum Decision {
     Change(Box<PlanBody>),
 }
 
-/// What has to change to install one skill, or why that cannot be done. A link that
-/// Fleet did not make is only replaced if `take_over`.
+/// What Fleet may put its own link in the place of.
+enum Theirs<'a> {
+    Link(&'a str),
+    /// With its inode.
+    Item(u64),
+}
+
+/// What of somebody else would be replaced, if there is something and that is allowed.
+fn theirs<'a>(
+    observed: &'a Observed,
+    name: &LinkName,
+    identity: &Identity,
+    take_over: TakeOver,
+) -> Result<Option<Theirs<'a>>, Error> {
+    if take_over == TakeOver::Nothing {
+        return Ok(None);
+    }
+    let Some(to) = observed.foreign(name, identity)? else {
+        return Ok(observed.same(name, identity)?.map(Theirs::Item));
+    };
+    match &observed.links[name].same {
+        _ if take_over == TakeOver::Links => {}
+        Some(Ok(())) => {}
+        // Then the caller says that it is in the way.
+        None => return Ok(None),
+        Some(Err(e)) => {
+            let message = format!("{e}; 'fleet sync --take-over' replaces it anyway");
+            return Err(Error::new(e.code, message));
+        }
+    }
+    Ok(Some(Theirs::Link(to)))
+}
+
+/// What has to change to install one skill, or why that cannot be done.
 pub fn decide(
     desired: &Desired,
     identity: &Identity,
     product: &ProductId,
     skill: &PackageName,
     observed: &Observed,
-    take_over: bool,
+    take_over: TakeOver,
 ) -> Result<Decision, Error> {
     let folder = match &observed.folder {
         Ok(folder) => folder,
@@ -481,12 +618,9 @@ pub fn decide(
     let (mut relies_on, mut installed_as) = (Vec::new(), Vec::new());
     for package in desired.closure(skill)? {
         let name = package.link();
-        let foreign = match take_over {
-            true => observed.foreign(&name, identity),
-            false => Ok(None),
-        };
-        let found = foreign.and_then(|foreign| match foreign {
-            Some(_) => Ok((None, foreign)),
+        let theirs = theirs(observed, &name, identity, take_over);
+        let found = theirs.and_then(|theirs| match theirs {
+            Some(_) => Ok((None, theirs)),
             None => match observed.managed(&name, identity) {
                 Err(e) if matches!(observed.foreign(&name, identity), Ok(Some(_))) => {
                     let message = format!("{e}; 'fleet sync --take-over' replaces it");
@@ -495,8 +629,8 @@ pub fn decide(
                 managed => Ok((managed?, None)),
             },
         });
-        let (before, foreign) = match found {
-            Ok((record, foreign)) => (record.map(|record| &record.package), foreign),
+        let (before, theirs) = match found {
+            Ok((record, theirs)) => (record.map(|record| &record.package), theirs),
             Err(reason) => {
                 let path = folder.at(&name);
                 refused.push(Refusal { path, reason });
@@ -519,11 +653,17 @@ pub fn decide(
             });
             continue;
         }
+        let (foreign, kept) = match theirs {
+            None => (None, None),
+            Some(Theirs::Link(to)) => (Some(to.into()), None),
+            Some(Theirs::Item(inode)) => (None, Some(Kept { run: None, inode })),
+        };
         changes.push(LinkChange {
             name,
             before: before.map(|before| before.tree.clone()),
             after: Some(package.tree.clone()),
-            foreign: foreign.map(Into::into),
+            foreign,
+            kept,
         });
         packages.extend(before.cloned().map(Package::sorted));
         packages.push(package.clone().sorted());
@@ -547,18 +687,21 @@ pub fn decide(
         changes,
         relies_on,
         packages,
+        still_kept: Vec::new(),
     })))
 }
 
 /// What has to change to remove one skill that Fleet installed, or why that cannot be
 /// done. `observed` has every link in the folder that Fleet has a record of. `files` are
-/// the digests of the configuration and its lock file.
+/// the digests of the configuration and its lock file, and `still_kept` is what Fleet took
+/// over under this name.
 pub fn decide_removal(
     identity: &Identity,
     product: &ProductId,
     skill: &PackageName,
     files: [&Digest; 2],
     observed: &Observed,
+    still_kept: Vec<String>,
 ) -> Decision {
     let folder = match &observed.folder {
         Ok(folder) => folder,
@@ -597,8 +740,10 @@ pub fn decide_removal(
             before: Some(package.tree.clone()),
             after: None,
             foreign: None,
+            kept: None,
         }],
         relies_on: Vec::new(),
         packages: vec![package.clone().sorted()],
+        still_kept,
     }))
 }

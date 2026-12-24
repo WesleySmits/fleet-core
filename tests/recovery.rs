@@ -816,6 +816,8 @@ fn a_damaged_file_is_named_and_the_manual_steps_work() {
 /// - `Back` puts the old `format-note` back and removes `other`.
 /// - `TakeOver` is `Install` where `other` was a link of the user.
 /// - `GiveBack` is `Back` that puts that link back.
+/// - `Same` is `Install` where `other` was a folder of the user with the same files.
+/// - `GiveSame` is `Back` that puts that folder back.
 #[cfg(feature = "crash-test")]
 mod interrupted {
     use std::collections::BTreeSet;
@@ -834,24 +836,48 @@ mod interrupted {
         Back,
         TakeOver,
         GiveBack,
+        Same,
+        GiveSame,
     }
 
-    const KINDS: [Kind; 4] = [Kind::Install, Kind::Back, Kind::TakeOver, Kind::GiveBack];
+    const KINDS: [Kind; 6] = [
+        Kind::Install,
+        Kind::Back,
+        Kind::TakeOver,
+        Kind::GiveBack,
+        Kind::Same,
+        Kind::GiveSame,
+    ];
 
     /// The link of the user, to one of the bystanders. Those never change.
     const THEIRS: &str = "own-skill";
 
     impl Kind {
         fn is_back(self) -> bool {
-            matches!(self, Self::Back | Self::GiveBack)
+            matches!(self, Self::Back | Self::GiveBack | Self::GiveSame)
         }
 
         fn is_about_theirs(self) -> bool {
             matches!(self, Self::TakeOver | Self::GiveBack)
         }
+
+        fn is_about_a_folder(self) -> bool {
+            matches!(self, Self::Same | Self::GiveSame)
+        }
     }
 
-    /// A link and who made it.
+    /// What this is: the text of a link, or everything about a file or folder but its path.
+    fn item(path: &Path) -> Option<String> {
+        path.symlink_metadata().ok()?;
+        let all = || {
+            snapshot(path)
+                .join("\n")
+                .replace(path.to_str().unwrap(), "")
+        };
+        Some(link_text(path).unwrap_or_else(all))
+    }
+
+    /// What has the name, and who made it.
     type Side = (Option<String>, Option<(RunId, Digest)>);
 
     struct Case {
@@ -860,6 +886,8 @@ mod interrupted {
         plan: Plan,
         before: Vec<Side>,
         others: Vec<String>,
+        /// The folder of the user, for the kinds that are about one.
+        folder: Option<String>,
     }
 
     impl Case {
@@ -873,6 +901,10 @@ mod interrupted {
             if kind.is_about_theirs() {
                 symlink(THEIRS, world.skill("other")).unwrap();
             }
+            if kind.is_about_a_folder() {
+                same_folder(&world, "other");
+            }
+            let folder = item(&world.skill("other")).filter(|_| kind.is_about_a_folder());
             let mut plan = wanted(kind, &world).expect("something to do");
             if kind.is_back() {
                 assert_eq!(quick(&world, &plan, &[]).end().exit, Some(0));
@@ -886,6 +918,7 @@ mod interrupted {
                 plan,
                 before: Vec::new(),
                 others,
+                folder,
             };
             case.before = case.now();
             case
@@ -896,7 +929,7 @@ mod interrupted {
             let side = |change: &LinkChange| {
                 let name = change.name.as_str();
                 let record = owner(&self.world, name).map(|r| (r.run, r.package.tree));
-                (link_text(&self.world.skill(name)), record)
+                (item(&self.world.skill(name)), record)
             };
             changes.map(side).collect()
         }
@@ -904,11 +937,24 @@ mod interrupted {
         fn after(&self) -> Vec<Side> {
             let changes = self.plan.body.changes.iter();
             let side = |change: &LinkChange| {
-                let [_, link] = change.texts(&self.plan.body.releases);
+                let [_, after] = change.sides(&self.plan.body.releases);
+                let there = match after {
+                    fleet::model::Side::Nothing => None,
+                    fleet::model::Side::Link(text) => Some(text),
+                    fleet::model::Side::Kept(_) => self.folder.clone(),
+                };
                 let tree = change.after.as_ref();
-                (link, tree.map(|t| (self.plan.run.clone(), t.clone())))
+                (there, tree.map(|t| (self.plan.run.clone(), t.clone())))
             };
             changes.map(side).collect()
+        }
+
+        /// Everything that Fleet took over and keeps.
+        fn kept(&self) -> Vec<Option<String>> {
+            let kept = self.world.root().join("kept");
+            let runs = fs::read_dir(kept).into_iter().flatten();
+            let items = runs.flat_map(|run| fs::read_dir(run.unwrap().path()).unwrap());
+            items.map(|found| item(&found.unwrap().path())).collect()
         }
 
         fn history(&self) -> Option<History> {
@@ -1014,6 +1060,17 @@ mod interrupted {
                     }
                 }
             }
+            // The folder of the user is in one place, as it was, and nothing else is kept.
+            let mut kept = self.kept();
+            let own = [world.skill("other"), world.path("bin")];
+            kept.extend(
+                own.iter()
+                    .map(|path| item(path))
+                    .filter(|i| *i == self.folder),
+            );
+            if self.folder.is_some() {
+                assert_eq!(kept, vec![self.folder.clone()], "{report:?}");
+            }
             // Each outcome says what it means.
             let was_made = report.links.iter().any(|l| {
                 matches!(
@@ -1082,6 +1139,7 @@ mod interrupted {
             product: Some("codex".parse().unwrap()),
             skill: SKILL.parse().unwrap(),
             take_over: kind.is_about_theirs(),
+            same: kind.is_about_a_folder(),
             remove: false,
         };
         let (sources, desired) = (checked.folder.to_str(), checked.desired.unwrap());
@@ -1092,6 +1150,19 @@ mod interrupted {
             other => panic!("{other:?}"),
         }
     }
+
+    /// The steps just before a change.
+    const CHANGES: [&str; 3] = [
+        "before changing a link",
+        "before taking something over",
+        "before giving something back",
+    ];
+    /// And right after it.
+    const CHANGED: [&str; 3] = [
+        "after moving a link",
+        "after taking something over",
+        "after giving something back",
+    ];
 
     /// All steps of one run with their names, and all that recovery can see there.
     fn steps(kind: Kind, disturb: Option<(usize, Act)>) -> Vec<(String, String)> {
@@ -1105,7 +1176,7 @@ mod interrupted {
             }
             let known = history.map(|h| (h.run().state, h.changes().to_vec()));
             // Every link, also under a temporary name, and every record.
-            let there = (untimed(&case.world), case.now());
+            let there = (untimed(&case.world), case.now(), case.kept());
             let run = case.plan.run.as_str();
             let seen = format!("{known:?} {there:?}").replace(run, "RUN");
             let releases = case.plan.body.releases.as_str();
@@ -1120,7 +1191,7 @@ mod interrupted {
         let mut changing = steps.iter().enumerate();
         let second = changing
             .by_ref()
-            .filter(|(_, s)| s.0 == "before changing a link");
+            .filter(|(_, s)| CHANGES.contains(&s.0.as_str()));
         let second = second.map(|(index, _)| index + 1).nth(1).unwrap();
         let verifying = steps
             .iter()
@@ -1373,7 +1444,8 @@ mod interrupted {
                 }
                 failed += u32::from(stdout(&out).contains("the folder cannot be flushed"));
             }
-            assert_eq!(failed, 2);
+            // The state folder is one more, if that took part.
+            assert_eq!(failed, if kind == Kind::GiveSame { 3 } else { 2 });
         }
 
         // The plan of a run that is only taken back.
@@ -1533,6 +1605,7 @@ mod interrupted {
             plan,
             before: Vec::new(),
             others: Vec::new(),
+            folder: None,
         };
         kill_when(&case, |_, h| h.change(1) == ChangeState::Done);
         move_home(&case.world);
@@ -1566,6 +1639,7 @@ mod interrupted {
             plan,
             before: Vec::new(),
             others: Vec::new(),
+            folder: None,
         };
         kill_when(&case, |_, h| h.change(1) == ChangeState::Done);
         let (world, run) = (&case.world, &case.plan.run);
@@ -1691,7 +1765,7 @@ mod interrupted {
 
     /// The second link has just been moved.
     fn is_halfway(name: &str, history: &History) -> bool {
-        history.change(2) == ChangeState::Intended && name == "after moving a link"
+        history.change(2) == ChangeState::Intended && CHANGED.contains(&name)
     }
 
     #[test]
@@ -1759,6 +1833,15 @@ mod interrupted {
                     others: bystanders_now(&skills),
                     ..case
                 };
+                // The folder that was given back is another one now, so it stays.
+                if kind == Kind::GiveSame && !is_early {
+                    let place = skills.join("other");
+                    let was = snapshot(&place);
+                    assert_eq!(case.reconcile(&[]).status.code(), Some(5));
+                    assert_eq!(case.state(), Some(RunState::Conflict));
+                    assert_eq!((snapshot(&place), snapshot(&old)), (was, kept));
+                    continue;
+                }
                 assert_eq!(case.reconcile(&[]).status.code(), Some(0));
                 let expected = match is_early {
                     true => RunState::RolledBack,
@@ -1775,7 +1858,8 @@ mod interrupted {
     /// was made. That is never "no link was changed".
     #[test]
     fn what_nobody_can_tell_ends_as_a_conflict() {
-        for kind in KINDS {
+        // Of a folder of the user, the state folder tells it.
+        for kind in KINDS.into_iter().filter(|kind| *kind != Kind::Same) {
             let case = Case::new(kind);
             kill_when(&case, |_, history| {
                 history.change(1) == ChangeState::Intended
@@ -1790,6 +1874,117 @@ mod interrupted {
                 assert!(why.contains(part), "{why}");
             }
         }
+    }
+
+    /// The folder was compared, and then somebody was faster than the switch, or wrote in
+    /// it right after that. This also happens to a run that is killed at that moment.
+    #[test]
+    fn a_folder_that_changes_during_the_switch_goes_back() {
+        let kept = |case: &Case| case.world.root().join("kept").join(case.plan.run.as_str());
+        let steps = [
+            "after making a link in the state folder",
+            "after taking something over",
+        ];
+        for (step, is_killed, is_replaced) in [
+            (steps[0], false, false),
+            (steps[0], false, true),
+            (steps[1], false, false),
+            (steps[1], true, false),
+        ] {
+            let case = Case::new(Kind::Same);
+            let place = case.world.skill("other");
+            let there = match step == steps[0] {
+                true => place.clone(),
+                false => kept(&case).join("other"),
+            };
+            let mut now = None;
+            let mut disturb = |name: &str| {
+                if name != step || now.is_some() {
+                    return;
+                }
+                match is_replaced {
+                    true => drop(act(&case.world, &case.plan, Act::Folder(1))),
+                    false => fs::write(there.join("SKILL.md"), MINE).unwrap(),
+                }
+                now = item(&there);
+            };
+            let report = if is_killed {
+                kill_when(&case, |name, _| name == step);
+                disturb(step);
+                reconciled(&case.world, &case.plan.run)
+            } else {
+                case.watch(|name, _| disturb(name)).report()
+            };
+            assert_eq!(report.state, Some(RunState::Conflict), "{report:?}");
+            let why = report.reason.unwrap().to_string();
+            assert!(why.contains("it was put back"), "{why}");
+            assert_eq!((now.is_some(), item(&place)), (true, now));
+            assert_eq!(case.now()[1], case.before[1]);
+            assert_eq!(case.now()[0].1, None);
+            assert!(!kept(&case).exists());
+            assert_eq!(item(&case.world.path("bin")).is_some(), is_replaced);
+        }
+    }
+
+    /// Something new got the name. That stays, and the folder stays where it is kept.
+    #[test]
+    fn nothing_is_overwritten_when_a_folder_goes_back() {
+        for is_moved in [false, true] {
+            let case = Case::new(Kind::GiveSame);
+            let run = case.plan.body.changes[1].kept.clone().unwrap().run.unwrap();
+            let there = case.world.root().join(format!("kept/{run}/other"));
+            let (was, place) = (item(&there), case.world.skill("other"));
+            assert_eq!(was, case.folder);
+            let step = "before giving something back";
+            let report = if is_moved {
+                // Fleet was killed right after it moved both.
+                kill_when(&case, |name, _| name == step);
+                fs::remove_file(&place).unwrap();
+                fs::rename(&there, &place).unwrap();
+                fs::write(&there, MINE).unwrap();
+                reconciled(&case.world, &case.plan.run)
+            } else {
+                let mut turns = 0;
+                let done = case.watch(|name, _| {
+                    if name == step && turns == 0 {
+                        act(&case.world, &case.plan, Act::File(2)).unwrap();
+                        turns += 1;
+                    }
+                });
+                done.report()
+            };
+            let state = match is_moved {
+                true => RunState::Conflict,
+                false => RunState::RolledBack,
+            };
+            assert_eq!(report.state, Some(state), "{report:?}");
+            let why = report.reason.as_ref().unwrap().to_string();
+            assert!(why.contains(there.to_str().unwrap()), "{why}");
+            assert_eq!(fs::read(&place).unwrap(), MINE.as_bytes());
+            assert_eq!(item(&there), was);
+            let told = place.to_str().unwrap().to_owned();
+            assert!(report.left_alone.paths.contains(&told), "{report:?}");
+            assert_eq!(case.now()[0], case.before[0]);
+        }
+    }
+
+    /// Fleet moved a file that got the name just before that, and was killed.
+    #[test]
+    fn a_file_that_was_taken_by_mistake_goes_back() {
+        let case = Case::new(Kind::Same);
+        kill_when(&case, |name, _| {
+            name == "after making a link in the state folder"
+        });
+        let place = act(&case.world, &case.plan, Act::File(1)).unwrap();
+        let there = case.world.root().join("kept").join(case.plan.run.as_str());
+        let there = there.join("other");
+        let link = fs::read_link(&there).unwrap();
+        fs::rename(&place, &there).unwrap();
+        symlink(link, &place).unwrap();
+        let report = reconciled(&case.world, &case.plan.run);
+        assert_eq!(report.state, Some(RunState::Conflict), "{report:?}");
+        assert_eq!(fs::read(&place).unwrap(), MINE.as_bytes());
+        assert!(!there.parent().unwrap().exists());
     }
 
     /// The steps of `docs/recovery.md` for a journal that no backup has.
@@ -1920,6 +2115,7 @@ mod interrupted {
             (Kind::Back, false),
             (Kind::TakeOver, false),
             (Kind::GiveBack, false),
+            (Kind::Same, false),
             (Kind::Install, true),
         ] {
             let case = Case::new(kind);
@@ -1981,6 +2177,7 @@ mod interrupted {
                 kind: Kind::Install,
                 before: Vec::new(),
                 others: others.clone(),
+                folder: None,
                 world,
                 plan,
             };

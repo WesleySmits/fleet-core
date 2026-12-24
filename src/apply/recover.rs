@@ -5,14 +5,16 @@ use std::os::fd::OwnedFd;
 use std::path::Path;
 
 use super::{
-    Applied, Stopped, Work, flush, is_free, lock_folder, probe_names, sides, stored, temporary_name,
+    Applied, Stopped, Work, flush, is_free, lock_folder, probe_names, sides, stored, takes,
+    temporary_name,
 };
 use crate::crash;
 use crate::error::{Error, ErrorCode};
+use crate::kept::Swap;
 use crate::link::{self, Failed};
 use crate::model::{
     Actor, ChangeState, Cleanup, Direction, Event, Held, LinkChange, Millis, Proof, Run, RunId,
-    RunState, StateChange, Step, settle,
+    RunState, StateChange, Step, settle, settle_kept,
 };
 use crate::plan::read_owner;
 use crate::store::{ADVICE, Journal, Lock, STORE_LOCK, Store};
@@ -137,6 +139,7 @@ fn end(
     now: Millis,
 ) -> Result<(), Stopped> {
     let _ = store.remove_staging(lock, &journal.history().run().id);
+    store.drop_kept(&journal.history().run().id);
     let change = StateChange {
         reason: Some(reason),
         ..StateChange::to(RunState::Abandoned)
@@ -252,6 +255,11 @@ impl Work<'_> {
         step: Step,
         change: &LinkChange,
     ) -> Result<Result<bool, Failed>, Stopped> {
+        if let Some(kept) = &change.kept {
+            return self.swap(folder, change, kept, |swap| {
+                self.look_back_at(swap, step, change)
+            });
+        }
         let name = change.name.as_str();
         let spare = &temporary_name(&self.plan.run, step.change);
         let (_, to_tree) = sides(change, step.direction);
@@ -264,16 +272,7 @@ impl Work<'_> {
                 return Ok(Err(link::failed(name, e, true)));
             }
         };
-        let not_ours = |name: &str| Failed {
-            reason: Error::new(
-                ErrorCode::NotManaged,
-                format!(
-                    "{} holds something that is not of this run",
-                    self.path(name)
-                ),
-            ),
-            is_stuck: true,
-        };
+        let not_ours = |name: &str| not_ours(&self.path(name));
         let (cleanup, proof) = settle(from.is_some(), to.is_some(), at_name, at_spare);
         let cleaned = match cleanup {
             Cleanup::Nothing => Ok(()),
@@ -303,5 +302,45 @@ impl Work<'_> {
             Proof::NotMade => Ok(false),
             Proof::Unclear => Err(not_ours(name)),
         }))
+    }
+
+    /// The same for a folder or file of the user.
+    fn look_back_at(&self, swap: &Swap, step: Step, change: &LinkChange) -> Result<bool, Failed> {
+        let unread = |e| link::failed(swap.name, e, true);
+        let takes = takes(change, step);
+        let [name, place] = swap.look().map_err(unread)?;
+        let (cleanup, proof) = settle_kept(takes, name, place);
+        match cleanup {
+            Cleanup::Nothing => {}
+            Cleanup::Remove => drop(swap.clean().map_err(unread)?),
+            Cleanup::PutBack if takes => {
+                // This takes our own link away, so the same rule holds as for a step.
+                let (_, tree) = sides(change, step.direction);
+                let checked = tree.as_ref().filter(|_| name == Held::To);
+                let checked = checked.map_or(Ok(()), |tree| self.check_release(change, tree));
+                let is_stuck = true;
+                checked.map_err(|reason| Failed { reason, is_stuck })?;
+                return Err(swap.put_back(&super::outdated("another one got its name")));
+            }
+            Cleanup::PutBack => return Err(swap.take_again()),
+            Cleanup::Leave => return Err(not_ours(&self.path(swap.name))),
+        }
+        match proof {
+            Proof::Made if takes => {
+                let checked = swap.confirm(|| self.check_taken(swap, change, step));
+                checked.map(|()| true)
+            }
+            Proof::Made => Ok(true),
+            Proof::NotMade => Ok(false),
+            Proof::Unclear => Err(not_ours(&self.path(swap.name))),
+        }
+    }
+}
+
+fn not_ours(path: &str) -> Failed {
+    let message = format!("{path} holds something that is not of this run");
+    Failed {
+        reason: Error::new(ErrorCode::NotManaged, message),
+        is_stuck: true,
     }
 }

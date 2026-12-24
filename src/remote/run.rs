@@ -435,7 +435,7 @@ impl Talk<'_> {
         match &mut answer.outcome {
             Outcome::Planned(plan) => {
                 let now = self.now();
-                let (skill, take_over) = (&ask.skill, ask.take_over);
+                let (skill, take_over) = (&ask.skill, ask.may());
                 match ask.remove {
                     true => self
                         .there

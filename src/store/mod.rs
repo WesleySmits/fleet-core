@@ -18,10 +18,12 @@ use rustix::io::{Errno, retry_on_intr};
 use crate::contract::MAX_MESSAGE_BYTES;
 use crate::crash;
 use crate::error::{Error, ErrorCode};
+use crate::model::RunId;
 
 pub(crate) use dir::sync;
 pub(crate) use journal::unfinished;
 pub use journal::{BrokenJournal, Journal};
+pub(crate) use packages::compare_theirs;
 pub use packages::{Difference, DifferenceKind};
 pub use scratch::Scratch;
 
@@ -300,6 +302,25 @@ impl Store {
             Ok(true) => Ok(()),
             Ok(false) => Err(not_durable(path)),
             Err(e) => Err(io_failed(path, e)),
+        }
+    }
+
+    /// Makes the folder for what this run takes over, and makes sure that it stays.
+    pub(crate) fn make_kept(&self, run: &RunId) -> Result<(), Error> {
+        let made = self.make_dirs(&["kept", run.as_str()]);
+        made.and_then(dir::settle).map_err(|e| failed("kept", e))
+    }
+
+    /// The folder with what this run took over, if there is one.
+    pub(crate) fn kept(&self, run: &RunId) -> Result<Option<OwnedFd>, Error> {
+        let found = self.find(&["kept", run.as_str()]);
+        found.map_err(|e| failed(&format!("kept/{run}"), e))
+    }
+
+    /// Removes that folder if nothing is in it. One that stays harms nobody.
+    pub(crate) fn drop_kept(&self, run: &RunId) {
+        if let Ok(Some(kept)) = self.find(&["kept"]) {
+            let _ = fs::unlinkat(&kept, run.as_str(), AtFlags::REMOVEDIR);
         }
     }
 

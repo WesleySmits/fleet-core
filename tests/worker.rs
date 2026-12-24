@@ -199,7 +199,7 @@ fn asking_makes_no_state_folder() {
 #[test]
 fn the_first_two_messages_have_exactly_these_bytes() {
     let text = format!(
-        r#"{{"data":{{"hello":{{"program":"{PROGRAM}","protocol":{{"major":1,"minor":0}},"session":null}}}},"schema":"fleet.request","version":{{"major":1,"minor":2}}}}"#
+        r#"{{"data":{{"hello":{{"program":"{PROGRAM}","protocol":{{"major":1,"minor":0}},"session":null}}}},"schema":"fleet.request","version":{{"major":1,"minor":3}}}}"#
     );
     let hello = [&b"J\0\0\0"[..], &[text.len() as u8], text.as_bytes()].concat();
     let mut sent = Vec::new();
@@ -208,7 +208,7 @@ fn the_first_two_messages_have_exactly_these_bytes() {
 
     let welcome = |now: &str, nonce: &Nonce| {
         let text = format!(
-            r#"{{"data":{{"welcome":{{"nonce":"{nonce}","now_ms":{now},"paired":null,"platform":"{}","program":"{PROGRAM}","protocol":{{"major":1,"minor":0}}}}}},"schema":"fleet.reply","version":{{"major":1,"minor":2}}}}"#,
+            r#"{{"data":{{"welcome":{{"nonce":"{nonce}","now_ms":{now},"paired":null,"platform":"{}","program":"{PROGRAM}","protocol":{{"major":1,"minor":0}}}}}},"schema":"fleet.reply","version":{{"major":1,"minor":3}}}}"#,
             platform()
         );
         [
@@ -339,6 +339,7 @@ fn ask() -> Ask {
         product: None,
         skill: "example/other".parse().unwrap(),
         take_over: false,
+        same: false,
         remove: false,
     }
 }
@@ -376,7 +377,7 @@ fn a_request_that_is_not_on_the_list_is_refused_and_changes_nothing() {
     let inspect = String::from_utf8(encode(&Request::Inspect { run: run.clone() }).unwrap());
     let inspect = inspect.unwrap();
     let with = |data: &str| {
-        format!(r#"{{"data":{data},"schema":"fleet.request","version":{{"major":1,"minor":2}}}}"#)
+        format!(r#"{{"data":{data},"schema":"fleet.request","version":{{"major":1,"minor":3}}}}"#)
             .into_bytes()
     };
     let changed = |from: &str, to: &str| {
@@ -755,7 +756,7 @@ fn a_client_believes_no_worker_that_breaks_the_rules() {
     let newer = newer
         .replace("\"now_ms\"", "\"more\":1,\"now_ms\"")
         .replace(
-            "fleet.reply\",\"version\":{\"major\":1,\"minor\":2}",
+            "fleet.reply\",\"version\":{\"major\":1,\"minor\":3}",
             "fleet.reply\",\"version\":{\"major\":1,\"minor\":9}",
         );
     let error = told(&frame(b'J', newer.as_bytes()));

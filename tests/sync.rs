@@ -1,9 +1,15 @@
 //! `fleet sync` and the way back, with the real program and the real `ssh`. No test
 //! here has a terminal.
 
+#[cfg(target_os = "macos")]
+#[allow(dead_code)]
+#[path = "support/image.rs"]
+mod image;
 #[allow(dead_code)]
 #[path = "support/route.rs"]
 mod route;
+#[path = "sync/same.rs"]
+mod same;
 #[allow(dead_code)]
 mod support;
 #[allow(dead_code)]
@@ -334,7 +340,7 @@ fn links_of_somebody_else_are_taken_over_when_asked_and_come_back() {
 }
 
 #[test]
-fn only_a_link_is_taken_over() {
+fn only_a_link_is_taken_over_if_it_differs() {
     let world = one();
     let (file, folder) = (world.skill("format-note"), world.skill("other"));
     fs::write(&file, "mine").unwrap();

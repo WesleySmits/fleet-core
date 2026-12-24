@@ -142,8 +142,9 @@ pub struct Opening {
 impl Message for Request {
     const SCHEMA: &'static str = "fleet.request";
     /// 1.1: `look`, and four about operations. 1.2: the question `tools`, and `take_over`
-    /// and `remove` in a question, which can be about instructions too.
-    const VERSION: Version = Version { major: 1, minor: 2 };
+    /// and `remove` in a question, which can be about instructions too. 1.3: `same` in a
+    /// question.
+    const VERSION: Version = Version { major: 1, minor: 3 };
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -181,8 +182,8 @@ impl Message for Reply {
     const SCHEMA: &'static str = "fleet.reply";
     /// 1.1: `progress`, `seen`, `proposed` and `operation`, and two error codes. 1.2:
     /// the answer `tools`, and `foreign`, the action `remove` and instructions in a plan
-    /// and a report.
-    const VERSION: Version = Version { major: 1, minor: 2 };
+    /// and a report. 1.3: `kept` and `still_kept` in those.
+    const VERSION: Version = Version { major: 1, minor: 3 };
 }
 
 /// The texts come from the other side. Quote them before you show them.

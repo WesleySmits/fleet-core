@@ -64,6 +64,7 @@ fn ask() -> Ask {
         product: None,
         skill: SKILL.parse().unwrap(),
         take_over: false,
+        same: false,
         remove: false,
     }
 }
@@ -534,10 +535,12 @@ fn a_plan_for_instructions_is_believed_only_for_the_file_that_was_agreed_on() {
             before: None,
             after: Some(tree.clone()),
             foreign: None,
+            kept: None,
         }];
         let plan = Plan::new(plan.run.clone(), plan.created_at_ms, None, body).unwrap();
         let now = fleet::measure::clock();
-        let checked = enrolment.check_install(&plan, &desired, &product, &skill, false, now);
+        let checked =
+            enrolment.check_install(&plan, &desired, &product, &skill, TakeOver::Nothing, now);
         checked.map_err(|e| (e.code, e.to_string()))
     };
     check("/Users/example/.codex").unwrap();
@@ -685,6 +688,7 @@ const LIES: &[Lie] = {
                     before,
                     after,
                     foreign: None,
+                    kept: None,
                 });
             });
         }),

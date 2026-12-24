@@ -14,13 +14,14 @@ use serde::{Deserialize, Serialize};
 use crate::contract::encode;
 use crate::error::{Error, ErrorCode};
 use crate::inspect::{report, untold};
+use crate::kept::Swap;
 use crate::link::{self, Failed};
 use crate::measure::clock;
 use crate::model::{
     Action, Actor, ChangeState, Digest, Direction, Event, Folder, Grant, History, Identity,
-    IntactLink, LeftAlone, LinkChange, Millis, Observed, OwnerRecord, Package, Place, Plan,
-    PlanAction, Prepared, Request, Resource, Run, RunId, RunState, StateChange, Step, authorize,
-    link_to, release_path,
+    IntactLink, Kept, LeftAlone, LinkChange, Millis, Observed, OwnerRecord, Package, Plan,
+    PlanAction, Prepared, Request, Resource, Run, RunId, RunState, Side, StateChange, Step,
+    TakeOver, authorize, kept_path, link_to, release_path,
 };
 use crate::plan::{
     Answer, IDENTITY, Outcome, observe, open_folder, owner_path, plan_path, read_identity,
@@ -28,7 +29,7 @@ use crate::plan::{
 };
 use crate::remote::{Done, Finished};
 use crate::rollback;
-use crate::store::{ADVICE, Journal, Lock, STORE_LOCK, Store, sync};
+use crate::store::{ADVICE, Journal, Lock, STORE_LOCK, Store, compare_theirs, sync};
 
 pub use recover::reconcile;
 
@@ -317,6 +318,9 @@ impl<'a> Work<'a> {
             let package = self.package(change, tree)?;
             self.build(tree, package)
                 .map_err(|e| Error::new(e.code, format!("{}: {e}", package.name)))?;
+            if let Some(kept) = change.takes() {
+                self.store.make_kept(self.keeper(kept))?;
+            }
         }
         Ok(())
     }
@@ -362,8 +366,17 @@ impl<'a> Work<'a> {
         let relies_on = body.relies_on.iter();
         let relies_on = relies_on.map(|link| (&link.name, Some(&link.tree), None));
         let expected: Vec<_> = changes.chain(relies_on).collect();
-        let names: Vec<_> = expected.iter().map(|e| (e.0.clone(), None)).collect();
-        let observed = observe(Some(self.store), self.root, &body.folder.path, &names)
+        // What is about to be taken over has to be the same as what comes there.
+        let coming = |change: &LinkChange| {
+            let tree = change.after.as_ref().filter(|_| change.takes().is_some())?;
+            body.package(&change.name, tree)
+        };
+        let names = expected.iter().map(|(name, _, changed)| {
+            let changed = changed.filter(|_| side == Direction::Back);
+            ((*name).clone(), changed.and_then(coming))
+        });
+        let (names, may) = (names.collect::<Vec<_>>(), TakeOver::Links);
+        let observed = observe(Some(self.store), self.root, &body.folder.path, &names, may)
             .map_err(|e| (e, Vec::new()))?;
         match &observed.folder {
             Err(refusal) => return Err((refusal.reason.clone(), Vec::new())),
@@ -377,12 +390,17 @@ impl<'a> Work<'a> {
         for (name, tree, changed) in expected {
             let differs = || outdated("it is not as it was when the plan was made");
             let foreign = changed.and_then(LinkChange::taken);
+            let kept = changed.and_then(LinkChange::takes);
             let found = match (changed, side) {
                 (Some(change), Direction::Forward) => {
                     self.check_changed(&observed, change).map(|()| None)
                 }
                 _ if foreign.is_some() => match observed.foreign(name, self.identity) {
                     Ok(found) if found != foreign => Err(differs()),
+                    found => found.map(|_| None),
+                },
+                _ if kept.is_some() => match observed.same(name, self.identity) {
+                    Ok(found) if found != kept.map(|kept| kept.inode) => Err(differs()),
                     found => found.map(|_| None),
                 },
                 _ => observed.managed(name, self.identity).and_then(|record| {
@@ -419,10 +437,13 @@ impl<'a> Work<'a> {
     /// Whether this link was changed, and the releases on both sides are intact.
     /// The records of owners say nothing about it yet.
     fn check_changed(&self, observed: &Observed, change: &LinkChange) -> Result<(), Error> {
-        let [_, after] = self.texts(change);
-        let place = after.map_or(Place::Absent, Place::Link);
-        if observed.links[&change.name].place != place {
+        let [_, after] = self.ends(change);
+        if !observed.links[&change.name].place.is(&after) {
             let message = "it is not what this run left there";
+            return Err(Error::new(ErrorCode::NotManaged, message));
+        }
+        if self.kept_at(change)?.is_none() && change.takes().is_some() {
+            let message = "what was there before is not in the state folder any more";
             return Err(Error::new(ErrorCode::NotManaged, message));
         }
         if let Some(tree) = &change.before {
@@ -469,6 +490,12 @@ impl<'a> Work<'a> {
             let is_stuck = false;
             return Ok(Err(Failed { reason, is_stuck }));
         }
+        if let Some(kept) = &change.kept {
+            return self.swap(folder, change, kept, |swap| match takes(change, step) {
+                true => swap.take(|| self.check_taken(swap, change, step)),
+                false => swap.give(),
+            });
+        }
         let name = change.name.as_str();
         let spare = temporary_name(&self.plan.run, step.change);
         let (from, to) = self.sides(change, step.direction);
@@ -476,6 +503,77 @@ impl<'a> Work<'a> {
         // Also after a failure, because names can have moved and come back.
         flush(folder)?;
         Ok(made)
+    }
+
+    /// Works on both places of a folder or file of the user, and flushes them.
+    fn swap<T>(
+        &self,
+        folder: &OwnedFd,
+        change: &LinkChange,
+        kept: &Kept,
+        work: impl FnOnce(&Swap) -> Result<T, Failed>,
+    ) -> Result<Result<T, Failed>, Stopped> {
+        let ours = self.ends(change).into_iter().find_map(|side| match side {
+            Side::Link(text) => Some(text),
+            _ => None,
+        });
+        let place = self.store.kept(self.keeper(kept)).map_err(Stopped)?;
+        let (Some(link), Some(place)) = (ours, place) else {
+            let message = format!("the folder {} is gone", self.kept_path(change, kept));
+            let reason = Error::new(ErrorCode::NotManaged, message);
+            let is_stuck = true;
+            return Ok(Err(Failed { reason, is_stuck }));
+        };
+        let done = work(&Swap {
+            dir: folder,
+            name: change.name.as_str(),
+            kept: &place,
+            inode: kept.inode,
+            link: &link,
+        });
+        flush(folder)?;
+        flush(&place)?;
+        Ok(done.map_err(|mut failed| {
+            if link::has(&place, change.name.as_str(), &Side::Kept(kept.inode)) == Ok(true) {
+                let path = self.kept_path(change, kept);
+                let message = format!("{}; what was there before stays in {path}", failed.reason);
+                failed.reason = Error::new(failed.reason.code, message);
+            }
+            failed
+        }))
+    }
+
+    /// Whether what was moved to the state folder is what had to be. Between the last
+    /// look and the move somebody can have changed it.
+    fn check_taken(&self, swap: &Swap, change: &LinkChange, step: Step) -> Result<(), Error> {
+        // After it was given back it can be edited. It is still the same folder or file.
+        if let (Direction::Forward, Some(tree)) = (step.direction, &change.after) {
+            compare_theirs(swap.kept, &change.name, self.package(change, tree)?, false)?;
+        }
+        match link::has(swap.kept, swap.name, &Side::Kept(swap.inode)) {
+            Ok(true) => Ok(()),
+            Ok(false) => Err(outdated("another one got its name")),
+            Err(e) => Err(failed("it cannot be read", e)),
+        }
+    }
+
+    /// The run that keeps what was taken over.
+    fn keeper<'k>(&'k self, kept: &'k Kept) -> &'k RunId {
+        kept.run.as_ref().unwrap_or(&self.plan.run)
+    }
+
+    fn kept_path(&self, change: &LinkChange, kept: &Kept) -> String {
+        kept_path(&self.plan.body.releases, self.keeper(kept), &change.name)
+    }
+
+    /// Where the folder or file is that this change took over, if it is still there.
+    fn kept_at(&self, change: &LinkChange) -> Result<Option<String>, Error> {
+        let Some(kept) = change.takes() else {
+            return Ok(None);
+        };
+        let run = self.keeper(kept);
+        let is_there = rollback::is_kept(self.store, run, &change.name, kept.inode)?;
+        Ok(is_there.then(|| self.kept_path(change, kept)))
     }
 
     /// Undoes everything that is done, in reverse, and gives the run its final
@@ -510,8 +608,9 @@ impl<'a> Work<'a> {
         for (number, change) in self.changes() {
             let is_undone = self.history().change(number) == ChangeState::Undone;
             let name = change.name.as_str();
-            let [before, _] = self.texts(change);
-            match link::holds(folder, name, before.as_deref()) {
+            let [before, _] = self.ends(change);
+            left.extend(self.kept_at(change).ok().flatten());
+            match link::has(folder, name, &before) {
                 Ok(true) => {}
                 other => {
                     left.push(self.path(name));
@@ -586,9 +685,9 @@ impl<'a> Work<'a> {
         {
             let name = change.name.as_str();
             let state = self.history().change(number);
-            let [old, new] = self.texts(change);
-            let is_new = || new.is_some() && link::holds(folder, name, new.as_deref()) == Ok(true);
-            let is_old = || link::holds(folder, name, old.as_deref());
+            let [old, new] = self.ends(change);
+            let is_new = || new != Side::Nothing && link::has(folder, name, &new) == Ok(true);
+            let is_old = || link::has(folder, name, &old);
             let was_written = || match read_owner(self.store, &self.path(name)) {
                 Ok(Some(record)) => record.run == self.plan.run,
                 // Without a new link, this run removed it.
@@ -696,14 +795,18 @@ impl<'a> Work<'a> {
         format!("{}/{name}", self.plan.body.folder.path)
     }
 
-    /// What the link says before and after this change.
-    fn texts(&self, change: &LinkChange) -> [Option<String>; 2] {
-        change.texts(&self.plan.body.releases)
+    /// What has the name before and after this change.
+    fn ends(&self, change: &LinkChange) -> [Side; 2] {
+        change.sides(&self.plan.body.releases)
     }
 
-    /// The same for one step: what it starts from and what it makes.
+    /// The same for one step that only links take part in: the texts of what it starts
+    /// from and what it makes.
     fn sides(&self, change: &LinkChange, step: Direction) -> (Option<String>, Option<String>) {
-        let [before, after] = self.texts(change);
+        let [before, after] = self.ends(change).map(|side| match side {
+            Side::Link(text) => Some(text),
+            _ => None,
+        });
         match step {
             Direction::Forward => (before, after),
             Direction::Back => (after, before),
@@ -725,7 +828,15 @@ impl<'a> Work<'a> {
     /// The last state. Work in progress that cannot be removed harms nobody.
     fn settle(&mut self, change: StateChange) -> Result<(), Stopped> {
         let _ = self.store.remove_staging(self.lock, &self.plan.run);
-        self.enter(change)
+        let is_final = change.state.is_final();
+        self.enter(change)?;
+        // Not before that: as long as the run is open, it can still need an empty folder.
+        for (_, change) in self.changes() {
+            if let (Some(kept), true) = (&change.kept, is_final) {
+                self.store.drop_kept(self.keeper(kept));
+            }
+        }
+        Ok(())
     }
 
     /// Without the record, the step that it announces is not taken.
@@ -740,6 +851,11 @@ fn sides(change: &LinkChange, direction: Direction) -> (&Option<Digest>, &Option
         Direction::Forward => (&change.before, &change.after),
         Direction::Back => (&change.after, &change.before),
     }
+}
+
+/// Whether this step brings a folder or file of the user to the state folder.
+fn takes(change: &LinkChange, step: Step) -> bool {
+    change.takes().is_some() == (step.direction == Direction::Forward)
 }
 
 fn flush(folder: &OwnedFd) -> Result<(), Stopped> {

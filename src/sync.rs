@@ -4,6 +4,7 @@
 //! one that somebody typed `yes` for.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Not;
 use std::panic::resume_unwind;
 use std::path::Path;
 use std::sync::{Mutex, PoisonError};
@@ -19,7 +20,7 @@ use crate::inspect::untold;
 use crate::measure::clock;
 use crate::model::{
     Desired, DesiredTarget, LinkChange, Millis, PackageName, Plan, ProductId, RunId, RunState,
-    TargetId, reserved,
+    TakeOver, TargetId, kept_folder, kept_path, reserved,
 };
 use crate::overview::allow_many_files;
 use crate::plan::{self, Answer, Ask, Places, is_here, propose, random, real_root, subject};
@@ -48,8 +49,8 @@ pub struct Synced {
 
 impl Message for Synced {
     const SCHEMA: &'static str = "fleet.sync";
-    /// 1.1 added `planned` and `taken_over`.
-    const VERSION: Version = Version { major: 1, minor: 1 };
+    /// 1.1 added `planned` and `taken_over`, 1.2 `kept` in that and `still_kept`.
+    const VERSION: Version = Version { major: 1, minor: 2 };
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -73,17 +74,24 @@ pub struct Skill {
     pub run: Option<RunId>,
     /// Why it was refused, or why nobody knows how it ended.
     pub reason: Option<Error>,
-    /// The links that Fleet did not make and that this replaces. An undo puts them back.
+    /// What Fleet did not make and this replaces. An undo puts it back.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub taken_over: Vec<TakenOver>,
+    /// Only for a removal: the full paths of what Fleet took over there before and keeps.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub still_kept: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TakenOver {
     pub path: String,
-    /// What the link says.
+    /// What the link says. For a folder or file: the full path of where it is kept, and as
+    /// long as nothing was changed only that of the folder with everything that is.
     pub to: String,
+    /// Whether it is a folder or file. It is left out for a link.
+    #[serde(default, skip_serializing_if = "Not::not")]
+    pub kept: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -137,8 +145,8 @@ pub struct Made {
 
 impl Message for Made {
     const SCHEMA: &'static str = "fleet.sync-record";
-    /// 1.1 added `take_over` and `remove` to a question.
-    const VERSION: Version = Version { major: 1, minor: 1 };
+    /// 1.1 added `take_over` and `remove` to a question, 1.2 `same`.
+    const VERSION: Version = Version { major: 1, minor: 2 };
 }
 
 fn path(id: &RunId) -> String {
@@ -160,8 +168,8 @@ pub fn made(store: &Store, id: &RunId) -> Result<Option<Made>, Error> {
 pub struct Wish<'a> {
     /// `None` for all targets.
     pub only: Option<&'a TargetId>,
-    /// Also replaces links that Fleet did not make.
-    pub take_over: bool,
+    /// What it may replace of what Fleet did not make.
+    pub take_over: TakeOver,
     /// Only takes this skill away, for every product.
     pub remove: Option<&'a PackageName>,
     /// Makes the plans and carries out none.
@@ -209,7 +217,8 @@ pub fn sync(
                 target: id.clone(),
                 product: Some(product.clone()),
                 skill: skill.clone(),
-                take_over: wish.take_over,
+                take_over: wish.take_over == TakeOver::Links,
+                same: wish.take_over == TakeOver::Same,
                 remove: wish.remove.is_some(),
             };
             if let Some(skill) = wish.remove {
@@ -476,7 +485,7 @@ fn each<T>(
 
 impl Skill {
     fn new(ask: &Ask, (run, result): Ended) -> Self {
-        let mut taken_over = Vec::new();
+        let (mut taken_over, mut still_kept) = (Vec::new(), Vec::new());
         let (outcome, run, reason) = match result {
             Err(e) if e.code == ErrorCode::OutcomeUnknown => (Outcome::Unknown, run, Some(e)),
             Err(e) => (Outcome::Refused, None, Some(e)),
@@ -488,7 +497,8 @@ impl Skill {
                     (Outcome::Refused, None, Some(Error::new(code, all)))
                 }
                 plan::Outcome::Planned(plan) => {
-                    taken_over = taken(&plan);
+                    taken_over = taken(&plan, false);
+                    still_kept = plan.body.still_kept;
                     (Outcome::Planned, None, None)
                 }
                 plan::Outcome::Unchanged(_) => (Outcome::Unchanged, None, None),
@@ -498,7 +508,8 @@ impl Skill {
                 let run = done.report.run;
                 match state {
                     Some(RunState::Committed) => {
-                        taken_over = taken(&done.plan);
+                        taken_over = taken(&done.plan, true);
+                        still_kept = done.plan.body.still_kept;
                         (Outcome::Changed, Some(run), None)
                     }
                     Some(RunState::Conflict) => {
@@ -528,15 +539,28 @@ impl Skill {
             run,
             reason,
             taken_over,
+            still_kept,
         }
     }
 }
 
-fn taken(plan: &Plan) -> Vec<TakenOver> {
-    let folder = &plan.body.folder;
+/// Another run than this one can carry out the same later, so only one `is_done` can
+/// say where exactly something is.
+fn taken(plan: &Plan, is_done: bool) -> Vec<TakenOver> {
+    let body = &plan.body;
     let taken = |change: &LinkChange| {
-        let (path, to) = (folder.at(&change.name), change.taken()?.to_owned());
-        Some(TakenOver { path, to })
+        let kept = change.takes().map(|kept| match is_done {
+            true => {
+                let run = kept.run.as_ref().unwrap_or(&plan.run);
+                kept_path(&body.releases, run, &change.name)
+            }
+            false => kept_folder(&body.releases),
+        });
+        Some(TakenOver {
+            path: body.folder.at(&change.name),
+            kept: kept.is_some(),
+            to: kept.or_else(|| change.taken().map(Into::into))?,
+        })
     };
-    plan.body.changes.iter().filter_map(taken).collect()
+    body.changes.iter().filter_map(taken).collect()
 }

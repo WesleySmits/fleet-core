@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::{
     Decision, Identity, IntactLink, LinkChange, LinkName, Observed, OwnerRecord, Package,
-    PackageName, Place, Plan, PlanAction, PlanBody, Refusal, RunId, release_path, walk,
+    PackageName, Plan, PlanAction, PlanBody, Refusal, RunId, Side, kept_path, release_path, walk,
 };
 use crate::error::{Error, ErrorCode};
 
@@ -39,7 +39,10 @@ pub fn reverse(
         None if change.foreign.is_some() => {
             observed.foreign(&change.name, identity) == Ok(change.foreign.as_deref())
         }
-        None => observed.links[&change.name].place == Place::Absent,
+        None => {
+            let [before, _] = change.sides(&body.releases);
+            observed.links[&change.name].place.is(&before)
+        }
         Some(tree) => matches!(observed.managed(&change.name, identity),
             Ok(Some(record)) if record.package.tree == *tree),
     };
@@ -50,13 +53,7 @@ pub fn reverse(
     let mut refused = Vec::new();
     let mut refuse = |path, reason| refused.push(Refusal { path, reason });
     for change in &body.changes {
-        let foreign = change.foreign.as_deref().filter(|_| change.after.is_none());
-        let found = match foreign {
-            Some(_) if observed.foreign(&change.name, identity) == Ok(foreign) => Ok(None),
-            Some(_) => Err(outdated("it is not what this run left there".into())),
-            None => observed.managed(&change.name, identity),
-        };
-        if let Err(reason) = is_after(run, change, found, makers) {
+        if let Err(reason) = can_undo(run, change, identity, observed, makers) {
             refuse(folder.at(&change.name), reason);
         }
         if let (Some(tree), Some(reason)) = (&change.before, &observed.links[&change.name].blocked)
@@ -110,7 +107,8 @@ pub fn reverse(
         return Ok(Decision::Refused(refused));
     }
 
-    let changes = body.changes.iter().rev().map(LinkChange::reversed);
+    let changes = body.changes.iter().rev();
+    let changes = changes.map(|change| change.reversed(&run.run));
     Ok(Decision::Change(Box::new(PlanBody {
         action: PlanAction::Rollback {
             reverses: run.run.clone(),
@@ -119,8 +117,43 @@ pub fn reverse(
         releases: observed.releases.clone(),
         changes: changes.collect(),
         relies_on,
+        still_kept: Vec::new(),
         ..body.clone()
     })))
+}
+
+/// Whether everything is as the run left it, also what it took over or gave back.
+fn can_undo(
+    run: &Plan,
+    change: &LinkChange,
+    identity: &Identity,
+    observed: &Observed,
+    makers: &BTreeMap<LinkName, Result<Maker, Error>>,
+) -> Result<(), Error> {
+    let link = &observed.links[&change.name];
+    let foreign = change.foreign.as_deref().filter(|_| change.after.is_none());
+    let is_theirs = match (foreign, change.returns()) {
+        (None, None) => None,
+        (Some(_), _) => Some(observed.foreign(&change.name, identity) == Ok(foreign)),
+        (_, Some(kept)) => Some(link.place.is(&Side::Kept(kept.inode))),
+    };
+    let found = match is_theirs {
+        Some(true) => Ok(None),
+        Some(false) => Err(outdated("it is not what this run left there".into())),
+        None => observed.managed(&change.name, identity),
+    };
+    let same = link.same.clone().filter(|_| change.kept.is_some());
+    let same = same.unwrap_or(Ok(()));
+    let is_right = is_after(run, change, found, makers).and(same.clone());
+    is_right.map_err(|reason| {
+        let (Some(kept), Ok(())) = (change.takes(), same) else {
+            return reason;
+        };
+        let run = kept.run.as_ref().unwrap_or(&run.run);
+        let path = kept_path(&observed.releases, run, &change.name);
+        let message = format!("{reason}; what this run took over stays in {path}");
+        Error::new(reason.code, message)
+    })
 }
 
 /// Whether this link is exactly what the run left there, and nobody changed it

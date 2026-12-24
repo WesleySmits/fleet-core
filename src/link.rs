@@ -6,12 +6,14 @@
 
 use std::os::fd::OwnedFd;
 
-use rustix::fs::{AtFlags, RenameFlags, readlinkat, renameat_with, symlinkat, unlinkat};
+use rustix::fs::{
+    AtFlags, FileType, RenameFlags, readlinkat, renameat_with, statat, symlinkat, unlinkat,
+};
 use rustix::io::Errno;
 
 use crate::crash;
 use crate::error::{Error, ErrorCode};
-use crate::model::Held;
+use crate::model::{Held, Side};
 
 /// Why a change was not made.
 #[derive(Debug)]
@@ -152,6 +154,23 @@ pub fn holds(dir: &OwnedFd, name: &str, link: Option<&str>) -> Result<bool, Errn
     Ok(held == link.map_or(Held::Nothing, |_| Held::From))
 }
 
+/// Whether the name holds exactly what there is on this side of a change.
+pub(crate) fn has(dir: &OwnedFd, name: &str, side: &Side) -> Result<bool, Errno> {
+    let inode = match side {
+        Side::Nothing => return holds(dir, name, None),
+        Side::Link(text) => return holds(dir, name, Some(text)),
+        Side::Kept(inode) => *inode,
+    };
+    match statat(dir, name, AtFlags::SYMLINK_NOFOLLOW) {
+        Ok(stat) => {
+            let is_link = FileType::from_raw_mode(stat.st_mode) == FileType::Symlink;
+            Ok(!is_link && stat.st_ino == inode)
+        }
+        Err(Errno::NOENT) => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
 /// Which of the two sides of a change this name holds.
 pub(crate) fn look(
     dir: &OwnedFd,
@@ -192,6 +211,10 @@ pub(crate) fn failed(name: &str, e: Errno, is_stuck: bool) -> Failed {
     let (code, reason) = match e {
         Errno::EXIST => (ErrorCode::NotManaged, "holds something else now".into()),
         Errno::NOENT => (ErrorCode::NotManaged, "is not there any more".into()),
+        Errno::XDEV => (
+            ErrorCode::UnsafeStorage,
+            "is on another disk than Fleet's state folder".into(),
+        ),
         Errno::ACCESS | Errno::PERM | Errno::ROFS => (
             ErrorCode::NotPermitted,
             format!("cannot be changed by you: {e}"),

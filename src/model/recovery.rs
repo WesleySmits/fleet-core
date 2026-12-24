@@ -59,6 +59,29 @@ pub fn settle(has_from: bool, has_to: bool, name: Held, spare: Held) -> (Cleanup
     }
 }
 
+/// Settles one step in which a folder or file of the user and a link of ours change
+/// places in one moment: `name`, and a place in the state folder that nothing else uses.
+/// `From` is that folder or file here and `To` is the link, in both directions. `takes`
+/// tells that the step brings the folder or file to the state folder.
+pub fn settle_kept(takes: bool, name: Held, place: Held) -> (Cleanup, Proof) {
+    let (taken, not_taken) = match takes {
+        true => (Proof::Made, Proof::NotMade),
+        false => (Proof::NotMade, Proof::Made),
+    };
+    match (place, name) {
+        (Held::From, _) => (Cleanup::Nothing, taken),
+        (Held::To, _) => (Cleanup::Remove, not_taken),
+        // Somebody else moved it away.
+        (Held::Nothing, Held::To) => (Cleanup::Nothing, Proof::Unclear),
+        (Held::Nothing, _) => (Cleanup::Nothing, not_taken),
+        // It got the name just before the step, so it was moved in the place of what
+        // had to be.
+        (Held::Other, Held::Nothing | Held::To) if takes => (Cleanup::PutBack, not_taken),
+        (Held::Other, Held::From) if !takes => (Cleanup::PutBack, taken),
+        (Held::Other, _) => (Cleanup::Leave, Proof::Unclear),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -175,6 +198,98 @@ mod tests {
                 for (spare, expected) in spares.into_iter().zip(expected) {
                     let settled = settle(has_from, has_to, *name, spare);
                     assert_eq!(settled, *expected, "{has_from} {has_to} {name:?} {spare:?}");
+                }
+            }
+        }
+    }
+
+    /// Every combination again: rows by the name, and in a row by the state folder.
+    #[test]
+    fn two_places_tell_where_a_folder_of_the_user_is() {
+        let places = [NONE, From, To, Other];
+        let take = [
+            (
+                NONE,
+                [
+                    (KEEP, NotMade),
+                    (KEEP, Made),
+                    (Remove, NotMade),
+                    (PutBack, NotMade),
+                ],
+            ),
+            (
+                From,
+                [
+                    (KEEP, NotMade),
+                    (KEEP, Made),
+                    (Remove, NotMade),
+                    (Leave, Unclear),
+                ],
+            ),
+            (
+                To,
+                [
+                    (KEEP, Unclear),
+                    (KEEP, Made),
+                    (Remove, NotMade),
+                    (PutBack, NotMade),
+                ],
+            ),
+            (
+                Other,
+                [
+                    (KEEP, NotMade),
+                    (KEEP, Made),
+                    (Remove, NotMade),
+                    (Leave, Unclear),
+                ],
+            ),
+        ];
+        let give = [
+            (
+                NONE,
+                [
+                    (KEEP, Made),
+                    (KEEP, NotMade),
+                    (Remove, Made),
+                    (Leave, Unclear),
+                ],
+            ),
+            (
+                From,
+                [
+                    (KEEP, Made),
+                    (KEEP, NotMade),
+                    (Remove, Made),
+                    (PutBack, NotMade),
+                ],
+            ),
+            (
+                To,
+                [
+                    (KEEP, Unclear),
+                    (KEEP, NotMade),
+                    (Remove, Made),
+                    (Leave, Unclear),
+                ],
+            ),
+            (
+                Other,
+                [
+                    (KEEP, Made),
+                    (KEEP, NotMade),
+                    (Remove, Made),
+                    (Leave, Unclear),
+                ],
+            ),
+        ];
+        for (takes, rows) in [(true, take), (false, give)] {
+            for (name, expected) in rows {
+                for (place, expected) in places.into_iter().zip(expected) {
+                    let settled = settle_kept(takes, name, place);
+                    assert_eq!(settled, expected, "{takes} {name:?} {place:?}");
+                    // Only our own link is ever removed.
+                    assert_eq!(settled.0 == Remove, place == To);
                 }
             }
         }

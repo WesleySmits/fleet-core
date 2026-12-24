@@ -69,9 +69,9 @@ pub use pairing::{
     Purpose, Seal, Secret, Session,
 };
 pub use plan::{
-    Decision, Folder, Identity, IntactLink, LinkChange, Observed, ObservedLink, OwnerRecord,
-    PLAN_MS, Place, Plan, PlanAction, PlanBody, Recorded, Refusal, decide, decide_removal, link_to,
-    release_path,
+    Decision, Folder, Identity, IntactLink, Kept, LinkChange, Observed, ObservedLink, OwnerRecord,
+    PLAN_MS, Place, Plan, PlanAction, PlanBody, Recorded, Refusal, Side, TakeOver, decide,
+    decide_removal, kept_folder, kept_path, link_to, release_path,
 };
 pub use preference::{
     ByProject, Edit, MAX_PREFERENCES, Part, Preference, PreferenceChange, Preferences,
@@ -84,7 +84,7 @@ pub use project::{
     Attention, Checkout, CheckoutId, CheckoutState, GitOperation, Project, ProjectId, Upstream,
     attention, remote_name,
 };
-pub use recovery::{Cleanup, Held, Proof, settle};
+pub use recovery::{Cleanup, Held, Proof, settle, settle_kept};
 pub use removal::WorktreeTask;
 pub(crate) use rollback::recorded_in;
 pub use rollback::{Maker, reverse};

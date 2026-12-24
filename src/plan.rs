@@ -20,10 +20,10 @@ use crate::error::{Error, ErrorCode};
 use crate::model::{
     Decision, Desired, DesiredTarget, Digest, Folder, Identity, InstanceId, LinkName, Millis,
     Observed, ObservedLink, OwnerId, OwnerRecord, Package, PackageName, Place, Plan, PlanBody,
-    ProductId, Recorded, Refusal, RunId, TargetId, decide, split,
+    ProductId, Recorded, Refusal, RunId, TakeOver, TargetId, decide, split,
 };
 use crate::rollback;
-use crate::store::{ADVICE, STORE_LOCK, Store, unfinished};
+use crate::store::{ADVICE, STORE_LOCK, Store, compare_theirs, unfinished};
 use crate::version::platform;
 
 pub(crate) const IDENTITY: &str = "identity.json";
@@ -40,9 +40,23 @@ pub struct Ask {
     /// every question from before this existed.
     #[serde(default, skip_serializing_if = "Not::not")]
     pub take_over: bool,
+    /// Also where there is exactly what would be placed, but Fleet did not make it. It is
+    /// left out in the same way.
+    #[serde(default, skip_serializing_if = "Not::not")]
+    pub same: bool,
     /// To take the skill away instead. It is left out in the same way.
     #[serde(default, skip_serializing_if = "Not::not")]
     pub remove: bool,
+}
+
+impl Ask {
+    pub(crate) fn may(&self) -> TakeOver {
+        match (self.take_over, self.same) {
+            (true, _) => TakeOver::Links,
+            (false, true) => TakeOver::Same,
+            _ => TakeOver::Nothing,
+        }
+    }
 }
 
 /// The answer to `fleet plan`.
@@ -57,8 +71,9 @@ pub struct Answer {
 
 impl Message for Answer {
     const SCHEMA: &'static str = "fleet.plan-answer";
-    /// 1.1 added `foreign` to a change, the action `remove`, and links like `AGENTS.md`.
-    const VERSION: Version = Version { major: 1, minor: 1 };
+    /// 1.1 added `foreign` to a change, the action `remove`, and links like `AGENTS.md`, 1.2
+    /// `kept` to a change and `still_kept`.
+    const VERSION: Version = Version { major: 1, minor: 2 };
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -109,8 +124,8 @@ pub fn propose(
     } else {
         let packages = desired.closure(skill)?;
         let links: Vec<_> = packages.iter().map(|p| (p.link(), Some(*p))).collect();
-        let observed = observe(store.as_ref(), root, folder, &links)?;
-        decide(desired, &identity, product, skill, &observed, ask.take_over)?
+        let observed = observe(store.as_ref(), root, folder, &links, ask.may())?;
+        decide(desired, &identity, product, skill, &observed, ask.may())?
     };
     let answer = |outcome| Answer {
         product: product.clone(),
@@ -365,12 +380,14 @@ pub(crate) fn identity(
 }
 
 /// Looks at these names in the folder and at what Fleet knows about
-/// them. Each comes with the package that would go there, if there is one.
+/// them. Each comes with the package that would go there, if there is one. It is only
+/// compared with what Fleet could `take_over` then.
 pub fn observe(
     store: Option<&Store>,
     root: &Path,
     folder: &str,
     names: &[(LinkName, Option<&Package>)],
+    take_over: TakeOver,
 ) -> Result<Observed, Error> {
     let root = real_root(root)?;
     let releases = text(root.join("releases"))?;
@@ -383,7 +400,16 @@ pub fn observe(
         Ok((folder, dir)) => {
             for (name, package) in names {
                 let place = look(&dir, name).map_err(|e| failed(&folder.at(name), e.into()))?;
-                let link = observe_link(store, &folder.at(name), place, *package);
+                let mut link = observe_link(store, &folder.at(name), place, *package);
+                let may = match &link.place {
+                    Place::Folder(_) => take_over != TakeOver::Nothing && !name.is_instructions(),
+                    Place::File(_) => take_over != TakeOver::Nothing && name.is_instructions(),
+                    // Without a question about it, nobody looks what a link leads to.
+                    Place::Link(to) => take_over == TakeOver::Same && !to.starts_with(&releases),
+                    _ => false,
+                };
+                let package = package.filter(|_| may);
+                link.same = package.map(|p| compare(&dir, name, &link.place, p, &root));
                 links.insert(name.clone(), link);
             }
             Ok(folder)
@@ -394,6 +420,44 @@ pub fn observe(
         releases,
         links,
     })
+}
+
+/// Whether what is there is exactly this package, and could be moved to the state folder
+/// if it is no link.
+fn compare(
+    dir: &OwnedFd,
+    name: &LinkName,
+    place: &Place,
+    package: &Package,
+    root: &Path,
+) -> Result<(), Error> {
+    let what = match place {
+        Place::Link(to) => format!("a link that Fleet did not make leads to {to:?}"),
+        Place::File(_) => "a file that Fleet did not make is in the way".into(),
+        _ => "a folder that Fleet did not make is in the way".into(),
+    };
+    let is_link = matches!(place, Place::Link(_));
+    let refuse = |code, why: &str| Err(Error::new(code, why));
+    let compared = compare_theirs(dir, name, package, is_link).and_then(|(device, _)| {
+        if is_link {
+            return Ok(());
+        }
+        // The state folder does not have to exist yet.
+        let mut above = root.ancestors().map(std::fs::metadata);
+        let there = above.find_map(Result::ok).map(|found| found.dev());
+        if there != Some(device) {
+            let why = "it is on another disk than Fleet's state folder, so it cannot be kept";
+            return refuse(ErrorCode::UnsafeStorage, why);
+        }
+        // The system refuses to move such a folder.
+        let is_folder = matches!(place, Place::Folder(_));
+        let writable = fs::accessat(dir, name.as_str(), Access::WRITE_OK, AtFlags::empty());
+        if is_folder && writable.is_err() {
+            return refuse(ErrorCode::NotPermitted, "it cannot be changed by you");
+        }
+        Ok(())
+    });
+    compared.map_err(|e| Error::new(e.code, format!("{what}, and {e}")))
 }
 
 fn observe_link(
@@ -407,6 +471,7 @@ fn observe_link(
             place,
             recorded: Ok(None),
             blocked: None,
+            same: None,
         };
     };
     let recorded = |record: OwnerRecord| Recorded {
@@ -417,6 +482,7 @@ fn observe_link(
         place,
         recorded: read_owner(store, path).map(|record| record.map(recorded)),
         blocked: package.and_then(|p| store.check_buildable(&p.tree, &p.files).err()),
+        same: None,
     }
 }
 
@@ -505,8 +571,8 @@ fn look(dir: &OwnedFd, name: &LinkName) -> Result<Place, Errno> {
         stat => stat?,
     };
     Ok(match FileType::from_raw_mode(stat.st_mode) {
-        FileType::RegularFile => Place::File,
-        FileType::Directory => Place::Folder,
+        FileType::RegularFile => Place::File(stat.st_ino),
+        FileType::Directory => Place::Folder(stat.st_ino),
         FileType::Symlink => {
             // A link of ours is UTF-8, so a replaced character never matches.
             let to = fs::readlinkat(dir, name.as_str(), Vec::new())?;

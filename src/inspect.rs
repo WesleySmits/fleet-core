@@ -1,8 +1,8 @@
 //! What a run did according to its journal and plan, and what is there now.
 //! Only reads.
 
-use std::ffi::OsStr;
 use std::io::ErrorKind;
+use std::os::unix::fs::MetadataExt as _;
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
@@ -11,8 +11,8 @@ use crate::apply::{probe_names, stored, temporary_name};
 use crate::contract::{Message, Version};
 use crate::error::{Error, ErrorCode};
 use crate::model::{
-    ChangeState, Digest, History, LeftAlone, LinkChange, LinkName, Millis, Plan, PlanAction, RunId,
-    RunState, Target,
+    ChangeState, Digest, History, Kept, LeftAlone, LinkChange, LinkName, Millis, Plan, PlanAction,
+    RunId, RunState, Side, Target,
 };
 use crate::store::Store;
 
@@ -46,8 +46,8 @@ pub struct RunReport {
 
 impl Message for RunReport {
     const SCHEMA: &'static str = "fleet.run-report";
-    /// 1.1 added `foreign` to a link, and links like `AGENTS.md`.
-    const VERSION: Version = Version { major: 1, minor: 1 };
+    /// 1.1 added `foreign` to a link, and links like `AGENTS.md`, 1.2 `kept`.
+    const VERSION: Version = Version { major: 1, minor: 2 };
 }
 
 impl RunReport {
@@ -89,6 +89,9 @@ pub struct LinkReport {
     /// if there is none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub foreign: Option<String>,
+    /// The folder or file on that side that Fleet did not make. Left out in the same way.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kept: Option<Kept>,
     /// What the journal proves about this change.
     pub change: ChangeState,
     /// Only `inspect` and `reconcile` look.
@@ -162,6 +165,7 @@ fn tell(plan: &Plan, history: Option<&History>) -> RunReport {
         before: change.before.clone(),
         after: change.after.clone(),
         foreign: change.foreign.clone(),
+        kept: change.kept.clone(),
         change: history.map_or(ChangeState::NotStarted, |history| history.change(number)),
         now: None,
     });
@@ -186,19 +190,27 @@ fn tell(plan: &Plan, history: Option<&History>) -> RunReport {
 
 fn look(store: &Store, plan: &Plan, change: &LinkChange) -> Now {
     let body = &plan.body;
-    let found = match std::fs::read_link(body.folder.at(&change.name)) {
-        Ok(link) => Some(link),
-        Err(e) if e.kind() == ErrorKind::NotFound => None,
+    let path = body.folder.at(&change.name);
+    let found = match std::fs::read_link(&path) {
+        Ok(link) => match link.into_os_string().into_string() {
+            Ok(text) => Side::Link(text),
+            // Nothing in a plan is not UTF-8.
+            Err(_) => return Now::SomethingElse,
+        },
+        Err(e) if e.kind() == ErrorKind::NotFound => Side::Nothing,
         // Not a link.
-        Err(e) if e.kind() == ErrorKind::InvalidInput => return Now::SomethingElse,
+        Err(e) if e.kind() == ErrorKind::InvalidInput => match std::fs::symlink_metadata(&path) {
+            Ok(there) => Side::Kept(there.ino()),
+            Err(_) => return Now::Unreadable,
+        },
         Err(_) => return Now::Unreadable,
     };
-    let [before, after] = change.texts(&body.releases);
-    for (side, text, now) in [
+    let [before, after] = change.sides(&body.releases);
+    for (side, end, now) in [
         (&change.after, after, Now::AsAfter),
         (&change.before, before, Now::AsBefore),
     ] {
-        if found.as_deref().map(Path::as_os_str) != text.as_deref().map(OsStr::new) {
+        if found != end {
             continue;
         }
         let Some(tree) = side else {
@@ -209,7 +221,7 @@ fn look(store: &Store, plan: &Plan, change: &LinkChange) -> Now {
         return if intact { now } else { Now::Modified };
     }
     match found {
-        None => Now::Nothing,
-        Some(_) => Now::SomethingElse,
+        Side::Nothing => Now::Nothing,
+        _ => Now::SomethingElse,
     }
 }

@@ -100,6 +100,7 @@ fn ask() -> Ask {
         product: Some("codex".parse().unwrap()),
         skill: SKILL.parse().unwrap(),
         take_over: false,
+        same: false,
         remove: false,
     }
 }

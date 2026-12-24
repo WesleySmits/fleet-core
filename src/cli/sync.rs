@@ -4,7 +4,7 @@ use std::io::{self, Write as _};
 
 use fleet::config::pin;
 use fleet::error::{Error, ErrorCode, quoted};
-use fleet::model::RunId;
+use fleet::model::{RunId, TakeOver};
 use fleet::store::{Lock, Store, state_root};
 use fleet::sync::{Computer, LOCK, Outcome, Skill, Synced, TakenOver, Wish, sync};
 use lexopt::{Arg, ValueExt as _};
@@ -15,14 +15,17 @@ use super::{Lost, Reply, config, once, usage};
 /// places what the configuration asks for without a question.
 pub fn run(mut args: lexopt::Parser) -> Result<Reply, Error> {
     let (mut target, mut option) = (None, None);
-    let (mut take_over, mut is_dry_run) = (false, false);
+    let (mut take_over, mut is_dry_run) = (TakeOver::Nothing, false);
     while let Some(arg) = args.next().map_err(usage)? {
         match arg {
             Arg::Long("target") => {
                 let value = args.value().map_err(usage)?;
                 once(&mut target, "--target", value.parse().map_err(usage)?)?;
             }
-            Arg::Long("take-over") => take_over = true,
+            Arg::Long("take-over") => take_over = TakeOver::Links,
+            // The other one includes this.
+            Arg::Long("same") if take_over == TakeOver::Links => {}
+            Arg::Long("same") => take_over = TakeOver::Same,
             Arg::Long("dry-run") => is_dry_run = true,
             Arg::Long("config") => once(&mut option, "--config", args.value().map_err(usage)?)?,
             other => return Err(usage(other.unexpected())),
@@ -173,9 +176,16 @@ fn block(computer: &Computer, did: Did) -> String {
             let _ = write!(text, "{run}\n    {}: {reason}", reason.code);
         }
         text.push('\n');
-        for TakenOver { path, to } in &skill.taken_over {
+        for TakenOver { path, to, kept } in &skill.taken_over {
             let (path, to) = (quoted(path), quoted(to));
-            let _ = writeln!(text, "    in the place of the link {path} to {to}");
+            let _ = match kept {
+                true => writeln!(text, "    in the place of the same {path}, kept in {to}"),
+                false => writeln!(text, "    in the place of the link {path} to {to}"),
+            };
+        }
+        for path in &skill.still_kept {
+            let path = quoted(path);
+            let _ = writeln!(text, "    what was there before Fleet stays in {path}");
         }
     }
     let is_right = |skill: &&Skill| skill.outcome == Outcome::Unchanged;

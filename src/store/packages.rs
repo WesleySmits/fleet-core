@@ -313,25 +313,7 @@ impl Store {
             let message = format!("{what} does not exist");
             return Err(Error::new(ErrorCode::MissingRelease, message));
         };
-        let mut comparison = Comparison {
-            files: files.iter().map(|f| (f.path.as_str(), f)).collect(),
-            folders: folders(files),
-            found: Vec::new(),
-        };
-        comparison
-            .folder(&release, "")
-            .map_err(|e| io_failed(&what, e))?;
-        // Files that the comparison did not come across. It only stops early
-        // when the list is full, so none of these was merely skipped.
-        let Comparison {
-            files, mut found, ..
-        } = comparison;
-        found.extend(files.into_keys().map(|path| Difference {
-            path: path.to_owned(),
-            kind: DifferenceKind::Missing,
-        }));
-        found.truncate(MAX_DIFFERENCES);
-        Ok(found)
+        Comparison::of(&release, files, false).map_err(|e| io_failed(&what, e))
     }
 
     /// Removes the work in progress of one run. Links in it are removed, not
@@ -420,18 +402,83 @@ impl<R: Read> Read for Checked<R> {
     }
 }
 
+/// Whether something that Fleet did not make holds exactly the files of this package:
+/// the same paths and bytes, and what is executable. It is the folder with this name in
+/// `dir`, or the file if the name is that of instructions, and only with `follows` what a
+/// link with this name leads to. An error says what differs. Gives its device and inode.
+pub(crate) fn compare_theirs(
+    dir: &OwnedFd,
+    name: &LinkName,
+    package: &Package,
+    follows: bool,
+) -> Result<(u64, u64), Error> {
+    let unreadable = |e: io::Error| {
+        let message = format!("it cannot be compared: {}", io_failed(name.as_str(), e));
+        Error::new(ErrorCode::Unreadable, message)
+    };
+    // Without NONBLOCK, opening a named pipe would wait forever.
+    let mut flags = OFlags::CLOEXEC | OFlags::NONBLOCK;
+    flags.set(OFlags::NOFOLLOW, !follows);
+    flags.set(OFlags::DIRECTORY, !name.is_instructions());
+    let item = retry_on_intr(|| fs::openat(dir, name.as_str(), flags, Mode::empty()));
+    let item = item.map_err(|e| unreadable(e.into()))?;
+    let stat = fs::fstat(&item).map_err(|e| unreadable(e.into()))?;
+    let found = match (name.is_instructions(), &package.files[..]) {
+        (false, files) => Comparison::of(&item, files, true),
+        (true, [file]) => compare_file(&stat, file, true, || Ok(item)).map(|kind| {
+            let path = name.to_string();
+            kind.map(|kind| Difference { path, kind })
+                .into_iter()
+                .collect()
+        }),
+        (true, _) => Err(io::Error::other("instructions are one file")),
+    };
+    let found = found.map_err(unreadable)?;
+    if found.is_empty() {
+        return Ok((stat.st_dev as u64, stat.st_ino));
+    }
+    let list: Vec<String> = found.iter().map(Difference::to_string).collect();
+    let message = format!("it is not the same: {}", list.join(", "));
+    Err(Error::new(ErrorCode::NotManaged, message))
+}
+
 struct Comparison<'a> {
     /// Expected files that were not seen yet.
     files: BTreeMap<&'a str, &'a PackageFile>,
     folders: BTreeSet<&'a str>,
+    /// Whether Fleet did not make it. Then its permissions are not those of a release,
+    /// and it can have what Finder leaves everywhere.
+    is_theirs: bool,
     found: Vec<Difference>,
 }
 
-impl Comparison<'_> {
+impl<'a> Comparison<'a> {
+    /// The first differences between this folder and one with exactly these files.
+    fn of(dir: &OwnedFd, files: &'a [PackageFile], is_theirs: bool) -> io::Result<Vec<Difference>> {
+        let mut comparison = Self {
+            files: files.iter().map(|f| (f.path.as_str(), f)).collect(),
+            folders: folders(files),
+            is_theirs,
+            found: Vec::new(),
+        };
+        comparison.folder(dir, "")?;
+        // Files that the comparison did not come across. It only stops early
+        // when the list is full, so none of these was merely skipped.
+        let Self {
+            files, mut found, ..
+        } = comparison;
+        found.extend(files.into_keys().map(|path| Difference {
+            path: path.to_owned(),
+            kind: DifferenceKind::Missing,
+        }));
+        found.truncate(MAX_DIFFERENCES);
+        Ok(found)
+    }
+
     /// Compares one folder that belongs in the release. It does not enter a
     /// folder that does not, so the work is bounded by what was pinned.
     fn folder(&mut self, dir: &OwnedFd, path: &str) -> io::Result<()> {
-        if permissions(&fs::fstat(dir)?) != FOLDER {
+        if !self.is_theirs && permissions(&fs::fstat(dir)?) != FOLDER {
             let path = if path.is_empty() { "." } else { path };
             self.differs(path, DifferenceKind::Permissions);
         }
@@ -449,8 +496,13 @@ impl Comparison<'_> {
                 format!("{path}/{text}")
             };
             let stat = fs::statat(dir, name.as_c_str(), AtFlags::SYMLINK_NOFOLLOW)?;
+            // As when a skill is pinned.
+            if self.is_theirs && name.to_bytes() == b".DS_Store" && is_file(&stat) {
+                continue;
+            }
             let kind = if let Some(file) = self.files.remove(path.as_str()) {
-                compare_file(dir, &name, &stat, file)?
+                let open = || dir::open(dir, name.as_c_str(), OFlags::NONBLOCK);
+                compare_file(&stat, file, self.is_theirs, open)?
             } else if !self.folders.contains(path.as_str()) {
                 Some(DifferenceKind::Extra)
             } else if FileType::from_raw_mode(stat.st_mode) != FileType::Directory {
@@ -484,18 +536,22 @@ fn intact(tree: &Digest, differences: &[Difference]) -> Result<(), Error> {
 }
 
 fn compare_file(
-    dir: &OwnedFd,
-    name: &std::ffi::CStr,
     stat: &fs::Stat,
     file: &PackageFile,
+    is_theirs: bool,
+    open: impl FnOnce() -> Result<OwnedFd, Errno>,
 ) -> io::Result<Option<DifferenceKind>> {
     if !is_file(stat) {
         return Ok(Some(DifferenceKind::Type));
     }
-    if permissions(stat) != file_mode(file) {
+    let is_right = match is_theirs {
+        true => permissions(stat).contains(Mode::XUSR) == file.executable,
+        false => permissions(stat) == file_mode(file),
+    };
+    if !is_right {
         return Ok(Some(DifferenceKind::Permissions));
     }
-    let input = File::from(dir::open(dir, name, OFlags::NONBLOCK)?);
+    let input = File::from(open()?);
     let mut input = Checked::new(input, &file.sha256, file.size, ErrorCode::ModifiedRelease);
     match io::copy(&mut input, &mut io::sink()) {
         Ok(_) => Ok(None),

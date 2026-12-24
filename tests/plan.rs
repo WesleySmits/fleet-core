@@ -1204,7 +1204,7 @@ fn folder() -> Folder {
     }
 }
 
-fn judge(desired: &Desired, links: [(&str, ObservedLink); 2], take_over: bool) -> Decision {
+fn judge(desired: &Desired, links: [(&str, ObservedLink); 2], take_over: TakeOver) -> Decision {
     let observed = Observed {
         folder: Ok(folder()),
         releases: RELEASES.into(),
@@ -1221,6 +1221,10 @@ enum Verdict {
     Replace,
     /// A link of somebody else, which is refused unless somebody asked to take it over.
     Take,
+    /// The same, and it leads to exactly what would come.
+    TakeSame,
+    /// A folder or file with exactly what would come, which is taken over in the same way.
+    Same,
     Refuse,
 }
 
@@ -1231,8 +1235,8 @@ fn combinations(name: &str) -> Vec<(ObservedLink, Verdict)> {
     let link = |tree: &Digest| Place::Link(release_path(RELEASES, tree));
     let places = [
         (Place::Absent, None),
-        (Place::File, None),
-        (Place::Folder, None),
+        (Place::File(5), None),
+        (Place::Folder(6), None),
         (Place::Other, None),
         (Place::Link("/elsewhere".into()), None),
         (Place::Link(RELEASES.into()), None),
@@ -1269,7 +1273,18 @@ fn combinations(name: &str) -> Vec<(ObservedLink, Verdict)> {
     for (place, leads_to) in &places {
         for (record, names) in &records {
             for release in [Ok(()), Err(bad())] {
-                for blocked in [None, Some(bad())] {
+                for (blocked, same) in [
+                    (None, None),
+                    (Some(bad()), None),
+                    (None, Some(Ok(()))),
+                    (None, Some(Err(bad()))),
+                    (Some(bad()), Some(Ok(()))),
+                ] {
+                    // Nobody compares what is not there, or is of Fleet.
+                    let is_ours = matches!(place, Place::Link(to) if to.starts_with(RELEASES));
+                    if same.is_some() && (is_ours || *place == Place::Absent) {
+                        continue;
+                    }
                     let proven = leads_to.is_some() && leads_to == names && release.is_ok();
                     let verdict = match (place, names, proven) {
                         (Place::Absent, Some(_), _) if blocked.is_none() => Verdict::Add,
@@ -1278,7 +1293,15 @@ fn combinations(name: &str) -> Vec<(ObservedLink, Verdict)> {
                         (Place::Link(to), Some(_), _)
                             if blocked.is_none() && !to.starts_with(&format!("{RELEASES}/")) =>
                         {
-                            Verdict::Take
+                            match same {
+                                Some(Ok(())) => Verdict::TakeSame,
+                                _ => Verdict::Take,
+                            }
+                        }
+                        (Place::File(_) | Place::Folder(_), Some(_), _)
+                            if blocked.is_none() && same == Some(Ok(())) =>
+                        {
+                            Verdict::Same
                         }
                         _ => Verdict::Refuse,
                     };
@@ -1290,6 +1313,7 @@ fn combinations(name: &str) -> Vec<(ObservedLink, Verdict)> {
                         place: place.clone(),
                         recorded: record.clone().map(|record| record.map(recorded)),
                         blocked,
+                        same,
                     };
                     all.push((link, verdict));
                 }
@@ -1303,7 +1327,7 @@ fn combinations(name: &str) -> Vec<(ObservedLink, Verdict)> {
 fn the_decision_follows_the_rules_for_every_combination() {
     let desired = desired();
     let (notes, others) = (combinations("format-note"), combinations("other"));
-    assert_eq!(notes.len(), 10 * 9 * 2 * 2);
+    assert_eq!(notes.len(), (6 * 2 + 4 * 5) * 9 * 2);
     // Each against a few of every kind, on both sides.
     let some = |all: &[(ObservedLink, Verdict)]| {
         let kinds = [
@@ -1311,13 +1335,15 @@ fn the_decision_follows_the_rules_for_every_combination() {
             Verdict::Keep,
             Verdict::Replace,
             Verdict::Take,
+            Verdict::TakeSame,
+            Verdict::Same,
             Verdict::Refuse,
         ];
         let of = |kind| all.iter().filter(move |(_, v)| *v == kind).take(2).cloned();
         kinds.into_iter().flat_map(of).collect::<Vec<_>>()
     };
     let (few_notes, few_others) = (some(&notes), some(&others));
-    assert_eq!((few_notes.len(), few_others.len()), (9, 9));
+    assert_eq!((few_notes.len(), few_others.len()), (13, 13));
     let pairs = notes
         .iter()
         .flat_map(|n| few_others.iter().map(move |o| (n, o)));
@@ -1328,12 +1354,19 @@ fn the_decision_follows_the_rules_for_every_combination() {
     );
 
     let mut seen = Vec::new();
-    let pairs = pairs.flat_map(|pair| [(pair, false), (pair, true)]);
+    let pairs = pairs.flat_map(|pair| {
+        let ways = [TakeOver::Nothing, TakeOver::Same, TakeOver::Links];
+        ways.map(|way| (pair, way))
+    });
     for ((note, other), take_over) in pairs {
         let links = [("format-note", note.0.clone()), ("other", other.0.clone())];
         let decision = judge(&desired, links, take_over);
         let [note, other] = [note, other].map(|(link, verdict)| match verdict {
-            Verdict::Take if !take_over => (link, Verdict::Refuse),
+            Verdict::Take if take_over != TakeOver::Links => (link, Verdict::Refuse),
+            Verdict::TakeSame | Verdict::Same if take_over == TakeOver::Nothing => {
+                (link, Verdict::Refuse)
+            }
+            Verdict::TakeSame => (link, Verdict::Take),
             verdict => (link, *verdict),
         });
         // The required package comes first.
@@ -1343,7 +1376,7 @@ fn the_decision_follows_the_rules_for_every_combination() {
             names.map(|(name, _)| *name).collect::<Vec<_>>()
         };
         let refused = of(&[Verdict::Refuse]);
-        let changed = of(&[Verdict::Add, Verdict::Replace, Verdict::Take]);
+        let changed = of(&[Verdict::Add, Verdict::Replace, Verdict::Take, Verdict::Same]);
         match &decision {
             Decision::Refused(refusals) => assert_eq!(refusals.len(), refused.len()),
             Decision::Unchanged(_) => assert!(refused.is_empty() && changed.is_empty()),
@@ -1355,9 +1388,12 @@ fn the_decision_follows_the_rules_for_every_combination() {
                 assert_eq!(kept.collect::<Vec<_>>(), of(&[Verdict::Keep]));
                 for change in &body.changes {
                     let is = |verdict| of(&[verdict]).contains(&change.name.as_str());
-                    let is_new = is(Verdict::Add) || is(Verdict::Take);
+                    let is_new = !is(Verdict::Replace);
                     assert_eq!(change.before.is_none(), is_new);
                     assert_eq!(change.foreign.is_some(), is(Verdict::Take));
+                    assert_eq!(change.kept.is_some(), is(Verdict::Same));
+                    let kept = change.takes().map(|kept| (&kept.run, kept.inode));
+                    assert!(matches!(kept, None | Some((None, 5 | 6))));
                     assert_ne!(change.before, change.after);
                     let trees = change.before.iter().chain(&change.after);
                     assert!(
@@ -1377,7 +1413,7 @@ fn the_decision_follows_the_rules_for_every_combination() {
     }
     seen.sort_by_key(|pair| format!("{pair:?}"));
     seen.dedup();
-    assert_eq!(seen.len(), 25);
+    assert_eq!(seen.len(), 36);
 }
 
 #[test]
@@ -1392,7 +1428,14 @@ fn a_folder_that_cannot_be_used_decides_alone() {
         links: BTreeMap::new(),
     };
     let (product, skill) = ("codex".parse().unwrap(), SKILL.parse().unwrap());
-    let decision = decide(&desired(), &identity(), &product, &skill, &observed, true);
+    let decision = decide(
+        &desired(),
+        &identity(),
+        &product,
+        &skill,
+        &observed,
+        TakeOver::Links,
+    );
     assert_eq!(decision, Ok(Decision::Refused(vec![refusal])));
 }
 
@@ -1402,7 +1445,11 @@ fn body(desired: &Desired) -> PlanBody {
         let mut found = all.filter(|(_, verdict)| *verdict == Verdict::Add);
         (name, found.next().unwrap().0)
     };
-    match judge(desired, [add("format-note"), add("other")], false) {
+    match judge(
+        desired,
+        [add("format-note"), add("other")],
+        TakeOver::Nothing,
+    ) {
         Decision::Change(body) => *body,
         other => panic!("{other:?}"),
     }
@@ -1466,7 +1513,7 @@ fn the_order_of_files_does_not_matter() {
 
 #[test]
 fn everything_that_matters_changes_the_digest() {
-    let changes: [fn(&mut PlanBody); 28] = [
+    let changes: [fn(&mut PlanBody); 32] = [
         |b| {
             b.action = PlanAction::Rollback {
                 reverses: RunId::from_random([1; 16]),
@@ -1493,6 +1540,23 @@ fn everything_that_matters_changes_the_digest() {
         |b| b.changes[0].after = Some(Digest::of(b"x")),
         |b| b.changes[0].after = None,
         |b| b.changes[0].foreign = Some("/elsewhere".into()),
+        |b| {
+            b.changes[0].kept = Some(Kept {
+                run: None,
+                inode: 1,
+            })
+        },
+        |b| {
+            b.changes[0].kept = Some(Kept {
+                run: None,
+                inode: 2,
+            })
+        },
+        |b| {
+            let run = Some(RunId::from_random([1; 16]));
+            b.changes[0].kept = Some(Kept { run, inode: 1 });
+        },
+        |b| b.still_kept = vec!["/kept".into()],
         |b| b.changes.reverse(),
         |b| b.relies_on.clear(),
         |b| b.relies_on[0].name = "x".parse().unwrap(),

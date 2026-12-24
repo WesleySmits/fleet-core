@@ -15,6 +15,7 @@ pub mod explain;
 pub mod git;
 pub mod hands;
 pub mod inspect;
+mod kept;
 pub mod link;
 pub mod look;
 pub mod measure;

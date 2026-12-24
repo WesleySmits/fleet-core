@@ -6,7 +6,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::contract::Message;
 use crate::error::Error;
-use crate::model::{Desired, OwnerRecord, Package, PackageName, ProductId, Selection, TargetId};
+use crate::model::{
+    Desired, OwnerRecord, Package, PackageName, ProductId, Selection, TakeOver, TargetId,
+};
 use crate::plan::{Ask, here, observe, products, read_identity, settled, target};
 use crate::store::Store;
 
@@ -87,7 +89,7 @@ pub fn explain(root: &Path, desired: &Desired, ask: Ask) -> Result<Explanation, 
             Err(e) => Now::Refused(e.clone()),
             Ok(identity) => {
                 let names = [(name.clone(), package)];
-                let observed = observe(store.as_ref(), root, folder, &names)?;
+                let observed = observe(store.as_ref(), root, folder, &names, TakeOver::Nothing)?;
                 if let (Ok(folder), Some(link)) = (&observed.folder, observed.links.get(&name)) {
                     path = folder.at(&name);
                     let recorded = link.recorded.as_ref().ok().and_then(Option::as_ref);

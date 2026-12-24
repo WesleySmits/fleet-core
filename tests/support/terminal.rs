@@ -437,8 +437,12 @@ pub enum Act {
 pub fn act(world: &World, plan: &Plan, act: Act) -> Option<PathBuf> {
     let name = |number: usize| world.skill(plan.body.changes[number - 1].name.as_str());
     let spare = |number| world.skill(&format!(".fleet-{}-{number}", plan.run));
+    // A folder goes to the bin, so a test can see that nothing else happened to it.
     let clear = |path: PathBuf| {
-        let _ = fs::remove_file(&path);
+        match path.is_dir() && !path.is_symlink() {
+            true => fs::rename(&path, world.path("bin")).unwrap(),
+            false => drop(fs::remove_file(&path)),
+        }
         path
     };
     let file = |path: PathBuf| {
@@ -470,7 +474,11 @@ pub fn act(world: &World, plan: &Plan, act: Act) -> Option<PathBuf> {
             Some(path)
         }
         Act::Link(number) => Some(link(clear(name(number)))),
-        Act::Remove(number) => fs::remove_file(name(number)).ok().map(|()| name(number)),
+        Act::Remove(number) => {
+            let path = name(number);
+            let is_there = path.symlink_metadata().is_ok();
+            is_there.then(|| clear(path))
+        }
         Act::SpareFile(number) => Some(file(clear(spare(number)))),
         Act::SpareLink(number) => Some(link(clear(spare(number)))),
         Act::ProbeFile => Some(file(clear(world.skill(&format!(".fleet-{}-b", plan.run))))),
@@ -485,5 +493,25 @@ pub fn act(world: &World, plan: &Plan, act: Act) -> Option<PathBuf> {
             fs::create_dir(world.path("skills")).unwrap();
             Some(world.path("skills"))
         }
+    }
+}
+
+/// A folder of the user with exactly the files of this skill as it is pinned now. The
+/// rest is as a user has it, and not as Fleet makes it.
+pub fn same_folder(world: &World, name: &str) {
+    let folder = world.skill(name);
+    let copied = Command::new("/bin/cp")
+        .arg("-R")
+        .args([&world.path("src").join(name), &folder])
+        .status();
+    assert!(copied.unwrap().success());
+    fs::write(folder.join(".DS_Store"), "finder").unwrap();
+    chmod(&folder.join("SKILL.md"), 0o600);
+    chmod(&folder.join("scripts/run.sh"), 0o700);
+    chmod(&folder.join("scripts"), 0o700);
+    let old = std::time::SystemTime::UNIX_EPOCH + Duration::new(1_000_000_000, 7000);
+    for path in ["SKILL.md", "scripts", ""] {
+        let file = File::open(folder.join(path)).unwrap();
+        file.set_modified(old).unwrap();
     }
 }

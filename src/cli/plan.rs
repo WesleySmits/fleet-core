@@ -3,7 +3,8 @@ use std::fmt::Write as _;
 use fleet::error::{Error, ErrorCode, quoted};
 use fleet::measure;
 use fleet::model::{
-    Digest, LinkName, PLAN_MS, Package, Plan, PlanAction, PlanBody, Refusal, Route, TargetId,
+    Digest, Kept, LinkName, PLAN_MS, Package, Plan, PlanAction, PlanBody, Refusal, Route, TargetId,
+    kept_path,
 };
 use fleet::plan::{Answer, Outcome, propose, target};
 use fleet::remote::{self, LIMIT};
@@ -95,7 +96,8 @@ pub fn describe(plan: &Plan, is_stored: bool) -> Text {
         quoted(&body.folder.path)
     ));
     for change in &body.changes {
-        let side = |tree| side(body, &change.name, tree, change.foreign.as_deref());
+        let theirs = (change.foreign.as_deref(), change.kept.as_ref());
+        let side = |tree| side(plan, &change.name, tree, theirs);
         let (now, then) = (side(&change.before), side(&change.after));
         let _ = writeln!(text, "  {}\n    now:  {now}\n    then: {then}", change.name);
     }
@@ -163,17 +165,28 @@ pub fn purpose(body: &PlanBody) -> String {
     }
 }
 
-/// `foreign` is the link that Fleet did not make, if one side is that.
+/// The last is the link that Fleet did not make, or the folder or file, if one side is that.
 pub fn side(
-    body: &PlanBody,
+    plan: &Plan,
     name: &LinkName,
     tree: &Option<Digest>,
-    foreign: Option<&str>,
+    theirs: (Option<&str>, Option<&Kept>),
 ) -> String {
+    let body = &plan.body;
     let Some(tree) = tree else {
-        return foreign.map_or("nothing".into(), |to| {
-            format!("a link that Fleet did not make, to {}", quoted(to))
-        });
+        return match theirs {
+            (Some(to), _) => format!("a link that Fleet did not make, to {}", quoted(to)),
+            (None, Some(kept)) => {
+                let what = match name.is_instructions() {
+                    true => "file",
+                    false => "folder",
+                };
+                let run = kept.run.as_ref().unwrap_or(&plan.run);
+                let path = quoted(&kept_path(&body.releases, run, name));
+                format!("a {what} that Fleet did not make. Its place while Fleet keeps it: {path}")
+            }
+            (None, None) => "nothing".into(),
+        };
     };
     let package = body.package(name, tree);
     package.map_or_else(|| tree.to_string(), ask::package)

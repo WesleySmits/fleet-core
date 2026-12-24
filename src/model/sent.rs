@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     Desired, Enrolment, Folder, Identity, IntactLink, LinkChange, Millis, Package, PackageName,
-    Plan, PlanAction, PlanBody, ProductId, Route, split,
+    Plan, PlanAction, PlanBody, ProductId, Route, TakeOver, split,
 };
 use crate::contract::{Message, Version};
 use crate::error::{Error, ErrorCode};
@@ -22,8 +22,9 @@ pub struct Sent {
 
 impl Message for Sent {
     const SCHEMA: &'static str = "fleet.sent-plan";
-    /// 1.1 added `foreign` to a change, the action `remove`, and links like `AGENTS.md`.
-    const VERSION: Version = Version { major: 1, minor: 1 };
+    /// 1.1 added `foreign` to a change, the action `remove`, and links like `AGENTS.md`, 1.2
+    /// `kept` to a change and `still_kept`.
+    const VERSION: Version = Version { major: 1, minor: 2 };
 }
 
 impl Enrolment {
@@ -37,14 +38,14 @@ impl Enrolment {
 
     /// Refuses a plan that does anything else than install this skill, exactly as
     /// it is pinned here. It can only replace what Fleet did not make if somebody asked
-    /// to `take_over`. `now` is the clock there.
+    /// to `take_over`, and only the target can tell what is the same. `now` is the clock there.
     pub fn check_install(
         &self,
         plan: &Plan,
         desired: &Desired,
         product: &ProductId,
         skill: &PackageName,
-        take_over: bool,
+        take_over: TakeOver,
         now: Millis,
     ) -> Result<(), Error> {
         let found = &plan.body;
@@ -63,11 +64,15 @@ impl Enrolment {
                 packages.push(there.clone());
             }
             packages.push(package.clone().sorted());
+            let may = take_over != TakeOver::Nothing;
+            let foreign = change.taken().filter(|_| may).map(String::from);
+            let kept = change.takes().filter(|kept| may && kept.run.is_none());
             changes.push(LinkChange {
                 name,
                 before: change.before.clone(),
                 after: Some(tree),
-                foreign: change.taken().filter(|_| take_over).map(Into::into),
+                kept: kept.filter(|_| foreign.is_none()).cloned(),
+                foreign,
             });
         }
         let expected = PlanBody {
@@ -99,10 +104,13 @@ impl Enrolment {
             before: Some(there.tree.clone()),
             after: None,
             foreign: None,
+            kept: None,
         }];
         let expected = PlanBody {
             action: PlanAction::Remove,
             packages: vec![there.clone()],
+            // Only the target knows. Nothing happens to it.
+            still_kept: found.still_kept.clone(),
             ..self.asked(found, desired, product, skill, changes)?
         };
         self.compare(plan, &expected, now)
@@ -131,14 +139,15 @@ impl Enrolment {
             changes,
             relies_on: Vec::new(),
             packages: Vec::new(),
+            still_kept: Vec::new(),
         })
     }
 
     /// Refuses a plan that does anything else than undo all of this run.
     pub fn check_rollback(&self, plan: &Plan, done: &Plan, now: Millis) -> Result<(), Error> {
         let (found, done_body) = (&plan.body, &done.body);
-        let changes = done_body.changes.iter().rev().map(LinkChange::reversed);
-        let changes: Vec<_> = changes.collect();
+        let changes = done_body.changes.iter().rev();
+        let changes: Vec<_> = changes.map(|change| change.reversed(&done.run)).collect();
         let expected = PlanBody {
             action: PlanAction::Rollback {
                 reverses: done.run.clone(),
@@ -147,6 +156,7 @@ impl Enrolment {
             changes,
             // Only the target knows what else is there. Nothing happens to it.
             relies_on: found.relies_on.clone(),
+            still_kept: Vec::new(),
             ..done_body.clone()
         };
         let changed = |link: &IntactLink| expected.changes.iter().any(|c| c.name == link.name);
@@ -195,6 +205,7 @@ impl Enrolment {
             ),
             ("the links that stay", found.relies_on == expected.relies_on),
             ("the packages", found.packages == expected.packages),
+            ("what is kept", found.still_kept == expected.still_kept),
             ("the sources", plan.sources.is_none()),
         ];
         match parts.into_iter().find(|(_, is_right)| !is_right) {
