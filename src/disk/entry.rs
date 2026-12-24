@@ -57,6 +57,8 @@ impl<'a> Entry<'a> {
             name,
             kind: kind(stat),
             inode: stat.st_ino,
+            // It has another size on each platform, and on one of them it is this one.
+            #[allow(clippy::useless_conversion)]
             links: stat.st_nlink.into(),
             disk_bytes: stat.st_blocks as u64 * 512,
             apparent_bytes: stat.st_size as u64,
