@@ -2,8 +2,10 @@
 //! and its general instructions. All paths are relative to the home folder, and the same
 //! on every system.
 
-use std::path::Path;
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
 
+use crate::error::{Error, ErrorCode};
 use crate::model::{DesiredTarget, ProductId};
 
 /// One line of the table.
@@ -12,26 +14,58 @@ pub struct Known {
     pub name: &'static str,
     /// Somebody has this product if this folder exists.
     pub folder: &'static str,
+    /// The variable that moves this folder on the computer where it is set, with
+    /// everything that is in it.
+    pub moved_by: Option<&'static str>,
     pub skills: &'static str,
     pub instructions: &'static str,
+}
+
+impl Known {
+    /// Where one of these paths is on this computer. `env` looks up an environment
+    /// variable. An empty one counts as none, as these programs see it.
+    pub fn at(
+        &self,
+        path: &str,
+        home: &Path,
+        env: impl Fn(&str) -> Option<OsString>,
+    ) -> Result<PathBuf, Error> {
+        let moved = self.moved_by.and_then(|name| Some((name, env(name)?)));
+        let moved = moved.filter(|(_, folder)| !folder.is_empty());
+        let Some(((name, folder), below)) =
+            moved.zip(Path::new(path).strip_prefix(self.folder).ok())
+        else {
+            return Ok(home.join(path));
+        };
+        let folder = PathBuf::from(folder);
+        if !folder.is_absolute() {
+            let message = format!("{name} must be an absolute path");
+            return Err(Error::new(ErrorCode::Usage, message));
+        }
+        // Without the slash that an empty path would add.
+        Ok(folder.components().chain(below.components()).collect())
+    }
 }
 
 pub const KNOWN: [Known; 3] = [
     Known {
         name: "claude",
         folder: ".claude",
+        moved_by: Some("CLAUDE_CONFIG_DIR"),
         skills: ".claude/skills",
         instructions: ".claude/CLAUDE.md",
     },
     Known {
         name: "codex",
         folder: ".codex",
+        moved_by: Some("CODEX_HOME"),
         skills: ".agents/skills",
         instructions: ".codex/AGENTS.md",
     },
     Known {
         name: "antigravity",
         folder: ".gemini",
+        moved_by: None,
         skills: ".gemini/config/skills",
         instructions: ".gemini/GEMINI.md",
     },
@@ -113,6 +147,37 @@ pub fn to_look_for(here: Option<&DesiredTarget>, home: &Path) -> Vec<Product> {
 mod tests {
     use super::*;
     use crate::model::{Instructions, Platform};
+
+    #[test]
+    fn a_variable_moves_all_that_is_in_the_folder() {
+        let places = |value: &str| {
+            let all = KNOWN.iter().flat_map(|known| {
+                let env = |name: &str| (Some(name) == known.moved_by).then(|| value.into());
+                [known.folder, known.skills, known.instructions]
+                    .map(|path| known.at(path, Path::new("/home/example"), env))
+            });
+            let all = all.map(|path| Ok::<_, Error>(path?.to_str().unwrap().to_owned()));
+            all.collect::<Result<Vec<_>, _>>()
+        };
+        let usual = KNOWN.map(|k| [k.folder, k.skills, k.instructions]);
+        let usual = usual.concat();
+        let usual: Vec<_> = usual.iter().map(|p| format!("/home/example/{p}")).collect();
+        assert_eq!(places("").unwrap(), usual);
+        let moved = places("/opt/own/").unwrap();
+        assert_eq!(
+            moved[..6],
+            [
+                "/opt/own",
+                "/opt/own/skills",
+                "/opt/own/CLAUDE.md",
+                "/opt/own",
+                "/home/example/.agents/skills",
+                "/opt/own/AGENTS.md",
+            ]
+        );
+        assert_eq!(moved[6..], usual[6..]);
+        assert_eq!(places("own").unwrap_err().code, ErrorCode::Usage);
+    }
 
     fn local(products: &[(&str, &str)], instructions: &[(&str, &str)]) -> DesiredTarget {
         let products = products.iter();
