@@ -41,7 +41,6 @@ pub fn approve(text: &Text, what: &str, yes: Option<&Yes>) -> Result<(), Error> 
     if yes.is_none() && need_person().is_ok() {
         return ask(text.shown(), what);
     }
-    start_line()?;
     show(text.shown())?;
     let again = format!("run the same command again with '--yes {now}', to {what}");
     match yes {
@@ -64,8 +63,8 @@ pub fn approve(text: &Text, what: &str, yes: Option<&Yes>) -> Result<(), Error> 
     }
 }
 
-/// Another text about how far it is can still be on this line.
-fn start_line() -> Result<(), Error> {
+/// For when a text about how far it is can still be on this line.
+pub fn start_line() -> Result<(), Error> {
     match stderr().is_terminal() {
         true => show("\r\x1b[K"),
         false => Ok(()),
@@ -76,7 +75,6 @@ fn start_line() -> Result<(), Error> {
 /// nobody to type it.
 pub fn ask(text: &str, what: &str) -> Result<(), Error> {
     need_person()?;
-    start_line()?;
     show(&format!("{text}\n"))?;
     // What was typed or pasted before the question is not an answer to it.
     tcflush(stdin(), QueueSelector::IFlush).map_err(failed)?;

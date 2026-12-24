@@ -148,6 +148,8 @@ fn approve(
             true => "do this. It cannot be undone",
             false => "do this",
         };
+        // How far another computer was.
+        terminal::start_line()?;
         terminal::approve(&text, what, yes)?;
     }
     Ok(match is_final {
