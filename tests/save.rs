@@ -1297,6 +1297,88 @@ mod interrupted {
         });
     }
 
+    /// Kills it at each moment with this name.
+    fn kills(names: &[String], wanted: &str) -> Vec<usize> {
+        let names = names.iter().enumerate();
+        let found: Vec<_> = names
+            .filter(|(_, name)| *name == wanted)
+            .map(|(at, _)| at + 1)
+            .collect();
+        assert!(!found.is_empty(), "{wanted}");
+        found
+    }
+
+    /// Git makes the file again, as somebody could ask it to when it is gone.
+    fn check_out(shop: &Shop) -> bool {
+        let is_mine = fs::read(shop.at("changed")).is_ok_and(|text| text == b"new\n");
+        if !is_mine {
+            shop.git(&["checkout", "--", "changed"]);
+        }
+        !is_mine
+    }
+
+    #[test]
+    fn a_version_of_the_commit_that_git_made_again_is_not_in_the_way() {
+        let mut all = Vec::new();
+        for (is_restore, name) in [
+            (false, "after a change moved"),
+            (true, "after the version of the commit went aside"),
+        ] {
+            let found = kills(&names_of(is_restore), name);
+            all.extend(found.into_iter().map(|at| (is_restore, at)));
+        }
+        let again = std::sync::atomic::AtomicUsize::new(0);
+        each(&all, |&(is_restore, at)| {
+            let shop = start();
+            let before = files(&shop.side);
+            let wish = match is_restore {
+                true => restoring(&save(&shop)),
+                false => saving(&shop),
+            };
+            let kill = |wish: &Wish, at: usize| {
+                let killed = begin(&shop, wish, "FLEET_CRASH_AT", &at.to_string()).end();
+                assert!(killed.signal.is_some(), "{at}: {killed:?}");
+                killed.screen.lines().last().unwrap().to_owned()
+            };
+            kill(&wish, at);
+            let what = format!("restore {is_restore} {at}");
+            let run = backups(&shop).backups[0].backup.clone();
+            let folder = folder_of(&shop, &run);
+            let twice = folder.join("twice/changed");
+            let was_made = check_out(&shop);
+            if was_made && folder.join("committed/changed").exists() {
+                again.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                // A newer one still is.
+                let text = fs::read(shop.at("changed")).unwrap();
+                shop.write("changed", "mine\n");
+                let error = refused(ask(&shop, &restoring(&run))).to_string();
+                assert!(error.contains("a newer file is at"), "{what}: {error}");
+                fs::write(shop.at("changed"), text).unwrap();
+                // Stopped once more, just after the old one made room.
+                let terminal = begin(&shop, &restoring(&run), "FLEET_PAUSE_AT", "1-");
+                let mut count = 0;
+                while let Some(name) = terminal.pause() {
+                    count += 1;
+                    if name == "after the version in the backup made room" {
+                        break;
+                    }
+                    terminal.answer("\n");
+                }
+                assert!(twice.exists(), "{what} {count}");
+                for _ in 0..200 {
+                    terminal.answer("\n");
+                    if terminal.pause().is_none() {
+                        break;
+                    }
+                }
+                assert_eq!(terminal.end().exit, Some(0), "{what}");
+                assert_eq!(fs::read(&twice).unwrap(), b"old\n");
+            }
+            put_all_back(&shop, &before, &what);
+        });
+        assert!(again.into_inner() > 1);
+    }
+
     /// The files are there, but the disk did not promise to keep them.
     #[test]
     fn a_flush_that_failed_is_told_although_it_is_done() {

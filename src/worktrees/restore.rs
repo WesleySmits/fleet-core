@@ -6,7 +6,7 @@ use std::path::Path;
 
 use rustix::io::Errno;
 
-use super::backup::{self, Backup, is_committed};
+use super::backup::{self, Backup, TWICE, is_committed};
 use super::changes::Stamp;
 use super::stop::{self, nobody_works_in};
 use super::tree::{Rights, Tree, failed};
@@ -39,6 +39,10 @@ enum Move {
     Back,
     /// The version of the commit is in its place, and goes to the backup first.
     Swap,
+    /// The version of the commit is in its place and in the backup. That happens if Fleet
+    /// was stopped halfway and Git made the file again. The one in the backup makes room,
+    /// and then this is a swap.
+    SwapAgain,
     /// The file was deleted, so only the version of the commit has to go.
     Aside,
 }
@@ -213,7 +217,21 @@ fn what_to_do(
         return match there {
             _ if !entry.has_file() => Ok(None),
             None => Ok(Some((Move::Back, both))),
-            Some(_) => refuse(format!("a newer file is at {}", shown(worktree))),
+            Some(_) if !same(worktree, path, committed)? => {
+                refuse(format!("a newer file is at {}", shown(worktree)))
+            }
+            Some(_) => {
+                let twice = format!("{TWICE}/{path}");
+                let room = backup.own.stat(&twice);
+                match room.map_err(|e| failed(&backup.own.at(&twice), e))? {
+                    None => Ok(Some((Move::SwapAgain, both))),
+                    Some(_) => refuse(format!(
+                        "{} is there already, from another time that this was stopped; you can \
+                         move it away",
+                        quoted(&backup.own.at(&twice).to_string_lossy())
+                    )),
+                }
+            }
         };
     }
     match there {
@@ -270,6 +288,9 @@ impl Held {
             }
             e => failed(&self.worktree.at(path), e),
         };
+        if how == Move::SwapAgain {
+            self.make_room(path)?;
+        }
         if how != Move::Back
             && let Some(committed) = &entry.committed
         {
@@ -285,6 +306,19 @@ impl Held {
         from.move_to(&to).map_err(here)?;
         crash::point("after a change came back");
         Ok(())
+    }
+
+    /// Moves the version of the commit that is in the backup. Nothing is deleted.
+    fn make_room(&self, path: &str) -> Result<(), Error> {
+        let twice = self.backup.own.make(TWICE)?;
+        let from = self.backup.committed.spot(path);
+        let from = from.map_err(|e| failed(&self.backup.committed.at(path), e))?;
+        let to = twice.made_spot(path, Rights::Private);
+        let to = to.map_err(|e| failed(&twice.at(path), e))?;
+        crash::point("before the version in the backup makes room");
+        from.move_to(&to).map_err(|e| failed(&twice.at(path), e))?;
+        crash::point("after the version in the backup made room");
+        twice.hand_over(std::iter::once(path))
     }
 
     /// Only after the file went aside nobody else can put another one in its place. So it

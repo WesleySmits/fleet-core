@@ -25,6 +25,9 @@ pub const MANIFEST: &str = "manifest.json";
 pub const FILES: &str = "files";
 /// The versions of the commit that are not in the worktree.
 pub const COMMITTED: &str = "committed";
+/// More versions of the commit, if the worktree had one again before a restore. Nothing
+/// needs them, but Fleet deletes nothing.
+pub const TWICE: &str = "twice";
 
 const RECORDS: &str = "backups";
 
@@ -202,6 +205,7 @@ pub(super) fn is_committed(tree: &Tree, path: &str, one: &Committed) -> Result<b
 /// One backup that is open.
 pub struct Backup {
     pub manifest: Manifest,
+    pub own: Tree,
     pub files: Tree,
     pub committed: Tree,
 }
@@ -241,6 +245,7 @@ impl Backup {
             manifest,
             files: Tree::open(&path.join(FILES))?,
             committed: Tree::open(&path.join(COMMITTED))?,
+            own: folder,
         })
     }
 
