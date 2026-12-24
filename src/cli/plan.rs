@@ -110,6 +110,7 @@ pub fn describe(plan: &Plan, is_stored: bool) -> String {
             let sources = sources.unwrap_or_else(|| "on the computer that asked for this".into());
             format!("Folder with the sources: {sources}\nNew packages")
         }
+        PlanAction::Remove => "New packages".into(),
         PlanAction::Rollback { .. } => "Packages that come back".into(),
     };
     let how = match is_stored {
@@ -148,6 +149,7 @@ pub fn purpose(body: &PlanBody) -> String {
     let (skill, product, target) = (&body.skill, &body.product, &body.target.id);
     match &body.action {
         PlanAction::Install => format!("install {skill} for {product} on {target}"),
+        PlanAction::Remove => format!("remove {skill} for {product} on {target}"),
         PlanAction::Rollback { reverses } => {
             format!("roll back run {reverses}, which was about {skill} for {product} on {target}")
         }

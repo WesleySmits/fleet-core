@@ -447,6 +447,128 @@ fn links_on_another_computer_are_taken_over_and_come_back_too() {
     assert_eq!(theirs().as_deref(), Some("../old/other"));
 }
 
+fn remove(world: &World, name: &str) -> (Option<i32>, Synced) {
+    read(&world.fleet(&["remove", name, "--json"]))
+}
+
+/// The profile asks for nothing any more.
+const NONE: (&str, &str) = ("\"example/format-note\"", "");
+
+#[test]
+fn a_skill_goes_when_it_is_asked_and_comes_back() {
+    let world = one();
+    assert_eq!(sync(&world).0, Some(0));
+    let theirs = bystanders_now(&world.path("skills"));
+
+    // As long as somebody wants it, the next sync would place it again.
+    let (text, out) = world.both(&["remove", "example/other"]);
+    let error: Error = decode(&out.stdout).unwrap();
+    assert_eq!(
+        (error.code, out.status.code()),
+        (ErrorCode::StillRequired, Some(5))
+    );
+    assert!(text.contains("take it out of the profile first"), "{text}");
+    assert_eq!(versions(&world), all_at("1.0.0"));
+
+    world.configure(&[]);
+    let was = world.untouched();
+    let (text, out) = world.both(&["remove", "example/other", "--dry-run"]);
+    assert_eq!(outcomes(&read(&out).1), [Planned]);
+    let expected =
+        "desk\n  would remove: example/other for codex\nThis only looked. Nothing was changed.\n";
+    assert_eq!(text, expected);
+    assert_eq!(world.untouched(), was);
+
+    let (exit, gone) = remove(&world, "example/other");
+    assert_eq!((exit, outcomes(&gone)), (Some(0), vec![Changed]));
+    assert_eq!(names(&world.path("skills")).len(), 6);
+    assert_eq!(versions(&world), [Some("1.0.0".into()), None]);
+    assert_eq!(outcomes(&sync(&world).1), [Unchanged]);
+    let (text, out) = world.both(&["remove", "example/other"]);
+    assert_eq!((out.status.code(), read(&out).1.id), (Some(0), None));
+    assert!(
+        text.ends_with("It was not there. Nothing was changed.\n"),
+        "{text}"
+    );
+
+    let (exit, back) = undo(&world, &gone.id);
+    assert_eq!((exit, outcomes(&back)), (Some(0), vec![Changed]));
+    assert_eq!(versions(&world), all_at("1.0.0"));
+    assert_eq!(bystanders_now(&world.path("skills")), theirs);
+    // An undo can be undone too.
+    let (exit, _) = undo(&world, &back.id);
+    assert_eq!((exit, versions(&world)[1].is_none()), (Some(0), true));
+}
+
+#[test]
+fn a_skill_that_another_one_needs_stays() {
+    let world = World::new();
+    assert_eq!(sync(&world).0, Some(0));
+    world.configure(&[NONE]);
+    let (exit, refused) = remove(&world, "example/other");
+    assert_eq!((exit, outcomes(&refused)), (Some(5), vec![Refused]));
+    let why = refused.computers[0].skills[0].reason.as_ref().unwrap();
+    assert_eq!(why.code, ErrorCode::StillRequired);
+    assert!(
+        why.to_string().contains("example/format-note requires it"),
+        "{why}"
+    );
+    assert_eq!(versions(&world), all_at("1.0.0"));
+    for name in [SKILL, "example/other"] {
+        assert_eq!(remove(&world, name).0, Some(0));
+    }
+    assert_eq!(versions(&world), [None, None]);
+}
+
+#[test]
+fn only_what_fleet_placed_and_nobody_edited_is_removed() {
+    let world = one();
+    assert_eq!(sync(&world).0, Some(0));
+    world.configure(&[NONE]);
+    // Another publisher has a skill with the same name.
+    let (exit, answer) = remove(&world, "bob/other");
+    assert_eq!((exit, outcomes(&answer)), (Some(0), vec![Unchanged]));
+    let is_left = |name: &str, code: ErrorCode| {
+        let was = world.untouched();
+        let (exit, refused) = remove(&world, name);
+        assert_eq!((exit, outcomes(&refused)), (Some(5), vec![Refused]));
+        let reason = refused.computers[0].skills[0].reason.clone();
+        assert_eq!(reason.unwrap().code, code);
+        assert_eq!(world.untouched(), was);
+    };
+    terminal::edit(&world.release("other").join("SKILL.md"));
+    is_left("example/other", ErrorCode::ModifiedRelease);
+    let place = world.skill("format-note");
+    fs::remove_file(&place).unwrap();
+    symlink("own-skill", &place).unwrap();
+    is_left(SKILL, ErrorCode::NotManaged);
+    fs::remove_file(&place).unwrap();
+    fs::write(&place, "mine").unwrap();
+    is_left(SKILL, ErrorCode::NotManaged);
+}
+
+#[test]
+fn a_skill_goes_from_two_computers_at_once() {
+    let two = two();
+    assert_eq!(sync(&two.desk).0, Some(0));
+    let file = two.desk.path("fleet.toml");
+    let text = fs::read_to_string(&file).unwrap();
+    fs::write(&file, text.replace(", \"example/other\"", "")).unwrap();
+    let connections = two.wire().len();
+    let (exit, gone) = remove(&two.desk, "example/other");
+    let expected = (Some(0), vec![Changed, Changed]);
+    assert_eq!((exit, outcomes(&gone)), expected, "{gone:?}");
+    assert_eq!(two.wire().len(), connections + 1);
+    for world in [&two.desk, &two.laptop] {
+        assert_eq!(versions(world), [Some("1.0.0".into()), None]);
+    }
+    let (exit, back) = undo(&two.desk, &gone.id);
+    assert_eq!((exit, outcomes(&back)), expected);
+    for world in [&two.desk, &two.laptop] {
+        assert_eq!(versions(world), all_at("1.0.0"));
+    }
+}
+
 #[test]
 fn two_computers_go_forward_and_back_with_one_connection_each_time() {
     let two = two();
@@ -953,33 +1075,33 @@ fn a_run_is_never_told_about_another_skill() {
     assert_eq!(synced.computers[0].skills[1].run, None);
 }
 
-/// At every step of a sync over two skills. What was not finished has to be settled
-/// first, and then one command puts everything back.
+/// Kills this command at every step. What was not finished has to be settled first,
+/// and then one command puts everything back.
 #[cfg(feature = "crash-test")]
-#[test]
-fn a_sync_that_was_killed_anywhere_can_be_undone() {
+fn undone_after_every_kill(args: &[&str], start: impl Fn() -> World + Sync) -> usize {
     let kills = std::sync::atomic::AtomicUsize::new(0);
     let threads: Vec<_> = (1..=6).collect();
     terminal::each(&threads, |first| {
         for at in (*first..).step_by(6) {
-            let world = one();
-            let mut command = world.command(&["sync"]);
+            let world = start();
+            let syncs = || match world.root().exists() {
+                true => world.store().list("syncs").unwrap(),
+                false => Vec::new(),
+            };
+            let (was, before) = (versions(&world), syncs());
+            let mut command = world.command(args);
             command.env("FLEET_CRASH_AT", at.to_string());
             let out = command.env("FLEET_NO_FLUSH", "1").output().unwrap();
             if out.status.success() {
                 return;
             }
             kills.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            let syncs = match world.root().exists() {
-                true => world.store().list("syncs").unwrap(),
-                false => Vec::new(),
-            };
-            let syncs: Vec<_> = syncs
-                .iter()
-                .filter_map(|n| n.strip_suffix(".json"))
+            let made = syncs().into_iter().filter(|name| !before.contains(name));
+            let made: Vec<_> = made
+                .filter_map(|name| Some(name.strip_suffix(".json")?.to_owned()))
                 .collect();
-            let [id] = syncs[..] else {
-                assert_eq!((syncs.len(), versions(&world)), (0, [None, None]));
+            let [id] = &made[..] else {
+                assert_eq!((made.len(), versions(&world)), (0, was));
                 continue;
             };
             if let Some(run) = world.store().unsettled_run().unwrap() {
@@ -987,11 +1109,30 @@ fn a_sync_that_was_killed_anywhere_can_be_undone() {
             }
             let out = world.fleet(&["rollback", id]);
             assert_eq!(out.status.code(), Some(0), "{at}: {out:?}");
-            assert_eq!(versions(&world), [None, None], "{at}");
+            assert_eq!(versions(&world), was, "{at}");
         }
     });
-    let kills = kills.into_inner();
+    kills.into_inner()
+}
+
+#[cfg(feature = "crash-test")]
+#[test]
+fn a_sync_that_was_killed_anywhere_can_be_undone() {
+    let kills = undone_after_every_kill(&["sync"], one);
     assert!(kills > 60, "{kills}");
+}
+
+#[cfg(feature = "crash-test")]
+#[test]
+fn a_removal_that_was_killed_anywhere_can_be_undone() {
+    let placed = || {
+        let world = one();
+        assert_eq!(sync(&world).0, Some(0));
+        world.configure(&[]);
+        world
+    };
+    let kills = undone_after_every_kill(&["remove", "example/other"], placed);
+    assert!(kills > 30, "{kills}");
 }
 
 #[cfg(feature = "crash-test")]

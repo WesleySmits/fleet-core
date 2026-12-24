@@ -1082,6 +1082,7 @@ mod interrupted {
             product: Some("codex".parse().unwrap()),
             skill: SKILL.parse().unwrap(),
             take_over: kind.is_about_theirs(),
+            remove: false,
         };
         let (sources, desired) = (checked.folder.to_str(), checked.desired.unwrap());
         let answer = propose(&world.root(), &desired, sources, ask, clock).unwrap();

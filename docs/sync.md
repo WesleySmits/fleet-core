@@ -28,7 +28,26 @@ To undo all of this on the computers: fleet rollback 65e814b7
 
 A changed skill comes in the place of the old one. A second `sync` right after it changes nothing and says so.
 
-**A skill that you take out of the configuration stays on the computers.** `sync` does not remove skills yet.
+**A skill that you take out of the configuration stays on the computers.** `sync` never removes one by itself. To do that, [remove it](#remove-a-skill).
+
+## Remove a skill
+
+```sh
+fleet remove PUBLISHER/NAME [--target ID] [--dry-run] [--config PATH] [--json]
+```
+
+1. Take the skill out of the profiles in `fleet.toml`.
+2. Run `fleet remove example/format-note`.
+
+That takes the link of this one skill away from every product on every computer in the configuration, or only on `--target`. It asks nothing, and [`fleet rollback`](#undo-it) puts it back everywhere.
+
+- **While a profile still asks for it,** nothing is removed anywhere (`still-required`): the next `sync` would place it again.
+- **While another skill that Fleet placed there requires it,** it stays on that computer, and the answer names that skill. What the removed skill itself required stays too. Remove those one by one, each before what it requires.
+- **Only what Fleet placed goes.** A file, folder or link of somebody else with the same name stays, and is `refused` as `not-managed`, so that you know it is still there. A skill of which the files were edited on that computer stays as well (`modified-release`).
+- **Nothing is deleted next to `fleet.toml`.** To throw the skill away for good, delete its folder there together with its block in `fleet.lock`. Fleet also keeps the files in its own state folder, because the undo needs them.
+- **A program that is running** can have read the skill already. It is gone in a new session.
+
+The answer looks like that of `sync`, with the same exit codes.
 
 ## Look first
 
@@ -67,7 +86,7 @@ Everything else is the same as with `apply`. Each skill is a run of its own, wit
 - **A computer is off.** That is an `error` at that computer. All computers are done at the same time, so the others do not wait for it.
 - **The connection breaks after a run was allowed to start.** That skill is `unknown`, with the ID of its run, and nothing more is tried on that computer. `fleet inspect RUN` tells how it ended, [once there is a connection](remote.md#when-the-connection-is-lost).
 - **An earlier run on a computer is not finished.** Nothing is tried there. The error names the command that solves it, [`fleet reconcile RUN`](recovery.md#after-an-interruption).
-- **Two of these commands run at once,** also the undo of a sync. The second one waits until the first is done, says so on standard error, and only then reads the configuration or what there is to undo.
+- **Two of these commands run at once,** also `remove` and the undo of a sync. The second one waits until the first is done, says so on standard error, and only then reads the configuration or what there is to undo.
 
 `not tried` counts the skills that this kept from their turn. After you solved it, run `fleet sync` again.
 
@@ -84,7 +103,7 @@ Everything else is the same as with `apply`. Each skill is a run of its own, wit
 fleet rollback 65e814b7
 ```
 
-With the ID of a `sync`, `rollback` [undoes](recovery.md#undo-a-run) every run that it made, on all computers, the newest first. If one is refused, the others go on. The answer looks like that of `sync` and has the same exit codes, and what it changed can be undone in the same way.
+With the ID of a `sync` or a `remove`, `rollback` [undoes](recovery.md#undo-a-run) every run that it made, on all computers, the newest first. If one is refused, the others go on. The answer looks like that of `sync` and has the same exit codes, and what it changed can be undone in the same way.
 
 It does not touch `fleet.lock` or the folders of your skills. So **the next `sync` places the new text again**, unless you put the folder of the skill back too, or take a new skill out of `fleet.toml`.
 
@@ -96,7 +115,7 @@ If a later `sync` changed the same skill, that one has to be undone first. The a
 
 ## For programs
 
-`--json` gives a `fleet.sync` document. `id` is what `rollback` needs, or `null` if there is nothing that it can undo. `pinned` has the `name` and `change` (`added` or `changed`) of each package that was updated in `fleet.lock`; after an undo it is empty. `undo_first` has the IDs of later syncs that have to be undone before this one. Their order means nothing. If the configuration has a problem, the answer is a [document of `fleet config pin`](configuration.md#add-or-change-a-skill) instead. Each of the `computers` has:
+`--json` gives a `fleet.sync` document, also for `fleet remove`. `id` is what `rollback` needs, or `null` if there is nothing that it can undo. `pinned` has the `name` and `change` (`added` or `changed`) of each package that was updated in `fleet.lock`; after an undo it is empty. `undo_first` has the IDs of later syncs that have to be undone before this one. Their order means nothing. If the configuration has a problem, the answer is a [document of `fleet config pin`](configuration.md#add-or-change-a-skill) instead. Each of the `computers` has:
 
 | Field | Meaning |
 |---|---|

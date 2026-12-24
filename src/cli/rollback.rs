@@ -27,7 +27,7 @@ pub fn run(args: lexopt::Parser) -> Result<Reply, Error> {
             sync::short(&run)
         );
         let tell = |_: &RunId| sync::say(&again);
-        return sync::reply(&undo(&root, &store, &run, made, &tell)?, true);
+        return sync::reply(&undo(&root, &store, &run, made, &tell)?, sync::Did::Undo);
     }
     let sent = remote::sent(&store, &run)?;
     let route = sent.as_ref().map(|sent| &sent.route);

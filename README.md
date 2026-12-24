@@ -25,7 +25,7 @@ target/release/fleet config check --config examples/local/fleet.toml
 
 ## Place your skills
 
-Put a skill in the `skills` folder next to `fleet.toml` and name it there, or edit one that is there already. `fleet sync` then updates `fleet.lock` and makes every computer [as the configuration says](docs/sync.md). It asks nothing: what is in `fleet.toml` and those folders is the permission. `fleet rollback` with the ID that it gives puts the computers back as they were.
+Put a skill in the `skills` folder next to `fleet.toml` and name it there, or edit one that is there already. `fleet sync` then updates `fleet.lock` and makes every computer [as the configuration says](docs/sync.md). It asks nothing: what is in `fleet.toml` and those folders is the permission. `fleet rollback` with the ID that it gives puts the computers back as they were. `fleet remove` [takes one skill away again](docs/sync.md#remove-a-skill), everywhere at once.
 
 ```sh
 target/release/fleet sync

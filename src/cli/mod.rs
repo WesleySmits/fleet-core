@@ -17,6 +17,7 @@ mod prefer;
 mod processes;
 mod projects;
 mod reconcile;
+mod remove;
 mod rollback;
 mod services;
 mod snapshots;
@@ -81,6 +82,9 @@ Commands:
                                   Put back the last of these changes
   reconcile RUN                   Finish a run that stopped halfway, or put everything back.
                                   Of an operation it finds out how it ended
+  remove PUBLISHER/NAME [--target ID] [--config PATH] [--dry-run]
+                                  Take this skill off every computer, after you took it out of
+                                  the configuration. 'rollback' puts it back
   rollback RUN                    Put back what a run or a whole sync changed
   services [--all] [--target ID [--config PATH]]
                                   Show which services and Docker containers run
@@ -231,6 +235,7 @@ fn run(mut args: Vec<OsString>, json: bool) -> Result<Reply, Error> {
         Some("processes") => processes::run(args, json),
         Some("projects") => projects::run(args, json),
         Some("reconcile") => reconcile::run(args),
+        Some("remove") => remove::run(args),
         Some("rollback") => rollback::run(args),
         Some("services") => services::run(args, json),
         Some("snapshots") => snapshots::run(args, json),

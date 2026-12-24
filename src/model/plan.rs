@@ -56,6 +56,8 @@ impl Identity {
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
 pub enum PlanAction {
     Install,
+    /// Takes one skill away and leaves what it requires.
+    Remove,
     /// Undoes an earlier run.
     Rollback {
         reverses: RunId,
@@ -362,6 +364,27 @@ impl Observed {
         }
     }
 
+    /// Whether there is something that is no link to a release of ours.
+    fn is_others(&self, name: &LinkName) -> bool {
+        let is_others = |link: &ObservedLink| match &link.place {
+            Place::Absent => false,
+            Place::Link(_) => self.is_foreign(link),
+            _ => true,
+        };
+        self.links.get(name).is_some_and(is_others)
+    }
+
+    /// The packages that Fleet installed here, by the name of their link. One of which
+    /// the files were edited counts too: it is still in use.
+    pub(super) fn installed(&self) -> impl Iterator<Item = (&LinkName, &Package)> {
+        self.links.iter().filter_map(|(name, link)| {
+            let package = &link.recorded.as_ref().ok()?.as_ref()?.record.package;
+            let text = release_path(&self.releases, &package.tree);
+            let is_there = link.place == Place::Link(text) && package.name.link() == *name;
+            is_there.then_some((name, package))
+        })
+    }
+
     fn is_foreign(&self, link: &ObservedLink) -> bool {
         matches!(&link.place, Place::Link(to) if !to.starts_with(&format!("{}/", self.releases)))
     }
@@ -526,4 +549,61 @@ pub fn decide(
         relies_on,
         packages,
     })))
+}
+
+/// What has to change to remove one skill that Fleet installed, or why that cannot be
+/// done. `observed` has every link in the folder that Fleet has a record of. `files` are
+/// the digests of the configuration and its lock file.
+pub fn decide_removal(
+    identity: &Identity,
+    product: &ProductId,
+    skill: &PackageName,
+    files: [&Digest; 2],
+    observed: &Observed,
+) -> Decision {
+    let folder = match &observed.folder {
+        Ok(folder) => folder,
+        Err(refusal) => return Decision::Refused(vec![refusal.clone()]),
+    };
+    let name = skill.link();
+    let refuse = |reason| {
+        let path = folder.at(&name);
+        Decision::Refused(vec![Refusal { path, reason }])
+    };
+    let package = match observed.managed(&name, identity) {
+        Ok(Some(record)) if record.package.name == *skill => &record.package,
+        Ok(_) => return Decision::Unchanged(Vec::new()),
+        Err(_) if observed.is_others(&name) => {
+            let message = "Fleet did not make this, so it stays";
+            return refuse(Error::new(ErrorCode::NotManaged, message));
+        }
+        Err(reason) => return refuse(reason),
+    };
+    let others = observed.installed().filter(|(link, _)| **link != name);
+    let needs_it = others.filter(|(_, other)| other.requires.contains(skill));
+    let needs_it: Vec<_> = needs_it.map(|(_, other)| other.name.as_str()).collect();
+    if !needs_it.is_empty() {
+        let message = format!("{} requires it; remove that first", needs_it.join(" and "));
+        return refuse(Error::new(ErrorCode::StillRequired, message));
+    }
+    let [config, lock] = files.map(Clone::clone);
+    Decision::Change(Box::new(PlanBody {
+        action: PlanAction::Remove,
+        owner: identity.owner.clone(),
+        target: identity.target(),
+        product: product.clone(),
+        skill: skill.clone(),
+        config,
+        lock,
+        folder: folder.clone(),
+        releases: observed.releases.clone(),
+        changes: vec![LinkChange {
+            name,
+            before: Some(package.tree.clone()),
+            after: None,
+            foreign: None,
+        }],
+        relies_on: Vec::new(),
+        packages: vec![package.clone().sorted()],
+    }))
 }

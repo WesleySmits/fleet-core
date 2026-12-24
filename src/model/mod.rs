@@ -64,7 +64,8 @@ pub use pairing::{
 };
 pub use plan::{
     Decision, Folder, Identity, IntactLink, LinkChange, Observed, ObservedLink, OwnerRecord,
-    PLAN_MS, Place, Plan, PlanAction, PlanBody, Recorded, Refusal, decide, release_path,
+    PLAN_MS, Place, Plan, PlanAction, PlanBody, Recorded, Refusal, decide, decide_removal,
+    release_path,
 };
 pub use preference::{
     ByProject, Edit, MAX_PREFERENCES, Part, Preference, PreferenceChange, Preferences,

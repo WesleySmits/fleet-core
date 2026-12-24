@@ -72,6 +72,54 @@ impl Enrolment {
         }
         let expected = PlanBody {
             action: PlanAction::Install,
+            changes,
+            relies_on,
+            packages,
+            ..self.asked(found, desired, product, skill)?
+        };
+        self.compare(plan, &expected, now)
+    }
+
+    /// Refuses a plan that does anything else than remove this skill.
+    pub fn check_removal(
+        &self,
+        plan: &Plan,
+        desired: &Desired,
+        product: &ProductId,
+        skill: &PackageName,
+        now: Millis,
+    ) -> Result<(), Error> {
+        let (found, name) = (&plan.body, skill.link());
+        let there = found.changes.first();
+        let there = there.and_then(|change| found.package(&name, change.before.as_ref()?));
+        let there = there.filter(|package| package.name == *skill);
+        let there = there.ok_or_else(|| other("what is there now"))?;
+        there.check()?;
+        let expected = PlanBody {
+            action: PlanAction::Remove,
+            changes: vec![LinkChange {
+                name,
+                before: Some(there.tree.clone()),
+                after: None,
+                foreign: None,
+            }],
+            packages: vec![there.clone()],
+            ..self.asked(found, desired, product, skill)?
+        };
+        self.compare(plan, &expected, now)
+    }
+
+    /// What every plan for this question has to say, without the action, the links and
+    /// the packages.
+    fn asked(
+        &self,
+        found: &PlanBody,
+        desired: &Desired,
+        product: &ProductId,
+        skill: &PackageName,
+    ) -> Result<PlanBody, Error> {
+        Ok(PlanBody {
+            action: PlanAction::Install,
             owner: desired.owner.clone(),
             target: self.target.clone(),
             product: product.clone(),
@@ -80,11 +128,10 @@ impl Enrolment {
             lock: desired.lock.clone(),
             folder: self.folder(found, product)?,
             releases: found.releases.clone(),
-            changes,
-            relies_on,
-            packages,
-        };
-        self.compare(plan, &expected, now)
+            changes: Vec::new(),
+            relies_on: Vec::new(),
+            packages: Vec::new(),
+        })
     }
 
     /// Refuses a plan that does anything else than undo all of this run.

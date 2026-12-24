@@ -419,6 +419,7 @@ fn a_slow_proof_takes_no_time_from_the_answer() {
         product: None,
         skill: SKILL.parse().unwrap(),
         take_over: false,
+        remove: false,
     };
     let checked = two.desk.checked();
     let sources = checked.folder.to_str().unwrap();

@@ -65,22 +65,11 @@ pub fn reverse(
         }
     }
 
-    // What there would be. A link of ours counts also if its files were edited:
-    // the skill is still in use.
+    // What there would be.
     let changed: BTreeMap<_, _> = body.changes.iter().map(|c| (&c.name, c)).collect();
-    let mut there: BTreeMap<&PackageName, &Package> = BTreeMap::new();
-    for (name, link) in &observed.links {
-        if changed.contains_key(name) {
-            continue;
-        }
-        if let Ok(Some(recorded)) = &link.recorded {
-            let package = &recorded.record.package;
-            let text = release_path(&observed.releases, &package.tree);
-            if link.place == Place::Link(text) && package.name.link() == *name {
-                there.insert(&package.name, package);
-            }
-        }
-    }
+    let there = observed.installed();
+    let there = there.filter(|(name, _)| !changed.contains_key(name));
+    let mut there: BTreeMap<_, _> = there.map(|(_, p)| (&p.name, p)).collect();
     let staying: BTreeSet<&PackageName> = there.keys().copied().collect();
     let mut returning = Vec::new();
     for change in &body.changes {

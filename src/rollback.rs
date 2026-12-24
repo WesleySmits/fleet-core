@@ -8,8 +8,9 @@ use crate::apply::stored;
 use crate::contract::{decode, encode};
 use crate::error::{Error, ErrorCode};
 use crate::model::{
-    Decision, Identity, LinkName, Maker, Millis, Observed, OwnerRecord, Package, Plan, PlanAction,
-    RunId, RunState, recorded_in, reverse,
+    Decision, Digest, Identity, LinkName, Maker, Millis, Observed, OwnerRecord, Package,
+    PackageName, Plan, PlanAction, ProductId, RunId, RunState, decide_removal, recorded_in,
+    reverse,
 };
 use crate::plan::{Answer, Outcome, keep, observe, random, settled};
 use crate::store::{ADVICE, Store, unfinished};
@@ -73,19 +74,33 @@ pub(crate) fn left_nothing(plan: &Plan, state: Option<RunState>) -> Option<Answe
     })
 }
 
-/// An error, with the paths that it is about, if this is a rollback that would
-/// not be planned like this now. Only under the lock does the answer last.
+/// An error, with the paths that it is about, if this is a rollback or a removal that
+/// would not be planned like this now. Only under the lock does the answer last.
 pub(crate) fn check(
     store: &Store,
     root: &Path,
     plan: &Plan,
     identity: &Identity,
 ) -> Result<(), (Error, Vec<String>)> {
-    let PlanAction::Rollback { reverses } = &plan.body.action else {
-        return Ok(());
+    let body = &plan.body;
+    let decision = match &body.action {
+        PlanAction::Install => return Ok(()),
+        PlanAction::Remove => {
+            let (files, path) = ([&body.config, &body.lock], &body.folder.path);
+            let store = Some(store);
+            remove(
+                store,
+                root,
+                path,
+                identity,
+                &body.product,
+                &body.skill,
+                files,
+            )
+        }
+        PlanAction::Rollback { reverses } => stored(store, reverses, Millis::MAX)
+            .and_then(|(done, _)| look(store, root, &done, identity)),
     };
-    let decision = stored(store, reverses, Millis::MAX)
-        .and_then(|(done, _)| look(store, root, &done, identity));
     match decision.map_err(|e| (e, Vec::new()))? {
         Decision::Change(body) if *body == plan.body => Ok(()),
         Decision::Refused(refusals) => {
@@ -95,7 +110,7 @@ pub(crate) fn check(
             Err((reason, refusals.into_iter().map(|r| r.path).collect()))
         }
         _ => {
-            let message = "something changed since this rollback was planned";
+            let message = "something changed since this was planned";
             Err((Error::new(ErrorCode::OutdatedPlan, message), Vec::new()))
         }
     }
@@ -109,6 +124,38 @@ fn look(store: &Store, root: &Path, done: &Plan, identity: &Identity) -> Result<
         (change.name.clone(), before)
     });
     let mut names: Vec<(LinkName, Option<&Package>)> = packages.collect();
+    add_recorded(store, &body.folder.path, &mut names)?;
+    let observed = observe(Some(store), root, &body.folder.path, &names)?;
+    let makers = makers(store, done, &observed);
+    reverse(done, identity, &observed, &makers)
+}
+
+/// What removing this skill would change. See [`decide_removal`].
+pub(crate) fn remove(
+    store: Option<&Store>,
+    root: &Path,
+    folder: &str,
+    identity: &Identity,
+    product: &ProductId,
+    skill: &PackageName,
+    files: [&Digest; 2],
+) -> Result<Decision, Error> {
+    let mut names = vec![(skill.link(), None)];
+    // The records have the real path. Without one, there is a refusal below.
+    let real = std::fs::canonicalize(folder).ok();
+    if let (Some(store), Some(real)) = (store, real.as_deref().and_then(Path::to_str)) {
+        add_recorded(store, real, &mut names)?;
+    }
+    let observed = observe(store, root, folder, &names)?;
+    Ok(decide_removal(identity, product, skill, files, &observed))
+}
+
+/// Every other link in this folder that Fleet has a record of.
+fn add_recorded(
+    store: &Store,
+    folder: &str,
+    names: &mut Vec<(LinkName, Option<&Package>)>,
+) -> Result<(), Error> {
     for file in store.list("owners")? {
         let path = format!("owners/{file}");
         let Some(bytes) = store.read(&path)? else {
@@ -119,15 +166,13 @@ fn look(store: &Store, root: &Path, done: &Plan, identity: &Identity) -> Result<
             let message = format!("cannot use {}: {e}{ADVICE}", store.at(&path));
             Error::new(e.code, message)
         })?;
-        let name = recorded_in(&body.folder.path, &record);
+        let name = recorded_in(folder, &record);
         names.extend(
             name.filter(|name| names.iter().all(|n| n.0 != *name))
                 .map(|n| (n, None)),
         );
     }
-    let observed = observe(Some(store), root, &body.folder.path, &names)?;
-    let makers = makers(store, done, &observed);
-    reverse(done, identity, &observed, &makers)
+    Ok(())
 }
 
 /// Who made each link that this run changed and that has a record.

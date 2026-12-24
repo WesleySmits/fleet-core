@@ -401,7 +401,7 @@ impl Talk<'_> {
 
     fn propose(&mut self, desired: &Desired, sources: &str, ask: &Ask) -> Result<Answer, Error> {
         let (product, _) = asked(desired, ask)?;
-        let wanted = Wanted::new(desired, &ask.skill)?;
+        let wanted = Wanted::new(desired, &ask.skill, ask.remove)?;
         self.connection.more_time();
         let mut answer = self.client.propose(ask.clone(), wanted)?;
         check(
@@ -412,11 +412,19 @@ impl Talk<'_> {
             Outcome::Planned(plan) => {
                 let now = self.now();
                 let (skill, take_over) = (&ask.skill, ask.take_over);
-                self.there
-                    .check_install(plan, desired, product, skill, take_over, now)?;
+                match ask.remove {
+                    true => self
+                        .there
+                        .check_removal(plan, desired, product, skill, now)?,
+                    false => self
+                        .there
+                        .check_install(plan, desired, product, skill, take_over, now)?,
+                }
                 self.is_new(&plan.run)?;
                 plan.sources = Some(sources.into());
             }
+            // There is nothing to compare: it is not there, or so they say.
+            Outcome::Unchanged(_) if ask.remove => {}
             Outcome::Unchanged(packages) => {
                 desired.check_unchanged(&ask.skill, packages)?;
             }
@@ -526,7 +534,7 @@ impl Talk<'_> {
             return Ok(BTreeSet::new());
         }
         let brought = match plan.body.action {
-            PlanAction::Install => None,
+            PlanAction::Install | PlanAction::Remove => None,
             PlanAction::Rollback { .. } => Some(self.brought()?),
         };
         let (mut planned, mut ours) = (BTreeSet::new(), BTreeSet::new());

@@ -38,7 +38,13 @@ impl Work<'_> {
                 let message = format!("nothing can be installed on a {} computer", platform());
                 Error::new(ErrorCode::WrongTarget, message)
             })?;
-            let desired = wanted.accept(&ask.target, &ask.skill, this, pairing.products.clone())?;
+            let desired = wanted.accept(
+                &ask.target,
+                &ask.skill,
+                ask.remove,
+                this,
+                pairing.products.clone(),
+            )?;
             let answer = plan::propose(self.root, &desired, None, ask, clock)?;
             if let Outcome::Planned(plan) = &answer.outcome {
                 pairing.check(&plan.body)?;

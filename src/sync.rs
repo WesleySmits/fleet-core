@@ -136,7 +136,7 @@ pub struct Made {
 
 impl Message for Made {
     const SCHEMA: &'static str = "fleet.sync-record";
-    /// 1.1 added `take_over` to a question.
+    /// 1.1 added `take_over` and `remove` to a question.
     const VERSION: Version = Version { major: 1, minor: 1 };
 }
 
@@ -161,11 +161,14 @@ pub struct Wish<'a> {
     pub only: Option<&'a TargetId>,
     /// Also replaces links that Fleet did not make.
     pub take_over: bool,
+    /// Only takes this skill away, for every product.
+    pub remove: Option<&'a PackageName>,
     /// Makes the plans and carries out none.
     pub is_dry_run: bool,
 }
 
-/// Places everything that the configuration asks for. `sources` is the folder of the
+/// Places everything that the configuration asks for, or removes one skill that it does
+/// not ask for any more. `sources` is the folder of the
 /// lock file. The caller has [`LOCK`] since before it read the configuration.
 pub fn sync(
     root: &Path,
@@ -197,7 +200,11 @@ pub fn sync(
                 product: Some(product.clone()),
                 skill: skill.clone(),
                 take_over: wish.take_over,
+                remove: wish.remove.is_some(),
             };
+            if let Some(skill) = wish.remove {
+                return vec![ask(skill)];
+            }
             let selected = desired.selected(target, [product]);
             selected.keys().map(ask).collect::<Vec<_>>()
         };
@@ -206,7 +213,13 @@ pub fn sync(
             target.products.keys().flat_map(skills).collect::<Vec<_>>(),
         )
     });
-    at_once(store, jobs.collect(), tell, |id, asks, log, skills| {
+    let jobs: Vec<_> = jobs.collect();
+    if wish.remove.is_some() {
+        // Nothing goes anywhere as long as it is wanted somewhere.
+        let mut asks = jobs.iter().flat_map(|(_, asks)| asks);
+        asks.try_for_each(|ask| plan::asked(desired, ask).map(|_| ()))?;
+    }
+    at_once(store, jobs, tell, |id, asks, log, skills| {
         let told = |ask: &Ask, ended| skills.push(Skill::new(ask, ended));
         if plan::target(desired, id)?.route.is_some() {
             let start = |ask: &Ask, run: &RunId| log.add(ask, run, true);

@@ -64,6 +64,7 @@ fn ask() -> Ask {
         product: None,
         skill: SKILL.parse().unwrap(),
         take_over: false,
+        remove: false,
     }
 }
 
@@ -425,6 +426,54 @@ enum When {
 }
 
 type Lie = (&'static str, When, ErrorCode, fn(&mut Reply));
+
+/// The other computer could say that it removes one skill and mean another one.
+#[test]
+fn a_plan_to_remove_a_skill_is_believed_only_if_it_does_just_that() {
+    type Change = fn(&mut PlanBody);
+    let two = Two::new();
+    two.pair();
+    let sync = two.desk.fleet(&["sync", "--json"]);
+    assert_eq!(sync.status.code(), Some(0), "{sync:?}");
+    two.configure(&[("\"example/format-note\"", "")]);
+    let look = two.desk.fleet(&["remove", SKILL, "--dry-run"]);
+    assert_eq!(look.status.code(), Some(0), "{look:?}");
+    let plans = two.laptop.plans().into_iter();
+    let mut plans = plans.filter(|plan| plan.body.action == PlanAction::Remove);
+    let plan = plans.next().unwrap();
+    let (there, desired) = (two.paired().unwrap().enrolment, two.desired());
+    let (product, skill) = ("codex".parse().unwrap(), SKILL.parse().unwrap());
+    let check = |plan: &Plan| {
+        there.check_removal(plan, &desired, &product, &skill, fleet::measure::clock())
+    };
+    check(&plan).unwrap();
+    let lies: &[(&str, Change)] = &[
+        ("an install", |body| body.action = PlanAction::Install),
+        ("another link", |body| {
+            body.changes[0].name = "other".parse().unwrap();
+        }),
+        ("one more link", |body| {
+            let mut more = body.changes[0].clone();
+            more.name = "other".parse().unwrap();
+            body.changes.push(more);
+        }),
+        ("something in its place", |body| {
+            body.changes[0].foreign = Some("elsewhere".into());
+        }),
+        ("another skill", |body| {
+            body.packages[0].name = "foreign/format-note".parse().unwrap();
+        }),
+        ("another folder", |body| body.folder.path += "-too"),
+        ("nothing", |body| body.changes.clear()),
+    ];
+    for (what, change) in lies {
+        let mut body = plan.body.clone();
+        change(&mut body);
+        let lie = Plan::new(plan.run.clone(), plan.created_at_ms, None, body).unwrap();
+        let error = check(&lie).expect_err(what);
+        assert_eq!(error.code, ErrorCode::InvalidMessage, "{what}: {error}");
+    }
+}
 
 /// Changes the plan, and gives it a digest that fits.
 fn replan(reply: &mut Reply, change: impl FnOnce(&mut PlanBody)) {

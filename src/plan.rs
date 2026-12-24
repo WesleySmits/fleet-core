@@ -21,6 +21,7 @@ use crate::model::{
     Observed, ObservedLink, OwnerId, OwnerRecord, Package, PackageName, Place, Plan, PlanBody,
     ProductId, Recorded, Refusal, RunId, TargetId, decide,
 };
+use crate::rollback;
 use crate::store::{ADVICE, STORE_LOCK, Store, unfinished};
 use crate::version::platform;
 
@@ -38,6 +39,9 @@ pub struct Ask {
     /// every question from before this existed.
     #[serde(default, skip_serializing_if = "Not::not")]
     pub take_over: bool,
+    /// To take the skill away instead. It is left out in the same way.
+    #[serde(default, skip_serializing_if = "Not::not")]
+    pub remove: bool,
 }
 
 /// The answer to `fleet plan`.
@@ -90,16 +94,30 @@ pub fn propose(
     };
     let identity = here(target, &ask.target, &desired.owner, known)?;
 
-    let packages = desired.closure(skill)?;
-    let links: Vec<_> = packages.iter().map(|p| (p.name.link(), Some(*p))).collect();
-    let observed = observe(store.as_ref(), root, folder, &links)?;
+    let decision = if ask.remove {
+        let files = [&desired.config, &desired.lock];
+        rollback::remove(
+            store.as_ref(),
+            root,
+            folder,
+            &identity,
+            product,
+            skill,
+            files,
+        )?
+    } else {
+        let packages = desired.closure(skill)?;
+        let links: Vec<_> = packages.iter().map(|p| (p.name.link(), Some(*p))).collect();
+        let observed = observe(store.as_ref(), root, folder, &links)?;
+        decide(desired, &identity, product, skill, &observed, ask.take_over)?
+    };
     let answer = |outcome| Answer {
         product: product.clone(),
         target: ask.target.clone(),
         skill: skill.clone(),
         outcome,
     };
-    let body = match decide(desired, &identity, product, skill, &observed, ask.take_over)? {
+    let body = match decision {
         Decision::Unchanged(installed_as) => return Ok(answer(Outcome::Unchanged(installed_as))),
         Decision::Refused(refusals) => return Ok(answer(Outcome::Refused(refusals))),
         Decision::Change(body) => body,
@@ -210,7 +228,7 @@ pub fn target<'a>(desired: &'a Desired, id: &TargetId) -> Result<&'a DesiredTarg
 }
 
 /// The one product that a plan is for, with its skills folder. An error if the
-/// configuration does not ask for this skill there.
+/// configuration does not ask for this skill there, or still does when it has to go.
 pub(crate) fn asked<'a>(
     desired: &'a Desired,
     ask: &Ask,
@@ -225,7 +243,17 @@ pub(crate) fn asked<'a>(
     };
     let skill = &ask.skill;
     let selected = desired.selected(target, [product.0]);
-    if !selected.contains_key(skill) && desired.required_by(&selected, skill).is_empty() {
+    let is_wanted =
+        selected.contains_key(skill) || !desired.required_by(&selected, skill).is_empty();
+    if ask.remove && is_wanted {
+        let message = format!(
+            "the configuration still asks for {skill} for {} on {}; take it out of the profile \
+             first, or the next 'fleet sync' places it again",
+            product.0, ask.target
+        );
+        return Err(Error::new(ErrorCode::StillRequired, message));
+    }
+    if !ask.remove && !is_wanted {
         let message = format!(
             "no profile of {} asks for {skill} for {}",
             ask.target, product.0

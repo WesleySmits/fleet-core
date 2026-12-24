@@ -170,7 +170,7 @@ pub fn apply(
 /// What a grant for this plan has to allow.
 pub fn action(action: &PlanAction) -> Action {
     match action {
-        PlanAction::Install => Action::Apply,
+        PlanAction::Install | PlanAction::Remove => Action::Apply,
         PlanAction::Rollback { .. } => Action::Rollback,
     }
 }

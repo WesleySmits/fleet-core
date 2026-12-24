@@ -39,25 +39,27 @@ pub fn run(mut args: lexopt::Parser) -> Result<Reply, Error> {
         return Ok(reply);
     };
     let sources = pinned.checked.folder.to_string_lossy();
-    // As soon as there can be something to undo.
-    let tell = |id: &RunId| {
-        say(&format!(
-            "If this stops halfway: fleet rollback {}",
-            short(id)
-        ))
-    };
     let wish = Wish {
         only: target.as_ref(),
         take_over,
         is_dry_run,
+        remove: None,
     };
-    let synced = sync(&root, &store, desired, &sources, wish, &tell);
+    let synced = sync(&root, &store, desired, &sources, wish, &started);
     let mut synced = synced.map_err(|e| match pinned.packages[..] {
         [] => e,
         _ => Error::new(e.code, format!("{e}; before that, fleet.lock was updated")),
     })?;
     synced.pinned = pinned.packages;
-    reply(&synced, false)
+    reply(&synced, Did::Place)
+}
+
+/// Says how to undo it, as soon as there can be something to undo.
+pub fn started(id: &RunId) {
+    say(&format!(
+        "If this stops halfway: fleet rollback {}",
+        short(id)
+    ));
 }
 
 /// Waits until no other sync or undo of one is going on.
@@ -90,15 +92,22 @@ pub fn untold(id: &RunId, e: &Error) -> Error {
     Error::new(ErrorCode::OutcomeUnknown, message)
 }
 
-/// `is_undo` if this was a `fleet rollback` of a sync.
-pub fn reply(synced: &Synced, is_undo: bool) -> Result<Reply, Error> {
+/// What the command was for.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Did {
+    Place,
+    Remove,
+    Undo,
+}
+
+pub fn reply(synced: &Synced, did: Did) -> Result<Reply, Error> {
     let mut text = String::new();
     for package in &synced.pinned {
         let word = config::word(package.change);
         let _ = writeln!(text, "fleet.lock: {word} {}", package.name);
     }
     let computers = synced.computers.iter();
-    text.extend(computers.map(|c| block(c, is_undo)));
+    text.extend(computers.map(|c| block(c, did)));
     // Undoing it leaves the lock file as it is.
     let place = match synced.pinned[..] {
         [] => "",
@@ -121,7 +130,10 @@ pub fn reply(synced: &Synced, is_undo: bool) -> Result<Reply, Error> {
         (None, _) if is_dry_run => {
             format!("This only looked. Nothing was changed{place}.\n")
         }
-        (None, 0) if is_undo => "Everything is as it was before. Nothing was changed.\n".into(),
+        (None, 0) if did == Did::Undo => {
+            "Everything is as it was before. Nothing was changed.\n".into()
+        }
+        (None, 0) if did == Did::Remove => "It was not there. Nothing was changed.\n".into(),
         (None, 0) => {
             format!("Everything is as the configuration says. Nothing was changed{place}.\n")
         }
@@ -138,13 +150,17 @@ pub fn reply(synced: &Synced, is_undo: bool) -> Result<Reply, Error> {
     Ok(reply)
 }
 
-fn block(computer: &Computer, is_undo: bool) -> String {
+fn block(computer: &Computer, did: Did) -> String {
     let mut text = format!("{}\n", computer.target);
     for skill in &computer.skills {
         let word = match skill.outcome {
             Outcome::Unchanged => continue,
-            Outcome::Changed if is_undo => "put back",
-            Outcome::Changed => "placed",
+            Outcome::Changed => match did {
+                Did::Place => "placed",
+                Did::Remove => "removed",
+                Did::Undo => "put back",
+            },
+            Outcome::Planned if did == Did::Remove => "would remove",
             Outcome::Planned => "would place",
             Outcome::Refused => "refused",
             Outcome::Conflict => "conflict",
@@ -165,7 +181,11 @@ fn block(computer: &Computer, is_undo: bool) -> String {
     let is_right = |skill: &&Skill| skill.outcome == Outcome::Unchanged;
     let right = computer.skills.iter().filter(is_right).count();
     if right > 0 || computer.skills.is_empty() && computer.error.is_none() {
-        let _ = writeln!(text, "  right already: {right}");
+        let what = match did {
+            Did::Remove => "was not there",
+            _ => "right already",
+        };
+        let _ = writeln!(text, "  {what}: {right}");
     }
     if let Some(error) = &computer.error {
         let _ = writeln!(text, "  error: {}: {error}", error.code);

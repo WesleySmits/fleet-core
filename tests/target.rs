@@ -100,12 +100,13 @@ fn ask() -> Ask {
         product: Some("codex".parse().unwrap()),
         skill: SKILL.parse().unwrap(),
         take_over: false,
+        remove: false,
     }
 }
 
 fn wanted(world: &World) -> Wanted {
     let desired = world.checked().desired.unwrap();
-    Wanted::new(&desired, &SKILL.parse().unwrap()).unwrap()
+    Wanted::new(&desired, &SKILL.parse().unwrap(), false).unwrap()
 }
 
 /// Every file of both packages as it is now, by its digest.
@@ -241,6 +242,9 @@ fn what_a_controller_wants_is_checked_like_a_lock_file() {
         }),
         ("one package too many", InvalidValue, |ask, _| {
             ask.skill = "example/other".parse().unwrap();
+        }),
+        ("packages to remove something", InvalidValue, |ask, _| {
+            ask.remove = true;
         }),
         ("the same package twice", InvalidValue, |_, wanted| {
             wanted.packages.push(wanted.packages[0].clone());

@@ -131,17 +131,21 @@ pub struct Wanted {
     /// Of the configuration and lock file of the controller.
     pub config: Digest,
     pub lock: Digest,
-    /// One skill and everything it requires, and nothing else.
+    /// One skill and everything it requires, and nothing else. Empty to remove it.
     pub packages: Vec<Package>,
 }
 
 impl Wanted {
-    pub fn new(desired: &Desired, skill: &PackageName) -> Result<Self, Error> {
+    pub fn new(desired: &Desired, skill: &PackageName, remove: bool) -> Result<Self, Error> {
+        let packages = match remove {
+            true => Vec::new(),
+            false => desired.closure(skill)?,
+        };
         Ok(Self {
             owner: desired.owner.clone(),
             config: desired.config.clone(),
             lock: desired.lock.clone(),
-            packages: desired.closure(skill)?.into_iter().cloned().collect(),
+            packages: packages.into_iter().cloned().collect(),
         })
     }
 
@@ -151,6 +155,7 @@ impl Wanted {
         self,
         id: &TargetId,
         skill: &PackageName,
+        remove: bool,
         platform: Platform,
         products: BTreeMap<ProductId, String>,
     ) -> Result<Desired, Error> {
@@ -159,11 +164,13 @@ impl Wanted {
             package.check()?;
         }
         let packages = self.packages.into_iter().map(|p| (p.name.clone(), p));
+        let skills = (!remove).then(|| (skill.clone(), BTreeSet::new()));
+        let skills = skills.into_iter();
         let target = DesiredTarget {
             platform,
             route: None,
             products,
-            skills: [(skill.clone(), BTreeSet::new())].into(),
+            skills: skills.collect(),
             extra: BTreeMap::new(),
             projects: Vec::new(),
         };
@@ -176,7 +183,10 @@ impl Wanted {
             packages: packages.collect(),
             tools: Vec::new(),
         };
-        let closure = desired.closure(skill)?;
+        let closure = match remove {
+            true => Vec::new(),
+            false => desired.closure(skill)?,
+        };
         if closure.len() != count {
             let message = format!("there are other packages than {skill} and what it requires");
             return Err(Error::new(ErrorCode::InvalidValue, message));

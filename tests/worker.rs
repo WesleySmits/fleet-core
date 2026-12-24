@@ -339,6 +339,7 @@ fn ask() -> Ask {
         product: None,
         skill: "example/other".parse().unwrap(),
         take_over: false,
+        remove: false,
     }
 }
 
