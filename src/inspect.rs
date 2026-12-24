@@ -46,7 +46,7 @@ pub struct RunReport {
 
 impl Message for RunReport {
     const SCHEMA: &'static str = "fleet.run-report";
-    /// 1.1 added `foreign` to a link.
+    /// 1.1 added `foreign` to a link, and links like `AGENTS.md`.
     const VERSION: Version = Version { major: 1, minor: 1 };
 }
 

@@ -721,6 +721,49 @@ fn a_controller_can_place_exactly_the_instruction_file_that_was_agreed_on() {
     assert_eq!(names(&home), ["AGENTS.md"]);
 }
 
+/// A pairing with instructions still lets a skill go, and only that.
+#[test]
+fn a_controller_removes_a_skill_and_no_instructions() {
+    let world = World::new();
+    fs::create_dir(world.path("home")).unwrap();
+    let known = agreed(&world, Some("skills"), Some("home/AGENTS.md"));
+    let mut talk = Talk::new(&world, &known);
+    talk.install(&world);
+    let (text, wanted) = text_for("AGENTS.md");
+    let answer = talk.client.propose(text.clone(), wanted.clone()).unwrap();
+    let Outcome::Planned(plan) = answer.outcome else {
+        panic!("{answer:?}")
+    };
+    let missing = talk.client.missing(&plan.run).unwrap();
+    let read = |_: &Digest| Ok(b"Be kind.\n".to_vec());
+    talk.client.send(&plan.run, missing, read, || {}).unwrap();
+    talk.client.apply(&plan.run, &grant(&plan)).unwrap();
+
+    let mut remove = |ask: Ask| {
+        let packages = Vec::new();
+        let wanted = Wanted {
+            packages,
+            ..wanted.clone()
+        };
+        let ask = Ask {
+            remove: true,
+            ..ask
+        };
+        let outcome = talk.client.propose(ask, wanted).unwrap().outcome;
+        if let Outcome::Planned(plan) = &outcome {
+            let (_, report) = talk.client.apply(&plan.run, &grant(plan)).unwrap();
+            assert_eq!(report.state, Some(RunState::Committed));
+        }
+        outcome
+    };
+    assert_eq!(remove(text), Outcome::Unchanged(vec![]));
+    assert!(matches!(remove(ask()), Outcome::Planned(_)));
+    talk.end();
+    assert_eq!(version(&world, "format-note"), None);
+    assert!(version(&world, "other").is_some());
+    assert_eq!(names(&world.path("home")), ["AGENTS.md"]);
+}
+
 /// The person there may place both in one folder. A controller only has what it was
 /// let in for.
 #[test]

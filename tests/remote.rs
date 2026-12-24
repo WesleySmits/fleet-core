@@ -465,6 +465,15 @@ fn a_plan_to_remove_a_skill_is_believed_only_if_it_does_just_that() {
         }),
         ("another folder", |body| body.folder.path += "-too"),
         ("nothing", |body| body.changes.clear()),
+        ("an instruction file", |body| {
+            body.changes[0].name = "AGENTS.md".parse().unwrap();
+        }),
+        ("instructions as well", |body| {
+            let mut more = instructions(body);
+            body.changes.append(&mut more.changes);
+            body.packages.append(&mut more.packages);
+        }),
+        ("only instructions", |body| *body = instructions(body)),
     ];
     for (what, change) in lies {
         let mut body = plan.body.clone();
@@ -473,6 +482,33 @@ fn a_plan_to_remove_a_skill_is_believed_only_if_it_does_just_that() {
         let error = check(&lie).expect_err(what);
         assert_eq!(error.code, ErrorCode::InvalidMessage, "{what}: {error}");
     }
+
+    // Not if the controller asks for it either, and was let in for that file.
+    let body = instructions(&plan.body);
+    let name = body.skill.clone();
+    let plan = Plan::new(plan.run.clone(), plan.created_at_ms, None, body).unwrap();
+    let file = plan.body.folder.at(&plan.body.changes[0].name);
+    let instructions = [(product.clone(), file)].into();
+    let there = Enrolment {
+        instructions,
+        ..there
+    };
+    let now = fleet::measure::clock();
+    let error = there.check_removal(&plan, &desired, &product, &name, now);
+    assert_eq!(error.unwrap_err().code, ErrorCode::InvalidMessage);
+}
+
+/// This plan, but to remove the instruction file in the same folder.
+fn instructions(body: &PlanBody) -> PlanBody {
+    let file = format!("{}/AGENTS.md", body.folder.path);
+    let text = "Be kind.\n".into();
+    let package = Instructions { file, text }.package(&body.owner).unwrap();
+    let mut body = body.clone();
+    body.skill = package.name.clone();
+    body.changes[0].name = package.link();
+    body.changes[0].before = Some(package.tree.clone());
+    body.packages = vec![package];
+    body
 }
 
 /// Changes the plan, and gives it a digest that fits.

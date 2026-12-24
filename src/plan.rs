@@ -57,7 +57,7 @@ pub struct Answer {
 
 impl Message for Answer {
     const SCHEMA: &'static str = "fleet.plan-answer";
-    /// 1.1 added `foreign` to a change, and the action `remove`.
+    /// 1.1 added `foreign` to a change, the action `remove`, and links like `AGENTS.md`.
     const VERSION: Version = Version { major: 1, minor: 1 };
 }
 

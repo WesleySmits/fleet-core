@@ -22,7 +22,7 @@ pub struct Sent {
 
 impl Message for Sent {
     const SCHEMA: &'static str = "fleet.sent-plan";
-    /// 1.1 added `foreign` to a change, and the action `remove`.
+    /// 1.1 added `foreign` to a change, the action `remove`, and links like `AGENTS.md`.
     const VERSION: Version = Version { major: 1, minor: 1 };
 }
 

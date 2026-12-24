@@ -1528,3 +1528,84 @@ fn another_computer_only_gets_the_instructions_that_it_agreed_to() {
     assert_eq!(exit, Some(0));
     assert_eq!(read_by_programs(&two.laptop), all_say("Be kind."));
 }
+
+/// Only an undo takes instructions away.
+#[test]
+fn instructions_are_not_removed_like_a_skill() {
+    let world = instructed();
+    let (_, placed) = sync(&world);
+    let refused = |world: &World, more: &[&str]| {
+        let now = || (world.store().runs().unwrap(), world.untouched());
+        let was = now();
+        let (text, out) = world.both(&[&["remove", "alice/instructions"], more].concat());
+        let error: Error = decode(&out.stdout).unwrap();
+        assert_eq!(error.code, ErrorCode::InvalidValue);
+        assert!(text.contains("'fleet rollback'"), "{text}");
+        assert_eq!(now(), was);
+    };
+    for more in [&[][..], &["--dry-run"], &["--target", "desk"]] {
+        refused(&world, more);
+    }
+    assert_eq!(read_by_programs(&world), all_say("Be kind."));
+    // Not one computer is asked.
+    let two = two();
+    let connections = two.wire().len();
+    refused(&two.desk, &[]);
+    assert_eq!(two.wire().len(), connections);
+
+    // A skill goes and comes back without them.
+    let file = world.path("fleet.toml");
+    let text = fs::read_to_string(&file).unwrap();
+    let without = text.replace(&format!("skills = [\"{SKILL}\"]"), "skills = []");
+    fs::write(&file, without).unwrap();
+    let (exit, gone) = remove(&world, SKILL);
+    let expected = vec![Unchanged, Changed, Unchanged];
+    assert_eq!((exit, outcomes(&gone)), (Some(0), expected));
+    assert_eq!(read_by_programs(&world), all_say("Be kind."));
+    assert_eq!(undo(&world, &gone.id).0, Some(0));
+
+    let (exit, back) = undo(&world, &placed.id);
+    assert_eq!((exit, outcomes(&back)), (Some(0), vec![Changed; 4]));
+    assert_eq!(read_by_programs(&world), [None, None, None]);
+}
+
+/// All instructions of an owner have one name, also those in the same folder.
+#[test]
+fn two_programs_can_have_their_instructions_in_one_folder() {
+    let world = instructed();
+    let [codex, gemini] = ["AGENTS.md", "GEMINI.md"].map(|name| world.path("skills").join(name));
+    let file = world.path("fleet.toml");
+    let mut text = fs::read_to_string(&file).unwrap();
+    for (program, new) in [(1, &codex), (2, &gemini)] {
+        text = text.replace(&format!("{:?}", home(&world, program)), &format!("{new:?}"));
+    }
+    fs::write(&file, text).unwrap();
+    assert_eq!(sync(&world).0, Some(0));
+    let was = fs::read_to_string(&codex).unwrap();
+
+    fs::write(world.path("texts/codex.md"), "Something else.").unwrap();
+    let (exit, second) = sync(&world);
+    let expected = vec![Unchanged, Unchanged, Changed, Unchanged];
+    assert_eq!((exit, outcomes(&second)), (Some(0), expected));
+    let (exit, back) = undo(&world, &second.id);
+    let expected = (Some(0), vec![Changed]);
+    assert_eq!((exit, outcomes(&back)), expected, "{back:?}");
+    assert_eq!(fs::read_to_string(&codex).unwrap(), was);
+    assert!(gemini.exists());
+}
+
+#[test]
+fn instructions_of_another_installation_are_never_taken_over() {
+    let world = instructed();
+    assert_eq!(sync(&world).0, Some(0));
+    let was = snapshot(&world.path("home"));
+    let mut command = world.command(&["sync", "--take-over", "--json"]);
+    command.env("FLEET_HOME", world.path("private/second"));
+    let (exit, refused) = read(&command.output().unwrap());
+    assert_eq!((exit, outcomes(&refused)), (Some(5), vec![Refused; 4]));
+    for skill in &refused.computers[0].skills {
+        let why = skill.reason.as_ref().unwrap();
+        assert_eq!(why.code, ErrorCode::ForeignOwner, "{why}");
+    }
+    assert_eq!(snapshot(&world.path("home")), was);
+}

@@ -159,7 +159,7 @@ pub struct PlanBody {
 
 impl Message for PlanBody {
     const SCHEMA: &'static str = "fleet.plan-body";
-    /// 1.1 added `foreign` to a change, and the action `remove`.
+    /// 1.1 added `foreign` to a change, the action `remove`, and links like `AGENTS.md`.
     const VERSION: Version = Version { major: 1, minor: 1 };
 }
 
@@ -198,7 +198,7 @@ pub struct Plan {
 
 impl Message for Plan {
     const SCHEMA: &'static str = "fleet.plan";
-    /// 1.1 added `foreign` to a change, and the action `remove`.
+    /// 1.1 added `foreign` to a change, the action `remove`, and links like `AGENTS.md`.
     const VERSION: Version = Version { major: 1, minor: 1 };
 }
 
