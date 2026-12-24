@@ -50,24 +50,24 @@ A time is from the start of the program to its end, with only the variables that
 
 ## Measured
 
-Apple M1 with 8 cores, macOS, 22 December 2026, with nothing else to do than a normal desktop (load 2.9). The second pair comes from the Linux runner of the check, with 2 cores. B5 and B8 are from a day later (load 4.0 and 9.5), and were not measured on Linux yet. `B8.projects` is from the same Mac while it was very busy with other work (load 19.4); `B8.status` took 52.5 and 87.0 ms then. `B7.projects` is from an Apple M3 Pro (load 3.9), where `B8.projects` with all preferences took 16.5 and 18.0 ms.
+Apple M1 with 8 cores, macOS, 24 December 2026, with nothing else to do than a normal desktop (load 4.3). The second pair comes from the Linux runner of the check of 22 December, with 2 cores. Rows without it were not measured there yet.
 
 | Row | Mac: median | 95% within | Linux: median | 95% within |
 |---|---|---|---|---|
-| B1 | 2.7 ms | 3.5 ms | 0.9 ms | 0.9 ms |
-| B2 | 27.5 ms | 30.6 ms | 9.8 ms | 10.3 ms |
-| B3.run | 5.5 ms | 6.3 ms | 1.7 ms | 1.7 ms |
-| B3.select | 15.5 ms | 16.7 ms | 9.1 ms | 9.4 ms |
-| B3.large | 26.6 ms | 30.4 ms | 20.1 ms | 20.7 ms |
-| B4.time | 297.5 ms | 336.1 ms | 264.2 ms | 266.3 ms |
+| B1 | 2.9 ms | 3.5 ms | 0.9 ms | 0.9 ms |
+| B2 | 28.5 ms | 31.4 ms | 9.8 ms | 10.3 ms |
+| B3.run | 5.8 ms | 6.5 ms | 1.7 ms | 1.7 ms |
+| B3.select | 15.9 ms | 17.8 ms | 9.1 ms | 9.4 ms |
+| B3.large | 26.1 ms | 27.6 ms | 20.1 ms | 20.7 ms |
+| B4.time | 278.6 ms | 294.7 ms | 264.2 ms | 266.3 ms |
 | B4.bytes | 18.7 KiB | 18.7 KiB | 18.2 KiB | 18.2 KiB |
 | B4.connections | 1 | 1 | 1 | 1 |
-| B5.fresh | 1115 ms | 1215 ms | | |
-| B5.healthy | 1115 ms | 1265 ms | | |
-| B5.silent | 4527 ms | 4568 ms | | |
-| B7.status | 2.5 MiB | 2.5 MiB | 3.9 MiB | 4.0 MiB |
-| B7.plan | 6.0 MiB | 6.0 MiB | 5.4 MiB | 5.4 MiB |
-| B7.projects | 19.7 MiB | 25.0 MiB | | |
-| B8.status | 23.9 ms | 26.1 ms | | |
-| B8.projects | 42.1 ms | 69.9 ms | | |
-| recovery | 42.4 ms | 83.8 ms | 4.1 ms | 7.4 ms |
+| B5.fresh | 1126 ms | 1140 ms | | |
+| B5.healthy | 1123 ms | 1148 ms | | |
+| B5.silent | 4540 ms | 4543 ms | | |
+| B7.status | 2.8 MiB | 2.8 MiB | 3.9 MiB | 4.0 MiB |
+| B7.plan | 6.9 MiB | 7.0 MiB | 5.4 MiB | 5.4 MiB |
+| B7.projects | 25.5 MiB | 25.6 MiB | | |
+| B8.status | 24.7 ms | 25.2 ms | | |
+| B8.projects | 21.1 ms | 21.7 ms | | |
+| recovery | 37.3 ms | 72.1 ms | 4.1 ms | 7.4 ms |
