@@ -27,6 +27,7 @@ pub mod pair;
 pub mod plan;
 pub mod plist;
 pub mod processes;
+pub mod products;
 pub mod projects;
 pub mod remote;
 pub mod rollback;
