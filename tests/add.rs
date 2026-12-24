@@ -1125,6 +1125,76 @@ fn a_hostile_answer_changes_nothing_and_shows_nothing_as_it_is() {
     assert_eq!(own(&now), own(&before));
 }
 
+/// `ssh` decides who gets in. Fleet only says what a person can do then.
+#[test]
+fn who_does_not_get_in_reads_the_exact_steps() {
+    let case = Case::new();
+    let known = fs::read_to_string(case.two.ssh("known")).unwrap();
+    let key = fs::read_to_string(case.two.ssh("authorized")).unwrap();
+    let config = fs::read_to_string(case.two.ssh("config")).unwrap();
+    let refused = |has: &[&str], has_not: &[&str]| {
+        let before = case.all();
+        let out = case.add(&[]);
+        let error = failed(&out);
+        assert_eq!(error.code, ErrorCode::NotReachable, "{error}");
+        assert_eq!(case.all(), before);
+        let told = stderr(&out);
+        for part in has {
+            assert!(told.contains(part), "{part}: {told}");
+        }
+        for part in has_not {
+            assert!(!told.contains(part), "{part}: {told}");
+        }
+        error.to_string()
+    };
+    let compare = "ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub";
+    let copy = format!(
+        "ssh-copy-id -F '{}' laptop\n",
+        case.two.ssh("config").display()
+    );
+
+    fs::write(case.two.ssh("known"), "").unwrap();
+    let new = "ssh-keygen -t ed25519";
+    let error = refused(&[compare, new, &copy, "An agent cannot do this"], &[]);
+    assert!(error.contains("run the same command again"), "{error}");
+
+    // Something else answers. Nothing here makes that easy to ignore.
+    case.two.know("other-host");
+    let error = refused(
+        &["WARNING", "ANOTHER COMPUTER", compare],
+        &["ssh-copy-id", "ssh-keygen -R", "run the same command"],
+    );
+    assert!(error.contains("ANOTHER COMPUTER"), "{error}");
+    assert!(!error.contains("run the same command"), "{error}");
+    fs::write(case.two.ssh("known"), &known).unwrap();
+
+    // It lets nobody in with this key.
+    fs::write(case.two.ssh("authorized"), "").unwrap();
+    fs::create_dir(case.two.desk.path("private/.ssh")).unwrap();
+    fs::write(case.two.desk.path("private/.ssh/id_ed25519.pub"), "").unwrap();
+    refused(&[&copy, "Fleet never sees it"], &[compare, new]);
+    fs::write(case.two.ssh("authorized"), &key).unwrap();
+
+    // Nobody listens on that port.
+    let lines = config
+        .lines()
+        .filter(|line| !line.starts_with("ProxyCommand"));
+    let text: Vec<_> = lines.collect();
+    let text = text.join("\n").replace("desk.example", "127.0.0.1");
+    fs::write(case.two.ssh("config"), format!("{text}\nPort 1\n")).unwrap();
+    let error = refused(&["Remote Login", "on the same network"], &["ssh-copy-id"]);
+    assert!(error.contains("Connection refused"), "{error}");
+
+    // A mistake in the settings is no reason to look at the other computer.
+    fs::write(case.two.ssh("config"), "Nonsense yes\n").unwrap();
+    refused(&[], &["Remote Login", "ssh-copy-id"]);
+
+    // After the steps the same command goes on.
+    fs::write(case.two.ssh("config"), &config).unwrap();
+    added(&case.add_with_yes().1);
+    case.check();
+}
+
 #[test]
 fn without_a_configuration_it_says_where_to_begin() {
     let case = Case::new();

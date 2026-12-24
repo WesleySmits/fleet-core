@@ -31,7 +31,7 @@ An agent can [pass on your yes](operations.md#pass-on-a-yes) with `--yes CODE`. 
 What it needs:
 
 - a configuration on this computer, with or without a target for this computer itself
-- `ssh` to that computer without a question, see [below](#before-you-start)
+- `ssh` to that computer without a question. If that does not work yet, Fleet says [what to do](#if-ssh-does-not-get-in)
 - a Fleet there that is not older than this one, at `~/.local/bin/fleet`, or at the path in the configuration if the target is in it already
 
 It finds these tools, by the folder in the home folder there. Products of this computer in the configuration count too, under the name and at the place that they have in it.
@@ -53,6 +53,19 @@ The one `yes` allows everything under [what the target allows](#what-the-target-
 The general instructions get the same `parts` as on this computer, under the name of the same tool. A part that is only about this computer goes along too, so take it out of the new target if you have one. If there is another text in that file there, it stays, and Fleet says so.
 
 If the configuration has a form that nothing can be added to at the end, Fleet changes nothing and prints the lines on standard error. Put them in the file and run the same command again.
+
+### If ssh does not get in
+
+Fleet changes nothing about SSH: no settings, no keys, no list of known hosts. It asks for no password and trusts no host key that your `ssh` does not know. Instead it prints the steps on standard error, and after them you run the same command again.
+
+| What is wrong | What you read |
+|---|---|
+| The name is not found, or nothing answers | How to turn on Remote Login on the other Mac, and where it shows the name to use |
+| The host key is not known here | How to see the fingerprint on the other computer itself, and the `ssh-copy-id` that shows it here. Type `yes` only if both are the same |
+| No key of this computer is let in | The `ssh-copy-id` for this route, and `ssh-keygen` if there is no key yet |
+| **The host key is another one than before** | That this can be another computer, and how to find out. Fleet gives no command that takes the old key away |
+
+These steps are for a person in their own Terminal. `ssh` asks for the password, and Fleet never sees it. An agent cannot do them for you.
 
 ## Before you start
 

@@ -5,6 +5,7 @@
 //! step is worth something without the next one, and the configuration comes last. So after
 //! any failure the next plan has what is left.
 
+mod access;
 mod goods;
 mod look;
 
@@ -108,14 +109,14 @@ fn refuse<T>(code: ErrorCode, message: impl AsRef<str>) -> Result<T, Error> {
 }
 
 /// Looks at the other computer and says what has to be done. Changes nothing. `tell` gets
-/// the lines for the configuration if somebody has to add them.
+/// what somebody has to do: the steps to get in, or the lines for the configuration.
 pub fn plan(
     root: &Path,
     home: &Path,
     location: &Location,
     desired: &Desired,
     wish: Wish<'_>,
-    tell: impl FnOnce(&str),
+    tell: impl Fn(&str),
 ) -> Result<Plan, Error> {
     let known = find(desired, wish)?;
     let local = local(root, desired)?;
@@ -128,7 +129,8 @@ pub fn plan(
         Way::of,
     );
     let products = to_look_for(local.map(|(_, target)| target), home);
-    let seen = look::look(way, route.map(|route| route.fleet.as_str()), &products)?;
+    let seen = look::look(way, route.map(|route| route.fleet.as_str()), &products);
+    let seen = seen.map_err(|e| access::explain(e, way, home, &tell))?;
     if seen.is_here {
         let message = format!(
             "{} is this computer itself. It needs no pairing: 'fleet sync' works here already",
