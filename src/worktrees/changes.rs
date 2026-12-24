@@ -1,6 +1,8 @@
 //! What is in one worktree that no commit has, for a person who asks.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::ops::Bound;
 use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -8,15 +10,15 @@ use std::sync::atomic::AtomicBool;
 
 use serde::{Deserialize, Serialize};
 
-use super::look::{LIMIT, Made, at, is_in_made, local_files, quiet};
+use super::look::{LIMIT, Made, at, cannot_read, is_in_made, local_files, quiet};
 use super::{FILE, Worktrees};
 use crate::contract::{Message, Room};
 use crate::disk;
-use crate::error::{Error, ErrorCode};
+use crate::error::{Error, ErrorCode, quoted};
 use crate::git::{Change, Git};
 use crate::look::{Here, Progress, each};
 use crate::model::worktree::Paths;
-use crate::model::{CheckoutId, Millis, Problems, Source, Staged, Unsaved, UnsavedKind};
+use crate::model::{CheckoutId, Millis, Problems, Source, Staged, Unsaved, UnsavedKind, is_inside};
 use crate::projects;
 use crate::status::load;
 use crate::store::Store;
@@ -196,8 +198,40 @@ pub fn gather(
     let is_ignored = |path: &Path| ignored.contains_key(path);
     paths.extend(ignored.clone());
 
+    // Git only says that the file is gone, and nothing about what came for it. Unless the
+    // index has something in there: then Git looks at each file in it.
+    let is_known = |change: &Change| change.is_staged || change.staged.is_some();
+    let has_known_below = |path: &Path| {
+        let after = (Bound::Excluded(path), Bound::Unbounded);
+        let below = paths.range::<Path, _>(after);
+        let mut below = below.take_while(|(one, _)| one.starts_with(path));
+        below.any(|(_, change)| is_known(change))
+    };
+    let mut replaced = BTreeSet::new();
+    for (path, _) in paths.iter().filter(|(_, change)| change.is_gone) {
+        let is_name = path.to_str().is_some_and(is_inside);
+        // What is in a new folder is told with that.
+        let mut above = path.ancestors().skip(1);
+        let is_told = above.any(|above| paths.get(above).is_some_and(|change| change.is_new));
+        if is_name && !is_told && !has_known_below(path) && is_there(folder, path)? {
+            replaced.insert(path.clone());
+        }
+    }
+
     let (mut pieces, mut unnamed) = (Vec::<Piece>::new(), 0);
-    for (path, change) in paths {
+    for (path, mut change) in paths {
+        let is_from_git = change.committed.is_some() || change.staged.is_some();
+        if is_from_git && path.to_str().is_some_and(|path| !is_inside(path)) {
+            let message = format!(
+                "the commit or the index has {}, a name that Git itself never gives a file",
+                quoted(&path.to_string_lossy())
+            );
+            problems.push(Error::new(ErrorCode::UnsafePath, message));
+            continue;
+        }
+        if replaced.contains(&path) {
+            (change.is_gone, change.is_changed) = (false, true);
+        }
         let is_unknown = change.committed.is_none() && change.staged.is_none();
         let around = pieces
             .last()
@@ -246,6 +280,31 @@ fn secrets(
     Ok(inside.map(Path::to_owned).collect())
 }
 
+/// Whether there is something in the place of a file that Git calls gone, such as a folder.
+/// What is behind a link is somewhere else. And on most disks of a Mac `Side` answers to
+/// `side`, but that is a name of its own, which Git tells about too.
+fn is_there(folder: &Path, path: &Path) -> Result<bool, Error> {
+    let whole = folder.join(path);
+    if at(&whole)?.is_none() {
+        return Ok(false);
+    }
+    let (Some(above), Some(name)) = (path.parent(), path.file_name()) else {
+        return Ok(false);
+    };
+    let wrong = |e: std::io::Error| cannot_read(&whole, &e);
+    let real = folder.canonicalize().map_err(wrong)?.join(above);
+    // Only the disk knows how it writes a name.
+    if real.canonicalize().map_err(wrong)? != real {
+        return Ok(false);
+    }
+    for entry in fs::read_dir(&real).map_err(wrong)? {
+        if entry.map_err(wrong)?.file_name() == name {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 type Named = Result<Piece, ()>;
 
 /// `None` if there is nothing to tell, and an error inside for a name that is no text.
@@ -260,7 +319,7 @@ fn piece(
     let whole = folder.join(path);
     let there = at(&whole)?.filter(|_| !change.is_gone);
     let is_known = change.committed.is_some() || change.staged.is_some();
-    if there.is_none() && !is_known && !change.is_conflicted {
+    if there.is_none() && !is_known && !change.is_conflicted && !change.is_gone {
         return Ok(None);
     }
     let Some(name) = path.to_str() else {
@@ -282,10 +341,12 @@ fn piece(
         (false, _) => UnsavedKind::New,
     };
     // Without a version in the index there is nothing that only the index has.
-    let staged = match (
-        change.is_staged,
-        change.is_changed && change.staged.is_some(),
-    ) {
+    let is_announced = change.committed.is_none() && change.staged.is_none();
+    let is_other = match is_announced {
+        true => change.is_gone,
+        false => change.is_changed && change.staged.is_some(),
+    };
+    let staged = match (change.is_staged, is_other) {
         (false, _) => Staged::No,
         (true, false) => Staged::Yes,
         (true, true) => Staged::Other,

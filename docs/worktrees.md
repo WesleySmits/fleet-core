@@ -198,19 +198,21 @@ The ID is in the list of `fleet worktrees`. Fleet looks at that moment, and stor
 
 | What | Meaning |
 |---|---|
-| `changed` | The last commit has another version, or another mode |
+| `changed` | The last commit has another version, or another mode. Also if a folder came in the place of a file: then it is there once, with `is_folder` in JSON |
 | `deleted` | The last commit has it, and the worktree has not |
 | `new` | The last commit does not have it. A folder in which everything is new is there once, as `is_folder` in JSON |
 | `ignored` | One of the [files that Git ignores](#files-that-git-ignores) and that nothing can make again |
 | `conflicted` | A merge stopped here |
 
-`staged` says whether it is ready for the next commit. It is `other` if the version that is ready is not the one in the folder. Then there are two versions that no commit has.
+`staged` says whether it is ready for the next commit. It is `other` if the version that is ready is not the one in the folder. Then there are two versions that no commit has. It is also `other` for a new file that was staged, or announced with `git add -N`, and that is gone from the folder.
+
+For `git status` a file is only gone if a folder came in its place. It says nothing about what is in that folder. Fleet does.
 
 **Git does not say everything.** It is silent about a file of which it was told to look away, about one that a filter changes, and about what is in a submodule. `hidden` has how many of these there are and the first five, and the table says so too. Then nobody knows whether they changed.
 
 **It is about files, and it is what Git knows.** Commits that are on no branch, a merge that is not finished, and what Git keeps for one worktree alone, such as `ORIG_HEAD` and refs below `refs/worktree`, are not in it. Git also compares a file only if its size or times are not as they were when it last looked. So it says nothing about a file that a filter changed at that time, if nothing names that filter any more.
 
-JSON is [`fleet.worktree-changes`](../tests/client/worktree-changes.json). `changes` is a [source](readers.md): `partial` if there can be more than the list says, for example because a name is not UTF-8.
+JSON is [`fleet.worktree-changes`](../tests/client/worktree-changes.json). `changes` is a [source](readers.md): `partial` if there can be more than the list says, for example because a name is not UTF-8, or because the commit has a name that Git itself never gives a file, such as `../x` or `sub/.git/config`. Fleet does not look at such a path.
 
 ## Size
 

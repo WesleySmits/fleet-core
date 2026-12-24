@@ -1,13 +1,13 @@
 //! What a checkout has that its last commit has not: each path, with the versions that
 //! Git knows of it.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt as _;
 use std::path::{Path, PathBuf};
 use std::str::from_utf8;
 
-use super::{Git, MAX_OUTPUT, STRICT, StatusLines, commit};
+use super::{Git, MAX_OUTPUT, STRICT, StatusLines, commit, success};
 use crate::error::{Error, ErrorCode};
 use crate::model::not_understood;
 
@@ -45,6 +45,26 @@ pub struct Changes {
     pub ignored: Vec<PathBuf>,
 }
 
+/// A file with nothing in it, in both ways that Git counts.
+const EMPTY: [&str; 2] = [
+    "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391",
+    "473a0f4c3be8a93681a267e3b1e9a7dcda1185436fe141f7749120a303721813",
+];
+
+/// How many names fit in one question.
+const NAMES: usize = 200;
+
+impl Change {
+    /// Git says of a file that is announced and gone that the commit has it, and that it
+    /// is empty there.
+    fn can_be_announced(&self) -> bool {
+        let committed = self.committed.as_ref();
+        self.is_gone
+            && !self.is_staged
+            && committed.is_some_and(|one| EMPTY.contains(&&*one.object))
+    }
+}
+
 impl Git {
     /// Like [`Git::status_with_ignored`], with the paths themselves. A new folder is
     /// there once.
@@ -55,12 +75,41 @@ impl Git {
             changes.add(line)
         })?;
         let (state, ignored) = state.end()?;
+        let mut paths = changes.found;
+        self.correct_announced(folder, state.head.as_deref(), &mut paths)?;
         Ok(Changes {
             branch: state.branch,
             head: state.head,
-            paths: changes.found,
+            paths,
             ignored,
         })
+    }
+
+    /// Asks the commit itself about each file that can be announced and gone.
+    fn correct_announced(
+        &self,
+        folder: &Path,
+        head: Option<&str>,
+        paths: &mut BTreeMap<PathBuf, Change>,
+    ) -> Result<(), Error> {
+        let unsure = paths.iter().filter(|(_, one)| one.can_be_announced());
+        let unsure: Vec<_> = unsure.map(|(path, _)| path.clone()).collect();
+        for some in unsure.chunks(NAMES) {
+            let mut known = BTreeSet::new();
+            if let Some(head) = head {
+                let args = ["ls-tree", "-z", "--name-only", "--full-tree", head, "--"];
+                let names: Vec<_> = some.iter().map(|path| path.as_os_str()).collect();
+                let output = success(self.ask_about(folder, &args, &names, MAX_OUTPUT)?)?;
+                let lines = output.split(|b| *b == 0);
+                known.extend(lines.map(|name| PathBuf::from(OsStr::from_bytes(name))));
+            }
+            for path in some.iter().filter(|path| !known.contains(*path)) {
+                if let Some(one) = paths.get_mut(path) {
+                    (one.committed, one.staged, one.is_staged) = (None, None, true);
+                }
+            }
+        }
+        Ok(())
     }
 }
 

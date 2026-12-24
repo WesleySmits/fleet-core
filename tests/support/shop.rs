@@ -86,6 +86,53 @@ impl Shop {
         git(&self.side, args)
     }
 
+    /// Goes to a commit with one more file in it, whatever its path is. Nothing in the
+    /// folder changes, like after `git reset --soft`.
+    pub fn go_to_commit_with(&self, path: &[&str]) {
+        self.go_to_commit_with_link(path, "100755", "HEAD:run.sh");
+    }
+
+    /// The same with another mode and object, such as those of a link.
+    pub fn go_to_commit_with_link(&self, path: &[&str], mode: &str, object: &str) {
+        let id = |hex: String| -> Vec<u8> {
+            let pairs = (0..hex.len()).step_by(2);
+            pairs
+                .map(|at| u8::from_str_radix(&hex[at..at + 2], 16).unwrap())
+                .collect()
+        };
+        let (mut mode, mut object) = (mode, id(self.git(&["rev-parse", object])));
+        let file = self.world.path("tree");
+        let store = |tree: &[u8]| {
+            fs::write(&file, tree).unwrap();
+            let args = ["hash-object", "-t", "tree", "-w", "--literally", "--"];
+            self.git(&[&args[..], &[file.to_str().unwrap()]].concat())
+        };
+        let mut tree = String::new();
+        for (depth, name) in path.iter().enumerate().rev() {
+            let line = [mode.as_bytes(), b" ", name.as_bytes(), b"\0", &object[..]].concat();
+            // The rest of the commit stays as it is. Its entries are in order, and Git does
+            // not mind one more at the wrong place.
+            let rest = match depth {
+                0 => self.entries(),
+                _ => Vec::new(),
+            };
+            tree = store(&[line, rest].concat());
+            (mode, object) = ("40000", id(tree.clone()));
+        }
+        fs::remove_file(&file).unwrap();
+        let commit = self.git(&["commit-tree", &tree, "-p", "HEAD", "-m", "odd"]);
+        self.git(&["update-ref", "HEAD", &commit]);
+    }
+
+    /// The tree of the last commit, as Git keeps it.
+    fn entries(&self) -> Vec<u8> {
+        let mut git = std::process::Command::new("/usr/bin/git");
+        git.arg("-C")
+            .arg(&self.side)
+            .args(["cat-file", "tree", "HEAD^{tree}"]);
+        git.output().unwrap().stdout
+    }
+
     /// One of each kind of change that can be saved.
     pub fn change_everything(&self) {
         self.write("changed", "new\n");

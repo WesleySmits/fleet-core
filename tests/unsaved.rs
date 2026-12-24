@@ -188,6 +188,128 @@ fn what_is_behind_a_link_is_not_in_the_worktree() {
     assert_eq!(all(&seen).len(), 2);
 }
 
+/// Git only says that the file is gone, and nothing about what is in its place.
+#[test]
+fn what_came_in_the_place_of_a_file_is_told() {
+    let shop = Shop::new();
+    for name in ["changed", "gone", "staged", "same"] {
+        fs::remove_file(shop.at(name)).unwrap();
+    }
+    shop.write("changed/deep/new", "new\n");
+    shop.write("gone/.env", "TOKEN=secret\n");
+    shop.git(&["rm", "--quiet", "--cached", "staged"]);
+    shop.write("staged/new", "new\n");
+    fs::create_dir(shop.at("same")).unwrap();
+    let id = shop.id.as_str();
+    let text = shop.world.both(&["worktrees", "changes", id]).0;
+    let seen = look(&shop);
+    let (no, yes) = (Staged::No, Staged::Yes);
+    let names = [("changed", no), ("gone", no), ("same", no), ("staged", yes)];
+    for (name, staged) in names {
+        let one = named(&seen, name);
+        let expected = (UnsavedKind::Changed, true, staged);
+        assert_eq!((one.kind, one.is_folder, one.staged), expected, "{name}");
+        assert!(name == "same" || one.disk_bytes.unwrap() >= 512, "{one:?}");
+        assert!(text.contains(&format!("{name}/")), "{text}");
+    }
+    assert_eq!(all(&seen).len(), 4);
+
+    // Git looks in it itself if the index has something there.
+    shop.git(&["rm", "--quiet", "--cached", "changed"]);
+    shop.git(&["add", "changed/deep/new"]);
+    shop.write("changed/other", "other\n");
+    let seen = look(&shop);
+    let expected = [
+        ("changed", UnsavedKind::Deleted),
+        ("changed/deep/new", UnsavedKind::New),
+        ("changed/other", UnsavedKind::New),
+    ];
+    for (name, kind) in expected {
+        let one = named(&seen, name);
+        assert_eq!((one.kind, one.is_folder), (kind, false), "{name}");
+    }
+    assert_eq!(all(&seen).len(), 6);
+
+    // A folder that Git does not follow any more is there once, with all that is in it.
+    shop.git(&["rm", "--quiet", "-r", "--cached", "deep"]);
+    let seen = look(&shop);
+    assert_eq!(named(&seen, "deep").kind, UnsavedKind::New);
+    let one = named(&seen, "deep/er/one");
+    assert_eq!((one.kind, one.disk_bytes), (UnsavedKind::Deleted, None));
+}
+
+/// On most disks of a Mac both names lead to the same file, and only one of them is there.
+#[test]
+fn a_file_with_a_new_name_in_other_capitals_is_not_also_the_old_one() {
+    let shop = Shop::new();
+    shop.git(&["mv", "changed", "Changed"]);
+    shop.git(&["mv", "deep", "other"]);
+    shop.git(&["mv", "other", "Deep"]);
+    let seen = look(&shop);
+    let found: Vec<_> = all(&seen)
+        .iter()
+        .map(|one| (&*one.path, one.kind))
+        .collect();
+    let (new, deleted) = (UnsavedKind::New, UnsavedKind::Deleted);
+    let expected = [
+        ("Changed", new),
+        ("Deep/er/one", new),
+        ("changed", deleted),
+        ("deep/er/one", deleted),
+    ];
+    assert_eq!(found, expected);
+}
+
+/// Git says that the commit has an empty file with that name.
+#[test]
+fn a_file_that_was_only_announced_and_is_gone_is_told() {
+    let shop = Shop::new();
+    shop.write("empty", "");
+    shop.git(&["add", "empty"]);
+    shop.git(&["commit", "--quiet", "-m", "empty"]);
+    shop.write("announced", "");
+    shop.git(&["add", "--intent-to-add", "announced"]);
+    for name in ["empty", "announced"] {
+        fs::remove_file(shop.at(name)).unwrap();
+    }
+    let seen = look(&shop);
+    let of = |name| {
+        let one = named(&seen, name);
+        (one.kind, one.staged, one.disk_bytes)
+    };
+    assert_eq!(of("empty"), (UnsavedKind::Deleted, Staged::No, None));
+    assert_eq!(of("announced"), (UnsavedKind::New, Staged::Other, None));
+}
+
+/// Git refuses to check such a commit out, but not to go to it.
+#[test]
+fn a_name_in_the_commit_that_leads_out_of_the_worktree_is_told_and_not_followed() {
+    let shop = Shop::new();
+    write(&shop.world.path("evil"), "theirs\n");
+    shop.go_to_commit_with(&["..", "evil"]);
+    let before = shop
+        .world
+        .path("evil")
+        .metadata()
+        .unwrap()
+        .modified()
+        .unwrap();
+    let seen = look(&shop);
+    assert_eq!(seen.changes.state(), SourceState::Partial);
+    let problem = &seen.changes.problems()[0].error;
+    assert_eq!(problem.code, ErrorCode::UnsafePath);
+    assert!(problem.to_string().contains("../evil"), "{problem}");
+    assert!(all(&seen).iter().all(|one| !one.path.contains("evil")));
+    let after = shop
+        .world
+        .path("evil")
+        .metadata()
+        .unwrap()
+        .modified()
+        .unwrap();
+    assert_eq!(before, after);
+}
+
 #[test]
 fn a_conflict_is_one_change() {
     let shop = Shop::new();

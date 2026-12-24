@@ -395,7 +395,7 @@ fn place(path: &Path, dirs: &GitDirs, git_dir: &Path) -> Result<Place, Error> {
     }
 }
 
-fn cannot_read(path: &Path, e: &std::io::Error) -> Error {
+pub fn cannot_read(path: &Path, e: &std::io::Error) -> Error {
     let (code, reason) = unreadable(e);
     Error::new(code, format!("{} {reason}", path.display()))
 }
