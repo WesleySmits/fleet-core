@@ -11,8 +11,8 @@ curl -fsSL https://github.com/WesleySmits/fleet-core/releases/latest/download/in
 ```
 
 ```text
-Downloading fleet-0.1.0-macos-arm64.tar.gz
-Installed Fleet 0.1.0 at /Users/example/.local/bin/fleet
+Downloading fleet-0.2.0-macos-arm64.tar.gz
+Installed Fleet 0.2.0 at /Users/example/.local/bin/fleet
 New windows find it, because of a line in /Users/example/.zshrc. In this window, type first: export PATH="$HOME/.local/bin:$PATH"
 Type next: fleet share
 ```
@@ -58,11 +58,11 @@ shasum -a 256 --ignore-missing -c SHA256SUMS
 
 If your Linux does not have `shasum`, use `sha256sum` without `-a 256`. The answer must be the name of the file and `OK`. If it says `FAILED`, do not use the file. Throw it away and download both again.
 
-Then unpack it and ask for the version. Use the name of your own file here, so on Linux `fleet-0.1.0-linux-x86_64`:
+Then unpack it and ask for the version. Use the name of your own file here, so on Linux `fleet-0.2.0-linux-x86_64`:
 
 ```sh
-tar -xzf fleet-0.1.0-macos-arm64.tar.gz
-fleet-0.1.0-macos-arm64/fleet version
+tar -xzf fleet-0.2.0-macos-arm64.tar.gz
+fleet-0.2.0-macos-arm64/fleet version
 ```
 
 Next to the program are its licence, the README, and `THIRD-PARTY-LICENSES` with the licences of all software that is part of it. `sbom.cdx.json` is the same list of parts for a program that looks for known problems in them, in the format CycloneDX 1.6. Such a program often skips the standard library of Rust, which has only a name and a version there.
@@ -78,10 +78,10 @@ It does **not** prove who made it. Somebody who can replace the file can replace
 GitHub signs a statement for each file of a release: which repository, tag and workflow made it. With [the GitHub command line](https://cli.github.com), after `gh auth login`, you can check that for a file that you downloaded. Give the version that you expect:
 
 ```sh
-gh attestation verify fleet-0.1.0-macos-arm64.tar.gz \
+gh attestation verify fleet-0.2.0-macos-arm64.tar.gz \
   --repo WesleySmits/fleet-core \
   --signer-workflow WesleySmits/fleet-core/.github/workflows/release.yml \
-  --source-ref refs/tags/v0.1.0
+  --source-ref refs/tags/v0.2.0
 ```
 
 That works for `install.sh` and `SHA256SUMS` too, but not for the unpacked program. The installer does not do this check, because most people do not have `gh`.
@@ -118,9 +118,9 @@ Your own texts in `~/.config/fleet` are not in there. Keep them, or delete them 
 This is for whoever maintains this repository.
 
 1. Set `version` in `Cargo.toml` and let that go to `main`.
-2. If there is a draft of the same version already, delete it first. Then push a tag with the same version, such as `v0.1.0`. [The workflow](../.github/workflows/release.yml) stops if they differ, if the tag moves in the meantime, or if its commit is not in `main`. Otherwise it builds both files, installs them on clean computers, has GitHub sign where they come from, and makes a draft.
+2. If there is a draft of the same version already, delete it first. Then push a tag with the same version, such as `v0.2.0`. [The workflow](../.github/workflows/release.yml) stops if they differ, if the tag moves in the meantime, or if its commit is not in `main`. Otherwise it builds both files, installs them on clean computers, has GitHub sign where they come from, and makes a draft.
 3. Read the draft on GitHub and publish it. Until then nobody else sees it, and the installer still gives the release before. A version with a `-`, such as `v1.0.0-rc.1`, is marked as a prerelease, and the installer never gives that.
 
-**Turn on immutable releases before the first one** (Settings, then Releases). A published release and its tag can then not change any more, and `gh release verify v0.1.0` checks that. A draft can still change.
+**Turn on immutable releases before the first one** (Settings, then Releases). A published release and its tag can then not change any more, and `gh release verify v0.2.0` checks that. A draft can still change.
 
 Some of this cannot be tried while the repository is private. GitHub signs for private repositories only on its Enterprise plan, so the workflow stops there and makes no draft. And without an account nobody can download from a private repository. So after the first release, try the line at the top of this page on a Mac and on Linux, and `gh attestation verify`.

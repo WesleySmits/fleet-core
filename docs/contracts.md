@@ -7,7 +7,7 @@ What programs can rely on, and what every change to Fleet has to keep. To build 
 With `--json` a command prints exactly one document on one line to standard output, also when it fails. Without `--json`, errors go to standard error. [`fleet worker`](worker.md) has no `--json`: its answers are such documents already, each with its length in front.
 
 ```json
-{"data":{"platform":"macos-arm64","program":"0.1.0","protocol":1},"schema":"fleet.version","version":{"major":1,"minor":0}}
+{"data":{"platform":"macos-arm64","program":"0.2.0","protocol":1},"schema":"fleet.version","version":{"major":1,"minor":0}}
 ```
 
 - **`major`** changes when an existing reader would misunderstand the document. Fleet refuses every major version it does not know.
