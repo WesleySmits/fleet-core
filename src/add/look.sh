@@ -99,9 +99,9 @@ is_managed() {
     [ -h "$1" ] || { [ -e "$1" ] && [ ! -O "$1" ]; } || [ "$(real "${1%/*}")" != "${1%/*}" ]
 }
 
-# The folder of Fleet, or the one around that, if somebody else can write in it.
+# The first of the home folder, .local and the folder of Fleet that somebody else can write in.
 open_folder() {
-    for folder in "${fleet%/*/*}" "${fleet%/*}"; do
+    for folder in "${fleet%/*/*/*}" "${fleet%/*/*}" "${fleet%/*}"; do
         ! is_open "$folder" || { printf %s "$folder" && return; }
     done
 }

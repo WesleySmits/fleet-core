@@ -177,7 +177,9 @@ fn placed(text: &mut Text, plan: &Plan) {
     for (one, other) in &plan.seen.doubles {
         let _ = writeln!(text, "  {one} uses the same folder as {other}");
     }
-    *text += "What is there already and exactly the same is taken over. Anything else stays.\n";
+    *text += "What is there already and exactly the same is taken over, and an older version that \
+              Fleet\nplaced is replaced. Anything else stays. fleet.lock here is updated for these \
+              skills.\n";
 }
 
 /// What the pairing allows, or what is new in it.

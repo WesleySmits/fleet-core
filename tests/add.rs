@@ -458,6 +458,30 @@ fn without_a_target_for_this_computer_the_only_profile_is_used() {
     added(&out);
     case.check();
 
+    // Only general instructions, so there is no skill to choose.
+    let case = without("");
+    let general = case.two.desk.path("general.md");
+    fs::write(&general, "Be kind.\n").unwrap();
+    let table = format!(
+        "\n[targets.desk]\nplatform = \"{}\"\ntransport = \"local\"\nprofiles = []\n\n\
+         [targets.desk.products.codex]\nskills = \"{}\"\n\n\
+         [targets.desk.products.codex.instructions]\nfile = \"{}\"\nparts = [\"general.md\"]\n",
+        platform(),
+        case.two.desk.path("private/.agents/skills").display(),
+        case.two.desk.path("private/.codex/AGENTS.md").display()
+    );
+    fs::write(case.two.desk.path("fleet.toml"), case.config() + &table).unwrap();
+    let (asked, out) = case.add_with_yes();
+    let list = stderr(&asked);
+    assert!(
+        list.contains("  no skill") && list.contains("  profiles = []\n"),
+        "{list}"
+    );
+    added(&out);
+    let placed = fs::read_to_string(case.home(".codex/AGENTS.md")).unwrap();
+    assert_eq!(placed, "Be kind.\n");
+    assert!(names(&case.home(".agents/skills")).is_empty());
+
     // It does not guess, and asks nothing.
     let refused = |case: &Case| {
         let before = case.all();
@@ -1170,8 +1194,14 @@ fn fleet_does_not_come_in_a_folder_that_others_can_write() {
     let id = |what: &str| String::from_utf8(run("/usr/bin/id", &[what])).unwrap();
     // Linux makes a group for each user, with nobody else in it.
     let is_private = id("-un") == id("-gn");
-    let folders = [case.home(".local"), case.home(".local/bin")];
+    let local = case.home(".local");
+    let folders = [
+        local.clone(),
+        local.join("bin"),
+        local.parent().unwrap().to_owned(),
+    ];
     for (folder, mode, is_open) in [
+        (&folders[2], 0o777, true),
         (&folders[0], 0o777, true),
         (&folders[1], 0o757, true),
         (&folders[1], 0o775, !is_private),
