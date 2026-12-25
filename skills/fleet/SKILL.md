@@ -7,10 +7,10 @@ description: Install, set up and use Fleet, the program `fleet` that keeps the s
 
 Everything goes out from one computer, the **main computer**. Its folder `~/.config/fleet` has the skills, the instructions, and `fleet.toml` that says what goes where. What the AI tools have are links to read-only copies. So change the source in that folder, never what a tool has.
 
-Start with `fleet version`. Not found? Try `~/.local/bin/fleet`. Not there either? [Install it](#install-or-update). Then:
+Start with `fleet version`. It has to answer like `fleet 1.2.3 (protocol 1, macos-arm64)`; anything else is another program with that name. Not found, or another one? Try `~/.local/bin/fleet`. Not there either? [Install it](#install-or-update). Then:
 
 - `~/.config/fleet/fleet.toml` exists (or `FLEET_CONFIG` names another one): this is the main computer.
-- It does not: `fleet share` begins here, or says which other computer decides here. In that case the work has to be done on that one.
+- It does not: ask if the user has Fleet on another computer already. If so, that is the main computer, and this one comes with [`fleet add`](#add-another-computer) there. If not, begin here with `fleet share`.
 
 `fleet help` has every command, and `--json` gives an answer for a program.
 
@@ -34,15 +34,18 @@ The same line does both, without `sudo`. Fleet never updates itself.
 curl -fsSL https://github.com/WesleySmits/fleet-core/releases/latest/download/install.sh | sh
 ```
 
-It is for a Mac with Apple Silicon and for Linux on x86-64. A shell that was open already needs the full path, `~/.local/bin/fleet`.
+It is for a Mac with Apple Silicon and for Linux on x86-64. A shell that was open already needs the full path, `~/.local/bin/fleet`. If the download fails, there may be no release yet: tell the user and stop. Never install another program named fleet.
+
+To update another computer, update here first and then run its `fleet add` line again. To take Fleet itself away, follow https://github.com/WesleySmits/fleet-core/blob/main/docs/verify.md#remove-fleet.
 
 ## Begin, or share new skills
 
-`fleet share` finds the tools on this computer with their skills and instructions. After a yes every tool has all of them. The originals are kept. Run it again when one of the tools has a new skill.
+`fleet share` finds the tools on this computer with their skills and instructions. After a yes every tool has all skills on the list. The originals are kept. Run it again when one of the tools has a new skill.
 
 - **Before the yes, look for passwords and keys** in the skills on the list. Fleet copies every file and does not look what it says. Do that again before `~/.config/fleet` goes to Git or to anybody else.
-- **One name, different files:** Fleet leaves all of them alone. Show the user the difference, let them choose, and run it again.
-- **Only one of the new skills?** Copy its folder to `~/.config/fleet/skills`, add `"OWNER/NAME"` to the profile in `fleet.toml`, and run `fleet sync`. `OWNER` is at the top of that file. A completely new skill goes the same way.
+- **One name, different files:** Fleet leaves all of them alone. Show the user the difference and let them choose. Move the one that they do not choose to a folder outside the AI tools, say where it is, and run `fleet share` again. Fleet has no copy of either one, so keep both.
+- **Different general instructions:** each tool keeps its own. If the user wants one text, write it together, show it, and name that one file under `parts` of every tool in `fleet.toml`. Then `fleet sync`.
+- **Only one of the new skills?** Copy its folder to `~/.config/fleet/skills`, add `"OWNER/NAME"` to the profile in `fleet.toml`, and run `fleet sync --same`. That replaces the original too, if it is exactly the same, and keeps it. `OWNER` is at the top of that file. A completely new skill goes the same way.
 
 ## Change, remove, undo
 
@@ -71,7 +74,7 @@ On the main computer, with what the user types after `ssh`:
 fleet add alice@laptop.example.com
 ```
 
-It says which computer that is, needs one yes, and then pairs it and brings everything there. If it stops halfway, run the same command again.
+It says which computer that is, needs one yes, and then pairs it and brings the skills and instructions there. If it stops halfway, run the same command again. What is there already and differs stays as it is, and a skill that only that computer has does not come here. Tell the user if there is any.
 
 If `ssh` does not get in, Fleet prints steps for the user, such as turning on Remote Login and comparing a fingerprint. Pass them on word for word and wait. They need the screen and the password of the user: never ask for that password, and never accept a host key or change an SSH setting for them. **If Fleet says that the host key is another one than before, stop.** It can be the wrong computer.
 
@@ -82,7 +85,7 @@ These change nothing. `--target NAME` asks another computer; the names are in `f
 | Question | Command |
 |---|---|
 | How are all computers? | `fleet status --all --refresh` |
-| Which worktrees can go, and why not the others? | `fleet worktrees --refresh`, and `fleet worktrees changes ID` for one |
+| Which worktrees can go, and why not the others? | `fleet projects --refresh`, then `fleet worktrees --refresh`, and `fleet worktrees changes ID` for one |
 | What takes the space? | `fleet disk --refresh`, `fleet snapshots` |
 | Which projects need attention? | `fleet projects --refresh` |
 | What runs? | `fleet processes`, `fleet services` |
@@ -90,11 +93,13 @@ These change nothing. `--target NAME` asks another computer; the names are in `f
 
 Without `--refresh` you get the last result, and its age. `--refresh` can take minutes, so let it finish. Tell the user what Fleet could not read.
 
+Fleet looks for projects in `~/Projects`. If they are elsewhere, ask where, and add `projects = ["/absolute/path"]` under `[targets.NAME]` in `fleet.toml`. That list comes instead of `~/Projects`.
+
 If they ask for it, `fleet worktrees save ID` moves work that is in no commit to a backup, and `fleet worktrees restore BACKUP` puts it back.
 
 ## What cannot be undone
 
-`worktrees remove ID...`, `disk clean PATH...`, `snapshots delete UUID...`, `snapshots free SIZE` and `tools update [NAME...]`. Each needs [a yes](#a-yes-comes-from-the-user) to its own list. Say which computer it is, that it cannot be undone, and how much space it gives.
+`worktrees remove ID...`, `disk clean PATH...`, `snapshots delete UUID...`, `snapshots free SIZE` and `tools update [NAME...]`. Each needs [a yes](#a-yes-comes-from-the-user) to its own list. Say which computer it is, that it cannot be undone, and how much space it gives if Fleet says so. For snapshots nobody can tell.
 
 It can be silent for minutes. Let it finish. Report what is gone and what is not. If `tools update` says `BROKEN NOW`, say that first.
 

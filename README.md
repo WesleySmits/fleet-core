@@ -13,9 +13,11 @@ curl -fsSL https://github.com/WesleySmits/fleet-core/releases/latest/download/in
 fleet share
 ```
 
-There is no release yet. The first line works from the first one on.
+There is no release yet. The first line works from the first one on. If this window does not know `fleet` yet, open a new one, or type `~/.local/bin/fleet share`.
 
-`fleet share` finds the AI tools on this computer and the skills and instructions that they have. It shows what it would do and changes nothing before your `yes`. Your own folders are kept, and `fleet rollback` puts them back.
+`fleet share` finds the AI tools on this computer and the skills and instructions that they have. It shows what it would do and changes nothing before your `yes`. Your own folders are kept, and `fleet rollback` puts them back. If your tools have different general instructions, each keeps its own until you choose one text.
+
+Do this on one computer. The others come with [`fleet add`](#another-computer), which you run on this same one.
 
 [What the installer does, how to check it and how to remove Fleet](docs/verify.md) · [More about `fleet share`](docs/share.md)
 
@@ -27,7 +29,7 @@ Give your agent this:
 
 It shows you the same list and waits for your yes. After that every tool has the skill `fleet`, so you can just ask: "share this skill with all my computers", "undo that", "which worktrees can go?"
 
-An agent can only pass on your yes for exactly the list that you saw. [How that works, and what it does not protect against](docs/operations.md#pass-on-a-yes).
+Fleet takes a yes from an agent only for exactly the list that it showed. It cannot check that you saw it. [How that works, and what it does not protect against](docs/operations.md#pass-on-a-yes).
 
 ## Every day
 
@@ -35,8 +37,8 @@ An agent can only pass on your yes for exactly the list that you saw. [How that 
 |---|---|
 | Share a new skill | `fleet share` |
 | Change a skill or the instructions | Edit it in `~/.config/fleet`, then [`fleet sync`](docs/sync.md) |
-| Take a skill away everywhere | [`fleet remove OWNER/NAME`](docs/sync.md#remove-a-skill) |
-| Undo any of these | `fleet rollback ID`, with the ID from the answer |
+| Take a skill away everywhere | Take it out of the profile in `~/.config/fleet/fleet.toml`, then [`fleet remove OWNER/NAME`](docs/sync.md#remove-a-skill) |
+| Undo any of these | `fleet rollback ID`, with the ID from the answer. Put your file in `~/.config/fleet` back too, or the next `fleet sync` does it again |
 
 ## Another computer
 
@@ -59,6 +61,8 @@ These only look, here or on another computer with `--target laptop`:
 | [`fleet processes`](docs/processes.md), [`fleet services`](docs/services.md) | What runs |
 | [`fleet tools`](docs/tools.md) | Which development tools of your list are missing or outdated |
 | [`fleet snapshots`](docs/snapshots.md) | The snapshots of Time Machine that take space |
+
+Fleet looks for projects and their worktrees in `~/Projects`. [Name other folders](docs/configuration.md#projects) in `fleet.toml`.
 
 `worktrees remove`, `disk clean`, `snapshots delete` and `tools update` change something that cannot be undone. Each looks at everything again, shows exactly what goes, and asks first. [The rules for these](docs/operations.md)
 
