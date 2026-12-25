@@ -8,12 +8,15 @@ It is one program, used from a terminal or by your agent. There is no account, s
 
 ## Begin
 
+Install the [latest stable release](https://github.com/WesleySmits/fleet-core/releases/latest) on an Apple Silicon Mac (macOS 11 or later) or on x86-64 Linux (glibc 2.34 or later). Paste this block into Bash or Zsh.
+
 ```sh
-curl -fsSL https://github.com/WesleySmits/fleet-core/releases/latest/download/install.sh | sh
-fleet share
+installer=$(curl -fsSL https://github.com/WesleySmits/fleet-core/releases/latest/download/install.sh) &&
+  sh -c "${installer:?Empty installer}" &&
+  ~/.local/bin/fleet share
 ```
 
-There is no release yet. The first line works from the first one on. If this window does not know `fleet` yet, open a new one, or type `~/.local/bin/fleet share`.
+In a new terminal, run `command -v fleet`. Use the shorter `fleet` commands below only if it points to `~/.local/bin/fleet`. Otherwise, keep using the full path.
 
 `fleet share` finds the AI tools on this computer and the skills and instructions that they have. It shows what it would do and changes nothing before your `yes`. Your own folders are kept, and `fleet rollback` puts them back. If your tools have different general instructions, each keeps its own until you choose one text.
 
@@ -72,7 +75,7 @@ Fleet looks for projects and their worktrees in `~/Projects`. [Name other folder
 
 - It does not start, drive or watch agents.
 - It does not manage MCP servers, settings or limits of AI tools, or the skills inside your repositories.
-- It does not update itself. Paste the install line again for that.
+- Fleet does not update itself. [Run the installer again](docs/verify.md#install-it) to update it.
 - **Mac first.** It needs Apple Silicon. The program also runs on Linux x86-64, where sharing skills and looking are tested on Ubuntu, but cleaning up is not possible. No other Linux is tested, also not Omarchy. There is no Windows version.
 - Fleet looks for no passwords in your skills. Look yourself before you share them or put `~/.config/fleet` in Git. `fleet share --without NAME` leaves a skill out.
 
