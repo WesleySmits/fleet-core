@@ -166,22 +166,28 @@ fn lock(path: &Path) {
     };
 }
 
-/// Otherwise nothing can take this folder away after the test.
-fn unlock(folder: &Path) {
-    let args = match cfg!(target_os = "macos") {
-        true => &["/usr/bin/chflags", "-R", "nouchg", text(folder)][..],
-        false => &[
-            "/usr/bin/sudo",
-            "-n",
-            "/usr/bin/chattr",
-            "-R",
-            "-f",
-            "-ia",
-            text(folder),
-        ],
-    };
-    // It says so if it may not read something, and that has no lock.
-    let _ = Command::new(args[0]).args(&args[1..]).output();
+/// Takes the locks in this folder away, also if the test fails. Otherwise nothing can take
+/// the folder away after it.
+struct Unlocks(PathBuf);
+
+impl Drop for Unlocks {
+    fn drop(&mut self) {
+        let folder = text(&self.0);
+        let args = match cfg!(target_os = "macos") {
+            true => &["/usr/bin/chflags", "-R", "nouchg", folder][..],
+            false => &[
+                "/usr/bin/sudo",
+                "-n",
+                "/usr/bin/chattr",
+                "-R",
+                "-f",
+                "-ia",
+                folder,
+            ],
+        };
+        // It says so if it may not read something, and that has no lock.
+        let _ = Command::new(args[0]).args(&args[1..]).output();
+    }
 }
 
 /// Gives somebody else a right that is not in its mode.
@@ -430,11 +436,11 @@ fn one_thing_in_it_can_be_enough_to_leave_all_of_it() {
     let mut refused = |code, reason: &str, act: &dyn Fn(&Path)| {
         number += 1;
         let modules = installed(&home.join(format!("code/{number}")));
+        let _unlocks = Unlocks(modules.parent().unwrap().to_owned());
         act(&modules);
         let before = kept(&home, &[]);
         is_refused(&world, &modules, code, reason);
         let after = kept(&home, &[]);
-        unlock(modules.parent().unwrap());
         assert_eq!(after, before, "{reason}");
     };
     // Written just now, or old and only brought here just now.
@@ -804,6 +810,7 @@ fn what_changes_before_the_yes_stops_it() {
         let world = World::new();
         let home = world.path("private");
         let target = built(&home.join("code/app"));
+        let _unlocks = Unlocks(home.clone());
         let terminal = Terminal::start(world.command(&clean(&[&target], &["--json"])));
         assert!(terminal.wait());
         act(&world, &target);
@@ -811,7 +818,6 @@ fn what_changes_before_the_yes_stops_it() {
         terminal.answer("yes\n");
         let done = terminal.end();
         let after = kept(&home, &[]);
-        unlock(&home);
         let (state, error) = ended(&done);
         assert_eq!(state, StepState::Blocked, "{reason}: {error}");
         assert!(says(&error, reason), "{reason:?} is not in {error:?}");

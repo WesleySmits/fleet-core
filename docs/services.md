@@ -42,7 +42,7 @@ Without `--all` you see what runs, waits for its time or went wrong, and does no
 
 - **On macOS `user` has the services of the session with a screen, and those that run for the user without one.** What needs a screen is only there while that user is logged in on it. On Linux it is `absent` if the user has no session of `systemd`.
 - **Docker that is installed and does not answer is `failed`**, with `not-reachable`. It was maybe not started. If there is no `docker`, or it is set to use another computer, the source is `absent`.
-- `launchd` and `systemd` tell only what was loaded. A service or timer that somebody turned off is not in the list.
+- `launchd` and `systemd` tell only what was loaded. One that somebody turned off is mostly not in the list. If it is still loaded, it is `idle`.
 - **macOS has no `timers`.** What starts there at a moment is a service of `launchd`, and is in that list. `cron` is in none of them.
 - **`timers` is `absent` in the same cases as the services of `systemd`:** for the user if there is no session, and for both if `systemd` does not manage the computer.
 - **Fleet does not ask for arguments, environment or paths**, because those can hold secrets. Of a timer it asks only for its name, its state, what it starts and the two moments.

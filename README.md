@@ -90,6 +90,8 @@ cargo fmt --check && cargo clippy --all-targets && cargo test --features crash-t
 ci/scan.sh && ci/deps.sh && ci/quality.sh
 ```
 
+On Linux, use `cargo nextest run --features crash-test` for the tests, because one of them needs the computer for itself. They need ext4, and `sudo` without a password.
+
 GitHub checks a pull request to `main` on Linux only. `ci/macos.sh` runs all tests on a Mac.
 
 `ci/quality.sh` refuses unused code, functions of more than 100 lines, and functions that are written twice. The first time it installs `cargo-dupes` in the `target` folder.
