@@ -8,6 +8,7 @@
 mod access;
 mod goods;
 mod look;
+mod put;
 
 use std::collections::BTreeMap;
 use std::net::IpAddr;
@@ -31,6 +32,7 @@ use crate::remote::{self, LIMIT};
 use crate::ssh::{self, Way};
 use crate::sync::Synced;
 use crate::version::{PROTOCOL, ProgramVersion};
+use put::Copy;
 
 /// How somebody installs Fleet, or brings it up to date.
 pub const INSTALL: &str =
@@ -68,6 +70,8 @@ pub struct Plan {
     pub target: TargetId,
     pub route: Route,
     pub seen: Seen,
+    /// If Fleet has to come there, or a newer one.
+    copy: Option<Copy>,
     pub pairing: Option<Pairing>,
     /// The target is not in the configuration yet.
     pub is_new: bool,
@@ -83,6 +87,8 @@ pub struct Plan {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Step {
+    /// Fleet is there now, or a newer one than before.
+    Installed,
     Paired,
     /// It came in the configuration.
     Configured,
@@ -144,7 +150,7 @@ pub fn plan(
         Some(route) => route.clone(),
         None => new_route(way, &seen)?,
     };
-    is_usable(&seen)?;
+    let copy = missing(&seen, platform)?;
 
     let mut folders = known.map_or_else(BTreeMap::new, |(_, target)| target.products.clone());
     let mut new = BTreeMap::new();
@@ -188,6 +194,7 @@ pub fn plan(
         target,
         route,
         seen,
+        copy,
         is_new,
         draft,
         desired,
@@ -385,8 +392,9 @@ fn new_route(way: Way<'_>, seen: &Seen) -> Result<Route, Error> {
     })
 }
 
-/// Refuses if Fleet has to come there first, or a newer one here or there.
-fn is_usable(seen: &Seen) -> Result<(), Error> {
+/// What has to come there before Fleet can answer: nothing, or a copy of this program. An
+/// error if somebody has to do that, or if this one is the one that is too old.
+fn missing(seen: &Seen, platform: Platform) -> Result<Option<Copy>, Error> {
     if seen.is_noisy {
         let message = "the shell on that computer prints a text before every command, and Fleet \
                        cannot work through that. Let its startup files print only in a terminal, \
@@ -394,16 +402,13 @@ fn is_usable(seen: &Seen) -> Result<(), Error> {
                        the same command again";
         return refuse(ErrorCode::InvalidMessage, message);
     }
-    let path = quoted(&seen.path);
+    let (path, ours) = (quoted(&seen.path), ProgramVersion::current());
     let again = "and then run the same command again";
-    let version = match &seen.program {
-        Program::Missing => {
-            let message = format!(
-                "Fleet is not on that computer yet: {path} does not exist. Install it there with \
-                 '{INSTALL}', {again}"
-            );
-            return refuse(ErrorCode::NotInstalled, message);
-        }
+    let (code, state) = match &seen.program {
+        Program::Missing => (
+            ErrorCode::NotInstalled,
+            format!("Fleet is not on that computer yet: {path} does not exist"),
+        ),
         Program::Foreign => {
             let message = format!(
                 "{path} on that computer is not a program of Fleet, so it stays. Move it away \
@@ -412,30 +417,60 @@ fn is_usable(seen: &Seen) -> Result<(), Error> {
             return refuse(ErrorCode::NotManaged, message);
         }
         Program::Fleet(None) => {
-            let message = format!("Fleet at {path} on that computer does not start");
+            let message = format!(
+                "Fleet at {path} on that computer does not start. Install it there again with \
+                 '{INSTALL}', {again}"
+            );
             return refuse(ErrorCode::NotInstalled, message);
         }
-        Program::Fleet(Some(version)) => version,
+        Program::Fleet(Some(there)) if there.protocol > PROTOCOL => {
+            let message = format!(
+                "Fleet {} on that computer is too new for this one, which is {}. Update Fleet \
+                 here with '{INSTALL}', {again}",
+                quoted(&there.program),
+                ours.program
+            );
+            return refuse(ErrorCode::UnsupportedVersion, message);
+        }
+        Program::Fleet(Some(there)) if is_older(&there.program, &ours.program) => (
+            ErrorCode::UnsupportedVersion,
+            format!(
+                "Fleet {} at {path} on that computer is older than this one, which is {}",
+                quoted(&there.program),
+                ours.program
+            ),
+        ),
+        Program::Fleet(Some(_)) => return Ok(None),
     };
-    let ours = ProgramVersion::current();
-    let theirs = quoted(&version.program);
-    if version.protocol > PROTOCOL {
-        let message = format!(
-            "Fleet {theirs} on that computer is too new for this one, which is {}. Update Fleet \
-             here with '{INSTALL}', {again}",
-            ours.program
-        );
-        return refuse(ErrorCode::UnsupportedVersion, message);
-    }
-    if is_older(&version.program, &ours.program) {
-        let message = format!(
-            "Fleet {theirs} at {path} on that computer is older than this one, which is {}. Update \
-             it there with '{INSTALL}', {again}",
-            ours.program
-        );
-        return refuse(ErrorCode::UnsupportedVersion, message);
-    }
-    Ok(())
+    let usual = format!("{}/.local/bin/fleet", seen.facts.home);
+    let how = if seen.path != usual {
+        format!(
+            "The configuration has this place, so it is yours. Put the new one there, or let \
+             'fleet' in fleet.toml be {}, {again}",
+            quoted(&usual)
+        )
+    } else if seen.is_managed {
+        format!(
+            "Something else decides about that place, through a symbolic link or as another user. \
+             Update it there in the way it was installed, {again}"
+        )
+    } else if let Some(folder) = &seen.open {
+        format!(
+            "Somebody else on that computer can write in {0}, and so could replace Fleet there. \
+             End that with 'chmod go-w {0}' there, {again}",
+            quoted(folder)
+        )
+    } else if platform.name() != ours.platform {
+        format!(
+            "That computer is {}, and this program is for {}. Install it there with '{INSTALL}', \
+             {again}",
+            platform.name(),
+            ours.platform
+        )
+    } else {
+        return Copy::of_this(seen.said.clone()).map(Some);
+    };
+    refuse(code, format!("{state}. {how}"))
 }
 
 /// Not if one of them has another form than `1.2.3`, because then nobody can tell.
@@ -600,7 +635,8 @@ fn pairing(
     };
     if ours.is_some_and(|ours| ours.products == products)
         && new == Rights::default()
-        && remote::knows(root, &plan.desired, &plan.target)?
+        // A Fleet that is missing or older has to come first.
+        && (plan.copy.is_some() || remote::knows(root, &plan.desired, &plan.target)?)
     {
         return Ok(None);
     }
@@ -622,7 +658,15 @@ fn pairing(
 impl Plan {
     /// Whether nothing is missing.
     pub fn is_done(&self) -> bool {
-        self.pairing.is_none() && self.draft.is_none()
+        self.copy.is_none() && self.pairing.is_none() && self.draft.is_none()
+    }
+
+    /// Whether Fleet has to come there, and the version that it replaces.
+    pub fn installs(&self) -> Option<Option<&str>> {
+        self.copy.as_ref().map(|_| match &self.seen.program {
+            Program::Fleet(Some(version)) => Some(version.program.as_str()),
+            _ => None,
+        })
     }
 
     /// The new lines at the end of the configuration.
@@ -637,6 +681,7 @@ impl Plan {
             (&self.target, &self.route, target.platform.name()),
             &self.goods,
             (&seen.machine, &seen.facts, &seen.path, &seen.program),
+            &self.copy,
             (&seen.identity, &seen.controller),
             self.pairing.as_ref().map(|pairing| &pairing.invitation),
             (self.is_new, self.draft.is_some()),
@@ -658,10 +703,26 @@ impl Plan {
             None => self.is_right(location, load(location).desired.as_ref()),
         };
         now().map_err(|e| stopped(e, "Nothing was changed."))?;
-        let mut steps = Vec::new();
-        if let Some(pairing) = &self.pairing {
+        if self.pairing.is_some() {
             remote::can_accept(root, &self.desired, id)
                 .map_err(|e| stopped(e, "Nothing was changed."))?;
+        }
+        let mut steps = Vec::new();
+        if let Some(copy) = &self.copy {
+            let put = copy.put(Way::of(&self.route), &self.seen);
+            put.map_err(|e| {
+                let state = match e.code {
+                    ErrorCode::WrongTarget => "Nothing was changed.",
+                    _ => {
+                        "Fleet there is as it was before, or it is the new one, and never a part \
+                         of it."
+                    }
+                };
+                stopped(e, state)
+            })?;
+            steps.push(Step::Installed);
+        }
+        if let Some(pairing) = &self.pairing {
             let invited = self.invite(&pairing.invitation).map_err(|e| {
                 let state = match e.code {
                     ErrorCode::WrongTarget => "No pairing was changed.",

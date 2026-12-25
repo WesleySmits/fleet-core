@@ -17,7 +17,7 @@ use crate::remote::LIMIT;
 use crate::ssh::{self, Way};
 use crate::version::ProgramVersion;
 
-const SCRIPT: &str = include_str!("look.sh");
+pub(super) const SCRIPT: &str = include_str!("look.sh");
 
 /// The most characters of a text that is only there to show.
 const MAX_SHOWN: usize = 100;
@@ -63,6 +63,12 @@ pub struct Seen {
     /// Where Fleet is or has to come.
     pub path: String,
     pub program: Program,
+    /// What Fleet there says about its version, as it says it.
+    pub said: String,
+    /// Something else decides what is at the path of Fleet.
+    pub is_managed: bool,
+    /// The folder around Fleet in which another user can write.
+    pub open: Option<String>,
     /// The name and the owner that this computer has already.
     pub identity: Option<(TargetId, OwnerId)>,
     pub present: Present,
@@ -196,6 +202,9 @@ fn read(answer: &[u8], marker: &str, products: &[Product]) -> Result<Seen, Error
             (None, Some((_, version))) => Program::Fleet(decode(version.as_bytes()).ok()),
             (None, None) => Program::Missing,
         },
+        said: given("fleet").unwrap_or_default().to_owned(),
+        is_managed: given("managed").is_some(),
+        open: given("open").map(str::to_owned),
         identity,
         present,
         controller: given("controller").and_then(|name| name.parse().ok()),

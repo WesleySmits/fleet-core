@@ -33,7 +33,7 @@ look() {
         say paired "$(field pairing.json id '[0-9a-f]\{32\}')"
         say controller "$(field pairing.json controller '[a-z0-9-]*')"
     fi
-    say installation "$(field identity.json instance '[0-9a-f]\{32\}')"
+    say installation "$(installation)"
     say target "$(field identity.json target '[a-z0-9-]*')"
     say owner "$(field identity.json owner '[a-z0-9-]*')"
 
@@ -44,6 +44,8 @@ look() {
     elif [ -e "$fleet" ] || [ -h "$fleet" ]; then
         say foreign yes
     fi
+    ! is_managed "$fleet" || say managed yes
+    say open "$(open_folder)"
 
     while [ $# -ge 4 ]; do
         if [ -d "$home/$2" ]; then
@@ -72,6 +74,10 @@ find_state() {
     state=${FLEET_HOME:-$state}
 }
 
+installation() {
+    field identity.json instance '[0-9a-f]\{32\}'
+}
+
 say() {
     printf '%s=%s\0' "$1" "$2"
 }
@@ -85,6 +91,35 @@ field() {
 # not be started to find out.
 is_ours() {
     [ -f "$1" ] && grep -aqF fleet.run-report "$1" 2>/dev/null
+}
+
+# Something else decides what is at this place: a symbolic link leads away from it, or the
+# file is of another user.
+is_managed() {
+    [ -h "$1" ] || { [ -e "$1" ] && [ ! -O "$1" ]; } || [ "$(real "${1%/*}")" != "${1%/*}" ]
+}
+
+# The folder of Fleet, or the one around that, if somebody else can write in it.
+open_folder() {
+    for folder in "${fleet%/*/*}" "${fleet%/*}"; do
+        ! is_open "$folder" || { printf %s "$folder" && return; }
+    done
+}
+
+# On Linux a user often has a group of the same name with nobody else in it. That one may
+# write.
+is_open() {
+    # The rights, a count, the user and the group.
+    set -- $(ls -ldn "$1/" 2>/dev/null)
+    case ${3:-0} in
+    0 | "$(id -u)") ;;
+    *) return 0 ;;
+    esac
+    case ${1:-} in
+    ????????w*) return 0 ;;
+    ?????w*) [ "$(id -gn)" != "$(id -un)" ] || [ "$4" != "$(id -g)" ] ;;
+    *) return 1 ;;
+    esac
 }
 
 # The path without symbolic links, also of a folder that does not exist yet.

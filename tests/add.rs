@@ -980,16 +980,63 @@ fn this_computer_itself_is_not_added() {
     );
 }
 
+/// What a script says for `fleet version`, if it is not this version.
+fn version(program: &str, protocol: u32) -> String {
+    let mut version = fleet::version::ProgramVersion::current();
+    version.program = program.into();
+    version.protocol = protocol;
+    let line = String::from_utf8(encode(&version).unwrap()).unwrap();
+    format!("[ \"$1\" = version ] && {{ echo '{line}'; exit; }}")
+}
+
+fn is_this_program(path: &std::path::Path) -> bool {
+    let meta = fs::symlink_metadata(path).unwrap();
+    let digest = |path: &std::path::Path| Digest::of(&fs::read(path).unwrap());
+    meta.is_file() && digest(path) == digest(env!("CARGO_BIN_EXE_fleet").as_ref())
+}
+
 #[test]
-fn a_program_that_is_missing_foreign_or_old_is_left_alone() {
+fn fleet_comes_there_with_the_same_yes_and_an_older_one_is_replaced() {
     let case = Case::new();
-    let version = |program: &str, major: u32| {
-        let mut version = fleet::version::ProgramVersion::current();
-        version.program = program.into();
-        version.protocol = major;
-        let line = String::from_utf8(encode(&version).unwrap()).unwrap();
-        format!("[ \"$1\" = version ] && {{ echo '{line}'; exit; }}")
+    fs::remove_dir_all(case.home(".local")).unwrap();
+    let before = case.all();
+    let asked = case.add(&[]);
+    let text = stderr(&asked);
+    let new = env!("CARGO_PKG_VERSION");
+    let line = format!("  Fleet {new}, a copy of the one here, as ");
+    assert!(text.contains(&line), "{text}");
+    assert_eq!(case.all(), before);
+    let out = case.add(&["--yes", &code_in(&asked)]);
+    let all = [Step::Installed, Step::Paired, Step::Configured];
+    assert_eq!(added(&out).steps, all);
+    case.check();
+    let is_installed = || {
+        assert!(is_this_program(&case.program()));
+        assert_eq!(names(&case.home(".local/bin")), ["fleet"]);
     };
+    is_installed();
+    assert!(added(&case.add(&[])).steps.is_empty());
+
+    // The pairing stays, and a yes is for one version that goes away.
+    case.first(&version("0.0.1", 1));
+    let old = code_in(&case.add(&[]));
+    case.first(&version("0.0.2", 1));
+    let asked = case.add(&["--yes", &old]);
+    assert_eq!(failed(&asked).code, ErrorCode::NotApproved);
+    let text = stderr(&asked);
+    assert!(text.contains("instead of \"0.0.2\" at "), "{text}");
+    // What the sync places is there every time, and the rest is not new.
+    assert!(text.contains("2 skills: example/format-note, example/other"));
+    assert!(!text.contains("may do this") && !text.contains("New at the end of"));
+    let out = case.add(&["--yes", &code_in(&asked)]);
+    assert_eq!(added(&out).steps, [Step::Installed]);
+    is_installed();
+    case.check();
+}
+
+#[test]
+fn only_an_older_fleet_at_its_own_place_is_replaced() {
+    let case = Case::new();
     let refused = |code, part: &str| {
         let before = case.all();
         let error = failed(&case.add(&[]));
@@ -997,17 +1044,227 @@ fn a_program_that_is_missing_foreign_or_old_is_left_alone() {
         assert!(error.to_string().contains(part), "{error}");
         assert_eq!(case.all(), before);
     };
-    case.first(&version("0.0.1", 1));
-    refused(ErrorCode::UnsupportedVersion, "older than this one");
     case.first(&version("99.0.0", 99));
     refused(ErrorCode::UnsupportedVersion, "too new for this one");
+    // It is newer, and it can talk with this one.
+    case.first(&version("99.0.0", 1));
+    let text = stderr(&case.add(&[]));
+    assert!(text.contains("may do this") && !text.contains("a copy of"));
+
+    // As a package manager or a repository with settings leaves it.
+    case.first(&version("0.0.1", 1));
+    let other = case.home("other");
+    fs::rename(case.program(), &other).unwrap();
+    symlink(&other, case.program()).unwrap();
+    refused(ErrorCode::UnsupportedVersion, "Something else decides");
+    fs::remove_file(case.program()).unwrap();
+    fs::remove_dir(case.home(".local/bin")).unwrap();
+    fs::create_dir(case.home("bin")).unwrap();
+    symlink(case.home("bin"), case.home(".local/bin")).unwrap();
+    refused(ErrorCode::NotInstalled, "Something else decides");
+
     fs::write(case.program(), "#!/bin/sh\ntouch \"$HOME/started\"\n").unwrap();
     refused(ErrorCode::NotManaged, "not a program of Fleet");
     assert!(!case.home("started").exists());
     fs::remove_file(case.program()).unwrap();
-    refused(ErrorCode::NotInstalled, "install.sh");
     symlink("nowhere", case.program()).unwrap();
     refused(ErrorCode::NotManaged, "not a program of Fleet");
+
+    // The configuration has another place for it.
+    let config = case.config();
+    let route = format!(
+        "\n\n[targets.laptop]\nplatform = \"{}\"\ntransport = \"ssh\"\nssh = \"laptop\"\n\
+         fleet = \"{}\"\nssh_config = \"{}\"\nprofiles = [\"work\"]\n",
+        platform(),
+        other.display(),
+        case.two.ssh("config").display()
+    );
+    fs::write(case.two.desk.path("fleet.toml"), config + &route).unwrap();
+    refused(ErrorCode::UnsupportedVersion, "so it is yours");
+}
+
+#[test]
+fn what_comes_to_the_place_of_fleet_meanwhile_stays() {
+    let case = Case::new();
+    fs::remove_file(case.program()).unwrap();
+    let write = || fs::write(case.program(), "mine").unwrap();
+    assert_eq!(case.typed(write, "yes\n").error(), ErrorCode::Busy);
+    assert_eq!(fs::read(case.program()).unwrap(), b"mine");
+
+    case.first(&version("0.0.1", 1));
+    let other = || case.first(&version("0.0.2", 1));
+    assert_eq!(case.typed(other, "yes\n").error(), ErrorCode::Busy);
+    let text = fs::read_to_string(case.program()).unwrap();
+    assert!(text.contains("0.0.2"));
+    assert_eq!(names(&case.home(".local/bin")), ["fleet"]);
+    assert!(case.two.pairing().is_none() && !case.config().contains("laptop"));
+}
+
+/// As it was at the look, or nothing comes there: also no folder.
+#[test]
+fn another_computer_behind_the_same_name_gets_no_fleet() {
+    for (before, after) in [(None, 1), (Some(1), 2)] {
+        let case = Case::new();
+        fs::remove_dir_all(case.home(".local")).unwrap();
+        if let Some(number) = before {
+            installed(&case, number);
+        }
+        let there = std::cell::RefCell::new(Vec::new());
+        let swap = || {
+            installed(&case, after);
+            *there.borrow_mut() = snapshot(&case.two.laptop.path("private"));
+        };
+        let done = case.typed(swap, "yes\n");
+        if before.is_none() {
+            // Fleet can get its ID at any time. It is the same computer.
+            assert_eq!(done.exit, Some(0), "{done:?}");
+            continue;
+        }
+        assert_eq!(done.error(), ErrorCode::WrongTarget, "{done:?}");
+        assert!(done.text().contains("Nothing was changed"), "{done:?}");
+        let now = snapshot(&case.two.laptop.path("private"));
+        assert_eq!(now, there.into_inner());
+        assert!(!case.config().contains("laptop"));
+    }
+}
+
+/// Whoever can write there can put something else at the place of Fleet.
+#[test]
+fn fleet_does_not_come_in_a_folder_that_others_can_write() {
+    let case = Case::new();
+    fs::remove_file(case.program()).unwrap();
+    let id = |what: &str| String::from_utf8(run("/usr/bin/id", &[what])).unwrap();
+    // Linux makes a group for each user, with nobody else in it.
+    let is_private = id("-un") == id("-gn");
+    let folders = [case.home(".local"), case.home(".local/bin")];
+    for (folder, mode, is_open) in [
+        (&folders[0], 0o777, true),
+        (&folders[1], 0o757, true),
+        (&folders[1], 0o775, !is_private),
+        (&folders[1], 0o755, false),
+        (&folders[1], 0o700, false),
+    ] {
+        chmod(folder, mode);
+        let before = case.all();
+        let error = failed(&case.add(&[]));
+        if is_open {
+            assert_eq!(error.code, ErrorCode::NotInstalled, "{mode:o}: {error}");
+            let how = format!("chmod go-w {}", quoted(folder.to_str().unwrap()));
+            assert!(error.to_string().contains(&how), "{error}");
+        } else {
+            assert_eq!(error.code, ErrorCode::ApprovalRequired, "{mode:o}: {error}");
+        }
+        assert_eq!(case.all(), before);
+        chmod(folder, 0o755);
+    }
+    let done = case.typed(|| chmod(&folders[1], 0o777), "yes\n");
+    assert_eq!(done.error(), ErrorCode::Busy, "{done:?}");
+    assert!(names(&folders[1]).is_empty());
+}
+
+/// Nothing there can clean up then, so the next time does.
+#[test]
+fn a_kill_during_the_copy_leaves_nothing_for_long() {
+    let case = Case::new();
+    fs::remove_file(case.program()).unwrap();
+    let (startup, pid) = (case.home(".zshenv"), case.home("pid"));
+    let text = format!(
+        "perl -e 'while (sysread STDIN, $_, 65536) {{ $n += length($_); syswrite STDOUT, $_; \
+         if ($n > 1e6) {{ kill 9, `cat {0}`; exit }} exit if /null; exit\\n\\z/ }}' | \
+         /bin/sh -c 'echo $$ >{0}; exec /bin/sh'\nexit\n",
+        pid.display()
+    );
+    fs::write(&startup, text).unwrap();
+    let (_, out) = case.add_with_yes();
+    let error = failed(&out);
+    assert!(error.to_string().contains("run the same command again"));
+    let folder = case.home(".local/bin");
+    let left = names(&folder);
+    assert!(
+        left.len() == 1 && left[0].starts_with(".fleet-add."),
+        "{left:?}"
+    );
+    fs::remove_file(&startup).unwrap();
+
+    // Only what has exactly this form and is old goes.
+    let stay = [
+        ".fleet-add.Abc12",
+        ".fleet-add.Abc1234",
+        ".fleet-add.Abc-12",
+        "mine",
+    ];
+    for name in stay {
+        fs::write(folder.join(name), "").unwrap();
+    }
+    fs::create_dir(folder.join(".fleet-add.Folder")).unwrap();
+    for name in names(&folder) {
+        let path = folder.join(name);
+        run(
+            "/usr/bin/touch",
+            &["-t", "202001010000", path.to_str().unwrap()],
+        );
+    }
+    fs::write(folder.join(".fleet-add.Abc123"), "").unwrap();
+    added(&case.add_with_yes().1);
+    let mut expected: Vec<_> = stay.map(str::to_owned).into();
+    expected.extend([".fleet-add.Abc123", ".fleet-add.Folder", "fleet"].map(str::to_owned));
+    expected.sort();
+    assert_eq!(names(&folder), expected);
+    assert!(is_this_program(&case.program()));
+    case.check();
+}
+
+/// Damaged, thrown away because it does not start, and a connection that is lost during the
+/// copy and after it.
+#[test]
+fn a_copy_that_does_not_arrive_whole_is_never_fleet() {
+    let part = "$n < 1e6 && $n + length($_) >= 1e6";
+    let lose = "{ kill 9, $ENV{SSHD}; exit }";
+    let damage = format!("if ({part}) {{ substr($_, 0, 1) ^= \"\\1\" }}");
+    let other = "s/ new=(.*?)\"program\":\"/ new=$1\"program\":\"9/";
+    let lost = format!("if ({part}) {lose}");
+    let untold = format!("if (/\\ndone\\n/) {lose}");
+    for (there, back, code, arrives) in [
+        (damage.as_str(), "", ErrorCode::ContentMismatch, false),
+        (other, "", ErrorCode::NotInstalled, false),
+        (&lost, "", ErrorCode::NotReachable, false),
+        ("", &untold, ErrorCode::NotReachable, true),
+    ] {
+        let case = Case::new();
+        fs::remove_file(case.program()).unwrap();
+        // The script that looks around ends while its input stays open.
+        let filter = |job: &str| {
+            format!(
+                "perl -e 'while (sysread STDIN, $_, 65536) {{ {job}; $n += length($_); \
+                 syswrite STDOUT, $_; exit if /null; exit\\n\\z/ }}'"
+            )
+        };
+        let startup = case.home(".zshenv");
+        let text = format!(
+            "export SSHD=$PPID\n{} | /bin/sh | {}\nexit\n",
+            filter(there),
+            filter(back)
+        );
+        fs::write(&startup, text).unwrap();
+        let (_, out) = case.add_with_yes();
+        let error = failed(&out);
+        assert_eq!(error.code, code, "{error}");
+        assert!(error.to_string().contains("run the same command again"));
+        assert!(case.two.pairing().is_none() && !case.config().contains("laptop"));
+        // Without a connection the script there ends a moment later.
+        let expected: &[&str] = if arrives { &["fleet"] } else { &[] };
+        let until = std::time::Instant::now() + LIMIT;
+        while names(&case.home(".local/bin")) != expected {
+            assert!(std::time::Instant::now() < until, "{there}{back}");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+
+        fs::remove_file(&startup).unwrap();
+        let steps = added(&case.add_with_yes().1).steps;
+        assert_eq!(steps.contains(&Step::Installed), !arrives);
+        assert!(is_this_program(&case.program()));
+        case.check();
+    }
 }
 
 /// It can only run `fleet worker`, and may not give itself more.
@@ -1107,8 +1364,8 @@ fn a_hostile_answer_changes_nothing_and_shows_nothing_as_it_is() {
         ("path", "/home/example/a b", ErrorCode::UnsafePath),
         ("platform", "\\033[2J", ErrorCode::InvalidValue),
         ("platform", &long, ErrorCode::InvalidValue),
-        // What it says about its Fleet is missing.
-        ("name", "\\033]0;x\\007", ErrorCode::NotInstalled),
+        // It has no Fleet, and a person sees the name as text.
+        ("name", "\\033]0;x\\007", ErrorCode::ApprovalRequired),
     ] {
         let error = says(&format!("printf '{}'", answer(name, value)));
         assert_eq!(error.code, code, "{name} {value}: {error}");

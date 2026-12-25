@@ -84,6 +84,9 @@ pub fn run(mut args: lexopt::Parser) -> Result<Reply, Error> {
     let store = Store::open(&root)?;
     let _alone = syncing::alone(&store)?;
     if is_asked {
+        if plan.installs().is_some() {
+            syncing::say(&format!("Putting Fleet on {}", plan.target));
+        }
         steps = plan.carry_out(&root, &location)?;
     }
     finish(plan, steps, (&root, &store), &location)
@@ -133,6 +136,11 @@ fn placed(text: &mut Text, plan: &Plan) {
         ..
     } = &plan.goods;
     *text += "\nThis is placed there:\n";
+    if let Some(old) = plan.installs() {
+        let (path, new) = (quoted(&plan.seen.path), env!("CARGO_PKG_VERSION"));
+        let old = old.map_or("as".into(), |old| format!("instead of {} at", quoted(old)));
+        let _ = writeln!(text, "  Fleet {new}, a copy of the one here, {old} {path}");
+    }
     // Most of the time every tool gets the same.
     let mut groups = BTreeMap::<_, Vec<_>>::new();
     for (tool, (folder, names)) in skills {

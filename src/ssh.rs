@@ -104,8 +104,7 @@ pub fn ask<T>(
     limit: Duration,
     read: impl FnOnce(&[u8]) -> Result<T, Error>,
 ) -> Result<T, Error> {
-    let command = start(Path::new(SSH), way, there, |name| std::env::var_os(name));
-    with(command, way.host, limit, PATIENCE, |mut connection| {
+    shell(way, there, limit, |mut connection| {
         let failed = |e| {
             Error::new(
                 ErrorCode::Internal,
@@ -120,6 +119,17 @@ pub fn ask<T>(
             .map_err(failed)?;
         read(&answer)
     })
+}
+
+/// Runs one command there and does the work with it. For `there` see [`ask`].
+pub fn shell<T>(
+    way: Way<'_>,
+    there: &str,
+    limit: Duration,
+    work: impl FnOnce(&Connection) -> Result<T, Error>,
+) -> Result<T, Error> {
+    let command = start(Path::new(SSH), way, there, |name| std::env::var_os(name));
+    with(command, way.host, limit, PATIENCE, work)
 }
 
 fn command(ssh: &Path, route: &Route, env: impl Fn(&str) -> Option<OsString>) -> Command {

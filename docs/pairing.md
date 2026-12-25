@@ -12,11 +12,12 @@ fleet add alice@laptop.example.com
 
 Give what you would type after `ssh`. Fleet looks what is there and changes nothing. Then it shows which computer it is, which skills and instructions come there and in which folders, the exact lines that come in your configuration, and what this computer may do there from then on. After one `yes` it:
 
-1. pairs both computers. Nobody sees or types a code
-2. adds the target to the end of `fleet.toml`, and leaves every other byte of it alone. The new target gets [the profiles that this computer has](#which-skills-go-there), and the same [general instructions](configuration.md#general-instructions) for each tool that has them here
-3. places the skills and instructions there, as `fleet sync --target laptop --same` does. What is there already is taken over only if it is [exactly the same](sync.md#take-over-what-is-exactly-the-same), and anything else stays
+1. puts Fleet there if it is missing or older than this one, see [below](#how-fleet-comes-there)
+2. pairs both computers. Nobody sees or types a code
+3. adds the target to the end of `fleet.toml`, and leaves every other byte of it alone. The new target gets [the profiles that this computer has](#which-skills-go-there), and the same [general instructions](configuration.md#general-instructions) for each tool that has them here
+4. places the skills and instructions there, as `fleet sync --target laptop --same` does. What is there already is taken over only if it is [exactly the same](sync.md#take-over-what-is-exactly-the-same), and anything else stays
 
-An agent can [pass on your yes](operations.md#pass-on-a-yes) with `--yes CODE`. The code is for that computer, user and home folder, the tools and folders, everything that it allows, and the skills and instructions that go there. If one of these changes, it is worth nothing.
+An agent can [pass on your yes](operations.md#pass-on-a-yes) with `--yes CODE`. The code is for that computer, user and home folder, the program that comes there and the version that it replaces, the tools and folders, everything that it allows, and the skills and instructions that go there. If one of these changes, it is worth nothing.
 
 **What you did not see does not go there.** The `yes` is for the files of each skill in the list, also of a skill that another one requires, and for the text of the instructions, as they were when Fleet made the list. If one of them changes before Fleet has written the configuration, it stops with `busy`. It also stops if another computer answers to that name after your `yes`, or if that computer started again (`wrong-target`). Until Fleet is done, no other `fleet sync` places anything. [`fleet.lock`](configuration.md) is updated for these skills and no others. After that, `fleet sync` brings later changes there without a question, as to every computer in the configuration.
 
@@ -32,7 +33,6 @@ What it needs:
 
 - a configuration on this computer, with or without a target for this computer itself
 - `ssh` to that computer without a question. If that does not work yet, Fleet says [what to do](#if-ssh-does-not-get-in)
-- a Fleet there that is not older than this one, at `~/.local/bin/fleet`, or at the path in the configuration if the target is in it already
 
 It finds these tools, by the folder in the home folder there. Products of this computer in the configuration count too, under the name and at the place that they have in it.
 
@@ -54,6 +54,14 @@ The general instructions get the same `parts` as on this computer, under the nam
 
 If the configuration has a form that nothing can be added to at the end, Fleet changes nothing and prints the lines on standard error. Put them in the file and run the same command again.
 
+### How Fleet comes there
+
+`fleet add` copies the program that runs here to `~/.local/bin/fleet` there. It needs no `sudo` and downloads nothing. The copy first gets another name in the same folder. Only if it arrived whole and starts there, it becomes `fleet`, in one step. So after a lost connection there is what was there before, or the new one. If something kills the copy halfway, a part can stay in that folder as `.fleet-add.` and six letters or digits. The next copy, an hour later or more, takes it away.
+
+It does this only if both computers have the same system and processor. It never replaces a newer Fleet, something that is not Fleet, or a place that something else decides about, such as a symbolic link of a package manager. It does not put Fleet in a folder that other users there can write in, because they could replace it. If the configuration has another path for Fleet there, it puts nothing at either place. In each case it says what to do, and changes nothing.
+
+It does not change the startup files of the shell there. To type `fleet` on that computer too, run [the installer](verify.md) there, or add `~/.local/bin` to `PATH`.
+
 ### If ssh does not get in
 
 Fleet changes nothing about SSH: no settings, no keys, no list of known hosts. It asks for no password and trusts no host key that your `ssh` does not know. Instead it prints the steps on standard error, and after them you run the same command again.
@@ -72,7 +80,7 @@ These steps are for a person in their own Terminal. `ssh` asks for the password,
 
 - `ssh laptop` works on the controller without a question, for example with a key in an agent. The same goes for every jump host on the way. Fleet asks for no password and confirms no unknown host. Log in once by hand first, so that you can check the host keys.
 - The controller has OpenSSH 8.7 or later, see `ssh -V`. An older `ssh` does not know some of the options that Fleet gives it, and stops with an error. The target can have an older one.
-- Fleet is installed on both computers.
+- Fleet is installed on both computers. `fleet add` can do that for the target.
 - [The configuration](configuration.md) on the controller has the target. `fleet add` writes this by itself:
 
 ```toml
