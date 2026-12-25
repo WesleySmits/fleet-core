@@ -148,10 +148,14 @@ impl Home {
         let folders = folders.iter().filter(|folder| folder.exists());
         let items = folders.flat_map(|f| names(f).into_iter().map(|name| f.join(name)));
         let lines = items.flat_map(|item| snapshot(&item));
-        // A link that is put back is made anew, so it has another time.
-        let timeless = |line: String| match line.split_once(" 120755 ") {
-            Some((path, rest)) => format!("{path} {}", rest.split_once(' ').unwrap().1),
-            None => line,
+        // A link that is put back is made anew, so it has another time. Its rights are 777
+        // on Linux.
+        let timeless = |line: String| {
+            let cut = [" 120755 ", " 120777 "].iter();
+            let Some((path, rest)) = cut.filter_map(|mode| line.split_once(mode)).next() else {
+                return line;
+            };
+            format!("{path} {}", rest.split_once(' ').unwrap().1)
         };
         lines.map(timeless).collect()
     }

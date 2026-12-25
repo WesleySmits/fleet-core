@@ -69,6 +69,14 @@ impl Case {
         self.two.laptop.path("private").join(below)
     }
 
+    /// What the shell on the other computer runs first. `sshd` starts it, and it reads one
+    /// of these, whichever shell it is.
+    fn startup(&self, text: &str) {
+        for name in [".zshenv", ".bashrc"] {
+            fs::write(self.home(name), text).unwrap();
+        }
+    }
+
     fn program(&self) -> PathBuf {
         self.home(".local/bin/fleet")
     }
@@ -1238,14 +1246,14 @@ fn fleet_does_not_come_in_a_folder_that_others_can_write() {
 fn a_kill_during_the_copy_leaves_nothing_for_long() {
     let case = Case::new();
     fs::remove_file(case.program()).unwrap();
-    let (startup, pid) = (case.home(".zshenv"), case.home("pid"));
+    let pid = case.home("pid");
     let text = format!(
         "perl -e 'while (sysread STDIN, $_, 65536) {{ $n += length($_); syswrite STDOUT, $_; \
          if ($n > 1e6) {{ kill 9, `cat {0}`; exit }} exit if /null; exit\\n\\z/ }}' | \
          /bin/sh -c 'echo $$ >{0}; exec /bin/sh'\nexit\n",
         pid.display()
     );
-    fs::write(&startup, text).unwrap();
+    case.startup(&text);
     let (_, out) = case.add_with_yes();
     let error = failed(&out);
     assert!(error.to_string().contains("run the same command again"));
@@ -1255,7 +1263,7 @@ fn a_kill_during_the_copy_leaves_nothing_for_long() {
         left.len() == 1 && left[0].starts_with(".fleet-add."),
         "{left:?}"
     );
-    fs::remove_file(&startup).unwrap();
+    case.startup("");
 
     // Only what has exactly this form and is old goes.
     let stay = [
@@ -1310,13 +1318,12 @@ fn a_copy_that_does_not_arrive_whole_is_never_fleet() {
                  syswrite STDOUT, $_; exit if /null; exit\\n\\z/ }}'"
             )
         };
-        let startup = case.home(".zshenv");
         let text = format!(
             "export SSHD=$PPID\n{} | /bin/sh | {}\nexit\n",
             filter(there),
             filter(back)
         );
-        fs::write(&startup, text).unwrap();
+        case.startup(&text);
         let (_, out) = case.add_with_yes();
         let error = failed(&out);
         assert_eq!(error.code, code, "{error}");
@@ -1330,7 +1337,7 @@ fn a_copy_that_does_not_arrive_whole_is_never_fleet() {
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
 
-        fs::remove_file(&startup).unwrap();
+        case.startup("");
         let steps = added(&case.add_with_yes().1).steps;
         assert_eq!(steps.contains(&Step::Installed), !arrives);
         assert!(is_this_program(&case.program()));
@@ -1364,14 +1371,13 @@ fn a_key_for_only_the_worker_cannot_make_an_offer() {
 #[test]
 fn a_shell_that_prints_something_gets_advice_before_anything_changes() {
     let case = Case::new();
-    let startup = case.home(".zshenv");
-    fs::write(&startup, "printf 'welcome back'\n").unwrap();
+    case.startup("printf 'welcome back'\n");
     let before = case.all();
     let error = failed(&case.add(&[]));
     assert_eq!(error.code, ErrorCode::InvalidMessage);
     assert!(error.to_string().contains("[ -t 1 ]"), "{error}");
     assert_eq!(case.all(), before);
-    fs::write(&startup, "[ -t 1 ] && printf 'welcome back'\n").unwrap();
+    case.startup("[ -t 1 ] && printf 'welcome back'\n");
     added(&case.add_with_yes().1);
     case.check();
 }
@@ -1401,7 +1407,7 @@ fn a_hostile_answer_changes_nothing_and_shows_nothing_as_it_is() {
     let says = |body: &str| {
         let read = "read -r line; marker=${line#marker=}; marker=${marker%% *}";
         let text = format!("{read}\nprintf '\\n%s\\n' \"$marker\"\n{body}\nexit\n");
-        fs::write(case.home(".zshenv"), text).unwrap();
+        case.startup(&text);
         let out = case.add(&[]);
         assert!(!stderr(&out).contains('\u{1b}'), "{out:?}");
         assert!(!stdout(&out).contains('\u{1b}'), "{out:?}");
