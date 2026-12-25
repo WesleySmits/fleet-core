@@ -8,12 +8,14 @@ It is one program, used from a terminal or by your agent. There is no account, s
 
 ## Begin
 
+Install the [latest stable release](https://github.com/WesleySmits/fleet-core/releases/latest) on an Apple Silicon Mac (macOS 11 or later) or on x86-64 Linux (glibc 2.34 or later).
+
 ```sh
 curl -fsSL https://github.com/WesleySmits/fleet-core/releases/latest/download/install.sh | sh
-fleet share
+~/.local/bin/fleet share
 ```
 
-There is no release yet. The first line works from the first one on. If this window does not know `fleet` yet, open a new one, or type `~/.local/bin/fleet share`.
+The full path works in the current terminal. In a new window, you can use `fleet share` if `~/.local/bin` is on your `PATH`.
 
 `fleet share` finds the AI tools on this computer and the skills and instructions that they have. It shows what it would do and changes nothing before your `yes`. Your own folders are kept, and `fleet rollback` puts them back. If your tools have different general instructions, each keeps its own until you choose one text.
 
