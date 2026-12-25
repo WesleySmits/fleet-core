@@ -118,14 +118,14 @@ fleet disk clean /Users/example/Code/app/target --target laptop
 
 It is an [operation](operations.md) with one step for each folder, at most 200. If one folder is refused, nothing is deleted at all. A [paired computer](pairing.md#what-the-target-allows) looks and deletes itself, and only if its owner allowed that.
 
-**Only on a Mac, and only on a disk with APFS.** On Linux Fleet refuses it, for the plan too.
+**Only on a disk with APFS on a Mac, and only on one with ext4 on Linux.** Fleet refuses every other kind, for the plan too. [What is different on Linux](#on-linux).
 
 ### What it refuses
 
 Fleet does not use the last scan for this. It looks at everything in the folder at that moment, once for the plan and again directly before it deletes. One of these is enough to leave the whole folder:
 
 - **It is no suggestion** by [the rules above](#what-can-be-made-or-downloaded-again), or it is a part of one. A folder from `caches` is refused too.
-- **It is a link**, or another disk begins there or in it.
+- **It is a link**, or another disk begins there or in it. On Linux also if anything else is mounted there or in it, or if a part of it is mounted at another place too.
 - **Git keeps something in it.** Fleet asks every repository around the folder. It also refuses if one of them cannot answer, and if there is one of Mercurial, Jujutsu or Subversion, because Fleet cannot ask those.
 - **It is in use**: something in it changed or came there less than 10 minutes ago, or Cargo or another Fleet is busy in it. As long as Fleet is busy with it, Cargo waits.
 - **Something in it cannot go**: it is locked, it belongs to another user, it has special access rights, or Fleet may not read or change it. Fleet finds that out before it deletes the first file.
@@ -139,7 +139,7 @@ Fleet does not use the last scan for this. It looks at everything in the folder 
 - **Everything is compared again directly before it goes.** If something is new or changed, or a folder was moved or replaced, Fleet stops there. The step is `failed`, and says how much it deleted and where it stopped. The same command can go on when nothing in the folder changed for 10 minutes. What is new is never deleted by force.
 - **The files by which Fleet knows the folder go last.** So if Fleet is stopped, by Ctrl-C, a crash or a loss of power, the same command deletes the rest. Only at the very end so little can be left, such as an empty folder, that Fleet does not know it any more. It says so. Look at it, and delete it yourself.
 - **If the connection to a paired computer is lost**, that computer goes on with what you approved. `fleet reconcile RUN` tells later how it ended.
-- **It is `done` if that one folder is not on its disk any more**, wherever somebody moved it. If it was gone before Fleet began and something else has its path now, the step is `blocked`. If the disk is not connected, the step is `unknown`.
+- **It is `done` if that one folder is not on its disk any more**, wherever somebody moved it. If it was gone before Fleet began and something else has its path now, the step is `blocked`. If the disk is not connected, the step is `unknown`. Linux cannot always tell this: see [below](#on-linux).
 
 `fleet disk` shows the folder until the next `--refresh`.
 
@@ -151,6 +151,14 @@ Fleet does not use the last scan for this. It looks at everything in the folder 
 - **There is a moment between the last look at a file and its deletion**, of some microseconds. Another program that puts a new file under the same name exactly then loses it.
 - **Space that becomes free.** Fleet says "at least" only for what nothing else has. If the disk has [snapshots](snapshots.md), nothing has to become free before those are gone, and the plan says so. Fleet does not measure afterwards how much it was, because other programs use the disk too.
 - **Two folders that share files.** If you delete both in one command, the second one can be `blocked`, because a file in it changed when its other name went. Give the command again.
+
+### On Linux
+
+- **Only ext4.** That is what Ubuntu uses. On btrfs, XFS, ZFS, tmpfs, overlayfs, which containers use, and disks of the network Fleet deletes nothing. The same goes for an old ext4 disk that does not keep when a file was made.
+- **Not where one folder has two paths.** With `mount --bind` a folder can be at another place too, and a program can work there. Fleet refuses if it sees that of the folder, of a part of it or of anything around it, also if the whole disk is mounted twice. It looks once more directly before the first file goes. It cannot see what is mounted only for another program, such as for a container. That does not stop it, and what it deletes is gone there too.
+- **What came in the folder counts as new**, whatever time it has. If a file in it was copied or unpacked just now, or got other rights, the folder is left alone for 10 minutes. So it is if a file in it got or lost another name, as when pnpm installs the same package somewhere else. Moving or renaming the folder itself does not count, because nothing in it changes then. If a deletion stopped halfway, the folders around what went are new in this way too, so the same command has to wait.
+- **After a crash at the very end it can be `unknown`.** On a Mac Fleet can look for the folder everywhere on its disk. Linux lets only root do that. So if Fleet was stopped after the folder went and before it wrote that down, or if somebody else moved or deleted it during the deletion, Fleet knows only that it is not at its path. It says so and never calls that `done`. Nothing else has to be done.
+- **Space that becomes free.** ext4 has no snapshots and no clones, so `at_least_freed_bytes` is everything without another name outside.
 
 With `--json` you get the same documents as for [stopping a container](services.md#json). A step is `{"clean-folder":{…}}` with `asked`, `path`, `category`, `way_back`, `files`, `folders`, `disk_bytes`, `at_least_freed_bytes`, `snapshots` and `changed_at_ms`, which mean the same as above. `volume` is the ID of the disk, and `contents` a digest of which files there are and when each one changed.
 

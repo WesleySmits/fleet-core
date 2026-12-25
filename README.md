@@ -76,7 +76,7 @@ Fleet looks for projects and their worktrees in `~/Projects`. [Name other folder
 - It does not start, drive or watch agents.
 - It does not manage MCP servers, settings or limits of AI tools, or the skills inside your repositories.
 - Fleet does not update itself. [Run the installer again](docs/verify.md#install-it) to update it.
-- **Mac first.** It needs Apple Silicon. The program also runs on Linux x86-64, where sharing skills and looking are tested on Ubuntu, but cleaning up is not possible. No other Linux is tested, also not Omarchy. There is no Windows version.
+- **Mac first.** It needs Apple Silicon. The program also runs on Linux x86-64, and is tested on [Ubuntu 26.04 LTS](docs/verify.md#install-it). There it shares, looks, and removes build folders and worktrees, [only on ext4](docs/disk.md#on-linux). Snapshots are only for a Mac. No other Linux is tested, also not Omarchy. There is no Windows version.
 - Fleet looks for no passwords in your skills. Look yourself before you share them or put `~/.config/fleet` in Git. `fleet share --without NAME` leaves a skill out.
 
 ## Contribute

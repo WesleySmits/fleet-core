@@ -104,4 +104,4 @@ If they ask for it, `fleet worktrees save ID` moves work that is in no commit to
 
 It can be silent for minutes. Let it finish. Report what is gone and what is not. If `tools update` says `BROKEN NOW`, say that first.
 
-Removing worktrees and cleaning disks and snapshots works only on a Mac.
+Removing worktrees and cleaning disks works on a Mac with APFS and on Linux with ext4; snapshots are only for a Mac.

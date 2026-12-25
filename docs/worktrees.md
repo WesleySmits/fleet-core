@@ -71,7 +71,7 @@ fleet worktrees remove 9c2b7a10d4e5 --target laptop
 
 You see each one with its whole path, project, branch, commit and size, and then you have to type `yes`. No option leaves that out. An agent can only [pass on your yes](operations.md#pass-on-a-yes) to exactly this list. `--dry-run` shows the same and removes nothing. You name each one: there is no option for all of them. Something that has to stay is refused with all its reasons, before any question, and then nothing is removed at all.
 
-It is an [operation](operations.md) with one step for each worktree, at most 200. A [paired computer](pairing.md#what-the-target-allows) looks and removes itself, and only if its owner allowed that. **Only on a Mac, and only on a disk with APFS.** On Linux Fleet refuses it, for the plan too.
+It is an [operation](operations.md) with one step for each worktree, at most 200. A [paired computer](pairing.md#what-the-target-allows) looks and removes itself, and only if its owner allowed that. **Only on a disk with APFS on a Mac, and only on one with ext4 on Linux.** Fleet refuses every other kind, for the plan too, and [the limits on Linux](disk.md#on-linux) for a folder with two paths and after a crash are the same as there.
 
 ### What Fleet does after your yes
 
@@ -102,6 +102,8 @@ If Fleet is stopped while it deletes what Git keeps, Git still lists the worktre
 
 It is `done` if the folder is not on its disk any more, Git does not know it, and nothing else is at the path. If its disk is not connected, the step is `unknown`, and `fleet reconcile RUN` tells more when it is back.
 
+**On Linux Fleet cannot look for a folder that is not at its path.** While it deletes, it knows for sure that the folder went. But if it was stopped at the very end, or somebody else moved the worktree, it says that nobody can tell whether it was deleted or moved. If Git still knows the worktree, `git worktree repair` in a moved one tells Git the new place. If you did not move it and miss nothing, it was deleted, and `git worktree prune` is for what Git still knows.
+
 ### What you cannot rely on
 
 - **A program or a task that starts after Fleet looked for those**, and changes nothing yet. It loses its folder. If it writes something, Fleet stops.
@@ -130,11 +132,15 @@ The time of a file is when its contents or its settings changed. So a file that 
 
 On a Mac Fleet asks `ps` and `lsof`, and on Linux it reads `/proc`. It keeps only how many programs work in each worktree: not their names, and not what they were started with.
 
-**Your own programs.** If one of them does not show what it uses, it can be in any worktree. Then all of them stay, as `activity-unknown`. On Linux this is so for each program that guards its memory, such as `ssh-agent`. Only what belongs to the login itself does not count, because it works in no folder: your `systemd` with its helper `(sd-pam)`, and the `sshd` of your connection. A program counts as yours if it has your rights, whoever started it.
+On Linux a program can see a folder at another path, such as in a container or after `mount --bind`. Fleet translates the paths of your own programs back to those that you have. Sometimes that cannot be done, such as after `umount --lazy`, or for a program with mounts of its own that also cannot leave a folder (`chroot`). If such a program uses something on a disk with ext4, it counts as one that does not show what it uses.
+
+**Your own programs.** If one of them does not show what it uses, it can be in any worktree. Then all of them stay, as `activity-unknown`. On Linux this is so for each program that guards its memory, such as an `ssh-agent` that you started in a shell. Only what belongs to the login itself does not count, because it works in no project: your `systemd` with its helper `(sd-pam)`, the `sshd` of your connection, and the `ssh-agent` and `gpg-agent` that Ubuntu itself starts for you. A program counts as yours if it has your rights, whoever started it.
+
+On Linux all of them stay too if Fleet does not see every program: in a container or another sandbox with its own list of programs, or if `/proc` is mounted with `hidepid`.
 
 **The programs of other users.** A Mac tells only root what these have open, and Linux too. This does not keep a worktree, because then none could ever go. So Fleet says it each time: in a line under the list, in the problems of `processes`, and as `has_other_users: false` in the facts of each worktree. If a program of another user changes something, that file has a new time. If it only reads, or waits, nothing shows it.
 
-On Linux Fleet does not see a file that a program only has loaded in its memory, such as a library, and not open or as its own program.
+On Linux Fleet does not see a file that a program only has loaded in its memory, such as a library, and not open or as its own program. Nor does it see what one thread has open for itself alone, or what a program uses through an overlay or a FUSE mount, such as a container that got the worktree with `:O`.
 
 Tasks and programs are looked at once, at the beginning. Something that starts after that and changes a file gives it a new time. Fleet can have passed that file already, so this is no promise: what removes a worktree has to compare everything again.
 
