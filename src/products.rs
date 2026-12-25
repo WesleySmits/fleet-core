@@ -45,6 +45,13 @@ impl Known {
         // Without the slash that an empty path would add.
         Ok(folder.components().chain(below.components()).collect())
     }
+
+    /// Whether `place` is where one of these paths can be with the variable. It counts for
+    /// one computer only, and the program reads no other place.
+    fn is_moved(&self, path: &str, place: &str) -> bool {
+        let below = Path::new(path).strip_prefix(self.folder);
+        self.moved_by.is_some() && below.is_ok_and(|below| Path::new(place).ends_with(below))
+    }
 }
 
 pub const KNOWN: [Known; 3] = [
@@ -83,7 +90,8 @@ pub struct Product {
 
 /// What to look for on another computer: every product that this one has below its home
 /// folder, at the same place, and the rest of the table. The configuration of this one
-/// decides about names and places.
+/// decides about names and places. But a folder that a variable moved here is at its usual
+/// place there.
 pub fn to_look_for(here: Option<&DesiredTarget>, home: &Path) -> Vec<Product> {
     let real = home.canonicalize().ok();
     let below = |path: &str| {
@@ -99,16 +107,23 @@ pub fn to_look_for(here: Option<&DesiredTarget>, home: &Path) -> Vec<Product> {
         .into_iter()
         .flat_map(|here| here.products.iter().map(move |p| (here, p)));
     for (here, (name, skills)) in own {
-        let Some(skills) = below(skills) else {
-            continue;
-        };
+        let shared = below(skills);
         let has = |known: &&Known| here.products.keys().any(|name| name.as_str() == known.name);
         let mut table = KNOWN.iter();
-        let known = table
-            .find(|known| known.name == name.as_str() || known.skills == skills && !has(known));
-        let given = here.instructions.get(name).map(|given| below(&given.file));
-        let instructions = match given {
-            Some(given) => given,
+        let known = table.find(|known| {
+            known.name == name.as_str() || shared.as_deref() == Some(known.skills) && !has(known)
+        });
+        let there = |path: fn(&Known) -> &'static str, place: &str| {
+            let usual = known.filter(|known| known.is_moved(path(known), place));
+            usual
+                .map(|known| path(known).to_owned())
+                .or_else(|| below(place))
+        };
+        let Some(skills) = there(|known| known.skills, skills) else {
+            continue;
+        };
+        let instructions = match here.instructions.get(name) {
+            Some(given) => there(|known| known.instructions, &given.file),
             None => known.map(|known| known.instructions.to_owned()),
         };
         let above = skills.rsplit_once('/').map(|(above, _)| above.to_owned());
@@ -232,7 +247,7 @@ mod tests {
                 ("tool", "/Users/example/.config/tool/skills"),
             ],
             &[
-                ("claude", "/Users/example/own/CLAUDE.md"),
+                ("claude", "/Users/example/own/TEXT.md"),
                 ("tool", "/opt/tool/AGENTS.md"),
             ],
         );
@@ -240,7 +255,7 @@ mod tests {
             lines(Some(&here)),
             [
                 "agents .codex .agents/skills .codex/AGENTS.md",
-                "claude .claude own/claude own/CLAUDE.md",
+                "claude .claude own/claude own/TEXT.md",
                 "tool .config/tool .config/tool/skills -",
                 ANTIGRAVITY,
             ]
@@ -261,5 +276,26 @@ mod tests {
                 "codex .codex .codex/skills .codex/AGENTS.md",
             ]
         );
+    }
+
+    /// `CLAUDE_CONFIG_DIR` and `CODEX_HOME` are about this computer.
+    #[test]
+    fn a_folder_that_was_moved_here_is_at_its_usual_place_there() {
+        for moved in ["/Users/example/.config/own", "/opt/own"] {
+            let path = |file: &str| format!("{moved}/{file}");
+            let here = local(
+                &[
+                    ("claude", &path("skills")),
+                    ("codex", "/Users/example/.agents/skills"),
+                    ("tool", "/Users/example/.config/tool/skills"),
+                ],
+                &[
+                    ("claude", &path("CLAUDE.md")),
+                    ("codex", &path("AGENTS.md")),
+                ],
+            );
+            let tool = "tool .config/tool .config/tool/skills -";
+            assert_eq!(lines(Some(&here)), [CLAUDE, CODEX, tool, ANTIGRAVITY]);
+        }
     }
 }

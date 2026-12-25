@@ -34,7 +34,7 @@ What it needs:
 - a configuration on this computer, with or without a target for this computer itself
 - `ssh` to that computer without a question. If that does not work yet, Fleet says [what to do](#if-ssh-does-not-get-in)
 
-It finds these tools, by the folder in the home folder there. Products of this computer in the configuration count too, under the name and at the place that they have in it.
+It finds these tools, by the folder in the home folder there. Products of this computer in the configuration count too, under the name and at the place that they have in it. Only a folder that `CLAUDE_CONFIG_DIR` or `CODEX_HOME` moved is about this computer alone: there, Fleet uses the place in this table.
 
 | Tool | Is there if this exists | Skills | General instructions |
 |---|---|---|---|
@@ -52,7 +52,7 @@ The one `yes` allows everything under [what the target allows](#what-the-target-
 
 The general instructions get the same `parts` as on this computer, under the name of the same tool. A part that is only about this computer goes along too, so take it out of the new target if you have one. If there is another text in that file there, it stays, and Fleet says so.
 
-If the configuration has a form that nothing can be added to at the end, Fleet changes nothing and prints the lines on standard error. Put them in the file and run the same command again.
+If the configuration is written in a way that Fleet cannot safely add to, it changes nothing and prints the lines on standard error. Put them in the file and run the same command again.
 
 ### How Fleet comes there
 

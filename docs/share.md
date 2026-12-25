@@ -37,7 +37,7 @@ An agent has no terminal to answer in. It shows you the list, and passes your ye
 | `codex` | `~/.codex` | `~/.agents/skills` |
 | `antigravity` | `~/.gemini` | `~/.gemini/config/skills` |
 
-`CLAUDE_CONFIG_DIR` and `CODEX_HOME` move the folder of their tool, if they are set. The skills of Codex stay in `~/.agents/skills`, because Codex looks there in both cases. Fleet writes the folders that it found in the configuration. A tool that is in the configuration already is used as it is there, under the name that it has there.
+`CLAUDE_CONFIG_DIR` and `CODEX_HOME` move the folder of their tool, if they are set. The skills of Codex stay in `~/.agents/skills`, because Codex looks there in both cases. Fleet writes the folders that it found in the configuration. A tool that is in the configuration already is used as it is there, under the name that it has there. Such a folder is about this computer only: [`fleet add`](pairing.md) uses the usual one on the other.
 
 A tool is left alone, and the others go on, if Fleet cannot place anything for it: its folder in the configuration is gone, or it has none yet and you are not allowed to make it.
 

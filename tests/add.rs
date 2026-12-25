@@ -808,6 +808,40 @@ fn the_general_instructions_go_along_with_the_same_yes() {
     assert_eq!(answer.steps, [Step::Paired, Step::Configured]);
 }
 
+/// `CLAUDE_CONFIG_DIR` and `CODEX_HOME` are about this computer only.
+#[test]
+fn a_folder_that_was_moved_here_is_at_its_usual_place_there() {
+    let case = Case::new();
+    let desk = &case.two.desk;
+    fs::create_dir_all(desk.path("instructions")).unwrap();
+    fs::write(desk.path("instructions/general.md"), "Be kind.\n").unwrap();
+    let moved = |name: &str| desk.path("private/.own").join(name).display().to_string();
+    let text = |product: &str, file: &str| {
+        let parts = "parts = [\"instructions/general.md\"]";
+        let table = format!("[targets.desk.products.{product}.instructions]");
+        format!("\n{table}\nfile = \"{}\"\n{parts}\n", moved(file))
+    };
+    let config = format!(
+        "{}\n\n[targets.desk.products.claude]\nskills = \"{}\"\n{}{}",
+        case.config(),
+        moved("skills"),
+        text("claude", "CLAUDE.md"),
+        text("codex", "AGENTS.md"),
+    );
+    fs::write(desk.path("fleet.toml"), config).unwrap();
+    // Something else there can have the same name.
+    fs::create_dir(case.home(".own")).unwrap();
+
+    let (asked, out) = case.add_with_yes();
+    added(&out);
+    assert!(!stderr(&asked).contains(".own"), "{}", stderr(&asked));
+    case.check();
+    assert_eq!(names(&case.home(".own")), [""; 0]);
+    for file in [".claude/CLAUDE.md", ".codex/AGENTS.md"] {
+        assert_eq!(fs::read_to_string(case.home(file)).unwrap(), "Be kind.\n");
+    }
+}
+
 #[test]
 fn a_connection_that_is_lost_is_no_problem_the_next_time() {
     for (job, code) in [
