@@ -140,8 +140,8 @@ fn placeable(path: &str, root: &Path) -> Result<(), Error> {
     })
 }
 
-/// Whether there can be a folder at this path, where nothing is yet.
-fn can_be_made(path: &Path) -> Result<(), Errno> {
+/// Whether there can be a folder at this path in which you can put something.
+pub(super) fn can_be_made(path: &Path) -> Result<(), Errno> {
     let is_there = |path: &&Path| std::fs::symlink_metadata(path).is_ok();
     let above = path.ancestors().find(is_there).ok_or(Errno::NOENT)?;
     dir::open_path(above)?;
@@ -157,8 +157,9 @@ pub(super) struct Copy {
     pub tool: ProductId,
     pub name: String,
     pub path: String,
-    /// Where it really is, if that is in none of the folders of the tools.
-    pub to: Option<String>,
+    /// Where it really is.
+    pub real: Option<PathBuf>,
+    pub is_link: bool,
     /// An error says why Fleet cannot take it.
     pub files: Result<Vec<PackageFile>, Error>,
 }
@@ -171,8 +172,6 @@ pub(super) fn skills(
     releases: &Path,
 ) -> Result<BTreeMap<String, Vec<Copy>>, Error> {
     let mut all = BTreeMap::<_, Vec<_>>::new();
-    let folders = tools.iter().map(|tool| std::fs::canonicalize(&tool.skills));
-    let folders: Vec<_> = folders.filter_map(Result::ok).collect();
     for tool in tools {
         // One that cannot be used is refused with its reason later.
         let Ok(folder) = dir::open_path(Path::new(&tool.skills)) else {
@@ -217,16 +216,14 @@ pub(super) fn skills(
                 }
             };
             let path = format!("{}/{shown}", tool.skills);
-            let real = link.is_ok().then(|| std::fs::canonicalize(&path).ok());
-            let real = real.flatten();
-            let to = real.filter(|real| !folders.iter().any(|folder| real.starts_with(folder)));
             // One letter can have more than one small or capital form.
             let folded = shown.to_uppercase().to_lowercase();
             all.entry(folded).or_default().push(Copy {
                 tool: tool.name.clone(),
                 name: shown,
+                real: std::fs::canonicalize(&path).ok(),
                 path,
-                to: to.map(|to| to.to_string_lossy().into_owned()),
+                is_link: link.is_ok(),
                 files,
             });
         }

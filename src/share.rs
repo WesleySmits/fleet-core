@@ -5,6 +5,7 @@
 mod find;
 mod write;
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -68,7 +69,7 @@ pub struct Found {
     /// Skills that the profile does not have yet.
     pub skills: Vec<Skill>,
     /// Skills that the configuration asks for already, but that are not there.
-    pub waiting: Vec<(PackageName, ProductId)>,
+    pub waiting: Vec<Waiting>,
     pub left_alone: Vec<LeftAlone>,
     /// Other computers with the same profile, which get the new skills too.
     pub others: Vec<TargetId>,
@@ -107,8 +108,8 @@ pub struct Skill {
     pub had_by: Vec<ProductId>,
     pub new_for: Vec<ProductId>,
     pub files: Vec<PackageFile>,
-    /// Where it really is, for each link that leads out of the folders of the tools. Edits
-    /// there do not count any more.
+    /// Where it really is, for each link that leads to another place than these. Edits there
+    /// do not count any more.
     pub links: Vec<String>,
     /// Whether the folder of the configuration has exactly these files already.
     pub is_copied: bool,
@@ -214,6 +215,7 @@ pub fn look(here: &Here) -> Result<Look, Error> {
         identity: plan::identity(&base.id, &base.desired.owner, known)?,
         places: SourcePlaces::find(&base.desired, here.location.folder())?,
     };
+    let releases = real_root(here.root)?.join("releases");
     let (mut waiting, mut has_more) = (Vec::new(), false);
     for tool in &tools {
         let selected = base.desired.selected(base.target(), [&tool.name]);
@@ -225,7 +227,8 @@ pub fn look(here: &Here) -> Result<Look, Error> {
             let place = skills.iter().position(|skill| skill.name == name);
             let Some((path, reason)) = refused.as_ref().and_then(|all| together(all)) else {
                 if refused.is_some() && place.is_none() {
-                    waiting.push((name, tool.name.clone()));
+                    let at = format!("{}/{}", tool.skills, name.link_name());
+                    waiting.push(Waiting::new(name, tool, at, &releases));
                 }
                 continue;
             };
@@ -245,6 +248,7 @@ pub fn look(here: &Here) -> Result<Look, Error> {
             has_more |= refused.is_some_and(|all| all.is_empty());
         }
     }
+    Waiting::settle(&mut waiting);
     left_alone.sort_by(|a, b| a.what.cmp(&b.what));
     if skills.is_empty() {
         base.others.clear();
@@ -257,7 +261,7 @@ pub fn look(here: &Here) -> Result<Look, Error> {
     if let Edit::Write { new, .. } = &edit {
         base.check(here, new, &pins, &skills)?;
     }
-    Ok(Look::Found(Box::new(Found {
+    let found = Found {
         config: here.location.path.clone(),
         is_new: base.is_new,
         goals: base.goals(&tools, &skills, &waiting),
@@ -271,7 +275,59 @@ pub fn look(here: &Here) -> Result<Look, Error> {
         left_alone,
         halfway: now.halfway.run,
         edit,
-    })))
+    };
+    if found.has_news() && !matches!(found.edit, Edit::ByHand(_)) {
+        let folder = here.location.folder();
+        find::can_be_made(folder).map_err(|e| {
+            let folder = quoted(&folder.to_string_lossy());
+            let message = format!(
+                "Fleet cannot put anything in {folder}, the folder of the configuration: {e}"
+            );
+            Error::new(ErrorCode::NotPermitted, message)
+        })?;
+    }
+    Ok(Look::Found(Box::new(found)))
+}
+
+/// Something that the configuration has already, for a tool that does not have it yet.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Waiting {
+    pub name: PackageName,
+    pub tool: ProductId,
+    /// Its place.
+    pub at: String,
+    /// Where the link leads that is there now. Edits there do not count any more.
+    pub link: Option<String>,
+}
+
+impl Waiting {
+    fn new(name: PackageName, tool: &Tool, at: String, releases: &Path) -> Self {
+        let place = Path::new(&at);
+        let is_ours = std::fs::read_link(place).is_ok_and(|to| to.starts_with(releases));
+        let real = (place.is_symlink() && !is_ours).then(|| std::fs::canonicalize(place).ok());
+        Self {
+            name,
+            tool: tool.name.clone(),
+            link: real.flatten().map(|to| to.to_string_lossy().into_owned()),
+            at,
+        }
+    }
+
+    /// A link to a place that is replaced with the same is nothing to tell.
+    fn settle(all: &mut [Self]) {
+        let own = all.iter().filter(|one| !Path::new(&one.at).is_symlink());
+        let own =
+            own.filter_map(|one| Some((one.name.clone(), std::fs::canonicalize(&one.at).ok()?)));
+        let own: Vec<_> = own.collect();
+        for one in all {
+            let leads = |(name, real): &(PackageName, PathBuf)| {
+                *name == one.name && one.link.as_deref().is_some_and(|to| Path::new(to) == real)
+            };
+            if own.iter().any(leads) {
+                one.link = None;
+            }
+        }
+    }
 }
 
 /// All refusals of one skill in one folder as one, with the path of the first.
@@ -481,7 +537,13 @@ impl Base {
             from.push(copy.path.clone());
             had_by.push(copy.tool.clone());
         }
-        let links: BTreeSet<_> = copies.iter().filter_map(|copy| copy.to.clone()).collect();
+        // A place that is shared as this skill gets the same link itself.
+        let is_shared = |link: &Copy| copies.iter().any(|c| !c.is_link && c.real == link.real);
+        let links = copies
+            .iter()
+            .filter(|copy| copy.is_link && !is_shared(copy));
+        let links = links.filter_map(|copy| Some(copy.real.as_ref()?.to_string_lossy()));
+        let links: BTreeSet<_> = links.map(Cow::into_owned).collect();
         let files = same.cloned().unwrap_or_default();
         let tree = tree_digest(&files)?;
         let mut pinned = self.desired.packages.values();
@@ -536,12 +598,12 @@ impl Base {
     fn pins(
         &self,
         skills: &[Skill],
-        waiting: &[(PackageName, ProductId)],
+        waiting: &[Waiting],
         changed: &[PinnedPackage],
     ) -> Result<BTreeMap<PackageName, Digest>, Error> {
         let mut pins = BTreeMap::new();
         let names = skills.iter().map(|skill| &skill.name);
-        for name in names.chain(waiting.iter().map(|(name, _)| name)) {
+        for name in names.chain(waiting.iter().map(|one| &one.name)) {
             let packages = self.desired.closure(name)?.into_iter();
             pins.extend(packages.map(|package| (package.name.clone(), package.tree.clone())));
         }
@@ -562,14 +624,9 @@ impl Base {
         changed.iter().any(is_more)
     }
 
-    fn goals(
-        &self,
-        tools: &[Tool],
-        skills: &[Skill],
-        waiting: &[(PackageName, ProductId)],
-    ) -> BTreeSet<Goal> {
+    fn goals(&self, tools: &[Tool], skills: &[Skill], waiting: &[Waiting]) -> BTreeSet<Goal> {
         let waiting = waiting.iter();
-        let waiting = waiting.map(|(name, tool)| (self.id.clone(), tool.clone(), name.clone()));
+        let waiting = waiting.map(|one| (self.id.clone(), one.tool.clone(), one.name.clone()));
         let here = tools.iter().map(|tool| (&self.id, &tool.name));
         let others = self.others.iter().flat_map(|id| {
             let products = self.desired.targets[id].products.keys();

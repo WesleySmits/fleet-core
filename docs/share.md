@@ -49,7 +49,7 @@ A skill is a folder with a `SKILL.md` in it, or a link to such a folder. A name 
 - **Different files under the same name** are left alone, all of them. Fleet never chooses and never merges.
 - **What Fleet cannot take** is left alone too, with the reason: a name with other characters than lowercase letters, digits and single hyphens, a link, a `.git` or an empty folder inside, a file that cannot be read, or a skill that is [too large](configuration.md#limits).
 - **Names that differ only in upper and lower case,** such as `Review` and `review`, are left alone, all of them. Many disks see one name there.
-- **A link to a place outside the folders of the tools,** for example to a repository, is followed once. Fleet copies what is there and the list shows that place. From then on edits there do not count any more: the tools have the copy. The place itself stays as it is.
+- **A link to another place,** for example to a repository, is followed once. Fleet copies what is there and the list shows that place, also if it is somewhere in the folder of a tool. Only a link to a skill that is shared itself, under the same name, is not worth a line. From then on edits there do not count any more: the tools have the copy. The place itself stays as it is.
 - **A folder that is a source of your configuration** is left alone, as [`sync --same`](sync.md#take-over-what-is-exactly-the-same) does. So is a tool that reads its skills from the folder where Fleet keeps the copies.
 - **Every other skill goes to every tool.** You cannot choose them one by one. To take one out later, [remove it](sync.md#remove-a-skill).
 
@@ -94,7 +94,7 @@ The end of the answer has the command, `fleet rollback ID`. It puts back exactly
 
 - `config` is the path of the configuration.
 - `tools` has the `name` and the folder `skills` of each. `is_new` says that the configuration did not have it, and `is_missing` that its folder was not there.
-- `skills` are the new ones: `name`, the paths where it was found (`from`), the tools that had it (`had_by`) and that it was new for (`new_for`), its `files`, the places outside the tools where a link led (`links`), and `is_copied` if the folder of the configuration had it already.
+- `skills` are the new ones: `name`, the paths where it was found (`from`), the tools that had it (`had_by`) and that it was new for (`new_for`), its `files`, the places where a link led (`links`), and `is_copied` if the folder of the configuration had it already.
 - `left_alone` has the name of each (`what`), its `paths` and the `reason`, which is an [error](contracts.md). A name can hold any character.
 - `has_more` says that the configuration asks for more than was in the list, which `fleet sync` places.
 - `add_by_hand` has the lines to add if Fleet could not do that, and is `null` otherwise.

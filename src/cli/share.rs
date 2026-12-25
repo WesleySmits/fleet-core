@@ -154,8 +154,9 @@ fn list(found: &Found) -> Text {
     if !found.waiting.is_empty() {
         text += "\nThe configuration has these already, and they are placed too:\n";
     }
-    for (name, tool) in &found.waiting {
-        let _ = writeln!(text, "  {name} for {tool}");
+    for one in &found.waiting {
+        let _ = writeln!(text, "  {} for {}", one.name, one.tool);
+        text += &links(&one.link);
     }
     text += &left_alone(found);
     if let Some(run) = &found.halfway {
@@ -216,15 +217,18 @@ fn line(skill: &Skill) -> String {
     if !skill.new_for.is_empty() {
         let _ = write!(line, "; new for {}", and(&skill.new_for));
     }
-    line.push('\n');
-    for to in &skill.links {
-        let _ = writeln!(
-            line,
-            "    That is a link to {}. Edits there no longer count.",
+    line + "\n" + &links(&skill.links)
+}
+
+/// Where the links lead that make place for one of Fleet.
+fn links<'a>(to: impl IntoIterator<Item = &'a String>) -> String {
+    let line = |to: &String| {
+        format!(
+            "    That is a link to {}. Edits there no longer count.\n",
             near(to)
-        );
-    }
-    line
+        )
+    };
+    to.into_iter().map(line).collect()
 }
 
 fn and(names: &[impl ToString]) -> String {
@@ -237,7 +241,8 @@ fn and(names: &[impl ToString]) -> String {
 
 /// What is written.
 fn copied(found: &Found) -> String {
-    let files = found.skills.iter().flat_map(|skill| &skill.files);
+    let new = found.skills.iter().filter(|skill| !skill.is_copied);
+    let files = new.flat_map(|skill| &skill.files);
     let (count, bytes) = files.fold((0, 0), |(count, bytes), file| {
         (count + 1, bytes + file.size)
     });
@@ -245,6 +250,9 @@ fn copied(found: &Found) -> String {
     let word = if found.is_new { "makes" } else { "adds to" };
     if found.edit == Edit::Nothing {
         return format!("Fleet does not change {config}.");
+    }
+    if count == 0 {
+        return format!("Fleet {word} {config}.");
     }
     format!(
         "Fleet {word} {config}\n  and copies the skills to the folder \"skills\" next to it: \

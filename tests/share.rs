@@ -652,16 +652,32 @@ fn a_tool_that_nothing_can_be_placed_for_does_not_stop_the_others() {
 fn one_that_fails_leaves_nothing_and_an_edit_after_it_is_shared() {
     let home = Home::with(&[CLAUDE, ".codex", ".config/fleet"]);
     home.skill(CLAUDE, "notes", "One.\n");
-    chmod(&home.at(".config/fleet"), 0o555);
+    let folder = home.at(".config/fleet");
+    chmod(&folder, 0o555);
+    let was = home.all();
+    let stopped = error(&home.fleet(&["share", "--json"]));
+    assert_eq!(stopped.code, ErrorCode::NotPermitted);
+    assert!(
+        stopped
+            .to_string()
+            .contains("the folder of the configuration")
+    );
+    same(&home.all(), &was);
+
+    // This is only found while it is done.
+    chmod(&folder, 0o755);
+    let skills = folder.join("skills");
+    fs::create_dir(&skills).unwrap();
+    chmod(&skills, 0o555);
     let was = home.items();
     let (_, code) = home.list();
     let out = home.fleet(&["share", "--yes", &code, "--json"]);
     assert_eq!(error(&out).code, ErrorCode::Internal);
     same(&home.items(), &was);
     assert!(!home.at(".agents").exists());
-    assert_eq!(names(&home.at(".config/fleet")), [""; 0]);
+    assert_eq!(names(&folder), ["skills"]);
 
-    chmod(&home.at(".config/fleet"), 0o755);
+    chmod(&skills, 0o755);
     home.skill(CLAUDE, "notes", "Two.\n");
     home.shared();
     assert_eq!(home.placed(CODEX), ["notes"]);
@@ -722,6 +738,62 @@ fn a_link_out_of_the_tools_is_in_the_list_and_in_the_code() {
     let to = home.at("other/notes").display().to_string();
     assert_eq!(shared.skills[0].links, [to]);
     assert!(home.at("other/notes/SKILL.md").exists());
+}
+
+#[test]
+fn a_link_to_what_is_not_shared_itself_is_in_the_list() {
+    let home = Home::with(&[CLAUDE, ".codex", CODEX, "work"]);
+    // Fleet leaves the pack alone, but not what a link takes out of it.
+    home.skill(CLAUDE, "pack", "Pack.\n");
+    fs::create_dir(home.at(CLAUDE).join("pack/.git")).unwrap();
+    home.skill(&format!("{CLAUDE}/pack"), "review", "One.\n");
+    symlink("pack/review", home.at(CLAUDE).join("review")).unwrap();
+    // This is shared, but under another name.
+    home.skill(CODEX, "notes", "One.\n");
+    symlink(home.at(CODEX).join("notes"), home.at(CLAUDE).join("write")).unwrap();
+    let (list, _) = home.list();
+    for (name, to) in [
+        ("review", ".claude/skills/pack/review"),
+        ("write", ".agents/skills/notes"),
+    ] {
+        let line = format!(
+            "  alice-b/{name}: from claude; new for codex\n    That is a link to \"~/{to}\". \
+             Edits there no longer count.\n"
+        );
+        assert!(list.contains(&line), "{list}");
+    }
+    assert_eq!(list.matches("That is a link").count(), 2, "{list}");
+    home.shared();
+
+    // The configuration has it, and a link of the user is in the place.
+    let home = configured();
+    home.skill("work", "old", "Old.\n");
+    fs::create_dir_all(home.at("work")).unwrap();
+    symlink(home.at("work/old"), home.at(CLAUDE).join("old")).unwrap();
+    let (list, _) = home.list();
+    let line = "  bob/old for claude\n    That is a link to \"~/work/old\". Edits there no longer \
+                count.\n";
+    assert!(list.contains(line), "{list}");
+    home.skill(CODEX, "old", "Old.\n");
+    fs::remove_file(home.at(CLAUDE).join("old")).unwrap();
+    symlink("../../.agents/skills/old", home.at(CLAUDE).join("old")).unwrap();
+    let (list, _) = home.list();
+    assert!(!list.contains("That is a link"), "{list}");
+}
+
+#[test]
+fn only_what_is_copied_is_counted() {
+    let home = Home::with(&[CLAUDE]);
+    for folder in [CLAUDE, ".config/fleet/skills"] {
+        home.skill(folder, "notes", "One.\n");
+    }
+    let (list, _) = home.list();
+    let line = "\n  Fleet makes \"~/.config/fleet/fleet.toml\".\n";
+    assert!(list.contains(line), "{list}");
+    home.skill(CLAUDE, "review", "Two.\n");
+    let (list, _) = home.list();
+    assert!(list.contains("next to it: 2 files, "), "{list}");
+    home.shared();
 }
 
 /// Many disks see one name there.
