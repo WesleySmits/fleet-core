@@ -1098,6 +1098,26 @@ fn the_skill_of_fleet_belongs_to_its_owner_from_then_on() {
 }
 
 #[test]
+fn the_skill_of_fleet_can_be_left_out() {
+    let home = Home::with(&[".claude", ".codex"]);
+    let args = ["share", "--json", "--without", "fleet"];
+    // Then there is nothing to ask.
+    let (exit, shared) = read(&home.fleet(&args));
+    assert_eq!((exit, shared.sync), (Some(0), None));
+    home.skill(CLAUDE, "notes", "One.\n");
+    let out = home.fleet(&args);
+    let line =
+        "\n  fleet: you asked to leave it out. The next 'fleet share' offers it again\n\nWhat";
+    assert!(stderr(&out).contains(line), "{out:?}");
+    let (exit, shared) = read(&home.fleet(&[&args[..], &["--yes", &code_in(&out)]].concat()));
+    assert_eq!((exit, shared.skills.len()), (Some(0), 1));
+    assert!(!home.at(OWN_SKILL).exists());
+    // Never placed, so it is offered again.
+    home.shared();
+    assert!(home.at(OWN_SKILL).exists());
+}
+
+#[test]
 fn another_skill_that_is_called_fleet_stays() {
     let home = Home::with(&[".claude", ".codex"]);
     home.skill(CLAUDE, "fleet", "For my cars.\n");

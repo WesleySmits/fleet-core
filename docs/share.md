@@ -69,7 +69,7 @@ It starts nothing that is in a skill.
 - **It is yours from then on.** Edit it like any other skill. If you do, Fleet never touches it again.
 - **A newer Fleet can have a newer text.** The list says so, and your yes updates it, only if you did not edit it. Other computers get that text with the next `fleet sync`.
 - **You have another skill named `fleet`?** That one stays, and this one is not added.
-- **To get rid of it,** [remove it](sync.md#remove-a-skill) but leave its folder and its block in `fleet.lock`. Then `fleet share` does not offer it again.
+- **To get rid of it,** [remove it](sync.md#remove-a-skill) but leave its folder and its block in `fleet.lock`. Then `fleet share` does not offer it again. To leave it out before that, only this time, use `--without fleet`.
 
 ## General instructions
 
