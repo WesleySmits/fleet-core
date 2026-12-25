@@ -94,7 +94,11 @@ while IFS= read -r file; do own+=("$file"); done < <(
   find "$library" -maxdepth 3 -type f -name 'LICENSE*' -not -path "$library/vendor/*" | sort)
 add "The Rust standard library $(rustc -V | cut -d' ' -f2)" "$scratch/The Rust standard library" \
   "$notices"/licenses/{MIT,Apache-2.0,LLVM-exception,Unicode-3.0}.txt "${own[@]}"
+# The folder also has what only tests and macros use. The linker says what every program gets.
+echo 'fn main() {}' >"$scratch/empty.rs"
+linked=$(rustc --print link-args -o "$scratch/empty" "$scratch/empty.rs")
 for file in "$sysroot/lib/rustlib/$system/lib/"lib*.rlib; do
+  [[ $linked == *"/$(basename "$file")"* ]] || continue
   name=$(basename "$file" | sed 's/^lib//; s/-[^-]*$//; s/_/[-_]/g')
   [ -z "$(find "$library" -maxdepth 1 -name "$name")" ] || continue
   folder=$(find "$library/vendor" -maxdepth 1 -name "$name-[0-9]*")

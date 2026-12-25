@@ -65,7 +65,7 @@ tar -xzf fleet-0.1.0-macos-arm64.tar.gz
 fleet-0.1.0-macos-arm64/fleet version
 ```
 
-Next to the program are its licence, the README, and `THIRD-PARTY-LICENSES` with the licences of all software that is part of it. `sbom.cdx.json` is the same list of parts for a program that looks for known problems in them, in the format CycloneDX 1.6.
+Next to the program are its licence, the README, and `THIRD-PARTY-LICENSES` with the licences of all software that is part of it. `sbom.cdx.json` is the same list of parts for a program that looks for known problems in them, in the format CycloneDX 1.6. Such a program often skips the standard library of Rust, which has only a name and a version there.
 
 ## What the checksum proves, and what it does not
 
