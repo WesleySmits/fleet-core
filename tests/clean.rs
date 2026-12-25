@@ -1119,18 +1119,22 @@ mod crash_test {
 
     const POINT: &str = "before something is deleted";
 
-    /// A build with three ways to things outside of it.
     fn start() -> (World, PathBuf) {
-        fleet::crash::NO_FLUSH.store(true, std::sync::atomic::Ordering::Relaxed);
         let world = World::new();
-        let home = world.path("private");
+        let target = with_ways_out(&world.path("private"));
+        (world, target)
+    }
+
+    /// A build with three ways to things outside of it.
+    fn with_ways_out(home: &Path) -> PathBuf {
+        fleet::crash::NO_FLUSH.store(true, std::sync::atomic::Ordering::Relaxed);
         let target = built(&home.join("code/app"));
         write(&home.join("outside/in/file"), 50_000);
         let linked = target.join("debug/deps/linked");
         fs::hard_link(home.join("outside/in/file"), linked).unwrap();
         symlink(home.join("outside"), target.join("debug/out")).unwrap();
         age(&target);
-        (world, target)
+        target
     }
 
     fn command(world: &World, target: &Path) -> Command {
@@ -1461,6 +1465,17 @@ mod crash_test {
         assert_eq!(kept(&target, &[]), all);
     }
 
+    /// A project on a disk of its own, where nobody else can take a number that is free.
+    #[cfg(target_os = "linux")]
+    fn alone() -> (World, Image, PathBuf) {
+        let world = World::new();
+        let at = world.path("private/disk");
+        fs::create_dir(&at).unwrap();
+        let image = Image::new(&world, &at);
+        let target = with_ways_out(&at);
+        (world, image, target)
+    }
+
     /// ext4 gives the number of what is gone to what comes next.
     #[cfg(target_os = "linux")]
     #[test]
@@ -1468,7 +1483,7 @@ mod crash_test {
         let numbers: Vec<usize> = (1..=9).collect();
         let same = std::sync::atomic::AtomicUsize::new(0);
         each(&numbers, |&at| {
-            let (world, target) = start();
+            let (world, _image, target) = alone();
             let deps = target.join("debug/deps");
             let is_there = std::cell::Cell::new(false);
             let done = disturbed(&world, &target, at, || {
@@ -1489,7 +1504,7 @@ mod crash_test {
                 for new in &others {
                     let _ = fs::remove_dir(new);
                 }
-                // Something else on this disk can have the number now.
+                // Fleet can still have the old one open, and then its number is not free.
                 fs::create_dir_all(&deps).unwrap();
                 new(deps.join("lib"));
                 is_there.set(true);
@@ -1512,7 +1527,7 @@ mod crash_test {
         let numbers: Vec<usize> = (1..=11).collect();
         let same = std::sync::atomic::AtomicUsize::new(0);
         each(&numbers, |&at| {
-            let (world, target) = start();
+            let (world, _image, target) = alone();
             let names = ["debug/deps/pair", "debug/pair"].map(|name| target.join(name));
             let make = |[one, two]: &[PathBuf; 2]| {
                 fs::File::create(one).unwrap();
@@ -1528,26 +1543,29 @@ mod crash_test {
                 if before.nlink() != 2 {
                     return;
                 }
-                let others = world.path("private/others");
-                fs::create_dir(&others).unwrap();
                 for name in &names {
                     fs::remove_file(name).unwrap();
                 }
-                for number in 0..2000 {
-                    let new = others.join(number.to_string());
-                    fs::File::create(&new).unwrap();
+                let others: Vec<_> = (0..500)
+                    .map(|number| target.join(format!("debug/{number}")))
+                    .collect();
+                for new in &others {
+                    fs::File::create(new).unwrap();
                     if new.metadata().unwrap().ino() == before.ino() {
                         same.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                         for name in &names {
-                            fs::hard_link(&new, name).unwrap();
+                            fs::hard_link(new, name).unwrap();
                         }
-                        fs::remove_file(&new).unwrap();
-                        is_there.set(true);
-                        return;
+                        break;
                     }
                 }
-                // Something else on this disk has the number now.
-                make(&names);
+                for new in &others {
+                    let _ = fs::remove_file(new);
+                }
+                // Fleet can still have the old one open, and then its number is not free.
+                if !names[0].exists() {
+                    make(&names);
+                }
                 is_there.set(true);
             });
             let (state, error) = ended(&done.unwrap());
