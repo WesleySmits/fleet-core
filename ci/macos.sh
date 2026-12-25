@@ -20,8 +20,12 @@ if command -v cargo-nextest >/dev/null 2>&1; then
     FLEET_NO_FLUSH=1 FLEET_FAST_MEASURE=1 cargo nextest run --locked --features crash-test \
         -E 'not test(/crash_test/) and not binary(store) and not binary(journal) and not binary(packages) and not binary(status)'
     # Crash-test-only tests run once without repeating the normal suite.
-    FLEET_FAST_MEASURE=1 cargo nextest run --locked --features crash-test \
-        -E 'test(/crash_test/)'
+    # Storage crash tests keep real F_FULLFSYNC flushes; higher-level suites skip
+    # physical SSD barriers (`FLEET_FAIL_AT` still fires before `skips_flushes`).
+    cargo nextest run --locked --features crash-test \
+        -E 'test(/crash_test/) and (binary(store) or binary(journal) or binary(packages))'
+    FLEET_NO_FLUSH=1 FLEET_FAST_MEASURE=1 cargo nextest run --locked --features crash-test \
+        -E 'test(/crash_test/) and not binary(store) and not binary(journal) and not binary(packages)'
     # Verify the binary built without crash-test ignores crash variables.
     cargo nextest run --locked --test store \
         -E 'test(=without_the_feature_nothing_can_kill_the_program)'

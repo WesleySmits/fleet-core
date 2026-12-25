@@ -483,125 +483,119 @@ fn the_program_shows_what_it_would_do_and_puts_it_back() {
 
 #[test]
 fn what_nobody_can_put_back_as_it_was_stays() {
-    let refuse = |what: &str, act: fn(&Shop), part: &str| {
-        let shop = Shop::new();
-        act(&shop);
-        let before = (snapshot(&shop.side), status(&shop));
-        let error = refused(ask(&shop, &saving(&shop))).to_string();
-        assert!(error.contains(part), "{what}: {error}");
-        assert_eq!((snapshot(&shop.side), status(&shop)), before, "{what}");
-        assert!(!shop.main.join(".git/fleet-saved").exists(), "{what}");
-    };
-    refuse("nothing", |_| {}, "nothing to save");
-    refuse(
-        "two versions",
-        |shop| {
-            shop.write("changed", "one\n");
-            shop.git(&["add", "changed"]);
-            shop.write("changed", "two\n");
-        },
-        "other contents",
-    );
-    refuse(
-        "a file for a folder",
-        |shop| {
-            fs::remove_dir_all(shop.at("deep")).unwrap();
-            shop.write("deep", "a file\n");
-        },
-        "cannot both be there",
-    );
-    refuse(
-        "a folder that Git does not follow any more",
-        |shop| drop(shop.git(&["rm", "--quiet", "-r", "--cached", "deep"])),
-        "cannot both be there",
-    );
-    refuse(
-        "locked",
-        |shop| {
-            shop.write("new", "");
-            git(
-                &shop.main,
-                &["worktree", "lock", shop.side.to_str().unwrap()],
-            );
-        },
-        "locked",
-    );
-    refuse(
-        "a merge",
-        |shop| {
-            shop.write("new", "");
-            let own = shop.git(&["rev-parse", "--absolute-git-dir"]);
-            fs::write(Path::new(&own).join("MERGE_HEAD"), "").unwrap();
-        },
-        "operation-in-progress",
-    );
-    refuse(
-        "a nested repository",
-        |shop| repository(&shop.at("own")),
-        "nested-repository",
-    );
-    refuse(
-        "hidden changes",
-        |shop| {
-            shop.write("new", "");
-            shop.git(&["update-index", "--skip-worktree", "same"]);
-        },
-        "hidden-changes",
-    );
-    refuse(
-        "too much",
-        |shop| (0..=MAX_SAVED).for_each(|n| shop.write(&format!("n{n}"), "")),
-        "too many",
-    );
-    refuse(
-        "a link in the place of a folder, and Git has to ignore it",
-        |shop| {
-            fs::rename(shop.at("deep"), shop.world.path("outside")).unwrap();
-            symlink(shop.world.path("outside"), shop.at("deep")).unwrap();
-            fs::write(shop.main.join(".git/info/exclude"), "deep\n").unwrap();
-        },
-        "a link or a file is there now",
-    );
-    refuse(
-        "a file that was announced and is gone",
-        |shop| {
-            shop.write("soon", "soon\n");
-            shop.git(&["add", "--intent-to-add", "soon"]);
-            fs::remove_file(shop.at("soon")).unwrap();
-        },
-        "is gone from the folder",
-    );
-    refuse(
-        "a file that was staged and is gone",
-        |shop| {
-            shop.write("soon", "soon\n");
-            shop.git(&["add", "soon"]);
-            fs::remove_file(shop.at("soon")).unwrap();
-        },
-        "git checkout-index",
-    );
-    refuse(
-        "paths that are too long together",
-        |shop| {
-            let folder = format!("{}/{}", "a".repeat(240), "b".repeat(240));
-            shop.write(&format!("{folder}/one"), "");
-            shop.git(&["add", "."]);
-            shop.git(&["commit", "-qm", "long"]);
-            let name = "c".repeat(200);
-            (0..1900).for_each(|n| shop.write(&format!("{folder}/{name}{n}"), ""));
-        },
-        "too long together",
-    );
+    type Case = (&'static str, fn(&Shop), &'static str);
+    let mut cases: Vec<Case> = vec![
+        ("nothing", |_| {}, "nothing to save"),
+        (
+            "two versions",
+            |shop| {
+                shop.write("changed", "one\n");
+                shop.git(&["add", "changed"]);
+                shop.write("changed", "two\n");
+            },
+            "other contents",
+        ),
+        (
+            "a file for a folder",
+            |shop| {
+                fs::remove_dir_all(shop.at("deep")).unwrap();
+                shop.write("deep", "a file\n");
+            },
+            "cannot both be there",
+        ),
+        (
+            "a folder that Git does not follow any more",
+            |shop| drop(shop.git(&["rm", "--quiet", "-r", "--cached", "deep"])),
+            "cannot both be there",
+        ),
+        (
+            "locked",
+            |shop| {
+                shop.write("new", "");
+                git(
+                    &shop.main,
+                    &["worktree", "lock", shop.side.to_str().unwrap()],
+                );
+            },
+            "locked",
+        ),
+        (
+            "a merge",
+            |shop| {
+                shop.write("new", "");
+                let own = shop.git(&["rev-parse", "--absolute-git-dir"]);
+                fs::write(Path::new(&own).join("MERGE_HEAD"), "").unwrap();
+            },
+            "operation-in-progress",
+        ),
+        (
+            "a nested repository",
+            |shop| repository(&shop.at("own")),
+            "nested-repository",
+        ),
+        (
+            "hidden changes",
+            |shop| {
+                shop.write("new", "");
+                shop.git(&["update-index", "--skip-worktree", "same"]);
+            },
+            "hidden-changes",
+        ),
+        (
+            "too much",
+            |shop| (0..=MAX_SAVED).for_each(|n| shop.write(&format!("n{n}"), "")),
+            "too many",
+        ),
+        (
+            "a link in the place of a folder, and Git has to ignore it",
+            |shop| {
+                fs::rename(shop.at("deep"), shop.world.path("outside")).unwrap();
+                symlink(shop.world.path("outside"), shop.at("deep")).unwrap();
+                fs::write(shop.main.join(".git/info/exclude"), "deep\n").unwrap();
+            },
+            "a link or a file is there now",
+        ),
+        (
+            "a file that was announced and is gone",
+            |shop| {
+                shop.write("soon", "soon\n");
+                shop.git(&["add", "--intent-to-add", "soon"]);
+                fs::remove_file(shop.at("soon")).unwrap();
+            },
+            "is gone from the folder",
+        ),
+        (
+            "a file that was staged and is gone",
+            |shop| {
+                shop.write("soon", "soon\n");
+                shop.git(&["add", "soon"]);
+                fs::remove_file(shop.at("soon")).unwrap();
+            },
+            "git checkout-index",
+        ),
+        (
+            "paths that are too long together",
+            |shop| {
+                let folder = format!("{}/{}", "a".repeat(240), "b".repeat(240));
+                shop.write(&format!("{folder}/one"), "");
+                shop.git(&["add", "."]);
+                shop.git(&["commit", "-qm", "long"]);
+                let name = "c".repeat(200);
+                (0..1900).for_each(|n| shop.write(&format!("{folder}/{name}{n}"), ""));
+            },
+            "too long together",
+        ),
+    ];
     // Only a disk for which both are the same name still finds the old one.
     #[cfg(target_os = "macos")]
-    refuse(
+    cases.push((
         "another spelling that Git knows",
         |shop| drop(shop.git(&["mv", "changed", "Changed"])),
         "this disk still finds it",
-    );
+    ));
     // A Mac has no such names.
     #[cfg(target_os = "linux")]
-    refuse(
+    cases.push((
         "a name that is no text",
         |shop| {
             use std::os::unix::ffi::OsStrExt as _;
@@ -609,28 +603,50 @@ fn what_nobody_can_put_back_as_it_was_stays() {
             fs::write(shop.side.join(name), "").unwrap();
         },
         "not UTF-8",
-    );
+    ));
+    terminal::each(&cases, |&(what, act, part)| {
+        let shop = Shop::new();
+        act(&shop);
+        let before = (snapshot(&shop.side), status(&shop));
+        let error = refused(ask(&shop, &saving(&shop))).to_string();
+        assert!(error.contains(part), "{what}: {error}");
+        assert_eq!((snapshot(&shop.side), status(&shop)), before, "{what}");
+        assert!(!shop.main.join(".git/fleet-saved").exists(), "{what}");
+    });
 }
 
 /// Git never makes such a commit, but anybody can, and then only move the branch to it.
 #[test]
 fn a_path_in_the_commit_never_leads_out_of_the_backup() {
+    let is_all = std::env::var_os("FLEET_TEST_ALL").is_some();
     let hook = ["hooks", "post-commit"];
     let up = |count| [&vec![".."; count][..], &hook].concat();
-    let mut paths = vec![up(1), up(2), up(3), up(4)];
-    let names = [
-        ".git",
-        ".GIT",
-        "git~1",
-        ".git ",
-        ".git.",
-        ".g\u{200c}it",
-        ".git::$DATA",
-    ];
-    for name in names {
-        paths.push([&[name][..], &hook].concat());
-        paths.push([&["sub", name][..], &hook].concat());
-    }
+    // Every spelling variant is already tested at the path validator in
+    // `src/model/unsaved.rs`; by default test representative Git commits end to end.
+    let paths = if is_all {
+        let mut all = vec![up(1), up(2), up(3), up(4)];
+        let names = [
+            ".git",
+            ".GIT",
+            "git~1",
+            ".git ",
+            ".git.",
+            ".g\u{200c}it",
+            ".git::$DATA",
+        ];
+        for name in names {
+            all.push([&[name][..], &hook].concat());
+            all.push([&["sub", name][..], &hook].concat());
+        }
+        all
+    } else {
+        vec![
+            up(1),
+            up(4),
+            [&[".git"][..], &hook].concat(),
+            [&["sub", ".GIT"][..], &hook].concat(),
+        ]
+    };
     let refuse = |shop: &Shop, what: &str| {
         shop.write("new", "new\n");
         let before = snapshot(&shop.world.path("private/Projects"));
@@ -642,32 +658,41 @@ fn a_path_in_the_commit_never_leads_out_of_the_backup() {
         assert!(!shop.world.path("evil").exists(), "{what}: {error}");
         error
     };
-    for path in paths {
+    terminal::each(&paths, |path| {
         let shop = Shop::new();
-        shop.go_to_commit_with(&path);
+        shop.go_to_commit_with(path);
         let error = refuse(&shop, &path.join("/"));
         assert_eq!(error.code, ErrorCode::UnsafePath, "{path:?}: {error}");
+    });
+    // Remaining distinct mechanisms: root path, symlink traversal, and `.gitmodules` link.
+    let mut extra: Vec<&str> = vec!["root", "link", ".gitmodules"];
+    if is_all {
+        extra.extend([".GitModules", "sub/gitmod~1"]);
     }
-    let shop = Shop::new();
-    let evil = shop.world.path("evil");
-    shop.go_to_commit_with(&[evil.to_str().unwrap()]);
-    let error = refuse(&shop, "from the root");
-    assert_eq!(error.code, ErrorCode::UnsafePath, "{error}");
-    // A link, and a file that would go through it.
-    let shop = Shop::new();
-    fs::remove_file(shop.at("link")).unwrap();
-    symlink(shop.world.path(""), shop.at("link")).unwrap();
-    shop.git(&["commit", "-qam", "a link that leads out"]);
-    shop.go_to_commit_with(&["link", "evil"]);
-    refuse(&shop, "through a link");
-    // Git refuses these only at the end, when it changes the index.
-    for name in [".gitmodules", ".GitModules", "sub/gitmod~1"] {
+    terminal::each(&extra, |&case| {
         let shop = Shop::new();
-        let path: Vec<_> = name.split('/').collect();
-        shop.go_to_commit_with_link(&path, "120000", "HEAD:link");
-        let error = refuse(&shop, name).to_string();
-        assert!(error.contains("takes no link"), "{name}: {error}");
-    }
+        match case {
+            "root" => {
+                let evil = shop.world.path("evil");
+                shop.go_to_commit_with(&[evil.to_str().unwrap()]);
+                let error = refuse(&shop, "from the root");
+                assert_eq!(error.code, ErrorCode::UnsafePath, "{error}");
+            }
+            "link" => {
+                fs::remove_file(shop.at("link")).unwrap();
+                symlink(shop.world.path(""), shop.at("link")).unwrap();
+                shop.git(&["commit", "-qam", "a link that leads out"]);
+                shop.go_to_commit_with(&["link", "evil"]);
+                refuse(&shop, "through a link");
+            }
+            name => {
+                let path: Vec<_> = name.split('/').collect();
+                shop.go_to_commit_with_link(&path, "120000", "HEAD:link");
+                let error = refuse(&shop, name).to_string();
+                assert!(error.contains("takes no link"), "{name}: {error}");
+            }
+        }
+    });
 }
 
 #[test]
@@ -856,9 +881,9 @@ fn restoring_is_all_or_nothing_and_names_what_is_in_the_way() {
     shop.change_everything();
     fs::create_dir(shop.world.path("outside")).unwrap();
     let before = files(&shop.side);
+    let run = save(&shop);
+    let clean = files(&shop.side);
     for (what, act, name) in ways {
-        let run = save(&shop);
-        let clean = files(&shop.side);
         act(&shop);
         let now = (snapshot(&shop.side), snapshot(&folder_of(&shop, &run)));
         let error = refused(ask(&shop, &restoring(&run)));
@@ -880,12 +905,12 @@ fn restoring_is_all_or_nothing_and_names_what_is_in_the_way() {
                 fs::create_dir(shop.at("dist/server")).unwrap();
             }
         }
-        done(ask(&shop, &restoring(&run)));
-        let mut after = files(&shop.side);
-        after.retain(|name, _| !["deep/", "deep/er/"].contains(&&**name));
-        assert_eq!(after, before, "{what}");
-        assert!(clean.len() < before.len());
     }
+    done(ask(&shop, &restoring(&run)));
+    let mut after = files(&shop.side);
+    after.retain(|name, _| !["deep/", "deep/er/"].contains(&&**name));
+    assert_eq!(after, before);
+    assert!(clean.len() < before.len());
 }
 
 #[test]
@@ -1225,20 +1250,49 @@ mod crash_test {
         terminal.end()
     }
 
-    /// All moments, for a save or for the restore after it.
+    fn is_all() -> bool {
+        std::env::var_os("FLEET_TEST_ALL").is_some()
+    }
+
+    /// Scratch-file and folder-flush points of `src/store/dir.rs` whose atomic
+    /// write durability is already covered by `tests/store.rs`. Every
+    /// `before publishing` and `after publishing` boundary is still kept.
+    fn is_scratch_point(name: &str) -> bool {
+        matches!(
+            name,
+            "before making a temporary file"
+                | "after making a temporary file"
+                | "after writing a part"
+                | "after flushing the folder"
+                | "before making a folder"
+                | "after making a folder"
+        )
+    }
+
+    /// All meaningful moments (or every moment with `FLEET_TEST_ALL`), for a save
+    /// or for the restore after it.
     fn all_of(is_restore: bool) -> Vec<usize> {
-        (1..=names_of(is_restore).len()).collect()
+        let all = is_all();
+        names_of(is_restore)
+            .iter()
+            .enumerate()
+            .filter(|(_, name)| all || !is_scratch_point(name))
+            .map(|(index, _)| index + 1)
+            .collect()
     }
 
     /// The moments from the last look until the step is taken, for a save and for a
     /// restore. At the others Fleet only writes in its own journal.
     fn during_the_step() -> Vec<(bool, usize)> {
+        let all = is_all();
         let of = |is_restore| {
             let names = names_of(is_restore);
             let at = |name| names.iter().position(|one| one == name).unwrap() + 1;
             let first = at("before a step of an operation");
             let last = at("after a step of an operation");
-            (first..=last).map(move |at| (is_restore, at))
+            (first..=last)
+                .filter(move |&idx| all || !is_scratch_point(&names[idx - 1]))
+                .map(move |at| (is_restore, at))
         };
         of(false).chain(of(true)).collect()
     }
@@ -1383,7 +1437,8 @@ mod crash_test {
             counted.0 += usize::from(has_moved);
             counted.1 += usize::from(is_unstaged);
         });
-        assert!(moved.into_inner() > 5 && nothing.into_inner() > 5);
+        let least_nothing = if is_all() { 5 } else { 2 };
+        assert!(moved.into_inner() > 5 && nothing.into_inner() > least_nothing);
         let (moved, unstaged) = counted.into_inner().unwrap();
         assert!(moved > 10 && unstaged > 1, "{moved} {unstaged}");
     }

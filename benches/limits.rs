@@ -116,11 +116,12 @@ const GROUPS: [Group; 8] = [
 ];
 
 /// How often: what changes no skills folder, and what does. For `recovery` it is
-/// the least.
-const MANY: usize = 100;
-const FEW: usize = 30;
+/// the least. Under `tests/limits.rs` (`cfg!(test)`), smaller counts still test
+/// every percentile, limit, and check without running the full benchmark suite.
+const MANY: usize = if cfg!(test) { 10 } else { 100 };
+const FEW: usize = if cfg!(test) { 3 } else { 30 };
 /// For what takes five seconds each time. The limits are for every run then.
-const SLOW: usize = 10;
+const SLOW: usize = if cfg!(test) { 2 } else { 10 };
 
 fn main() {
     // The connection of `ssh` is this program again.
