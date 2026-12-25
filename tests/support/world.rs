@@ -286,22 +286,38 @@ pub fn stderr(out: &Output) -> String {
 /// time.
 pub fn snapshot(path: &Path) -> Vec<String> {
     let stat = fs::symlink_metadata(path).unwrap();
-    let (mut below, mut contents) = (Vec::new(), Vec::new());
-    if stat.is_symlink() {
-        contents = fs::read_link(path)
-            .unwrap()
-            .into_os_string()
-            .into_encoded_bytes();
+    let mut below = Vec::new();
+    let summary = if stat.is_symlink() {
+        let link = fs::read_link(path).unwrap().into_os_string();
+        format!("L:{:?}", link.into_encoded_bytes())
     } else if stat.is_file() {
-        // An inaccessible file is part of some tests.
-        contents = fs::read(path).unwrap_or_default();
-    } else if stat.is_dir() {
-        for entry in fs::read_dir(path).into_iter().flatten() {
-            below.extend(snapshot(&entry.unwrap().path()));
+        // Stream-hash file contents so large sparse files do not allocate
+        // hundreds of megabytes of Debug-formatted byte lists.
+        match fs::File::open(path) {
+            Ok(mut file) => {
+                use std::hash::Hasher as _;
+                let mut hash = std::collections::hash_map::DefaultHasher::new();
+                let mut buf = [0u8; 64 * 1024];
+                let mut len = 0u64;
+                while let Ok(count @ 1..) = std::io::Read::read(&mut file, &mut buf) {
+                    hash.write(&buf[..count]);
+                    len += count as u64;
+                }
+                format!("F:{len}:{:016x}", hash.finish())
+            }
+            // An inaccessible file is part of some tests.
+            Err(_) => "F:unreadable".to_owned(),
         }
-    }
+    } else {
+        if stat.is_dir() {
+            for entry in fs::read_dir(path).into_iter().flatten() {
+                below.extend(snapshot(&entry.unwrap().path()));
+            }
+        }
+        "D".to_owned()
+    };
     let (mode, time, nanos) = (stat.mode(), stat.mtime(), stat.mtime_nsec());
-    below.push(format!("{path:?} {mode:o} {time}.{nanos} {contents:?}"));
+    below.push(format!("{path:?} {mode:o} {time}.{nanos} {summary}"));
     below.sort();
     below
 }
@@ -315,4 +331,72 @@ pub fn force(folder: &Path, change: impl FnOnce()) {
     chmod(folder, 0o755);
     change();
     chmod(folder, 0o555);
+}
+
+/// Durable files and links under `root`, ignoring `.tmp-` and `.share-` scratch
+/// files whose atomic publishing is already covered by `tests/store.rs`.
+pub fn durable_state(root: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+    let mut items = Vec::new();
+    let mut stack = vec![root.to_owned()];
+    while let Some(folder) = stack.pop() {
+        for entry in fs::read_dir(&folder).into_iter().flatten().flatten() {
+            let name = entry.file_name();
+            let text = name.to_string_lossy();
+            if text.starts_with(".tmp-") || text.starts_with(".share-") {
+                continue;
+            }
+            let path = entry.path();
+            let Ok(stat) = fs::symlink_metadata(&path) else {
+                continue;
+            };
+            let rel = path.strip_prefix(root).unwrap().to_owned();
+            if stat.is_symlink() {
+                let target = fs::read_link(&path)
+                    .unwrap()
+                    .into_os_string()
+                    .into_encoded_bytes();
+                items.push((rel, target));
+            } else if stat.is_dir() {
+                items.push((rel, Vec::new()));
+                stack.push(path);
+            } else {
+                items.push((rel, fs::read(&path).unwrap_or_default()));
+            }
+        }
+    }
+    items.sort();
+    items
+}
+
+/// Runs `command` once with `FLEET_PAUSE_AT=1-` and returns every point with a
+/// distinct durable state under `root`, or every point when `FLEET_TEST_ALL` is set.
+pub fn pause_points(mut command: Command, root: &Path) -> Vec<usize> {
+    use std::collections::BTreeSet;
+    use std::io::{BufRead, BufReader, Write};
+    use std::process::Stdio;
+
+    let mut child = command
+        .env("FLEET_PAUSE_AT", "1-")
+        .env("FLEET_NO_FLUSH", "1")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    let stderr = BufReader::new(child.stderr.take().unwrap());
+    let is_all = std::env::var_os("FLEET_TEST_ALL").is_some();
+    let (mut seen, mut chosen, mut at) = (BTreeSet::new(), Vec::new(), 0usize);
+    for line in stderr.lines() {
+        if line.unwrap().starts_with("paused at: ") {
+            at += 1;
+            if is_all || seen.insert(durable_state(root)) {
+                chosen.push(at);
+            }
+            stdin.write_all(b"\n").unwrap();
+            stdin.flush().unwrap();
+        }
+    }
+    assert!(child.wait().unwrap().code().is_some());
+    chosen
 }

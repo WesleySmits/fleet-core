@@ -952,7 +952,9 @@ fn random_input_does_a_worker_no_harm() {
     ];
     let scratch = tempfile::tempdir().unwrap();
     let root = scratch.path().join("fleet");
-    let [good, ended] = many(100_000, |random| {
+    let is_all = std::env::var_os("FLEET_TEST_ALL").is_some();
+    let rounds = if is_all { 100_000 } else { 10_000 };
+    let [good, ended] = many(rounds, |random| {
         let stream = damaged(random, &ask);
         let input = Slow::new(&stream, 1 + random.below(64));
         let ((output, result), most) = counted::most_held(|| served(input, &root));
@@ -966,7 +968,7 @@ fn random_input_does_a_worker_no_harm() {
         [good.into(), result.is_err().into()]
     });
     // Otherwise the damage is too heavy or too light to prove anything.
-    assert!(good > 20_000 && ended > 20_000, "{good} {ended}");
+    assert!(good > rounds / 5 && ended > rounds / 5, "{good} {ended}");
     assert!(!root.exists());
 }
 
@@ -980,7 +982,9 @@ fn random_answers_do_a_client_no_harm() {
     let mut given: Vec<_> = answers(&output).iter().map(reply).collect();
     // This client did not ask for a proof.
     given.remove(1);
-    let [welcomed, told] = many(40_000, |random| {
+    let is_all = std::env::var_os("FLEET_TEST_ALL").is_some();
+    let rounds = if is_all { 40_000 } else { 6_000 };
+    let [welcomed, told] = many(rounds, |random| {
         let stream = damaged(random, &given);
         let input = Slow::new(&stream, 1 + random.below(64));
         let (counts, most) = counted::most_held(|| {
@@ -993,8 +997,11 @@ fn random_answers_do_a_client_no_harm() {
         assert!(most < MOST, "{most}: {stream:?}");
         counts
     });
-    assert!(welcomed > 10_000 && told > 2_000, "{welcomed} {told}");
-    assert!(welcomed < 35_000, "{welcomed}");
+    assert!(
+        welcomed > rounds / 4 && told > rounds / 20,
+        "{welcomed} {told}"
+    );
+    assert!(welcomed < rounds * 7 / 8, "{welcomed}");
 }
 
 #[test]

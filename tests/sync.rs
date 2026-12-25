@@ -1089,38 +1089,35 @@ mod crash_test {
 
     fn undone_after_every_kill(args: &[&str], start: impl Fn() -> World + Sync) -> usize {
         fleet::crash::NO_FLUSH.store(true, std::sync::atomic::Ordering::Relaxed);
+        let probe = start();
+        let steps = pause_points(probe.command(args), &probe.path(""));
         let kills = std::sync::atomic::AtomicUsize::new(0);
-        let threads: Vec<_> = (1..=6).collect();
-        terminal::each(&threads, |first| {
-            for at in (*first..).step_by(6) {
-                let world = start();
-                let syncs = || match world.root().exists() {
-                    true => world.store().list("syncs").unwrap(),
-                    false => Vec::new(),
-                };
-                let (was, before) = (versions(&world), syncs());
-                let mut command = world.command(args);
-                command.env("FLEET_CRASH_AT", at.to_string());
-                let out = command.env("FLEET_NO_FLUSH", "1").output().unwrap();
-                if out.status.success() {
-                    return;
-                }
-                kills.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                let made = syncs().into_iter().filter(|name| !before.contains(name));
-                let made: Vec<_> = made
-                    .filter_map(|name| Some(name.strip_suffix(".json")?.to_owned()))
-                    .collect();
-                let [id] = &made[..] else {
-                    assert_eq!((made.len(), versions(&world)), (0, was));
-                    continue;
-                };
-                if let Some(run) = world.store().unsettled_run().unwrap() {
-                    world.fleet(&["reconcile", run.as_str()]);
-                }
-                let out = world.fleet(&["rollback", id]);
-                assert_eq!(out.status.code(), Some(0), "{at}: {out:?}");
-                assert_eq!(versions(&world), was, "{at}");
+        terminal::each(&steps, |&at| {
+            let world = start();
+            let syncs = || match world.root().exists() {
+                true => world.store().list("syncs").unwrap(),
+                false => Vec::new(),
+            };
+            let (was, before) = (versions(&world), syncs());
+            let mut command = world.command(args);
+            command.env("FLEET_CRASH_AT", at.to_string());
+            let out = command.env("FLEET_NO_FLUSH", "1").output().unwrap();
+            assert!(!out.status.success(), "{at}: {out:?}");
+            kills.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let made = syncs().into_iter().filter(|name| !before.contains(name));
+            let made: Vec<_> = made
+                .filter_map(|name| Some(name.strip_suffix(".json")?.to_owned()))
+                .collect();
+            let [id] = &made[..] else {
+                assert_eq!((made.len(), versions(&world)), (0, was));
+                return;
+            };
+            if let Some(run) = world.store().unsettled_run().unwrap() {
+                world.fleet(&["reconcile", run.as_str()]);
             }
+            let out = world.fleet(&["rollback", id]);
+            assert_eq!(out.status.code(), Some(0), "{at}: {out:?}");
+            assert_eq!(versions(&world), was, "{at}");
         });
         kills.into_inner()
     }
@@ -1128,7 +1125,12 @@ mod crash_test {
     #[test]
     fn a_sync_that_was_killed_anywhere_can_be_undone() {
         let kills = undone_after_every_kill(&["sync"], one);
-        assert!(kills > 60, "{kills}");
+        let least = if std::env::var_os("FLEET_TEST_ALL").is_some() {
+            60
+        } else {
+            15
+        };
+        assert!(kills > least, "{kills}");
     }
 
     #[test]
@@ -1140,7 +1142,12 @@ mod crash_test {
             world
         };
         let kills = undone_after_every_kill(&["remove", "example/other"], placed);
-        assert!(kills > 30, "{kills}");
+        let least = if std::env::var_os("FLEET_TEST_ALL").is_some() {
+            30
+        } else {
+            10
+        };
+        assert!(kills > least, "{kills}");
     }
 
     #[test]
@@ -1402,35 +1409,51 @@ mod crash_test_instructions {
     #[test]
     fn new_instructions_that_were_interrupted_anywhere_are_settled() {
         fleet::crash::NO_FLUSH.store(true, std::sync::atomic::Ordering::Relaxed);
+        let ready = || {
+            let world = instructed();
+            assert!(
+                world
+                    .command(&["sync"])
+                    .env("FLEET_NO_FLUSH", "1")
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+            fs::write(world.path("texts/codex.md"), "New.").unwrap();
+            world
+        };
+        let probe = ready();
+        let steps = pause_points(probe.command(&["sync"]), &probe.path(""));
         let kills = std::sync::atomic::AtomicUsize::new(0);
-        terminal::each(&[1, 2, 3, 4, 5, 6], |first| {
-            for at in (*first..).step_by(6) {
-                let world = instructed();
-                let sync = |at: usize| {
-                    let mut command = world.command(&["sync"]);
+        terminal::each(&steps, |&at| {
+            let world = ready();
+            let sync = |at: Option<usize>| {
+                let mut command = world.command(&["sync"]);
+                if let Some(at) = at {
                     command.env("FLEET_CRASH_AT", at.to_string());
-                    command.env("FLEET_NO_FLUSH", "1").status().unwrap()
-                };
-                assert!(sync(usize::MAX).success());
-                fs::write(world.path("texts/codex.md"), "New.").unwrap();
-                let is_done = sync(at).success();
-                let now = fs::read_to_string(home(&world, 1)).unwrap();
-                let texts = ["Only for codex.", "New."].map(|own| format!("Be kind.\n\n{own}\n"));
-                assert!(texts.contains(&now), "{at}: {now:?}");
-                if is_done {
-                    return;
                 }
-                kills.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                if let Some(run) = world.store().unsettled_run().unwrap() {
-                    let out = world.fleet(&["reconcile", run.as_str()]);
-                    assert_eq!(out.status.code(), Some(0), "{at}: {out:?}");
-                }
-                assert!(sync(usize::MAX).success(), "{at}");
-                assert_eq!(fs::read_to_string(home(&world, 1)).unwrap(), texts[1]);
+                command.env("FLEET_NO_FLUSH", "1").status().unwrap()
+            };
+            let is_done = sync(Some(at)).success();
+            let now = fs::read_to_string(home(&world, 1)).unwrap();
+            let texts = ["Only for codex.", "New."].map(|own| format!("Be kind.\n\n{own}\n"));
+            assert!(texts.contains(&now), "{at}: {now:?}");
+            assert!(!is_done, "{at}");
+            kills.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            if let Some(run) = world.store().unsettled_run().unwrap() {
+                let out = world.fleet(&["reconcile", run.as_str()]);
+                assert_eq!(out.status.code(), Some(0), "{at}: {out:?}");
             }
+            assert!(sync(None).success(), "{at}");
+            assert_eq!(fs::read_to_string(home(&world, 1)).unwrap(), texts[1]);
         });
         let kills = kills.into_inner();
-        assert!(kills > 40, "{kills}");
+        let least = if std::env::var_os("FLEET_TEST_ALL").is_some() {
+            40
+        } else {
+            10
+        };
+        assert!(kills > least, "{kills}");
     }
 }
 

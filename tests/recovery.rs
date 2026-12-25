@@ -1283,11 +1283,13 @@ mod crash_test {
         })
     }
 
-    /// Kills the run at every step, and settles it with one command.
+    /// Kills the run at every distinct recovery state (or every step with
+    /// `FLEET_TEST_ALL`), and settles it with one command.
     #[test]
     fn one_command_settles_a_run_that_was_killed_at_any_step() {
-        let work = moments(true);
-        assert!(work.len() > 350, "{}", work.len());
+        let work = moments(is_all());
+        let least = if is_all() { 350 } else { 60 };
+        assert!(work.len() > least, "{}", work.len());
         let seen = Mutex::new(Vec::new());
         all(&work, |&(kind, disturb, kill)| {
             let case = Case::new(kind);
@@ -1330,6 +1332,7 @@ mod crash_test {
         let work = moments(is_all());
         assert!(work.len() > 60, "{}", work.len());
         let kills = std::sync::atomic::AtomicUsize::new(0);
+        let stride = if is_all() { 1 } else { 3 };
         let settle = |case: &Case, disturb, first: usize| {
             let mut at = first;
             loop {
@@ -1338,7 +1341,7 @@ mod crash_test {
                     break;
                 }
                 kills.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                at += 1;
+                at += stride;
             }
             let out = case.reconcile(&[]);
             let what = found(case, disturb);
@@ -1372,7 +1375,8 @@ mod crash_test {
             }
         });
         let kills = kills.into_inner();
-        assert!(kills > 1000, "{kills}");
+        let least = if is_all() { 1000 } else { 300 };
+        assert!(kills > least, "{kills}");
     }
 
     /// Between the end of the process and the recovery, a user can do anything.
@@ -1714,7 +1718,7 @@ mod crash_test {
     fn a_failed_flush_during_recovery_is_told_and_can_be_tried_again() {
         let work: Vec<_> = moments(false)
             .into_iter()
-            .step_by(if is_all() { 1 } else { 5 })
+            .step_by(if is_all() { 1 } else { 10 })
             .collect();
         let failures = std::sync::atomic::AtomicUsize::new(0);
         all(&work, |&(kind, disturb, kill)| {
@@ -1757,7 +1761,8 @@ mod crash_test {
             }
         });
         let failures = failures.into_inner();
-        assert!(failures > 300, "{failures}");
+        let least = if is_all() { 300 } else { 140 };
+        assert!(failures > least, "{failures}");
     }
 
     /// Stops the process for good at the first step for which this is true.

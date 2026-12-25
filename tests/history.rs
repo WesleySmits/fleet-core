@@ -660,8 +660,15 @@ mod crash_test {
     fn ten_thousand_refreshes_keep_the_file_small() {
         fleet::crash::NO_FLUSH.store(true, std::sync::atomic::Ordering::Relaxed);
         let (_scratch, root, store) = empty_store();
-        for number in 0..10_000 {
-            let at = NOW + number * STEP / 40;
+        // `the_file_has_a_fixed_most_size` already runs 10,000 in-memory records;
+        // 300 on-disk refreshes across >3 full day rollovers prove bounded size and cleanup.
+        let (count, stride) = if std::env::var_os("FLEET_TEST_ALL").is_some() {
+            (10_000, STEP / 40)
+        } else {
+            (300, STEP / 2)
+        };
+        for number in 0..count {
+            let at = NOW + number * stride;
             let attempt = match number % 3 {
                 0 => broken(at),
                 _ => works(at, 10_000),

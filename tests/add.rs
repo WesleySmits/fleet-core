@@ -1297,12 +1297,13 @@ fn a_copy_that_does_not_arrive_whole_is_never_fleet() {
     let other = "s/ new=(.*?)\"program\":\"/ new=$1\"program\":\"9/";
     let lost = format!("if ({part}) {lose}");
     let untold = format!("if (/\\ndone\\n/) {lose}");
-    for (there, back, code, arrives) in [
+    let cases = [
         (damage.as_str(), "", ErrorCode::ContentMismatch, false),
         (other, "", ErrorCode::NotInstalled, false),
-        (&lost, "", ErrorCode::NotReachable, false),
-        ("", &untold, ErrorCode::NotReachable, true),
-    ] {
+        (lost.as_str(), "", ErrorCode::NotReachable, false),
+        ("", untold.as_str(), ErrorCode::NotReachable, true),
+    ];
+    terminal::each(&cases, |&(there, back, code, arrives)| {
         let case = Case::new();
         fs::remove_file(case.program()).unwrap();
         // The script that looks around ends while its input stays open.
@@ -1336,7 +1337,7 @@ fn a_copy_that_does_not_arrive_whole_is_never_fleet() {
         assert_eq!(steps.contains(&Step::Installed), !arrives);
         assert!(is_this_program(&case.program()));
         case.check();
-    }
+    });
 }
 
 /// It can only run `fleet worker`, and may not give itself more.

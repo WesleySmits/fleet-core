@@ -1637,9 +1637,6 @@ fn a_file_with_another_text_in_the_folder_of_the_configuration_stays() {
 
 #[cfg(feature = "crash-test")]
 mod crash_test {
-    use std::collections::BTreeSet;
-    use std::io::{BufRead, BufReader, Write};
-    use std::process::Stdio;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use super::*;
@@ -1654,70 +1651,12 @@ mod crash_test {
         killed_anywhere(false);
     }
 
-    /// Durable files and links under `folder`, ignoring `.tmp-` and `.share-`
-    /// scratch files whose atomic publishing is already covered by `tests/store.rs`.
-    fn durable_state(root: &Path) -> Vec<(PathBuf, Vec<u8>)> {
-        let mut items = Vec::new();
-        let mut stack = vec![root.to_owned()];
-        while let Some(folder) = stack.pop() {
-            for entry in fs::read_dir(&folder).into_iter().flatten().flatten() {
-                let name = entry.file_name();
-                let text = name.to_string_lossy();
-                if text.starts_with(".tmp-") || text.starts_with(".share-") {
-                    continue;
-                }
-                let path = entry.path();
-                let Ok(stat) = fs::symlink_metadata(&path) else {
-                    continue;
-                };
-                let rel = path.strip_prefix(root).unwrap().to_owned();
-                if stat.is_symlink() {
-                    let target = fs::read_link(&path)
-                        .unwrap()
-                        .into_os_string()
-                        .into_encoded_bytes();
-                    items.push((rel, target));
-                } else if stat.is_dir() {
-                    items.push((rel, Vec::new()));
-                    stack.push(path);
-                } else {
-                    items.push((rel, fs::read(&path).unwrap_or_default()));
-                }
-            }
-        }
-        items.sort();
-        items
-    }
-
     /// Every point with a distinct durable state on disk, or every point if
     /// `FLEET_TEST_ALL` is set (like `tests/recovery.rs`).
     fn points(start: &impl Fn() -> Home) -> Vec<usize> {
         let home = start();
         let code = code_in(&home.command(&["share", "--json"]).output().unwrap());
-        let mut child = home
-            .command(&["share", "--yes", &code])
-            .env("FLEET_PAUSE_AT", "1-")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-        let mut stdin = child.stdin.take().unwrap();
-        let stderr = BufReader::new(child.stderr.take().unwrap());
-        let is_all = std::env::var_os("FLEET_TEST_ALL").is_some();
-        let (mut seen, mut chosen, mut at) = (BTreeSet::new(), Vec::new(), 0usize);
-        for line in stderr.lines() {
-            if line.unwrap().starts_with("paused at: ") {
-                at += 1;
-                if is_all || seen.insert(durable_state(&home.path)) {
-                    chosen.push(at);
-                }
-                stdin.write_all(b"\n").unwrap();
-                stdin.flush().unwrap();
-            }
-        }
-        assert!(child.wait().unwrap().code().is_some());
-        chosen
+        world::pause_points(home.command(&["share", "--yes", &code]), &home.path)
     }
 
     fn killed_anywhere(is_new: bool) {

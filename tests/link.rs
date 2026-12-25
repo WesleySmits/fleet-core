@@ -198,9 +198,16 @@ mod crash_test {
     /// later step something of another kind at one of them.
     #[test]
     fn at_no_moment_does_a_user_lose_anything() {
+        // Measure the real step count for each job first (including disturbed runs) so
+        // the two-act matrix does not spawn hundreds of unreachable step numbers.
         let mut cases = Vec::new();
         for job in ["exchange", "remove"] {
+            let mut max_steps = disturbed(folder().0.path(), job, &[]).2;
+            let mut singles = Vec::new();
             for first in 1..=12 {
+                if first > max_steps {
+                    break;
+                }
                 for name in ["note", "spare"] {
                     for kind in ["a file", "nothing"] {
                         let act = Act {
@@ -208,11 +215,30 @@ mod crash_test {
                             name,
                             kind,
                         };
-                        cases.push((job, vec![act]));
-                        for step in first..=12 {
+                        let (_, _, steps) = disturbed(folder().0.path(), job, &[act]);
+                        max_steps = max_steps.max(steps);
+                        singles.push(vec![act]);
+                    }
+                }
+            }
+            // Add a small margin so a second act that triggers an extra step is still
+            // reached; the assertion below guards against ever exceeding this bound.
+            let limit = (max_steps + 2).min(12);
+            for acts in singles {
+                cases.push((job, limit, acts));
+            }
+            for first in 1..=limit {
+                for name in ["note", "spare"] {
+                    for kind in ["a file", "nothing"] {
+                        let act = Act {
+                            step: first,
+                            name,
+                            kind,
+                        };
+                        for step in first..=limit {
                             for name in ["note", "spare"] {
                                 for kind in ["a folder", "a link", "nothing"] {
-                                    cases.push((job, vec![act, Act { step, name, kind }]));
+                                    cases.push((job, limit, vec![act, Act { step, name, kind }]));
                                 }
                             }
                         }
@@ -225,12 +251,15 @@ mod crash_test {
             for part in 0..6 {
                 let (cases, results) = (&cases, &results);
                 threads.spawn(move || {
-                    for (job, acts) in cases.iter().skip(part).step_by(6) {
+                    for (job, limit, acts) in cases.iter().skip(part).step_by(6) {
                         let (folder, dir) = folder();
                         let (result, done, steps) = disturbed(folder.path(), job, acts);
                         let case = format!("{job}, {acts:?} {done:?}: {result}");
                         let last = acts.last().unwrap().step;
-                        assert!(steps < 12, "{case}: {steps} steps");
+                        assert!(
+                            steps < 12 && steps <= *limit,
+                            "{case}: {steps} steps (limit {limit})"
+                        );
                         if last > steps {
                             continue;
                         }

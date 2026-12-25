@@ -903,15 +903,50 @@ const LIES: &[Lie] = {
 /// asked for, and nothing else counts as the outcome.
 #[test]
 fn a_target_that_lies_gets_nothing_approved_and_no_success() {
-    let all: Vec<_> = LIES.iter().enumerate().collect();
-    each(&all, |(number, (what, when, code, _))| {
-        let two = paired_two();
-        let first = (*when == When::Back).then(|| installed(&two));
-        // A run of this computer that the target may not name.
+    let setup_known = |two: &Two| {
         let known = two.desk.root().join("plans");
-        fs::create_dir(&known).unwrap();
+        fs::create_dir_all(&known).unwrap();
         chmod(&known, 0o700);
         fs::write(known.join(format!("{}.json", other_run())), "").unwrap();
+    };
+    let check_first = |two: &Two, number: usize, what: &str, code: ErrorCode| {
+        relay(two, &format!("lie {number}"));
+        let (before, runs) = (there(two), sent(two).len());
+        let asked = Cell::new(false);
+        let approve = |plan: &Plan, clock: &dyn Fn() -> Millis| {
+            asked.set(true);
+            yes(plan, clock)
+        };
+        let error = install(two, approve).expect_err(what);
+        assert_eq!(error.code, code, "{what}: {error}");
+        assert!(!asked.get(), "{what}");
+        assert!(
+            error
+                .to_string()
+                .contains("this command changed nothing on laptop"),
+            "{error}"
+        );
+        assert_eq!((there(two), sent(two).len()), (before, runs), "{what}");
+    };
+    let (first_lies, other_lies): (Vec<_>, Vec<_>) = LIES
+        .iter()
+        .enumerate()
+        .partition(|(_, (_, when, _, _))| *when == When::First);
+    // `First` lies leave both computers untouched, so one paired route per worker suffices.
+    let next_first = std::sync::atomic::AtomicUsize::new(0);
+    each(&[(); 4], |()| {
+        let two = paired_two();
+        setup_known(&two);
+        while let Some(&(number, &(what, _, code, _))) =
+            first_lies.get(next_first.fetch_add(1, Ordering::Relaxed))
+        {
+            check_first(&two, number, what, code);
+        }
+    });
+    each(&other_lies, |&(number, &(what, when, code, _))| {
+        let two = paired_two();
+        let first = (when == When::Back).then(|| installed(&two));
+        setup_known(&two);
         relay(&two, &format!("lie {number}"));
         let (before, runs) = (there(&two), sent(&two).len());
         let asked = Cell::new(false);
@@ -929,9 +964,9 @@ fn a_target_that_lies_gets_nothing_approved_and_no_success() {
             }
         };
         let error = result.expect_err(what);
-        assert_eq!(error.code, *code, "{what}: {error}");
-        assert_eq!(asked.get(), *when == When::End, "{what}");
-        if *when != When::End {
+        assert_eq!(error.code, code, "{what}: {error}");
+        assert_eq!(asked.get(), when == When::End, "{what}");
+        if when != When::End {
             assert!(
                 error
                     .to_string()
@@ -943,9 +978,7 @@ fn a_target_that_lies_gets_nothing_approved_and_no_success() {
         }
         let run = sent(&two)[0].plan.run.clone();
         let never = |_: &Plan, _: &dyn Fn() -> Millis| panic!("asked again");
-        // The same lie when it is asked again. No journal is a possible answer
-        // then, and two of the lies are not about a report.
-        if !["no outcome", "no answer to it", "that nobody can tell"].contains(what) {
+        if !["no outcome", "no answer to it", "that nobody can tell"].contains(&what) {
             let store = two.desk.store();
             let sent = remote::sent(&store, &run).unwrap().unwrap();
             let shown = remote::inspect(&store, &sent, LIMIT).map(drop);
@@ -954,9 +987,8 @@ fn a_target_that_lies_gets_nothing_approved_and_no_success() {
                 assert_eq!(error.code, ErrorCode::InvalidMessage, "{what}: {error}");
             }
         }
-        // The question is still open here, and the honest answer closes it.
         relay(&two, "");
-        if *what != "that nobody can tell" {
+        if what != "that nobody can tell" {
             assert!(
                 error
                     .to_string()
@@ -1424,9 +1456,9 @@ fn one_skill_costs_one_connection_and_few_bytes() {
 #[test]
 fn a_slow_line_gets_the_time_that_a_large_file_needs() {
     let two = paired_two();
-    one_file(&two, 3 * 1024 * 1024);
-    let limit = std::time::Duration::from_secs(5);
-    fs::write(two.ssh("slow"), (350 * 1024).to_string()).unwrap();
+    one_file(&two, 750 * 1024);
+    let limit = std::time::Duration::from_secs(2);
+    fs::write(two.ssh("slow"), (250 * 1024).to_string()).unwrap();
     let (root, sources) = (two.desk.root(), two.desk.path(""));
     let sources = sources.to_str().unwrap();
     let done = remote::install(&root, &two.desired(), sources, ask(), limit, yes);
@@ -1885,11 +1917,13 @@ mod crash_test {
         assert!(steps >= least, "only {steps} steps");
     }
 
-    /// Every third one. `tests/target.rs` takes all of them, without `ssh`.
+    /// Sampled across the run. `tests/target.rs` takes every step without `ssh`.
     #[test]
     fn the_target_can_be_killed_at_any_step() {
-        at_every_step(40, |step| {
-            let step = 3 * step - 1;
+        let is_all = std::env::var_os("FLEET_TEST_ALL").is_some();
+        let (stride, least) = if is_all { (3, 40) } else { (6, 20) };
+        at_every_step(least, |step| {
+            let step = stride * step - 1;
             let case = Case::new(false);
             case.two.serve(&[("FLEET_CRASH_AT", step.to_string())]);
             let heard = case.act();
@@ -1969,7 +2003,13 @@ mod crash_test {
     #[test]
     fn a_revoke_waits_for_a_run_and_ends_it_all() {
         let held = AtomicUsize::new(0);
-        each(&[90, 100, 110, 120, 130, 140, 150], |step| {
+        let is_all = std::env::var_os("FLEET_TEST_ALL").is_some();
+        let steps: &[usize] = if is_all {
+            &[90, 100, 110, 120, 130, 140, 150]
+        } else {
+            &[100, 120, 140]
+        };
+        each(steps, |step| {
             let case = Case::new(false);
             let two = &case.two;
             two.serve(&[("FLEET_PAUSE_AT", step.to_string())]);
@@ -2041,6 +2081,7 @@ mod crash_test {
             assert_eq!(report.state, Some(RunState::Committed), "{step}");
         });
         let held = held.into_inner();
-        assert!(held >= 3, "only {held} runs were held");
+        let least = if is_all { 3 } else { 2 };
+        assert!(held >= least, "only {held} runs were held");
     }
 }

@@ -21,10 +21,13 @@ env:
   RUSTFLAGS: -D warnings
 
 jobs:
-  linux:
+  # Always run cheap secret/install checks and skip Rust jobs on docs-only PRs.
+  scan:
     if: ${{ !github.event.pull_request.draft }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 5
+    outputs:
+      code_changed: ${{ steps.changes.outputs.code_changed }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -36,6 +39,31 @@ jobs:
       - run: ci/scan-test.sh
       - run: ci/scan.sh
       - run: ci/install-test.sh
+      - name: Detect whether Rust or CI files changed
+        id: changes
+        run: |
+          base="${{ github.event.pull_request.base.sha }}"
+          if files=$(git diff --name-only "$base...HEAD" 2>/dev/null) && [ -n "$files" ]; then
+            non_docs=$(printf '%s\n' "$files" | grep -Ev '^(.+\.md|docs/.*|LICENSE.*|\.gitignore)$' || true)
+            if [ -n "$non_docs" ]; then
+              echo "code_changed=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "code_changed=false" >> "$GITHUB_OUTPUT"
+            fi
+          else
+            echo "code_changed=true" >> "$GITHUB_OUTPUT"
+          fi
+
+  lint-and-release:
+    needs: scan
+    if: ${{ !github.event.pull_request.draft && needs.scan.outputs.code_changed == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: ci/deps.sh
       - run: cargo fmt --check
@@ -43,19 +71,6 @@ jobs:
       - run: cargo clippy --locked --all-targets --features crash-test
       - run: ci/quality.sh
       - run: ci/sshd.sh
-      - name: Install cargo-nextest
-        run: |
-          curl -LsSf https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-0.9.154/cargo-nextest-0.9.154-x86_64-unknown-linux-gnu.tar.gz |
-            tar zxf - -C ~/.cargo/bin
-      - run: cargo nextest run --locked --no-fail-fast
-      - name: Data is flushed in the right order
-        run: |
-          sudo apt-get install -qq -y strace >/dev/null
-          cargo test --locked --test store -- --ignored
-      - name: The worker starts nothing and writes nothing
-        run: cargo test --locked --test worker -- --ignored
-      - name: The program gives up after half a minute of silence
-        run: cargo test --locked --test pairing -- --ignored
       - run: cargo build --locked --release
       - name: A release contains no crash points
         run: |
@@ -71,11 +86,11 @@ jobs:
           ldd root/fleet | grep -o '/[^ ]*' | xargs -I{} cp --parents -L {} root/
           sudo unshare --net env -i /usr/sbin/chroot root /fleet version
 
-  # Beside the rest, because stopping at every step takes the longest.
-  linux-crash:
-    if: ${{ !github.event.pull_request.draft }}
+  linux-tests:
+    needs: scan
+    if: ${{ !github.event.pull_request.draft && needs.scan.outputs.code_changed == 'true' }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -87,4 +102,47 @@ jobs:
         run: |
           curl -LsSf https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-0.9.154/cargo-nextest-0.9.154-x86_64-unknown-linux-gnu.tar.gz |
             tar zxf - -C ~/.cargo/bin
-      - run: FLEET_FAST_MEASURE=1 cargo nextest run --locked --no-fail-fast --features crash-test -E 'test(/crash_test/)'
+      - name: Storage and status tests with real flushes and timing
+        run: |
+          cargo nextest run --locked --no-fail-fast --features crash-test \
+            -E 'not test(/crash_test/) and (binary(store) or binary(journal) or binary(packages) or binary(status))'
+      - name: Remaining tests without redundant flushes or 1s CPU sleeps
+        run: |
+          FLEET_NO_FLUSH=1 FLEET_FAST_MEASURE=1 cargo nextest run --locked --no-fail-fast --features crash-test \
+            -E 'not test(/crash_test/) and not binary(store) and not binary(journal) and not binary(packages) and not binary(status)'
+      - name: Without crash-test nothing can kill the program
+        run: cargo test --locked --test store -- --exact without_the_feature_nothing_can_kill_the_program
+      - name: Data is flushed in the right order
+        run: |
+          sudo apt-get install -qq -y strace >/dev/null
+          cargo test --locked --features crash-test --test store -- --ignored
+      - name: The worker starts nothing and writes nothing
+        run: cargo test --locked --features crash-test --test worker -- --ignored
+      - name: The program gives up after half a minute of silence
+        run: cargo test --locked --features crash-test --test pairing -- --ignored
+
+  # Beside the rest, because stopping at every step takes the longest.
+  linux-crash:
+    needs: scan
+    if: ${{ !github.event.pull_request.draft && needs.scan.outputs.code_changed == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: ci/sshd.sh
+      - name: Install cargo-nextest
+        run: |
+          curl -LsSf https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-0.9.154/cargo-nextest-0.9.154-x86_64-unknown-linux-gnu.tar.gz |
+            tar zxf - -C ~/.cargo/bin
+      - name: Storage crash tests with real flushes
+        run: |
+          cargo nextest run --locked --no-fail-fast --features crash-test \
+            -E 'test(/crash_test/) and (binary(store) or binary(journal) or binary(packages))'
+      - name: Higher-level crash tests without redundant flushes
+        run: |
+          FLEET_NO_FLUSH=1 FLEET_FAST_MEASURE=1 cargo nextest run --locked --no-fail-fast --features crash-test \
+            -E 'test(/crash_test/) and not binary(store) and not binary(journal) and not binary(packages)'
