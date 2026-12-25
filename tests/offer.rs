@@ -26,7 +26,7 @@ use fleet::contract::{decode, digest, encode};
 use fleet::error::{Error, ErrorCode};
 use fleet::measure::clock;
 use fleet::model::*;
-use fleet::pair::{self, Invitation, Invited, Offered, Present, Revoked};
+use fleet::pair::{self, Invitation, Invited, Machine, Offered, Present, Revoked};
 use fleet::worker::{Client, Reply, Request, Welcome, serve};
 use talk::*;
 use terminal::{Done, Terminal, contains, names};
@@ -1071,10 +1071,21 @@ fn invited(one: &One, line: &[u8]) -> Output {
     out
 }
 
+/// As `laptop` is at this moment.
+fn machine(one: &One) -> Machine {
+    let bytes = fs::read(one.laptop.root().join("identity.json")).ok();
+    let identity = bytes.map(|bytes| decode::<Identity>(&bytes).unwrap());
+    Machine {
+        installation: identity.map(|identity| identity.instance),
+        boot: fleet::measure::about::boot().unwrap(),
+    }
+}
+
 fn invitation(one: &One) -> Invitation {
     let path = |below: &str| one.laptop.path(below).to_str().unwrap().to_owned();
     let codex = "codex".parse::<ProductId>().unwrap();
     Invitation {
+        machine: machine(one),
         target: id(),
         owner: "alice".parse().unwrap(),
         products: [(codex.clone(), path("private/.agents/skills"))].into(),
@@ -1119,8 +1130,39 @@ fn a_controller_that_is_logged_in_asks_for_an_offer_itself() {
         assert_eq!(one.laptop.state(), before);
         assert!(!one.laptop.path("private/more").exists());
     }
+    // Another computer with the same name, a copy of its disk, and one that started again.
+    let here = machine(&one);
+    let number = InstanceId::from_random([1; 16]);
+    let more = one.laptop.path("private/more");
+    let known = Present::Pairing(first.clone());
+    for (installation, boot, replaces, code) in [
+        (Some(number), &*here.boot, &known, ErrorCode::WrongTarget),
+        (
+            here.installation.clone(),
+            "another",
+            &known,
+            ErrorCode::WrongTarget,
+        ),
+        (None, "another", &known, ErrorCode::WrongTarget),
+        // The same one, and somebody paired it for the first time since then.
+        (None, &here.boot, &Present::Nothing, ErrorCode::Busy),
+    ] {
+        let mut wanted = invitation(&one);
+        wanted.replaces = replaces.clone();
+        let folder = more.to_str().unwrap().to_owned();
+        wanted.products.insert("other".parse().unwrap(), folder);
+        wanted.machine = Machine {
+            installation,
+            boot: boot.to_owned(),
+        };
+        let out = invited(&one, &encode(&wanted).unwrap());
+        let error = decode::<Error>(&out.stdout).unwrap();
+        assert_eq!(error.code, code, "{error}");
+        assert_eq!(one.laptop.state(), before);
+        assert!(!more.exists());
+    }
     // It works until the new one does.
-    let mut wanted = wanted;
+    let mut wanted = invitation(&one);
     wanted.replaces = Present::Pairing(first.clone());
     let out = invited(&one, &encode(&wanted).unwrap());
     let answer: Invited = decode(&out.stdout).unwrap();

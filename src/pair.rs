@@ -18,7 +18,7 @@ use crate::plan::{Places, claim_identity, identity, random, read_identity, real_
 use crate::store::Store;
 use crate::version::platform;
 
-pub use invite::{Invitation, Invited, Present, invite};
+pub use invite::{Invitation, Invited, Machine, Present, invite};
 
 const OFFER: &str = "offer.json";
 const PAIRING: &str = "pairing.json";

@@ -10,9 +10,11 @@ use serde::{Deserialize, Serialize};
 use super::{PAIRING, offer_if, prepare};
 use crate::contract::{Message, Version, decode};
 use crate::error::{Error, ErrorCode};
+use crate::measure::about::boot;
 use crate::model::{
-    Change, Code, Enrolment, Millis, OwnerId, Pairing, PairingId, ProductId, TargetId,
+    Change, Code, Enrolment, InstanceId, Millis, OwnerId, Pairing, PairingId, ProductId, TargetId,
 };
+use crate::plan::read_identity;
 use crate::store::{Store, dir};
 
 /// What is known about the pairing of a target with whichever controller.
@@ -24,10 +26,32 @@ pub enum Present {
     Pairing(PairingId),
 }
 
+/// What tells one computer from another that answers to the same name.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Machine {
+    /// That of Fleet there, if it had one. A computer with a copy of the disk has the same.
+    pub installation: Option<InstanceId>,
+    /// Another one each time that the computer starts.
+    pub boot: String,
+}
+
+impl Machine {
+    /// Fleet can have got its ID since somebody looked.
+    fn is_here(&self, root: &Path) -> Result<bool, Error> {
+        let known = Store::open_existing(root)?.map(|store| read_identity(&store));
+        let identity = known.transpose()?.flatten();
+        let is_same = |id: &InstanceId| identity.is_some_and(|here| here.instance == *id);
+        Ok(self.boot == boot()? && self.installation.as_ref().is_none_or(is_same))
+    }
+}
+
 /// What a controller asks for, after somebody said yes to it over there.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Invitation {
+    /// The computer that somebody said yes to. No other one makes an offer.
+    pub machine: Machine,
     pub target: TargetId,
     pub owner: OwnerId,
     /// The skills folders. One that does not exist is made.
@@ -75,7 +99,12 @@ pub fn invite(
                        offered; look again";
         Err(Error::new(ErrorCode::Busy, message))
     };
-    // Also before anything is made here.
+    // Both before anything is made here.
+    if !wanted.machine.is_here(root)? {
+        let message = "this is another computer than the one that somebody said yes to, or it \
+                       started again since then, so nothing was changed here";
+        return Err(Error::new(ErrorCode::WrongTarget, message));
+    }
     is_expected(Store::open_existing(root)?.as_ref())?;
     for (name, folder) in &wanted.products {
         let refuse = |code, reason| Err(Error::new(code, format!("{name}: {reason}: {folder}")));
