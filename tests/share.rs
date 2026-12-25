@@ -1545,18 +1545,28 @@ fn a_file_with_another_text_in_the_folder_of_the_configuration_stays() {
 
 #[cfg(feature = "crash-test")]
 #[test]
-fn one_that_was_killed_anywhere_is_finished_by_the_next() {
+fn the_first_one_that_was_killed_anywhere_is_finished_by_the_next() {
+    killed_anywhere(true);
+}
+
+#[cfg(feature = "crash-test")]
+#[test]
+fn a_later_one_that_was_killed_anywhere_is_finished_by_the_next() {
+    killed_anywhere(false);
+}
+
+#[cfg(feature = "crash-test")]
+fn killed_anywhere(is_new: bool) {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    // With a configuration and without one.
-    let start: fn(bool) -> Home = |is_new| {
+    let start = || {
         let home = match is_new {
             true => Home::with(&[CLAUDE, CODEX, ".codex", ".gemini"]),
             false => configured(),
         };
-        // The tools have a folder, a link, nothing, and no place for it.
+        // The tools have a folder, a link, and no place for it. The skill of Fleet is
+        // nowhere yet.
         home.skill(CLAUDE, "extra", "Extra.\n");
-        home.skill(CODEX, "notes", "One.\n");
         symlink(home.at(CLAUDE).join("extra"), home.at(CODEX).join("extra")).unwrap();
         fs::write(home.at(OWN_FILES[1]), "Be kind.").unwrap();
         home
@@ -1565,75 +1575,83 @@ fn one_that_was_killed_anywhere_is_finished_by_the_next() {
         let mut command = home.command(args);
         command.env("FLEET_NO_FLUSH", "1").output().unwrap()
     };
-    for is_new in [true, false] {
-        let kills = AtomicUsize::new(0);
-        terminal::each(&[1, 2, 3, 4, 5, 6, 7, 8], |first| {
-            for at in (*first..).step_by(8) {
-                let home = start(is_new);
-                let was = home.items();
-                let old = (!is_new).then(|| home.config());
-                let ours = || Some(("Be kind.".to_owned(), true));
-                let ask = || run(&home, &["share", "--json"]);
-                let code = code_in(&ask());
-                let mut command = home.command(&["share", "--yes", &code]);
-                command.env("FLEET_CRASH_AT", at.to_string());
-                let out = command.env("FLEET_NO_FLUSH", "1").output().unwrap();
-                if out.status.code().is_some() {
-                    return;
-                }
-                kills.fetch_add(1, Ordering::Relaxed);
-                // What is there is the old configuration or a new one that is right.
-                let check = run(&home, &["config", "check"]);
-                let now = home
-                    .at(".config/fleet/fleet.toml")
-                    .exists()
-                    .then(|| home.config());
-                if now == old {
-                    same(&home.items(), &was);
-                } else {
-                    assert_eq!(check.status.code(), Some(0), "{at}: {check:?}");
-                }
-
-                let is_done = |tool| {
-                    let has_text = read_by_tools(&home)[..2] == [ours(), ours()];
-                    has_text && home.placed(tool).contains(&"extra".into())
-                };
-                let asked = ask();
-                if asked.status.code() == Some(4) {
-                    run(&home, &["share", "--yes", &code_in(&asked)]);
-                }
-                assert!(is_done(CLAUDE) && is_done(CODEX), "{at}");
-                for tool in [CLAUDE, CODEX] {
-                    let text = fs::read_to_string(home.at(tool).join("fleet/SKILL.md"));
-                    assert_eq!(text.unwrap(), FLEET_SKILL, "{at}");
-                }
-                // A file that was being written can stay behind, under a name of its own.
-                let is_left =
-                    |name: &String| [".tmp-", ".share-"].iter().any(|s| name.starts_with(s));
-                let mut folder = names(&home.at(".config/fleet"));
-                folder.retain(|name| !is_left(name));
-                let expected = ["fleet.lock", "fleet.toml", "instructions", "skills"];
-                assert_eq!(folder, expected, "{at}");
-                // Every sync that there was is undone. One that has to wait for a later one is
-                // refused, and has its turn after that. A rollback leaves a record too: that is
-                // not one to undo.
-                let mut syncs = names(&home.at("state/syncs"));
-                syncs.retain(|name| !is_left(name));
-                for _ in 0..syncs.len() {
-                    syncs.retain(|id| {
-                        let id = id.trim_end_matches(".json");
-                        run(&home, &["rollback", id]).status.code() != Some(0)
-                    });
-                }
-                assert!(syncs.is_empty(), "{at}: {syncs:?}");
-                let now = home.items();
-                let gone: Vec<_> = was.iter().filter(|item| !now.contains(item)).collect();
-                assert!(gone.is_empty(), "{at}: {gone:?}");
-                let theirs = Some(("Be kind.".to_owned(), false));
-                assert_eq!(read_by_tools(&home)[..2], [None, theirs], "{at}");
+    let kills = AtomicUsize::new(0);
+    let next = AtomicUsize::new(1);
+    // Each takes the next step that nobody has yet, until there is none.
+    terminal::each(&[(); 6], |()| {
+        loop {
+            let at = next.fetch_add(1, Ordering::Relaxed);
+            let home = start();
+            let was = home.items();
+            let old = (!is_new).then(|| home.config());
+            let ours = || Some(("Be kind.".to_owned(), true));
+            let ask = || run(&home, &["share", "--json"]);
+            let code = code_in(&ask());
+            let mut command = home.command(&["share", "--yes", &code]);
+            command.env("FLEET_CRASH_AT", at.to_string());
+            let out = command.env("FLEET_NO_FLUSH", "1").output().unwrap();
+            if out.status.code().is_some() {
+                return;
             }
-        });
-        let kills = kills.into_inner();
-        assert!(kills > 80, "{kills}");
-    }
+            kills.fetch_add(1, Ordering::Relaxed);
+            // What is there is the old configuration or a new one that is right.
+            let check = run(&home, &["config", "check"]);
+            let now = home
+                .at(".config/fleet/fleet.toml")
+                .exists()
+                .then(|| home.config());
+            if now == old {
+                same(&home.items(), &was);
+            } else {
+                assert_eq!(check.status.code(), Some(0), "{at}: {check:?}");
+            }
+
+            let is_done = |tool| {
+                let has_text = read_by_tools(&home)[..2] == [ours(), ours()];
+                has_text && home.placed(tool).contains(&"extra".into())
+            };
+            let asked = ask();
+            if asked.status.code() == Some(4) {
+                run(&home, &["share", "--yes", &code_in(&asked)]);
+            }
+            assert!(is_done(CLAUDE) && is_done(CODEX), "{at}");
+            for tool in [CLAUDE, CODEX] {
+                let text = fs::read_to_string(home.at(tool).join("fleet/SKILL.md"));
+                assert_eq!(text.unwrap(), FLEET_SKILL, "{at}");
+            }
+            // A file that was being written can stay behind, under a name of its own.
+            let is_left = |name: &String| [".tmp-", ".share-"].iter().any(|s| name.starts_with(s));
+            let mut folder = names(&home.at(".config/fleet"));
+            folder.retain(|name| !is_left(name));
+            let expected = ["fleet.lock", "fleet.toml", "instructions", "skills"];
+            assert_eq!(folder, expected, "{at}");
+            // Every sync that there was is undone. One that has to wait for a later one is
+            // refused, and has its turn after that. A rollback leaves a record too: that is
+            // not one to undo.
+            let mut syncs = names(&home.at("state/syncs"));
+            syncs.retain(|name| !is_left(name));
+            // Most of the time the last one goes first.
+            let made = |id: &String| {
+                fs::metadata(home.at("state/syncs").join(id))
+                    .unwrap()
+                    .modified()
+                    .unwrap()
+            };
+            syncs.sort_by_key(|id| std::cmp::Reverse(made(id)));
+            for _ in 0..syncs.len() {
+                syncs.retain(|id| {
+                    let id = id.trim_end_matches(".json");
+                    run(&home, &["rollback", id]).status.code() != Some(0)
+                });
+            }
+            assert!(syncs.is_empty(), "{at}: {syncs:?}");
+            let now = home.items();
+            let gone: Vec<_> = was.iter().filter(|item| !now.contains(item)).collect();
+            assert!(gone.is_empty(), "{at}: {gone:?}");
+            let theirs = Some(("Be kind.".to_owned(), false));
+            assert_eq!(read_by_tools(&home)[..2], [None, theirs], "{at}");
+        }
+    });
+    let kills = kills.into_inner();
+    assert!(kills > 80, "{kills}");
 }
