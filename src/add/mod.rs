@@ -18,7 +18,9 @@ pub use look::{Facts, Place, Program, Seen};
 use crate::config::{self, Draft, Drafted, Entry, Location, extend};
 use crate::contract::{Message, decode, encode};
 use crate::error::{Error, ErrorCode, quoted};
-use crate::model::{Change, Desired, DesiredTarget, Platform, ProductId, Route, TargetId};
+use crate::model::{
+    Change, Desired, DesiredTarget, Digest, Platform, ProductId, RelativePath, Route, TargetId,
+};
 use crate::pair::{Invitation, Invited, Present};
 use crate::plan::is_here;
 use crate::products::to_look_for;
@@ -68,6 +70,8 @@ pub struct Plan {
     pub is_new: bool,
     /// The products that the configuration does not have yet.
     pub products: BTreeMap<ProductId, String>,
+    /// The files for general instructions that the configuration does not have yet.
+    pub instructions: BTreeMap<ProductId, String>,
     /// If the configuration has to change.
     draft: Option<Box<Draft>>,
     /// As it will be.
@@ -151,14 +155,21 @@ pub fn plan(
     }
     let files = files(known.map(|(_, target)| target), &seen, &folders);
 
+    let texts = texts(
+        local.map(|(_, target)| target),
+        known.map(|(_, target)| target),
+        &files,
+    );
+
     let is_new = known.is_none();
-    let draft = match is_new || !new.is_empty() {
+    let draft = match is_new || !new.is_empty() || !texts.is_empty() {
         true => Some(draft(
             location,
             &Entry {
                 target: &target,
                 is_new: is_new.then_some((platform, &route)),
                 products: &new,
+                instructions: parts(local.map(|(_, target)| target), &texts),
                 like: local.map(|(id, _)| id),
             },
             tell,
@@ -176,6 +187,7 @@ pub fn plan(
         seen,
         is_new,
         products: new,
+        instructions: texts,
         draft,
         desired,
     };
@@ -458,6 +470,35 @@ fn files(
     files
 }
 
+/// The files that get the same general instructions as this computer has: of every product
+/// that has them here and not there.
+fn texts(
+    local: Option<&DesiredTarget>,
+    known: Option<&DesiredTarget>,
+    files: &BTreeMap<ProductId, String>,
+) -> BTreeMap<ProductId, String> {
+    let has = |target: Option<&DesiredTarget>, name| {
+        target.is_some_and(|target| target.instructions.contains_key(name))
+    };
+    let new = files
+        .iter()
+        .filter(|(name, _)| has(local, name) && !has(known, name));
+    new.map(|(name, file)| (name.clone(), file.clone()))
+        .collect()
+}
+
+/// The file for each of these, with the parts that this computer has.
+fn parts<'a>(
+    local: Option<&'a DesiredTarget>,
+    files: &'a BTreeMap<ProductId, String>,
+) -> BTreeMap<&'a ProductId, (&'a str, &'a [RelativePath])> {
+    let own = |name| Some(local?.instructions.get(name)?.parts.as_slice());
+    let files = files.iter();
+    files
+        .filter_map(|(name, file)| Some((name, (file.as_str(), own(name)?))))
+        .collect()
+}
+
 fn draft(
     location: &Location,
     entry: &Entry<'_>,
@@ -546,6 +587,8 @@ impl Plan {
     /// All that a yes to this is for. A text for people leaves some of it out.
     pub fn whole(&self) -> impl Serialize {
         let (seen, target) = (&self.seen, &self.desired.targets[&self.target]);
+        let texts = target.instructions.iter();
+        let texts = texts.map(|(name, it)| (name, &it.file, Digest::of(it.text.as_bytes())));
         (
             (
                 &self.target,
@@ -554,6 +597,7 @@ impl Plan {
                 &target.products,
             ),
             (&target.skills, &target.extra),
+            texts.collect::<Vec<_>>(),
             (&seen.id, &seen.facts, &seen.path, &seen.program),
             (&seen.identity, &seen.controller),
             self.pairing.as_ref().map(|pairing| &pairing.invitation),

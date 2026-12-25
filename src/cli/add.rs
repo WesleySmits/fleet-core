@@ -144,24 +144,35 @@ fn question(plan: &Plan, location: &Location) -> Text {
             );
         }
     }
-    if plan.is_new || !plan.products.is_empty() {
-        let what = match plan.is_new {
-            true => format!("{id} with these tools"),
-            false => format!("these tools of {id}"),
-        };
-        let _ = write!(
+    if plan.is_new || !plan.products.is_empty() || !plan.instructions.is_empty() {
+        let _ = writeln!(
             text,
-            "\nNew in the configuration {}, at its end: {what}\n{}",
-            quoted(&location.path),
-            pair::listed(&plan.products)
+            "\nNew in the configuration {}, at its end:",
+            quoted(&location.path)
         );
+        if plan.is_new || !plan.products.is_empty() {
+            let _ = write!(
+                text,
+                "  - {id} with these tools:\n{}",
+                pair::listed(&plan.products)
+            );
+        }
         if plan.is_new && plan.products.is_empty() {
             text += "      none was found, so no skill goes there\n";
+        }
+        if !plan.instructions.is_empty() {
+            let _ = write!(
+                text,
+                "  - the general instructions of these tools, with the same parts as on this \
+                 computer:\n{}",
+                pair::listed(&plan.instructions)
+            );
         }
         for (one, other) in &plan.seen.doubles {
             let _ = writeln!(text, "      {one} uses the same folder as {other}");
         }
-        text += "After that, the skills of the configuration are placed there.\n";
+        text += "After that, what the configuration has for it is placed there. What is there\n\
+                 already and is exactly the same is taken over, and anything else stays.\n";
     }
     text
 }

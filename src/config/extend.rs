@@ -1,14 +1,14 @@
 //! Adds a target, or products to one, at the end of `fleet.toml`. Every byte that is there
 //! already stays as it is.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::path::Path;
 
 use super::pin::{Edits, write};
 use super::{File, LOCK_FILE, Location, check, check_size, config_in, parse, read, read_text};
 use crate::error::{Error, ErrorCode};
-use crate::model::{Desired, Platform, ProductId, Route, TargetId};
+use crate::model::{Desired, Platform, ProductId, RelativePath, Route, TargetId};
 
 /// What has to come in the configuration.
 pub struct Entry<'a> {
@@ -17,6 +17,8 @@ pub struct Entry<'a> {
     pub is_new: Option<(Platform, &'a Route)>,
     /// The new products with their skills folders.
     pub products: &'a BTreeMap<ProductId, String>,
+    /// The products that get general instructions: the file for them, and their parts.
+    pub instructions: BTreeMap<&'a ProductId, (&'a str, &'a [RelativePath])>,
     /// The new target, or the new products, get the profiles that this one has.
     pub like: Option<&'a TargetId>,
 }
@@ -64,8 +66,13 @@ pub fn extend(location: &Location, entry: &Entry<'_>) -> Result<Drafted, Error> 
     let is_right = |desired: &Desired| {
         desired.targets.get(entry.target).is_some_and(|target| {
             let has = |(name, folder)| target.products.get(name) == Some(folder);
+            let reads = |(name, (file, parts)): (&&ProductId, &(&str, &[RelativePath]))| {
+                let text = target.instructions.get(*name);
+                text.is_some_and(|text| text.file == *file && text.parts == *parts)
+            };
             let is_new = entry.is_new.map(|(_, route)| route);
             entry.products.iter().all(has)
+                && entry.instructions.iter().all(reads)
                 && is_new.is_none_or(|it| target.route.as_ref() == Some(it))
         })
     };
@@ -126,17 +133,28 @@ fn lines(entry: &Entry<'_>, config: Option<&parse::Config>) -> String {
         }
         let _ = writeln!(text, "profiles = [{}]", list(&profiles));
     }
-    for (name, folder) in entry.products {
-        if !text.is_empty() {
-            text.push('\n');
+    let names = entry
+        .products
+        .keys()
+        .chain(entry.instructions.keys().copied());
+    for name in names.collect::<BTreeSet<_>>() {
+        if let Some(folder) = entry.products.get(name) {
+            let folder = quote(folder);
+            let _ = writeln!(text, "\n[targets.{id}.products.{name}]\nskills = {folder}");
+            if let Some(own) = extra.get(name) {
+                let _ = writeln!(text, "profiles = [{}]", list(own));
+            }
         }
-        let folder = quote(folder);
-        let _ = writeln!(text, "[targets.{id}.products.{name}]\nskills = {folder}");
-        if let Some(own) = extra.get(name) {
-            let _ = writeln!(text, "profiles = [{}]", list(own));
+        if let Some((file, parts)) = entry.instructions.get(name) {
+            let parts: Vec<_> = parts.iter().map(RelativePath::as_str).collect();
+            let (file, parts) = (quote(file), list(&parts));
+            let _ = writeln!(
+                text,
+                "\n[targets.{id}.products.{name}.instructions]\nfile = {file}\nparts = [{parts}]"
+            );
         }
     }
-    text
+    text.trim_start().to_owned()
 }
 
 fn list(names: &[&str]) -> String {

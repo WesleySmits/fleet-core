@@ -13,10 +13,10 @@ fleet add alice@laptop.example.com
 Give what you would type after `ssh`. Fleet looks what is there and changes nothing. Then it shows which computer it is, which tools with an AI agent it has, what this computer may do there from then on, and what comes in your configuration. After one `yes` it:
 
 1. pairs both computers. Nobody sees or types a code
-2. adds the target to the end of `fleet.toml`, and leaves every other byte of it alone. The new target gets the profiles that this computer has
-3. places the skills there, as `fleet sync --target laptop` does
+2. adds the target to the end of `fleet.toml`, and leaves every other byte of it alone. The new target gets the profiles that this computer has, and the same [general instructions](configuration.md#general-instructions) for each tool that has them here
+3. places the skills and instructions there, as `fleet sync --target laptop --same` does. What is there already is taken over only if it is [exactly the same](sync.md#take-over-what-is-exactly-the-same), and anything else stays
 
-An agent can [pass on your yes](operations.md#pass-on-a-yes) with `--yes CODE`. The code is for that computer, user and home folder, the tools and folders, everything that it allows, and the profiles that go there. If one of these changes, it is worth nothing.
+An agent can [pass on your yes](operations.md#pass-on-a-yes) with `--yes CODE`. The code is for that computer, user and home folder, the tools and folders, everything that it allows, and the profiles and instructions that go there. If one of these changes, it is worth nothing.
 
 | Option | For |
 |---|---|
@@ -24,7 +24,7 @@ An agent can [pass on your yes](operations.md#pass-on-a-yes) with `--yes CODE`. 
 | `--ssh-config FILE` | A route with its own SSH configuration. It comes in the configuration as `ssh_config` |
 | `--config PATH` | [Another configuration](configuration.md#which-file-is-used) |
 
-**Run it again whenever you like.** If it stopped halfway, it does what is left. If everything is right, it asks nothing and only syncs. If something is new, such as another tool there or a kind of change that this version of Fleet added, it shows only that and asks once. So this is also how you allow more to a computer that you paired by hand.
+**Run it again whenever you like.** If it stopped halfway, it does what is left. If everything is right, it asks nothing and only syncs. If something is new, such as another tool there, general instructions that this computer has now, or a kind of change that this version of Fleet added, it shows only that and asks once. So this is also how you allow more to a computer that you paired by hand.
 
 What it needs:
 
@@ -42,7 +42,7 @@ It finds these tools, by the folder in the home folder there. Products of this c
 
 The one `yes` allows everything under [what the target allows](#what-the-target-allows), with the instruction files of all these tools, also if your configuration has no instructions yet. What cannot be undone still asks each time. If that computer is paired with another controller, Fleet says so, and the new pairing ends that one.
 
-`fleet add` puts no general instructions in the configuration for the new target. [Add them yourself](configuration.md#general-instructions).
+The general instructions get the same `parts` as on this computer, under the name of the same tool. A part that is only about this computer goes along too, so take it out of the new target if you have one. If there is another text in that file there, it stays, and Fleet says so.
 
 If the configuration has a form that nothing can be added to at the end, Fleet changes nothing and prints the lines on standard error. Put them in the file and run the same command again.
 

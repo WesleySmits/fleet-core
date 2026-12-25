@@ -479,6 +479,94 @@ fn what_is_new_later_asks_one_yes_for_only_that() {
     case.check();
 }
 
+/// Fleet keeps the folders that it replaces, and what is different stays where it is.
+#[test]
+fn what_is_there_already_and_the_same_is_taken_over() {
+    let case = Case::new();
+    let sources = case.two.desk.path("src");
+    let (same, other) = (case.home(".agents/skills"), case.home(".claude/skills"));
+    for folder in [&same, &other] {
+        fs::create_dir_all(folder).unwrap();
+        let copy = Command::new("/bin/cp")
+            .arg("-Rp")
+            .args(["format-note", "other"].map(|name| sources.join(name)))
+            .arg(folder)
+            .status();
+        assert!(copy.unwrap().success());
+    }
+    let mine = other.join("format-note/SKILL.md");
+    fs::write(&mine, "Mine.\n").unwrap();
+    let (asked, out) = case.add_with_yes();
+    assert!(stderr(&asked).contains("exactly the same is taken over"));
+    assert_eq!(out.status.code(), Some(5), "{out:?}");
+    let answer: Added = decode(&out.stdout).unwrap();
+    assert_eq!(answer.steps, [Step::Paired, Step::Configured]);
+    let taken = answer.sync.computers[0].skills.iter();
+    let taken = taken.flat_map(|skill| &skill.taken_over);
+    let taken: Vec<_> = taken.map(|it| (it.kept, PathBuf::from(&it.path))).collect();
+    let expected = ["other", "format-note"].map(|name| (true, same.join(name)));
+    assert_eq!(taken, expected);
+    assert_eq!(fs::read_to_string(&mine).unwrap(), "Mine.\n");
+    assert!(same.join("other").is_symlink() && !other.join("other").is_symlink());
+    case.check();
+}
+
+/// Of the tools that have them here. The same parts, in the file of that computer.
+#[test]
+fn the_general_instructions_go_along_with_the_same_yes() {
+    let give = |case: &Case, text: &str| {
+        fs::create_dir_all(case.two.desk.path("instructions")).unwrap();
+        fs::write(case.two.desk.path("instructions/general.md"), text).unwrap();
+        fs::write(case.two.desk.path("instructions/codex.md"), "Codex.\n").unwrap();
+        let file = case.two.desk.path("private/.codex/AGENTS.md");
+        let table = format!(
+            "\n\n[targets.desk.products.codex.instructions]\nfile = \"{}\"\nparts = \
+             [\"instructions/general.md\", \"instructions/codex.md\"]\n",
+            file.display()
+        );
+        fs::write(case.two.desk.path("fleet.toml"), case.config() + &table).unwrap();
+    };
+    let has = "the general instructions of these tools";
+    let case = Case::new();
+    let without = case.config();
+    added(&case.add_with_yes().1);
+    let block = case.config()[without.len()..].to_owned();
+
+    // It was added before this computer had any. Their files are allowed already.
+    give(&case, "Be kind.\n");
+    let (asked, out) = case.add_with_yes();
+    let text = stderr(&asked);
+    assert!(text.contains(has), "{text}");
+    assert!(!text.contains("CLAUDE.md") && !text.contains("From then on"));
+    assert_eq!(added(&out).steps, [Step::Configured]);
+    let file = case.home(".codex/AGENTS.md");
+    let placed = || fs::read_to_string(&file).unwrap();
+    assert_eq!(placed(), "Be kind.\n\nCodex.\n");
+    assert!(!case.home(".claude/CLAUDE.md").exists());
+    assert!(case.config().contains(&block));
+    assert!(added(&case.add(&[])).steps.is_empty());
+
+    // All at once, and another text means another yes.
+    let case = Case::new();
+    give(&case, "Be kind.\n");
+    let asked = case.add(&[]);
+    assert!(stderr(&asked).contains(has));
+    let general = case.two.desk.path("instructions/general.md");
+    fs::write(&general, "Be brief.\n").unwrap();
+    let old = failed(&case.add(&["--yes", &code_in(&asked)]));
+    assert_eq!(old.code, ErrorCode::NotApproved);
+
+    // What somebody wrote there stays, and everything else goes on.
+    let file = case.home(".codex/AGENTS.md");
+    fs::write(&file, "Mine.\n").unwrap();
+    let (_, out) = case.add_with_yes();
+    assert_eq!(out.status.code(), Some(5), "{out:?}");
+    assert_eq!(fs::read_to_string(&file).unwrap(), "Mine.\n");
+    case.check();
+    let answer: Added = decode(&out.stdout).unwrap();
+    assert_eq!(answer.steps, [Step::Paired, Step::Configured]);
+}
+
 #[test]
 fn a_connection_that_is_lost_is_no_problem_the_next_time() {
     for (job, code) in [
