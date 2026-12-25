@@ -946,7 +946,7 @@ fn a_skill_that_another_one_requires_is_not_left_out_alone() {
     assert!(message.contains(how), "{message}");
     let list = stderr(&left_out(&["alpha", "beta"]));
     assert!(
-        list.contains("A copy is in skills/alpha next to the configuration already"),
+        list.contains("Its files are in skills/alpha next to the configuration already"),
         "{list}"
     );
 
@@ -957,6 +957,19 @@ fn a_skill_that_another_one_requires_is_not_left_out_alone() {
     let message = error(&out).to_string();
     let how = "alice-b/beta requires it, so take that one out of fleet.toml first";
     assert!(message.contains(how), "{message}");
+
+    // Also if it is there for one tool only.
+    without(&["alpha", "beta"]);
+    let codex = "products.codex]\n";
+    let own = format!("{codex}profiles = [\"one\"]\n");
+    let text = home.config().replace(codex, &own);
+    home.configure(&(text + "\n[profiles.one]\nskills = [\"alice-b/beta\"]\n"));
+    let message = error(&left_out(&["alpha"])).to_string();
+    assert!(message.contains(how), "{message}");
+    let message = error(&left_out(&["beta"])).to_string();
+    let how = "alice-b/beta is in fleet.toml already";
+    assert!(message.contains(how), "{message}");
+    without(&["alpha"]);
 
     // No tool has it any more, so the list says why it comes.
     fs::remove_dir_all(home.at(CLAUDE).join("alpha")).unwrap();

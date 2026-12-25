@@ -720,7 +720,9 @@ impl Base {
         let is_other = |name: &&String| !skills.iter().any(|skill| is_called(skill, name));
         if let Some(other) = names.iter().find(is_other) {
             let new: Vec<_> = skills.iter().map(|skill| skill.name.link_name()).collect();
-            let mut shared = self.target().skills.keys();
+            let target = self.target();
+            let shared = self.desired.selected(target, target.products.keys());
+            let mut shared = shared.keys();
             let is_it =
                 |name: &&PackageName| *other == name.link_name() || *other == name.to_string();
             let new = match (shared.find(is_it), new.is_empty()) {
@@ -749,9 +751,10 @@ impl Base {
         for skill in out {
             let name = skill.name;
             if let Some(by) = required.get(&name) {
-                let how = match self.target().skills.contains_key(*by) && !is_new(by) {
-                    true => "take that one out of fleet.toml first",
-                    false => "leave that one out too",
+                let how = match is_new(by) {
+                    true => "leave that one out too",
+                    // It only waits for its place.
+                    false => "take that one out of fleet.toml first",
                 };
                 let message = format!("--without {}: {by} requires it, so {how}", name.link_name());
                 return Err(Error::new(ErrorCode::Usage, message));
@@ -760,8 +763,8 @@ impl Base {
                 String::from("you asked to leave it out. The next 'fleet share' offers it again");
             if skill.is_copied {
                 message += &format!(
-                    ". A copy is in {} next to the configuration already. If nobody may see that, \
-                     delete that folder, and the lines about {name} in fleet.lock if there are any",
+                    ". Its files are in {} next to the configuration already, so look there too \
+                     before you give that folder to anybody",
                     self.desired.packages[&name].source
                 );
             }
