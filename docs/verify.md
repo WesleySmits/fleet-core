@@ -17,7 +17,7 @@ New windows find it, because of a line in /Users/example/.zshrc. In this window,
 Type next: fleet share
 ```
 
-**To update Fleet, paste the same line again.** Fleet never updates itself. Then run `fleet share`, which offers the newer text of the skill `fleet`, and the `fleet add` line of each other computer, which updates Fleet there.
+**To update Fleet, paste the same line again.** After a successful installation, run `~/.local/bin/fleet share` to update the bundled skill. Repeat the `~/.local/bin/fleet add` command for each other computer to update Fleet there.
 
 | Your computer | What it needs |
 | --- | --- |
@@ -119,8 +119,20 @@ This is for whoever maintains this repository.
 
 1. Set `version` in `Cargo.toml` and let that go to `main`.
 2. If there is a draft of the same version already, delete it first. Then push a tag with the same version, such as `v0.2.0`. [The workflow](../.github/workflows/release.yml) stops if they differ, if the tag moves in the meantime, or if its commit is not in `main`. Otherwise it builds both files, installs them on clean computers, has GitHub sign where they come from, and makes a draft.
-3. Read the draft on GitHub and publish it. Until then nobody else sees it, and the installer still gives the release before. A version with a `-`, such as `v1.0.0-rc.1`, is marked as a prerelease, and the installer never gives that.
+3. Review the draft on GitHub and publish it. The workflow marks versions such as `v1.0.0-rc.1` as prereleases. The default installer skips them.
 
 Keep immutable releases enabled under Settings → Releases. You can edit the draft until you publish it. After publication, GitHub locks the tag and release files.
 
-After publishing, run `gh release verify` with the new tag, for example `gh release verify v0.2.0`. [Verify the build attestation](#check-where-it-comes-from) for each file, then test the installer on macOS and Linux without signing in to GitHub.
+After publishing, run `gh release verify` with the new tag, for example `gh release verify v0.2.0`. [Verify the build attestation](#check-where-it-comes-from) for each file using that same tag.
+
+Test the installer on macOS and Linux without signing in to GitHub. For a stable release, use the [standard install command](#install-it) and check that `~/.local/bin/fleet version` reports the published version.
+
+For a prerelease, download both the installer and its files from the exact tag. Replace the example tag below and check the reported version.
+
+```sh
+tag=v1.0.0-rc.1
+release="https://github.com/WesleySmits/fleet-core/releases/download/$tag"
+installer=$(curl -fsSL "$release/install.sh") &&
+  FLEET_INSTALL_FROM="$release" sh -c "${installer:?Empty installer}" &&
+  ~/.local/bin/fleet version
+```
