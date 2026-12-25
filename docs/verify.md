@@ -24,7 +24,15 @@ Type next: fleet share
 | Mac (`macos-arm64`) | Apple Silicon and macOS 11.0 or later |
 | Linux (`linux-x86_64`) | A 64-bit Intel or AMD processor and glibc 2.34 or later, such as Ubuntu 22.04, Debian 12 or Red Hat Enterprise Linux 9 |
 
-These numbers come from the program itself, which names the oldest system that it accepts. The files are tried on macOS 15 and Ubuntu 22.04, not on anything older. On Linux, `ldd --version` shows your glibc. Alpine Linux does not have it, so Fleet does not run there. On Windows it does not run either.
+These numbers come from the program itself, which names the oldest system that it accepts. The files are tried on macOS 15 and on Ubuntu 22.04, 24.04 and 26.04, not on anything older. On Linux, `ldd --version` shows your glibc. Alpine Linux does not have it, so Fleet does not run there. On Windows it does not run either.
+
+On the three versions of Ubuntu, GitHub installs the same file in an empty home folder and starts it. More is tried only on Ubuntu 26.04 LTS, with systemd 259 and OpenSSH 10.2. There, [a script](../ci/linux-trial.sh) uses the program of that file as you would:
+
+- It shares a skill and general instructions, adds a second computer with `fleet add`, syncs, and undoes that.
+- It has files of somebody else in the way, a computer that was not allowed to do something, and a connection that breaks in the middle.
+- It looks with `fleet status`, `computer`, `processes`, `services`, `disk`, `projects` and `worktrees`, here and with `--target`.
+
+The second computer there is another user of the same one, reached with the real `ssh`. The tests of the program itself run on Ubuntu 24.04 and 26.04. No other Linux is tried, and no processor that is not Intel or AMD.
 
 ## What the installer does
 
