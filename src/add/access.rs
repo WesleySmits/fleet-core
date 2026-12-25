@@ -14,11 +14,13 @@ enum Closed {
     Changed,
     UnknownHost,
     NoKey,
+    /// Something is there, and it does not go on.
+    Silent,
     Unreachable,
 }
 
 /// In this order: a computer that can be another one matters more than the rest.
-const WORDS: [(Closed, &[&str]); 4] = [
+const WORDS: [(Closed, &[&str]); 5] = [
     (
         Closed::Changed,
         &[
@@ -37,6 +39,10 @@ const WORDS: [(Closed, &[&str]); 4] = [
         &["Permission denied (", "Too many authentication failures"],
     ),
     (
+        Closed::Silent,
+        &["during banner exchange", "gave no answer within"],
+    ),
+    (
         Closed::Unreachable,
         &[
             "Could not resolve hostname",
@@ -47,7 +53,6 @@ const WORDS: [(Closed, &[&str]); 4] = [
             "Host is down",
             "Connection closed",
             "Connection reset",
-            "gave no answer within",
         ],
     ),
 ];
@@ -81,6 +86,16 @@ pub fn explain(e: Error, way: Way<'_>, home: &Path, tell: impl FnOnce(&str)) -> 
         Some(closed) => {
             tell(&match closed {
                 Closed::Unreachable => unreachable(),
+                Closed::Silent => format!(
+                    "\nThe other computer was reached, but it did not answer in time. So its \
+                     Remote Login is\nnot off.\n\n\
+                     \x20 1. Here, run '{}' in your own Terminal, and see where it waits.\n\
+                     \x20 2. If it waits before the login, that computer can be very busy or just \
+                     awake.\n     Try again in a moment, or restart it.\n\
+                     \x20 3. If it waits after the login, something in the startup files of the \
+                     shell there\n     does, such as ~/.zshenv or ~/.bashrc.\n",
+                    command("ssh", way)
+                ),
                 _ => no_access(way, has_key(home), closed == Closed::UnknownHost),
             });
             format!("{e}. The steps that solve this are on standard error. After them, {again}")
@@ -113,7 +128,8 @@ fn unreachable() -> String {
     format!(
         "\nThis computer cannot reach the other one. On the other Mac:\n\n\
          \x20 1. Open System Settings > General > Sharing, and turn on Remote Login.\n\
-         \x20 2. Press the info button next to it. It shows a line such as 'ssh {name}'.\n\n\
+         \x20 2. Press the info button next to it. Your user there has to be under 'Allow access \
+         for'.\n     It also shows a line such as 'ssh {name}'.\n\n\
          Then use that name here: fleet add {name}\n\
          Both computers have to be on, and on the same network.\n"
     )
@@ -132,9 +148,8 @@ fn no_access(way: Way<'_>, has_key: bool, is_unknown: bool) -> String {
         ));
     }
     if !has_key {
-        steps.push(
-            "Here, make a key, because there is none yet:\n\n       ssh-keygen -t ed25519".into(),
-        );
+        steps
+            .push("Here, if you have no key yet, make one:\n\n       ssh-keygen -t ed25519".into());
     }
     let mut copy = format!(
         "Here, let that computer know the key:\n\n       {}\n",
@@ -209,6 +224,15 @@ mod tests {
                 "ssh: connect to host x port 22: Operation timed out",
                 Some(Closed::Unreachable),
             ),
+            (
+                "Connection timed out during banner exchange / Connection to x port 22 timed out",
+                Some(Closed::Silent),
+            ),
+            ("laptop gave no answer within 30 s", Some(Closed::Silent)),
+            (
+                "Connection closed by 192.0.2.7 port 22",
+                Some(Closed::Unreachable),
+            ),
             ("/x/config: line 1: Bad configuration option: y", None),
         ] {
             let e = Error::new(ErrorCode::NotReachable, text);
@@ -229,6 +253,8 @@ mod tests {
         assert!(has_key(home.path()));
 
         let text = no_access(way, false, true);
+        // It can have another name than the usual one.
+        assert!(text.contains("if you have no key yet"), "{text}");
         assert!(text.contains("ssh-keygen -t ed25519"), "{text}");
         let copy = "ssh-copy-id -F '/Users/example/it'\\''s here/config' alice@laptop\n";
         assert!(text.contains(copy), "{text}");
@@ -237,5 +263,27 @@ mod tests {
             !text.contains("ssh-keygen") && text.contains("ssh-add"),
             "{text}"
         );
+    }
+
+    /// Whoever is let in no further must not read that Remote Login is off.
+    #[test]
+    fn what_is_silent_or_closes_has_its_own_advice() {
+        let way = Way {
+            host: "laptop",
+            ssh_config: None,
+        };
+        let told = |text: &str| {
+            let said = std::cell::RefCell::new(String::new());
+            let e = Error::new(ErrorCode::NotReachable, text);
+            explain(e, way, Path::new("/nowhere"), |text| {
+                said.borrow_mut().push_str(text);
+            });
+            said.into_inner()
+        };
+        let silent = told("laptop gave no answer within 30 s");
+        assert!(!silent.contains("turn on"), "{silent}");
+        assert!(silent.contains("run 'ssh laptop'") && silent.contains("~/.zshenv"));
+        let closed = told("Connection closed by 192.0.2.7 port 22");
+        assert!(closed.contains("'Allow access for'"), "{closed}");
     }
 }

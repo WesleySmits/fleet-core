@@ -60,7 +60,8 @@ Fleet changes nothing about SSH: no settings, no keys, no list of known hosts. I
 
 | What is wrong | What you read |
 |---|---|
-| The name is not found, or nothing answers | How to turn on Remote Login on the other Mac, and where it shows the name to use |
+| The name is not found, nothing answers, or the connection is closed | How to turn on Remote Login on the other Mac, for whom, and where it shows the name to use |
+| It is reached and says nothing | How to see where it waits, before or after the login |
 | The host key is not known here | How to see the fingerprint on the other computer itself, and the `ssh-copy-id` that shows it here. Type `yes` only if both are the same |
 | No key of this computer is let in | The `ssh-copy-id` for this route, and `ssh-keygen` if there is no key yet |
 | **The host key is another one than before** | That this can be another computer, and how to find out. Fleet gives no command that takes the old key away |
