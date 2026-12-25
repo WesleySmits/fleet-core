@@ -92,7 +92,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # The newest one has another kernel, systemd, sshd and basic tools. Lint and the
+        # The newest one has another kernel, systemd, sshd and basic tools. Lint and most
         # crash tests are about Fleet itself, so those run on one system.
         system: [ubuntu-24.04, ubuntu-26.04]
     runs-on: ${{ matrix.system }}
@@ -119,6 +119,12 @@ jobs:
         run: |
           FLEET_NO_FLUSH=1 FLEET_FAST_MEASURE=1 cargo nextest run --locked --no-fail-fast --features crash-test \
             -E 'not test(/crash_test/) and not binary(store) and not binary(journal) and not binary(packages) and not binary(status)'
+      # Here the kernel and its disk count too. The others are in the job below.
+      - name: Fleet deletes only what it may, whenever it is stopped or something changes
+        if: matrix.system == 'ubuntu-26.04'
+        run: |
+          FLEET_NO_FLUSH=1 FLEET_FAST_MEASURE=1 cargo nextest run --locked --no-fail-fast --features crash-test \
+            -E 'test(/crash_test/) and (binary(clean) or binary(remove))'
       - name: Without crash-test nothing can kill the program
         run: cargo test --locked --test store -- --exact without_the_feature_nothing_can_kill_the_program
       - name: Data is flushed in the right order

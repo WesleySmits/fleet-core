@@ -30,9 +30,10 @@ On the three versions of Ubuntu, GitHub installs the same file in an empty home 
 
 - It shares a skill and general instructions, adds a second computer with `fleet add`, syncs, and undoes that.
 - It has files of somebody else in the way, a computer that was not allowed to do something, and a connection that breaks in the middle.
-- It looks with `fleet status`, `computer`, `processes`, `services`, `disk`, `projects` and `worktrees`, here and with `--target`.
+- It looks with `fleet status`, `computer`, `processes`, `services` with its timers, `disk`, `projects` and `worktrees`, here and with `--target`.
+- It deletes a folder with packages and a worktree on a disk with ext4, here and with `--target`, and is refused one that has to stay. Everything on that disk was made for this.
 
-The second computer there is another user of the same one, reached with the real `ssh`. The tests of the program itself run on Ubuntu 24.04 and 26.04. No other Linux is tried, and no processor that is not Intel or AMD.
+The second computer there is another user of the same one, reached with the real `ssh`. The tests of the program itself run on Ubuntu 24.04 and 26.04, also those that stop a deletion at every point or change something during it. No other Linux is tried, and no processor that is not Intel or AMD.
 
 ## What the installer does
 

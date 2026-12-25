@@ -512,6 +512,46 @@ session() {
   as "$1" env XDG_RUNTIME_DIR="$run" systemctl --user start trial-runs trial-fails
 }
 
+# Usage: agent USER NAME starts this agent for keys, as Ubuntu does. It guards its memory.
+agent() {
+  local run pid name=$2
+  run=/run/user/$(id -u "$1")
+  as "$1" env XDG_RUNTIME_DIR="$run" systemctl --user start "$name.service"
+  pid=$(as "$1" env XDG_RUNTIME_DIR="$run" systemctl --user show -P MainPID "$name.service")
+  for _ in {1..50}; do
+    [ "$(cat "/proc/$pid/comm")" != "$name" ] || as "$1" readlink "/proc/$pid/cwd" || break
+    sleep 0.1
+  done
+  check "the $name of ${1#trial-} runs" [ "$(cat "/proc/$pid/comm")" = "$name" ]
+  check "it does not show what it uses" as "$1" sh -c "! readlink /proc/$pid/cwd"
+}
+
+# Usage: timers USER gives this user a timer, and the computer another one.
+timers() {
+  local run
+  run=/run/user/$(id -u "$1")
+  printf '[Timer]\nOnCalendar=2099-01-01 12:00:00 UTC\nUnit=trial-runs.service\n' |
+    write "$1" .config/systemd/user/trial-later.timer
+  as "$1" env XDG_RUNTIME_DIR="$run" systemctl --user daemon-reload
+  as "$1" env XDG_RUNTIME_DIR="$run" systemctl --user start trial-later.timer
+  printf '[Timer]\nOnCalendar=2099-01-01 12:00:00 UTC\nUnit=trial-system.service\n' |
+    sudo tee /etc/systemd/system/trial-system.timer >/dev/null
+  printf '[Service]\nExecStart=/bin/true\n' | sudo tee /etc/systemd/system/trial-system.service >/dev/null
+  sudo systemctl daemon-reload
+  sudo systemctl start trial-system.timer
+}
+
+# The timer of the user, and that of the system
+has_timers() {
+  local one='[.name, .state, .starts, .next_ms]'
+  says "the timer of the user is right" ".data.timers.user | .state == \"complete\" and
+    ([.data.timers[] | select(.name | startswith(\"trial-\")) | $one] ==
+    [[\"trial-later\", \"waiting\", \"trial-runs.service\", 4070952000000]])"
+  says "so is that of the system" ".data.timers.system | .state == \"complete\" and
+    ([.data.timers[] | select(.name | startswith(\"trial-\")) | $one] ==
+    [[\"trial-system\", \"waiting\", \"trial-system.service\", 4070952000000]])"
+}
+
 # The two services of the user, and one of the system
 has_services() {
   says "the services of the user are right" '.data.user | .state == "complete" and
@@ -525,22 +565,26 @@ services() {
   section "Services"
   session $desk
   session $laptop
+  timers $desk
+  timers $laptop
   local docker=0
   [ ! -S /var/run/docker.sock ] || docker=1
   fleet $desk 0 services
   has_services
+  has_timers
   [ $docker = 0 ] || says "Docker answers a user who may use it" '.data.docker.state == "complete"'
   # That user is not in the group of Docker.
   fleet $desk $docker services --target laptop
   has_services
+  has_timers
   [ $docker = 0 ] || says "Docker that does not answer is no empty list" '.data.docker | .state == "failed" and .data == null'
 
   sudo install -D -o $guest -g $guest -m 755 "$scratch/fleet" "$(home $guest)/.local/bin/fleet"
   check "the guest has no session" [ ! -e "/run/user/$(id -u $guest)" ]
   fleet $guest $docker services
   says "without a session there is no empty list, but a reason" \
-    '.data.user | .state == "absent" and .data == null and .problems[0].error.code == "not-reachable"'
-  says "the system is still there" '.data.system.state == "complete"'
+    '[.data.user, .data.timers.user] | all(.state == "absent" and .data == null and .problems[0].error.code == "not-reachable")'
+  says "the system is still there" '[.data.system, .data.timers.system] | all(.state == "complete")'
 }
 
 # --- Permission ---
@@ -610,6 +654,114 @@ permission() {
   check "a new yes allows it" everywhere 'The third text.'
 }
 
+# --- Deleting ---
+
+# Usage: old_projects USER gives this user another ~/Projects, on a disk on which everything is
+# three days old. Fleet leaves alone what is new, and Linux lets nobody set back when a file
+# came. So this is done to the disk itself while nothing uses it.
+old_projects() {
+  local at disk=$scratch/disk-$1 path field when
+  at=$(home "$1")/Projects
+  when=$(($(date +%s) - 3 * 86400))
+  as "$1" sh -c 'mv Projects projects-before && mkdir Projects'
+  truncate -s 128M "$disk"
+  mke2fs -q -t ext4 -I 256 -E "root_owner=$(id -u "$1"):$(id -g "$1")" "$disk"
+  sudo mount -o loop "$disk" "$at"
+  sudo rmdir "$at/lost+found"
+  as "$1" env GIT_AUTHOR_DATE="$when +0000" GIT_COMMITTER_DATE="$when +0000" sh -ec '
+    export GIT_AUTHOR_NAME=Trial GIT_COMMITTER_NAME=Trial
+    export GIT_AUTHOR_EMAIL=trial@example.com GIT_COMMITTER_EMAIL=trial@example.com
+    cd Projects
+    git init -q -b main origin && cd origin
+    printf "node_modules\n" >.gitignore && echo "{}" >package.json && echo "{}" >package-lock.json
+    git add . && git commit -qm one
+    cd .. && git clone -q origin site && cd site
+    git worktree add -q -b merged ../merged && git worktree add -q -b own ../own
+    echo two >../own/new
+    mkdir ../outside && echo kept >../outside/file
+    for checkout in . ../merged ../own; do
+      mkdir -p $checkout/node_modules/a/b
+      echo "{}" >$checkout/node_modules/.package-lock.json
+      echo a >$checkout/node_modules/a/index.js
+      ln -s ../../outside $checkout/node_modules/link
+      ln ../outside/file $checkout/node_modules/a/same
+    done'
+  sudo find "$at" -printf '/%P\n' >"$scratch/paths"
+  sudo umount "$at"
+  while read -r path; do
+    for field in atime ctime mtime crtime; do echo "sif $path $field @$when"; done
+  done <"$scratch/paths" >"$scratch/times"
+  /usr/sbin/debugfs -w -f "$scratch/times" "$disk" >/dev/null 2>&1
+  sudo mount -o loop "$disk" "$at"
+  check "everything in ~/Projects of ${1#trial-} is three days old" \
+    [ "$(as "$1" find Projects -mmin -4000 -o -cmin -4000)" = '' ]
+}
+
+# Usage: refused_folder TEXT CODE FOLDER [--target NAME]
+refused_folder() {
+  local text=$1 wanted=$2 code
+  shift 2
+  run_fleet $desk disk clean "$@"
+  says "$text" '.data.operation == null and (.data.refused | length == 1) and .data.refused[0].error.code == $wanted' \
+    --arg wanted "$wanted"
+}
+
+# Usage: deletes USER [--target NAME], about ~/Projects of USER. The controller asks.
+deletes() {
+  local user=$1 projects before id
+  shift
+  old_projects "$user"
+  agent "$user" ssh-agent
+  agent "$user" gpg-agent
+  projects=$(home "$user")/Projects
+  before=$(tree "$user" Projects)
+
+  refused_folder "a folder that nobody can make again stays" not-permitted "$projects/outside" "$@"
+  sudo mount --bind "$projects/outside" "$projects/site/node_modules/a/b"
+  refused_folder "so does one with something mounted in it" not-permitted "$projects/site/node_modules" "$@"
+  sudo umount "$projects/site/node_modules/a/b"
+  sudo mount --bind "$projects/site" /mnt
+  refused_folder "so does one that is also at another place" not-permitted "$projects/site/node_modules" "$@"
+  sudo umount /mnt
+  fleet $desk 0 disk clean "$projects/site/node_modules" --dry-run "$@"
+  says "a dry run shows one folder" '.data.operation.body.steps | length == 1'
+  check "nothing changed" [ "$(tree "$user" Projects)" = "$before" ]
+
+  approve 0 disk clean "$projects/site/node_modules" "$@"
+  says "with a yes it is done" '.data.outcome == "done"'
+  check "the folder is gone" as "$user" sh -c '[ ! -e Projects/site/node_modules ]'
+  check "what a link leads to, and the other name of a file, are not" \
+    [ "$(as "$user" cat Projects/outside/file Projects/own/node_modules/a/same | sort -u)" = kept ]
+  check "Git misses nothing" [ "$(as "$user" git -C Projects/site status --porcelain)" = '' ]
+
+  as "$user" touch Projects/own/node_modules/a/new
+  refused_folder "what changed just now stays" busy "$projects/own/node_modules" "$@"
+
+  # It looks at the projects that it knows, and these are new.
+  fleet $desk 0 projects --refresh "$@"
+  fleet $desk 0 worktrees --refresh "$@"
+  worktree_id() { jq -r --arg path "$projects/$1" '.data.worktrees.data.worktrees[] | select(.path == $path).id' "$scratch/worktrees"; }
+  cp "$said" "$scratch/worktrees"
+  run_fleet $desk worktrees remove "$(worktree_id own)" "$@"
+  says "a worktree with work of its own stays" \
+    '.data.operation == null and .data.refused[0].error.code == "not-permitted"'
+  approve 0 worktrees remove "$(worktree_id merged)" "$@"
+  says "one that is merged goes" '.data.outcome == "done"'
+  check "its folder is gone" as "$user" sh -c '[ ! -e Projects/merged ]'
+  check "Git forgot it, and nothing else" \
+    [ "$(as "$user" git -C Projects/site worktree list | wc -l)" = 2 ]
+  check "its branch is still there" as "$user" git -C Projects/site rev-parse -q --verify merged
+  check "the work of the other one too" has "$user" Projects/own/new two
+  check "the repository is whole" as "$user" git -C Projects/site fsck --no-progress
+}
+
+deleting() {
+  section "Delete folders and worktrees here"
+  deletes $desk
+  section "Delete folders and worktrees on the other computer"
+  deletes $laptop --target laptop
+}
+
 facts
 users
 install_fleet
@@ -620,5 +772,7 @@ refuse
 interrupt
 looking
 services
+# After the services, because the agents need a session.
+deleting
 permission
 printf '\nlinux-trial: %s checks passed with %s\n' "$count" "$(basename "$archive")"
