@@ -24,6 +24,7 @@ use crate::contract::Message;
 use crate::error::{Error, ErrorCode};
 use crate::model::{
     Digest, MAX_PACKAGE_BYTES, PackageFile, PackageName, RelativePath, SKILL_FILE, path_clashes,
+    tree_digest,
 };
 use crate::store::{dir, publish};
 
@@ -41,6 +42,13 @@ pub enum Change {
 pub struct PinnedPackage {
     pub name: PackageName,
     pub change: Change,
+}
+
+impl PinnedPackage {
+    fn new(name: &PackageName, change: Change) -> Self {
+        let name = name.clone();
+        Self { name, change }
+    }
 }
 
 /// What `fleet config pin` did.
@@ -69,6 +77,54 @@ pub struct Pinned {
 /// profile that have a folder but no pin. Writes nothing if the lock file would
 /// have a problem. A problem in the configuration alone does not stop it.
 pub fn pin(location: &Location) -> Result<Pinned, Error> {
+    let scope = Scope {
+        needs_lock: true,
+        ..Scope::default()
+    };
+    pin_only(location, scope)
+}
+
+/// What a draft is for.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Scope<'a> {
+    /// Pins only these packages, and only if their files are exactly these. `None` for all
+    /// as they are.
+    pub only: Option<&'a BTreeMap<PackageName, Digest>>,
+    /// Whether it is a problem if there is no lock file, also if no skill needs it.
+    pub needs_lock: bool,
+}
+
+impl Scope<'_> {
+    fn has(&self, name: &PackageName) -> bool {
+        self.only.is_none_or(|only| only.contains_key(name))
+    }
+
+    /// The files of a package in this scope.
+    fn scan(
+        &self,
+        folder: &Path,
+        name: &PackageName,
+        source: &RelativePath,
+    ) -> Result<Vec<PackageFile>, Reason> {
+        let files = scan(folder, source)?;
+        let expected = self.only.and_then(|only| only.get(name));
+        let is_right = |expected: &Digest| tree_digest(&files).is_ok_and(|tree| tree == *expected);
+        if !expected.is_none_or(is_right) {
+            let reason = "was changed after somebody looked at it".to_owned();
+            return Err(named(source, (ErrorCode::NotApproved, reason)));
+        }
+        Ok(files)
+    }
+}
+
+/// The digest of the files that are in the folder of this package now.
+pub(crate) fn tree(location: &Location, source: &RelativePath) -> Result<Digest, Error> {
+    let files = scan(location.folder(), source);
+    tree_digest(&files.map_err(|(code, reason)| Error::new(code, reason))?)
+}
+
+/// Pins only what is in this scope.
+pub(crate) fn pin_only(location: &Location, scope: Scope<'_>) -> Result<Pinned, Error> {
     let folder = location.folder();
     let path = folder.join(LOCK_FILE);
     let mut problems = Vec::new();
@@ -113,11 +169,12 @@ pub fn pin(location: &Location) -> Result<Pinned, Error> {
         let (Some(name), Some(source)) = (&pin.name, &pin.source) else {
             continue;
         };
-        match scan(folder, &source.value).and_then(|files| edits.files(table, &files)) {
-            Ok(true) => packages.push(PinnedPackage {
-                name: name.clone(),
-                change: Change::Changed,
-            }),
+        if !scope.has(name) {
+            continue;
+        }
+        let files = scope.scan(folder, name, &source.value);
+        match files.and_then(|files| edits.files(table, &files)) {
+            Ok(true) => packages.push(PinnedPackage::new(name, Change::Changed)),
             Ok(false) => {}
             Err(reason) => stop(File::Lock, source.line, reason),
         }
@@ -132,7 +189,7 @@ pub fn pin(location: &Location) -> Result<Pinned, Error> {
     let mut unpinned = Vec::new();
     let listed: BTreeMap<_, _> = config.profiles.values().flatten().collect();
     for (name, line) in listed {
-        if known.contains(name) {
+        if known.contains(name) || !scope.has(name) {
             continue;
         }
         let source: RelativePath = format!("skills/{}", name.link_name()).parse()?;
@@ -146,14 +203,11 @@ pub fn pin(location: &Location) -> Result<Pinned, Error> {
         if is_missing(&folder.join(source.as_str())) {
             continue;
         }
-        let files = scan(folder, &source);
+        let files = scope.scan(folder, name, &source);
         let added = files.and_then(|files| edits.package(list, name, &source, &files));
         owners.insert(source, name.clone());
         match added {
-            Ok(()) => packages.push(PinnedPackage {
-                name: name.clone(),
-                change: Change::Added,
-            }),
+            Ok(()) => packages.push(PinnedPackage::new(name, Change::Added)),
             Err(reason) => stop(File::Config, *line, reason),
         }
     }
@@ -168,7 +222,7 @@ pub fn pin(location: &Location) -> Result<Pinned, Error> {
     }
     if !packages.is_empty() {
         write(location, &path, (!is_new).then_some(&*old), &new)?;
-    } else if is_new {
+    } else if is_new && scope.needs_lock {
         read(File::Lock, &path, &mut problems);
         return stopped(problems);
     }

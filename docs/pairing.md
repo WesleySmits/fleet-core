@@ -10,13 +10,15 @@ Pairing lets one computer, the **controller**, ask another one, the **target**, 
 fleet add alice@laptop.example.com
 ```
 
-Give what you would type after `ssh`. Fleet looks what is there and changes nothing. Then it shows which computer it is, which tools with an AI agent it has, what this computer may do there from then on, and what comes in your configuration. After one `yes` it:
+Give what you would type after `ssh`. Fleet looks what is there and changes nothing. Then it shows which computer it is, which skills and instructions come there and in which folders, the exact lines that come in your configuration, and what this computer may do there from then on. After one `yes` it:
 
 1. pairs both computers. Nobody sees or types a code
-2. adds the target to the end of `fleet.toml`, and leaves every other byte of it alone. The new target gets the profiles that this computer has, and the same [general instructions](configuration.md#general-instructions) for each tool that has them here
+2. adds the target to the end of `fleet.toml`, and leaves every other byte of it alone. The new target gets [the profiles that this computer has](#which-skills-go-there), and the same [general instructions](configuration.md#general-instructions) for each tool that has them here
 3. places the skills and instructions there, as `fleet sync --target laptop --same` does. What is there already is taken over only if it is [exactly the same](sync.md#take-over-what-is-exactly-the-same), and anything else stays
 
-An agent can [pass on your yes](operations.md#pass-on-a-yes) with `--yes CODE`. The code is for that computer, user and home folder, the tools and folders, everything that it allows, and the profiles and instructions that go there. If one of these changes, it is worth nothing.
+An agent can [pass on your yes](operations.md#pass-on-a-yes) with `--yes CODE`. The code is for that computer, user and home folder, the tools and folders, everything that it allows, and the skills and instructions that go there. If one of these changes, it is worth nothing.
+
+**What you did not see does not go there.** The `yes` is for the files of each skill in the list, also of a skill that another one requires, and for the text of the instructions, as they were when Fleet made the list. If one of them changes before Fleet has written the configuration, it stops with `busy`. It also stops if another computer answers to that name after your `yes`, or if that computer started again (`wrong-target`). Until Fleet is done, no other `fleet sync` places anything. [`fleet.lock`](configuration.md) is updated for these skills and no others. After that, `fleet sync` brings later changes there without a question, as to every computer in the configuration.
 
 | Option | For |
 |---|---|
@@ -24,7 +26,7 @@ An agent can [pass on your yes](operations.md#pass-on-a-yes) with `--yes CODE`. 
 | `--ssh-config FILE` | A route with its own SSH configuration. It comes in the configuration as `ssh_config` |
 | `--config PATH` | [Another configuration](configuration.md#which-file-is-used) |
 
-**Run it again whenever you like.** If it stopped halfway, it does what is left. If everything is right, it asks nothing and only syncs. If something is new, such as another tool there, general instructions that this computer has now, or a kind of change that this version of Fleet added, it shows only that and asks once. So this is also how you allow more to a computer that you paired by hand.
+**Run it again whenever you like.** If it stopped halfway, it does what is left. If everything is right, it asks nothing and only syncs. If something is new, such as another tool there, general instructions that this computer has now, or a kind of change that this version of Fleet added, it asks once more. The list then has everything that is placed there, as the first time, and of the configuration and the rights only what is new. So this is also how you allow more to a computer that you paired by hand.
 
 What it needs:
 
@@ -39,6 +41,12 @@ It finds these tools, by the folder in the home folder there. Products of this c
 | `claude` | `~/.claude` | `~/.claude/skills` | `~/.claude/CLAUDE.md` |
 | `codex` | `~/.codex` | `~/.agents/skills` | `~/.codex/AGENTS.md` |
 | `antigravity` | `~/.gemini` | `~/.gemini/config/skills` | `~/.gemini/GEMINI.md` |
+
+### Which skills go there
+
+The new target gets the profiles that this computer has in the configuration, for all tools and for each tool. If this computer is not in it, or has no profile, the new target gets the only profile that there is. If there are more, Fleet does not guess. It asks nothing, changes nothing, and prints the lines to add with all profiles in them. Leave out what that computer does not get, put the rest in the file, and run the same command again.
+
+### What it allows
 
 The one `yes` allows everything under [what the target allows](#what-the-target-allows), with the instruction files of all these tools, also if your configuration has no instructions yet. What cannot be undone still asks each time. If that computer is paired with another controller, Fleet says so, and the new pairing ends that one.
 
@@ -193,7 +201,8 @@ Only you can read these files (mode 0600). Fleet changes nothing in `~/.ssh`, op
 | `not-managed` | 5 | There is something else than Fleet at the place for it. It is never started or replaced |
 | `name-conflict` | 3 | Choose another name with `--name`. The message says which computer has this one |
 | `invalid-message` | 3 | The other side gives no usable answer, for example because the key may only run one command there. Or its shell prints a text before every command. Let its startup files do that only in a terminal |
-| `busy` | 5 | The configuration, or the pairing there, was changed while you read the question. Look again |
+| `busy` | 5 | A skill, the instructions, the configuration, or the pairing there changed after you saw the list. Look again |
+| `wrong-target` | 4 | Another computer answers to that name than the one that you said yes to, or it started again since then. Look again |
 
 By hand:
 

@@ -1,6 +1,7 @@
 use std::env::var_os;
 use std::fmt::Write as _;
 use std::io::{self, Write as _};
+use std::path::Path;
 
 use fleet::config::{Location, Pinned, pin};
 use fleet::error::{Error, ErrorCode, quoted};
@@ -37,7 +38,11 @@ pub fn run(mut args: lexopt::Parser) -> Result<Reply, Error> {
         is_dry_run,
         remove: None,
     };
-    match place(&config::locate(option)?, wish)? {
+    let location = config::locate(option)?;
+    let root = state_root(|name| var_os(name))?;
+    let store = Store::open(&root)?;
+    let _alone = alone(&store)?;
+    match place((&root, &store), &location, wish, pin)? {
         Placed::Synced(synced) => reply(&synced, Did::Place),
         Placed::Nothing(pinned) => {
             let mut reply = config::pinned(*pinned)?;
@@ -53,19 +58,21 @@ pub enum Placed {
     Nothing(Box<Pinned>),
 }
 
-/// Brings the lock file in line with the folders of the skills, and then the computers
-/// with the configuration.
-pub fn place(location: &Location, wish: Wish<'_>) -> Result<Placed, Error> {
-    let root = state_root(|name| var_os(name))?;
-    let store = Store::open(&root)?;
-    let _alone = alone(&store)?;
+/// Lets `pin` bring the lock file in line with the folders of the skills, and then brings
+/// the computers in line with the configuration. The caller is [`alone`].
+pub fn place(
+    (root, store): (&Path, &Store),
+    location: &Location,
+    wish: Wish<'_>,
+    pin: impl FnOnce(&Location) -> Result<Pinned, Error>,
+) -> Result<Placed, Error> {
     let pinned =
         pin(location).map_err(|e| Error::new(e.code, format!("{e}; no skill was placed")))?;
     let Some(desired) = &pinned.checked.desired else {
         return Ok(Placed::Nothing(Box::new(pinned)));
     };
     let sources = pinned.checked.folder.to_string_lossy();
-    let synced = sync(&root, &store, desired, &sources, wish, &started);
+    let synced = sync(root, store, desired, &sources, wish, &started);
     let mut synced = synced.map_err(|e| match pinned.packages[..] {
         [] => e,
         _ => Error::new(e.code, format!("{e}; before that, fleet.lock was updated")),

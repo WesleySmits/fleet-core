@@ -5,6 +5,7 @@
 //! step is worth something without the next one, and the configuration comes last. So after
 //! any failure the next plan has what is left.
 
+mod goods;
 mod look;
 
 use std::collections::BTreeMap;
@@ -13,13 +14,14 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
+pub use goods::Goods;
 pub use look::{Facts, Place, Program, Seen};
 
-use crate::config::{self, Draft, Drafted, Entry, Location, extend};
+use crate::config::{self, Draft, Drafted, Entry, Location, Pinned, Scope, extend, load, pin_only};
 use crate::contract::{Message, decode, encode};
 use crate::error::{Error, ErrorCode, quoted};
 use crate::model::{
-    Change, Desired, DesiredTarget, Digest, Platform, ProductId, RelativePath, Route, TargetId,
+    Change, Desired, DesiredTarget, Platform, ProductId, RelativePath, Route, TargetId,
 };
 use crate::pair::{Invitation, Invited, Present};
 use crate::plan::is_here;
@@ -68,10 +70,8 @@ pub struct Plan {
     pub pairing: Option<Pairing>,
     /// The target is not in the configuration yet.
     pub is_new: bool,
-    /// The products that the configuration does not have yet.
-    pub products: BTreeMap<ProductId, String>,
-    /// The files for general instructions that the configuration does not have yet.
-    pub instructions: BTreeMap<ProductId, String>,
+    /// What is placed there.
+    pub goods: Goods,
     /// If the configuration has to change.
     draft: Option<Box<Draft>>,
     /// As it will be.
@@ -182,12 +182,11 @@ pub fn plan(
         .clone();
     let mut plan = Plan {
         pairing: None,
+        goods: Goods::of(location, &desired, &target)?,
         target,
         route,
         seen,
         is_new,
-        products: new,
-        instructions: texts,
         draft,
         desired,
     };
@@ -506,6 +505,9 @@ fn draft(
 ) -> Result<Box<Draft>, Error> {
     match extend(location, entry)? {
         Drafted::Fits(draft) => Ok(draft),
+        Drafted::NoChoice { lines, profiles } => {
+            no_choice(location, entry.target, &lines, &profiles, tell)
+        }
         Drafted::ByHand { lines, reason } => {
             tell(&format!(
                 "Add this to {}:\n\n{lines}\n",
@@ -520,6 +522,42 @@ fn draft(
             refuse(ErrorCode::InvalidValue, message)
         }
     }
+}
+
+/// Nobody said which skills this target gets, and Fleet does not guess that.
+fn no_choice<T>(
+    location: &Location,
+    target: &TargetId,
+    lines: &str,
+    profiles: &[String],
+    tell: impl FnOnce(&str),
+) -> Result<T, Error> {
+    let path = quoted(&location.path);
+    let (how, why) = match profiles {
+        [] => (
+            format!(
+                "Add a profile to {path}, with the skills to share, such as:\n\n\
+                 [profiles.main]\nskills = [\"example/format-note\"]\n"
+            ),
+            "there is none yet. Standard error shows how to add one. Then".to_owned(),
+        ),
+        _ => (
+            format!(
+                "Add this to {path}, and leave out the profiles that {target} does not \
+                 get:\n\n{lines}\n"
+            ),
+            format!(
+                "there is more than one: {}. Standard error has the lines to add. Then",
+                profiles.join(", ")
+            ),
+        ),
+    };
+    tell(&how);
+    let message = format!(
+        "nothing was changed: the configuration does not say which skills {target} gets. This \
+         computer has no profile in it, and {why} run the same command again"
+    );
+    refuse(ErrorCode::InvalidValue, message)
 }
 
 /// `None` if the pairing that both have allows all of this and works.
@@ -572,6 +610,7 @@ fn pairing(
             instructions,
             changes: Change::ALL.to_vec(),
             replaces: there.clone(),
+            machine: plan.seen.machine.clone(),
         },
         new,
         is_again,
@@ -584,21 +623,18 @@ impl Plan {
         self.pairing.is_none() && self.draft.is_none()
     }
 
+    /// The new lines at the end of the configuration.
+    pub fn lines(&self) -> Option<&str> {
+        self.draft.as_ref().map(|draft| draft.lines.as_str())
+    }
+
     /// All that a yes to this is for. A text for people leaves some of it out.
     pub fn whole(&self) -> impl Serialize {
         let (seen, target) = (&self.seen, &self.desired.targets[&self.target]);
-        let texts = target.instructions.iter();
-        let texts = texts.map(|(name, it)| (name, &it.file, Digest::of(it.text.as_bytes())));
         (
-            (
-                &self.target,
-                &self.route,
-                target.platform.name(),
-                &target.products,
-            ),
-            (&target.skills, &target.extra),
-            texts.collect::<Vec<_>>(),
-            (&seen.id, &seen.facts, &seen.path, &seen.program),
+            (&self.target, &self.route, target.platform.name()),
+            &self.goods,
+            (&seen.machine, &seen.facts, &seen.path, &seen.program),
             (&seen.identity, &seen.controller),
             self.pairing.as_ref().map(|pairing| &pairing.invitation),
             (self.is_new, self.draft.is_some()),
@@ -606,23 +642,32 @@ impl Plan {
     }
 
     /// Does what is missing. Every error says what is there then, and how to go on.
-    pub fn carry_out(&self, root: &Path) -> Result<Vec<Step>, Error> {
+    pub fn carry_out(&self, root: &Path, location: &Location) -> Result<Vec<Step>, Error> {
         let id = &self.target;
         let stopped = |e: Error, state: &str| {
             let message = format!("{e}. {state} To go on, run the same command again");
             Error::new(e.code, message)
         };
-        if let Some(draft) = &self.draft {
-            let current = draft.is_current();
-            current.map_err(|e| stopped(e, "Nothing was changed."))?;
-        }
+        let now = || match &self.draft {
+            Some(draft) => {
+                draft.is_current()?;
+                self.is_right(location, draft.read_again().as_ref())
+            }
+            None => self.is_right(location, load(location).desired.as_ref()),
+        };
+        now().map_err(|e| stopped(e, "Nothing was changed."))?;
         let mut steps = Vec::new();
         if let Some(pairing) = &self.pairing {
             remote::can_accept(root, &self.desired, id)
                 .map_err(|e| stopped(e, "Nothing was changed."))?;
             let invited = self.invite(&pairing.invitation).map_err(|e| {
-                let state = "No pairing was changed. An offer that nobody can use can be left \
-                             there, for ten minutes.";
+                let state = match e.code {
+                    ErrorCode::WrongTarget => "No pairing was changed.",
+                    _ => {
+                        "No pairing was changed. An offer that nobody can use can be left there, \
+                         for ten minutes."
+                    }
+                };
                 stopped(e, state)
             })?;
             remote::accept(root, &self.desired, id, &invited.code, LIMIT).map_err(|e| {
@@ -634,10 +679,39 @@ impl Plan {
         }
         if let Some(draft) = &self.draft {
             let state = format!("The pairing with {id} is right, and the configuration is not.");
-            draft.save().map_err(|e| stopped(e, &state))?;
+            // Once more, because from then on every sync places it.
+            let saved = now().and_then(|()| draft.save());
+            saved.map_err(|e| stopped(e, &state))?;
             steps.push(Step::Configured);
         }
         Ok(steps)
+    }
+
+    /// An error if something else would be placed there now than what the list had.
+    fn is_right(&self, location: &Location, desired: Option<&Desired>) -> Result<(), Error> {
+        let now = desired.map(|desired| Goods::of(location, desired, &self.target));
+        if matches!(now, Some(Ok(now)) if now == self.goods) {
+            return Ok(());
+        }
+        let message = format!(
+            "the skills or instructions for {} changed after the list was made",
+            self.target
+        );
+        refuse(ErrorCode::Busy, message)
+    }
+
+    /// Brings the lock file in line with the skills of the list and no others. An error if
+    /// something else would be placed than what the list had.
+    pub fn pin(&self, location: &Location) -> Result<Pinned, Error> {
+        self.is_right(location, load(location).desired.as_ref())?;
+        let scope = Scope {
+            only: Some(&self.goods.trees()),
+            ..Scope::default()
+        };
+        let pinned = pin_only(location, scope)?;
+        // Another program can have been quick.
+        self.is_right(location, pinned.checked.desired.as_ref())?;
+        Ok(pinned)
     }
 
     /// Lets the other computer make an offer. Whoever can log in there can do everything

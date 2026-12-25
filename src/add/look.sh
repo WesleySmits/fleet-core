@@ -9,6 +9,8 @@ look() {
     say home "$home"
     say user "$(id -un)"
     say node "$(uname -n)"
+    find_state
+    say boot "$boot"
     case $(uname -sm) in
     # A shell that runs under Rosetta says that this is an Intel Mac.
     "Darwin x86_64" | "Darwin arm64")
@@ -16,23 +18,15 @@ look() {
         say name "$(scutil --get ComputerName 2>/dev/null || uname -n)"
         say model "$(sysctl -n hw.model)"
         say system "macOS $(sw_vers -productVersion)"
-        say boot "$(sysctl -n kern.bootsessionuuid)"
-        state="$HOME/Library/Application Support/fleet"
         ;;
     *)
         [ "$(uname -sm)" = "Linux x86_64" ] && say platform linux-x86_64
         say name "$(uname -n)"
         say model "$(cat /sys/devices/virtual/dmi/id/product_name 2>/dev/null)"
         say system "$(sed -n 's/^PRETTY_NAME="\{0,1\}\([^"]*\)"\{0,1\}$/\1/p' /etc/os-release 2>/dev/null)"
-        say boot "$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)"
-        case ${XDG_STATE_HOME:-} in
-        /*) state=$XDG_STATE_HOME/fleet ;;
-        *) state=$HOME/.local/state/fleet ;;
-        esac
         ;;
     esac
     say kind "$(uname -sm)"
-    state=${FLEET_HOME:-$state}
 
     # Not the secret that is in there too.
     if [ -e "$state/pairing.json" ]; then
@@ -60,6 +54,22 @@ look() {
         shift 4
     done
     say end yes
+}
+
+# $state is the folder where Fleet keeps what it knows. $boot is another one each time that
+# the computer starts.
+find_state() {
+    if [ "$(uname -s)" = Darwin ]; then
+        boot=$(sysctl -n kern.bootsessionuuid)
+        state="$HOME/Library/Application Support/fleet"
+    else
+        boot=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)
+        case ${XDG_STATE_HOME:-} in
+        /*) state=$XDG_STATE_HOME/fleet ;;
+        *) state=$HOME/.local/state/fleet ;;
+        esac
+    fi
+    state=${FLEET_HOME:-$state}
 }
 
 say() {

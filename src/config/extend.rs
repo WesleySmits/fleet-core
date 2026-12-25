@@ -6,7 +6,9 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 use super::pin::{Edits, write};
-use super::{File, LOCK_FILE, Location, check, check_size, config_in, parse, read, read_text};
+use super::{
+    File, LOCK_FILE, Location, Problem, check, check_size, config_in, parse, read, read_text,
+};
 use crate::error::{Error, ErrorCode};
 use crate::model::{Desired, Platform, ProductId, RelativePath, Route, TargetId};
 
@@ -19,7 +21,8 @@ pub struct Entry<'a> {
     pub products: &'a BTreeMap<ProductId, String>,
     /// The products that get general instructions: the file for them, and their parts.
     pub instructions: BTreeMap<&'a ProductId, (&'a str, &'a [RelativePath])>,
-    /// The new target, or the new products, get the profiles that this one has.
+    /// The new target, or the new products, get the profiles that this one has. If there
+    /// is none, a new target gets the only profile.
     pub like: Option<&'a TargetId>,
 }
 
@@ -28,6 +31,8 @@ pub struct Draft {
     location: Location,
     old: String,
     new: String,
+    /// What is new at the end of the file.
+    pub lines: String,
     pub desired: Desired,
 }
 
@@ -38,6 +43,11 @@ pub enum Drafted {
         lines: String,
         reason: String,
     },
+    /// Nothing says which of these profiles the new target gets. The lines have all of them.
+    NoChoice {
+        lines: String,
+        profiles: Vec<String>,
+    },
 }
 
 /// Changes nothing. An error if the configuration cannot be read.
@@ -46,22 +56,25 @@ pub fn extend(location: &Location, entry: &Entry<'_>) -> Result<Drafted, Error> 
         .map_err(|(_, (code, reason))| Error::new(code, format!("{} {reason}", location.path)))?;
     let mut problems = Vec::new();
     let config = parse::config(&old, &mut problems);
-    let lines = lines(entry, config.as_ref());
+    let like = config.as_ref().zip(entry.like);
+    let like = like.map(|(config, id)| config.profiles_of(id));
+    let like = like.filter(|(all, own)| !(all.is_empty() && own.values().all(Vec::is_empty)));
+    let is_known = like.is_some() || entry.is_new.is_none();
+    let known = config.iter().flat_map(|config| config.profiles.keys());
+    let known: Vec<_> = known.map(String::as_str).collect();
+    let is_clear = is_known || config.is_none() || known.len() == 1;
+    let lines = lines(entry, like.unwrap_or((known.clone(), BTreeMap::new())));
+    if !is_clear {
+        let profiles = known.into_iter().map(str::to_owned).collect();
+        return Ok(Drafted::NoChoice { lines, profiles });
+    }
 
     let mut edits = Edits::new(&old);
     edits
         .list
         .push((old.len()..old.len(), format!("\n{lines}")));
     let (new, _) = edits.apply();
-    let folder = location.folder();
-    let desired = match check_size(new.as_bytes()) {
-        Ok(()) => {
-            let config = config_in(location, &new, &mut problems);
-            let lock = read(File::Lock, &folder.join(LOCK_FILE), &mut problems);
-            check(folder, config, lock.as_deref(), &mut problems)
-        }
-        Err(_) => None,
-    };
+    let desired = read_as(location, &new, &mut problems);
     // And it says what was meant.
     let is_right = |desired: &Desired| {
         desired.targets.get(entry.target).is_some_and(|target| {
@@ -81,6 +94,7 @@ pub fn extend(location: &Location, entry: &Entry<'_>) -> Result<Drafted, Error> 
             location: location.clone(),
             old,
             new,
+            lines,
             desired,
         })),
         None => Drafted::ByHand {
@@ -93,7 +107,20 @@ pub fn extend(location: &Location, entry: &Entry<'_>) -> Result<Drafted, Error> 
     })
 }
 
+/// What the owner wants if this is the text of the configuration file.
+fn read_as(location: &Location, text: &str, problems: &mut Vec<Problem>) -> Option<Desired> {
+    check_size(text.as_bytes()).ok()?;
+    let config = config_in(location, text, problems);
+    let lock = read(File::Lock, &location.folder().join(LOCK_FILE), problems);
+    check(location.folder(), config, lock.as_deref(), problems)
+}
+
 impl Draft {
+    /// The same configuration with the lock file and the instructions as they are now.
+    pub fn read_again(&self) -> Option<Desired> {
+        read_as(&self.location, &self.new, &mut Vec::new())
+    }
+
     /// An error if somebody changed the file since it was read.
     pub fn is_current(&self) -> Result<(), Error> {
         let path = &self.location.path;
@@ -113,11 +140,10 @@ impl Draft {
     }
 }
 
-fn lines(entry: &Entry<'_>, config: Option<&parse::Config>) -> String {
-    let like = config.zip(entry.like);
-    let (profiles, extra) = like
-        .map(|(config, id)| config.profiles_of(id))
-        .unwrap_or_default();
+/// The profiles of a target, and those of each product that has its own.
+type Profiles<'a> = (Vec<&'a str>, BTreeMap<&'a ProductId, Vec<&'a str>>);
+
+fn lines(entry: &Entry<'_>, (profiles, extra): Profiles<'_>) -> String {
     let mut text = String::new();
     let id = entry.target;
     if let Some((platform, route)) = entry.is_new {

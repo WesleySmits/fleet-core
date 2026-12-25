@@ -20,10 +20,12 @@ use std::fs;
 use std::os::unix::fs::symlink;
 use std::path::PathBuf;
 use std::process::{Command, Output};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread;
 
 use fleet::add::{Added, Step};
 use fleet::contract::{decode, encode};
-use fleet::error::{Error, ErrorCode};
+use fleet::error::{Error, ErrorCode, quoted};
 use fleet::model::*;
 use fleet::version::platform;
 use route::*;
@@ -167,6 +169,20 @@ fn failed(out: &Output) -> Error {
     error
 }
 
+/// Gives the laptop another installation of Fleet.
+fn installed(case: &Case, number: u8) {
+    let identity = Identity {
+        target: id(),
+        owner: "alice".parse().unwrap(),
+        instance: InstanceId::from_random([number; 16]),
+    };
+    let root = case.two.laptop.root();
+    fs::create_dir_all(&root).unwrap();
+    chmod(&root, 0o700);
+    fs::write(root.join("identity.json"), encode(&identity).unwrap()).unwrap();
+    chmod(&root.join("identity.json"), 0o600);
+}
+
 fn paths(pairs: &[(&str, PathBuf)]) -> std::collections::BTreeMap<ProductId, String> {
     let pair = |(name, path): &(&str, PathBuf)| {
         let path = path.to_str().unwrap().to_owned();
@@ -182,18 +198,34 @@ fn one_yes_pairs_configures_and_places_the_skills() {
     let done = case.typed(|| (), "yes\n");
     assert_eq!(done.exit, Some(0), "{done:?}");
     assert_eq!(done.screen.matches("Type yes").count(), 1);
+    // First which computer and what comes there, and only then the rights.
+    let mut rest = &*done.screen;
     for part in [
         "The computer behind 'ssh laptop'",
-        "in exactly these folders",
-        "stop the Docker containers that are named here.",
-        "development tools that are named here",
-        "if Fleet there finds",
-        "in the configuration",
+        "This is placed there:",
+        "  2 skills: example/format-note, example/other\r\n",
+        case.home(".claude/skills").to_str().unwrap(),
+        case.home(".agents/skills").to_str().unwrap(),
+        "New at the end of",
+        "  [targets.laptop]\r\n",
+        "  profiles = [\"work\"]\r\n",
+        "without a question there",
         case.home(".claude/CLAUDE.md").to_str().unwrap(),
+        "stop Docker containers",
+        "changes that no commit has",
+        "such a backup back",
+        "CANNOT BE UNDONE and asks you here each time",
+        "remove local Time Machine snapshots",
+        "remove such snapshots to make room",
+        "delete build folders and caches",
+        "remove Git worktrees",
+        "let Homebrew install and update",
         "fleet pair revoke",
         "Type yes to add laptop.",
     ] {
-        assert!(done.screen.contains(part), "{part}: {}", done.screen);
+        let at = rest.find(part);
+        let at = at.unwrap_or_else(|| panic!("{part}: {}", done.screen));
+        rest = &rest[at + part.len()..];
     }
     assert!(!done.screen.contains("{") && !done.screen.contains("replaces it"));
     let answer: Added = decode(&done.stdout).unwrap();
@@ -206,7 +238,12 @@ fn one_yes_pairs_configures_and_places_the_skills() {
 
     case.check();
     let text = case.config();
-    assert!(text.starts_with(&config), "{text}");
+    let lines = text
+        .strip_prefix(&config)
+        .unwrap_or_else(|| panic!("{text}"));
+    for line in lines.lines().filter(|line| !line.is_empty()) {
+        assert!(done.screen.contains(&format!("  {line}\r\n")), "{line}");
+    }
     let folders = [
         ("claude", case.home(".claude/skills")),
         ("codex", case.home(".agents/skills")),
@@ -243,7 +280,7 @@ fn an_agent_can_pass_on_the_yes_and_nothing_changes_before_that() {
     let before = case.all();
     let out = case.add(&[]);
     assert_eq!(failed(&out).code, ErrorCode::ApprovalRequired);
-    assert!(stderr(&out).contains("in exactly these folders"));
+    assert!(stderr(&out).contains("This is placed there:"));
     assert_eq!(case.all(), before);
     let other = failed(&case.add(&["--yes", "00000000"]));
     assert_eq!(other.code, ErrorCode::NotApproved);
@@ -262,20 +299,10 @@ fn a_yes_is_for_that_installation_and_for_what_goes_there() {
     let code = || code_in(&case.add(&[]));
     let first = code();
     assert_eq!(code(), first);
-    let installed = |number: u8| {
-        let identity = Identity {
-            target: id(),
-            owner: "alice".parse().unwrap(),
-            instance: InstanceId::from_random([number; 16]),
-        };
-        fs::create_dir_all(case.two.laptop.root()).unwrap();
-        let path = case.two.laptop.root().join("identity.json");
-        fs::write(path, encode(&identity).unwrap()).unwrap();
-    };
     let (file, config) = (case.two.desk.path("fleet.toml"), case.config());
     let changes: [&dyn Fn(); 4] = [
-        &|| installed(1),
-        &|| installed(2),
+        &|| installed(&case, 1),
+        &|| installed(&case, 2),
         // The new target gets the same profiles.
         &|| {
             let more = config.replace("[\"work\"]", "[\"work\", \"more\"]");
@@ -294,6 +321,217 @@ fn a_yes_is_for_that_installation_and_for_what_goes_there() {
     let old = failed(&case.add(&["--yes", &codes[0]]));
     assert_eq!(old.code, ErrorCode::NotApproved);
     assert!(case.two.pairing().is_none());
+}
+
+/// What is not in the list does not go there, whoever said yes.
+#[test]
+fn a_skill_that_changes_after_the_list_needs_another_yes() {
+    let case = Case::new();
+    let (config, lock) = (case.config(), case.two.desk.path("fleet.lock"));
+    // Another skill requires this one.
+    let file = case.two.desk.path("src/other/SKILL.md");
+    let pins = fs::read(&lock).unwrap();
+    let is_untouched = || {
+        assert!(case.two.pairing().is_none() && case.two.paired().is_none());
+        assert_eq!(case.config(), config);
+        assert_eq!(fs::read(&lock).unwrap(), pins);
+        assert!(!case.home(".agents/skills").exists());
+    };
+    let code = code_in(&case.add(&[]));
+    fs::write(&file, "Changed.\n").unwrap();
+    let old = failed(&case.add(&["--yes", &code]));
+    assert_eq!(old.code, ErrorCode::NotApproved);
+    is_untouched();
+
+    let done = case.typed(|| fs::write(&file, "Again.\n").unwrap(), "yes\n");
+    assert_eq!(done.error(), ErrorCode::Busy);
+    assert!(done.text().contains("Nothing was changed"), "{done:?}");
+    is_untouched();
+
+    // While it pairs. After that every sync would place it.
+    case.first(&format!(
+        "[ \"$1\" = worker ] && ! [ -e {0} ] && {{ : >{0}; echo Late. >{1}; }}",
+        case.two.desk.path("once").display(),
+        file.display()
+    ));
+    let error = failed(&case.add_with_yes().1);
+    assert_eq!(error.code, ErrorCode::Busy, "{error}");
+    assert!(error.to_string().contains("changed after the list"));
+    assert_eq!(case.config(), config);
+    assert_eq!(fs::read(&lock).unwrap(), pins);
+
+    assert_eq!(added(&case.add_with_yes().1).steps, [Step::Configured]);
+    case.check();
+    let placed = case.home(".agents/skills/other/SKILL.md");
+    assert_eq!(fs::read_to_string(placed).unwrap(), "Late.\n");
+}
+
+#[test]
+fn the_list_says_what_each_tool_gets_and_only_that_is_pinned() {
+    let case = Case::new();
+    let desk = &case.two.desk;
+    // Codex has a profile that no other tool has, and nobody has the last one.
+    let config = case
+        .config()
+        .replace(
+            "[targets.desk.products.codex]\n",
+            "[targets.desk.products.codex]\nprofiles = [\"more\"]\n",
+        )
+        .replace(SKILL, "example/other");
+    let config = format!(
+        "{config}\n\n[profiles.more]\nskills = [\"{SKILL}\"]\n\n[profiles.spare]\n\
+         skills = [\"example/spare\"]\n"
+    );
+    fs::write(desk.path("fleet.toml"), config).unwrap();
+    let lock = fs::read_to_string(desk.path("fleet.lock")).unwrap();
+    let (rest, other) = lock.rsplit_once("[[package]]").unwrap();
+    let spare = other
+        .replace("example/other", "example/spare")
+        .replace("src/other", "src/spare");
+    let old = format!("[[package]]{spare}");
+    fs::write(
+        desk.path("fleet.lock"),
+        format!("{rest}[[package]]{other}\n{old}"),
+    )
+    .unwrap();
+    run(
+        "/bin/cp",
+        &[
+            "-Rp",
+            desk.path("src/other").to_str().unwrap(),
+            desk.path("src/spare").to_str().unwrap(),
+        ],
+    );
+    for name in ["other", "spare"] {
+        fs::write(desk.path("src").join(name).join("SKILL.md"), "New.\n").unwrap();
+    }
+
+    let (asked, out) = case.add_with_yes();
+    let text = stderr(&asked);
+    let list = |line: &str, tool: &str, folder: &str| {
+        format!(
+            "  {line}\n    for {tool} in {}\n",
+            quoted(case.home(folder).to_str().unwrap())
+        )
+    };
+    for part in [
+        list("1 skill: example/other", "claude", ".claude/skills"),
+        list(
+            "2 skills: example/format-note, example/other",
+            "codex",
+            ".agents/skills",
+        ),
+    ] {
+        assert!(text.contains(&part), "{part}: {text}");
+    }
+    assert!(!text.contains("spare"), "{text}");
+    let answer = added(&out);
+    let pinned: Vec<_> = answer
+        .sync
+        .pinned
+        .iter()
+        .map(|it| it.name.as_str())
+        .collect();
+    assert_eq!(pinned, ["example/other"]);
+    let lock = fs::read_to_string(desk.path("fleet.lock")).unwrap();
+    assert!(lock.ends_with(&old), "{lock}");
+    assert_eq!(names(&case.home(".claude/skills")), ["other"]);
+    assert_eq!(
+        names(&case.home(".agents/skills")),
+        ["format-note", "other"]
+    );
+}
+
+/// Then nothing says which skills this computer has.
+#[test]
+fn without_a_target_for_this_computer_the_only_profile_is_used() {
+    let without = |profiles: &str| {
+        let case = Case::new();
+        let text = format!("schema = 1\nowner = \"alice\"\n{profiles}");
+        fs::write(case.two.desk.path("fleet.toml"), text).unwrap();
+        case
+    };
+    let work = format!("\n[profiles.work]\nskills = [\"{SKILL}\"]\n");
+    let case = without(&work);
+    let (asked, out) = case.add_with_yes();
+    assert!(stderr(&asked).contains("  profiles = [\"work\"]\n"));
+    added(&out);
+    case.check();
+
+    // It does not guess, and asks nothing.
+    let refused = |case: &Case| {
+        let before = case.all();
+        let out = case.add(&[]);
+        let error = failed(&out);
+        assert_eq!(error.code, ErrorCode::InvalidValue, "{error}");
+        assert_eq!(case.all(), before);
+        (error.to_string(), stderr(&out))
+    };
+    let (_, told) = refused(&without(""));
+    assert!(told.contains("[profiles.main]"), "{told}");
+    let case = without(&format!(
+        "{work}\n[profiles.home]\nskills = [\"example/other\"]\n"
+    ));
+    let (error, told) = refused(&case);
+    assert!(error.contains("home, work"), "{error}");
+    let lines = &told[told
+        .find("[targets.laptop]")
+        .unwrap_or_else(|| panic!("{told}"))..];
+    let own = lines.replace("[\"home\", \"work\"]", "[\"work\"]");
+    assert_ne!(own, lines);
+    let config = format!("{}\n{own}", case.config());
+    fs::write(case.two.desk.path("fleet.toml"), config).unwrap();
+    assert_eq!(added(&case.add_with_yes().1).steps, [Step::Paired]);
+    case.check();
+}
+
+/// A name can lead to another computer at any time.
+#[test]
+fn another_computer_behind_the_same_name_gets_nothing() {
+    let case = Case::new();
+    installed(&case, 6);
+    let config = case.config();
+    let there = std::cell::RefCell::new(Vec::new());
+    let swap = || {
+        installed(&case, 7);
+        *there.borrow_mut() = snapshot(&case.two.laptop.path("private"));
+    };
+    let done = case.typed(swap, "yes\n");
+    assert_eq!(done.error(), ErrorCode::WrongTarget, "{done:?}");
+    assert!(done.text().contains("another computer"), "{done:?}");
+    assert_eq!(
+        snapshot(&case.two.laptop.path("private")),
+        there.into_inner()
+    );
+    assert!(case.two.paired().is_none());
+    assert_eq!(case.config(), config);
+}
+
+/// They wait, so none of them places something before `fleet add` does.
+#[test]
+fn syncs_at_the_same_time_all_go_well() {
+    let case = Case::new();
+    fs::create_dir_all(case.two.desk.path("private/.agents/skills")).unwrap();
+    // The first one ever gives this computer its ID, and a yes is for that too.
+    case.two.fleet(&case.two.desk, &["sync"]);
+    let yes = code_in(&case.add(&[]));
+    let is_done = AtomicBool::new(false);
+    thread::scope(|threads| {
+        for _ in 0..3 {
+            threads.spawn(|| {
+                while !is_done.load(Ordering::Relaxed) {
+                    let out = case.two.desk.fleet(&["sync", "--json"]);
+                    assert_eq!(out.status.code(), Some(0), "{out:?}");
+                }
+            });
+        }
+        let out = case.add(&["--yes", &yes]);
+        is_done.store(true, Ordering::Relaxed);
+        let answer = added(&out);
+        assert_eq!(answer.sync.computers[0].skills.len(), 2, "{answer:?}");
+        assert!(answer.sync.id.is_some());
+    });
+    case.check();
 }
 
 /// Not on a screen, and not in an error when the answer with it is damaged.
@@ -438,10 +676,10 @@ fn what_is_new_later_asks_one_yes_for_only_that() {
     let text = stderr(&asked);
     assert!(text.contains("New is that this computer may"), "{text}");
     assert!(text.contains(".gemini/config/skills") && text.contains("GEMINI.md"));
-    assert!(
-        !text.contains("Docker") && !text.contains(".claude"),
-        "{text}"
-    );
+    assert!(!text.contains("Docker"), "{text}");
+    // All that is placed, and of the rights only the new ones.
+    let (placed, rights) = text.split_once("New is that this computer may").unwrap();
+    assert!(placed.contains("for claude in") && !rights.contains(".claude"));
     assert_eq!(added(&out).steps, [Step::Paired, Step::Configured]);
     assert!(case.config().starts_with(&config));
     case.check();
@@ -466,16 +704,19 @@ fn what_is_new_later_asks_one_yes_for_only_that() {
     let (asked, out) = case.add_with_yes();
     let text = stderr(&asked);
     assert!(text.contains("let Homebrew install"), "{text}");
-    assert!(
-        !text.contains("Docker") && !text.contains("these folders"),
-        "{text}"
-    );
+    assert!(!text.contains("Docker") && !text.contains("place, change"));
+    assert!(text.contains("2 skills: example/format-note, example/other"));
+    assert!(!text.contains("New at the end of"), "{text}");
     assert_eq!(added(&out).steps, [Step::Paired]);
     case.check();
 
     // The other side forgot it.
     case.two.fleet(&case.two.laptop, &["pair", "revoke"]);
-    assert_eq!(added(&case.add_with_yes().1).steps, [Step::Paired]);
+    let (asked, out) = case.add_with_yes();
+    let text = stderr(&asked);
+    assert!(text.contains("2 skills: example/format-note, example/other"));
+    assert!(!text.contains("New at the end of"), "{text}");
+    assert_eq!(added(&out).steps, [Step::Paired]);
     case.check();
 }
 
@@ -526,7 +767,7 @@ fn the_general_instructions_go_along_with_the_same_yes() {
         );
         fs::write(case.two.desk.path("fleet.toml"), case.config() + &table).unwrap();
     };
-    let has = "the general instructions of these tools";
+    let has = "the general instructions, which tell an AI agent what to do\n    for codex in";
     let case = Case::new();
     let without = case.config();
     added(&case.add_with_yes().1);
@@ -537,7 +778,7 @@ fn the_general_instructions_go_along_with_the_same_yes() {
     let (asked, out) = case.add_with_yes();
     let text = stderr(&asked);
     assert!(text.contains(has), "{text}");
-    assert!(!text.contains("CLAUDE.md") && !text.contains("From then on"));
+    assert!(!text.contains("CLAUDE.md") && !text.contains("this computer may"));
     assert_eq!(added(&out).steps, [Step::Configured]);
     let file = case.home(".codex/AGENTS.md");
     let placed = || fs::read_to_string(&file).unwrap();
@@ -814,6 +1055,7 @@ fn a_hostile_answer_changes_nothing_and_shows_nothing_as_it_is() {
     let honest = [
         ("home", "/home/example"),
         ("user", "alice"),
+        ("boot", "x"),
         ("platform", platform()),
         ("name", "laptop"),
         ("path", "/home/example/.local/bin/fleet"),
@@ -847,6 +1089,8 @@ fn a_hostile_answer_changes_nothing_and_shows_nothing_as_it_is() {
         answer("skills", "/x\\ny"),
         answer("product", "surprise"),
         answer("path", ""),
+        // Then nobody could tell later whether it is still the same computer.
+        answer("boot", ""),
         answer("end", "no"),
         answer("end", "yes\\0more=1"),
         answer("user", "\\377"),

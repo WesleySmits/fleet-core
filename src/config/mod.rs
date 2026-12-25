@@ -19,6 +19,7 @@ use serde::{Deserialize, Serialize};
 pub use self::extend::{Draft, Drafted, Entry, extend};
 pub use self::parse::{absolute_path, host, remote_program};
 pub use self::pin::{Change, PinReport, Pinned, PinnedPackage, pin};
+pub(crate) use self::pin::{Scope, pin_only, tree};
 use self::reader::At;
 use crate::contract::Message;
 use crate::error::{Error, ErrorCode, printable};

@@ -84,7 +84,7 @@ fn offer(mut args: Parser) -> Result<Reply, Error> {
     };
     let changes = changes
         .iter()
-        .map(|change| format!("  - {}\n", allowed(*change, ["over there", "here"])));
+        .map(|change| format!("  - {}\n", allowed(*change)));
     let changes: String = changes.collect();
     let mut text = format!(
         "This computer is {target}, a {} computer that belongs to {owner}.\n\n\
@@ -135,16 +135,15 @@ fn invite(args: Parser) -> Result<Reply, Error> {
     Reply::new(&invited, text.into())
 }
 
-/// What the controller may do then, for the person who has to allow it. The person sits at
-/// one of the two: this says how that one calls the controller and the other computer.
-pub fn allowed(change: Change, [controller, target]: [&str; 2]) -> String {
-    let text = match change {
+/// What the controller may do then, for the person who has to allow it.
+fn allowed(change: Change) -> &'static str {
+    match change {
         Change::StopContainers => {
-            "stop the Docker containers that are named {controller}. One that was made to be \
+            "stop the Docker containers that are named over there. One that was made to be \
              removed when it stops is gone then, and that CANNOT BE UNDONE"
         }
         Change::DeleteSnapshots => {
-            "remove the local snapshots of Time Machine that are named {controller}. That CANNOT BE \
+            "remove the local snapshots of Time Machine that are named over there. That CANNOT BE \
              UNDONE"
         }
         Change::ThinSnapshots => {
@@ -152,27 +151,25 @@ pub fn allowed(change: Change, [controller, target]: [&str; 2]) -> String {
              ones, and that CANNOT BE UNDONE"
         }
         Change::CleanFolders => {
-            "delete the build folders and caches that are named {controller}, if Fleet {target} finds \
+            "delete the build folders and caches that are named over there, if Fleet here finds \
              that they can be made or downloaded again. That CANNOT BE UNDONE"
         }
         Change::RemoveWorktrees => {
-            "remove the Git worktrees that are named {controller}, if Fleet {target} finds that nothing \
+            "remove the Git worktrees that are named over there, if Fleet here finds that nothing \
              in them is lost. The branches stay. That CANNOT BE UNDONE"
         }
         Change::SaveWorktrees => {
-            "move the changes that no commit has from a Git worktree to a backup {target}. \
-             That can be put back"
+            "move the changes that no commit has from a Git worktree to a backup on this \
+             computer. That can be put back"
         }
         Change::RestoreWorktrees => {
             "put such a backup back in its worktree. That never overwrites anything"
         }
         Change::UpdateTools => {
-            "let Homebrew install and update the development tools that are named {controller}, with \
-             what those need. Not what a database or a service {target} uses. That CANNOT BE UNDONE"
+            "let Homebrew install and update the development tools that are named over there, with \
+             what those need. Not what a database or a service here uses. That CANNOT BE UNDONE"
         }
-    };
-    let text = text.replace("{controller}", controller);
-    text.replace("{target}", target)
+    }
 }
 
 /// Reads `NAME=PATH`.
@@ -191,7 +188,7 @@ fn add(paths: &mut BTreeMap<ProductId, String>, option: &str, value: &OsStr) -> 
     }
 }
 
-pub fn listed(paths: &BTreeMap<ProductId, String>) -> String {
+fn listed(paths: &BTreeMap<ProductId, String>) -> String {
     let line = |(name, path): (&ProductId, &String)| format!("      {name}: {}\n", quoted(path));
     paths.iter().map(line).collect()
 }

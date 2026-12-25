@@ -10,7 +10,7 @@ use crate::contract::decode;
 use crate::error::{Error, ErrorCode};
 use crate::measure::about::boot;
 use crate::model::{Nonce, OwnerId, PairingId, ProductId, TargetId};
-use crate::pair::Present;
+use crate::pair::{Machine, Present};
 use crate::plan::random;
 use crate::products::Product;
 use crate::remote::LIMIT;
@@ -67,9 +67,8 @@ pub struct Seen {
     pub identity: Option<(TargetId, OwnerId)>,
     pub present: Present,
     pub controller: Option<TargetId>,
-    /// What no other computer has: the ID of the installation of Fleet, or as long as there
-    /// is none, that of the time since it started.
-    pub id: Option<String>,
+    /// Which computer it is, whatever its name.
+    pub machine: Machine,
     /// The program that asks runs on it too, for the same user.
     pub is_here: bool,
     /// The shell there prints a text of its own before the answer.
@@ -168,8 +167,14 @@ fn read(answer: &[u8], marker: &str, products: &[Product]) -> Result<Seen, Error
             .parse::<PairingId>()
             .map_or(Present::Damaged, Present::Pairing),
     };
-    let start = given("boot").map(str::to_owned);
-    let is_here = start == boot().ok()
+    // Without it nobody can tell later whether the same computer answers.
+    let start = given("boot").filter(|id| id.len() <= MAX_SHOWN);
+    let start = start.ok_or_else(|| wrong("it does not say since when it runs"))?;
+    let machine = Machine {
+        installation: given("installation").and_then(|id| id.parse().ok()),
+        boot: start.to_owned(),
+    };
+    let is_here = boot().is_ok_and(|here| here == start)
         && given("node") == rustix::system::uname().nodename().to_str().ok()
         && std::env::home_dir()
             .and_then(|home| home.canonicalize().ok())
@@ -194,7 +199,7 @@ fn read(answer: &[u8], marker: &str, products: &[Product]) -> Result<Seen, Error
         identity,
         present,
         controller: given("controller").and_then(|name| name.parse().ok()),
-        id: given("installation").map(str::to_owned).or(start),
+        machine,
         is_here,
         is_noisy: at > 0,
         facts,
