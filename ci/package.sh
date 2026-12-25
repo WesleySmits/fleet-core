@@ -36,6 +36,8 @@ cargo fetch --quiet --locked --target "$system"
 cargo metadata --locked --offline --format-version 1 --filter-platform "$system" >"$scratch/metadata"
 
 licences=$scratch/THIRD-PARTY-LICENSES
+# The same list for programs that look for known problems, as CycloneDX.
+components=$scratch/components
 
 # Usage: add TITLE FILE...
 add() {
@@ -62,6 +64,7 @@ add_crate() {
   add "$1 $2
 Licence: $3
 Source: https://crates.io/crates/$1/$2" "${texts[@]}"
+  printf '%s\t%s\t%s\n' "$1" "$2" "$3" >>"$components"
 }
 
 echo "The program fleet contains the software below. Each part keeps its own licence." >"$licences"
@@ -150,6 +153,19 @@ platform=${platform%)}
 name=fleet-$version-$platform
 mkdir "$scratch/$name"
 cp "$program" LICENSE README.md "$licences" "$scratch/$name"
+# Without a time or a random number, so that it is the same each time.
+jq -R -n --arg version "$version" --arg rust "$(rustc -V | cut -d' ' -f2)" '
+  [inputs | split("\t") | {
+    type: "library", name: .[0], version: .[1], purl: "pkg:cargo/\(.[0])@\(.[1] | @uri)",
+    licenses: [{expression: (.[2] | gsub("/"; " OR "))}]
+  }] as $crates
+  | {
+    bomFormat: "CycloneDX", specVersion: "1.6", version: 1,
+    metadata: {component: {
+      type: "application", name: "fleet", version: $version, licenses: [{expression: "MIT"}]
+    }},
+    components: ($crates + [{type: "library", name: "rust-std", version: $rust}])
+  }' "$components" >"$scratch/$name/sbom.cdx.json"
 chmod 644 "$scratch/$name"/*
 chmod 755 "$scratch/$name/fleet"
 touch -t "$(git log -1 --date=format-local:%Y%m%d%H%M.%S --format=%cd)" "$scratch/$name"/*
@@ -161,7 +177,7 @@ else
 fi
 mkdir -p "$out"
 tar -C "$scratch" --format=ustar "${plain[@]}" -cf - \
-  "$name"/{LICENSE,README.md,THIRD-PARTY-LICENSES,fleet} | gzip -9n >"$out/$name.tar.gz"
+  "$name"/{LICENSE,README.md,THIRD-PARTY-LICENSES,fleet,sbom.cdx.json} | gzip -9n >"$out/$name.tar.gz"
 cd "$out"
 shasum -a 256 "$name.tar.gz" >SHA256SUMS
 echo "package: $name.tar.gz needs $needs or later"
