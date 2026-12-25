@@ -42,10 +42,11 @@ To update another computer, update here first and then run its `fleet add` line 
 
 `fleet share` finds the tools on this computer with their skills and instructions. After a yes every tool has all skills on the list. The originals are kept. Run it again when one of the tools has a new skill.
 
-- **Before the yes, look for passwords and keys** in the skills on the list. Fleet copies every file and does not look what it says. Do that again before `~/.config/fleet` goes to Git or to anybody else.
+- **Before the yes, look for passwords and keys** in the skills on the list. Fleet copies every file and does not look what it says. Name each one that you find, without repeating the password itself, and offer to leave that skill out. Do that again before `~/.config/fleet` goes to Git or to anybody else.
 - **One name, different files:** Fleet leaves all of them alone. Show the user the difference and let them choose. Move the one that they do not choose to a folder outside the AI tools, say where it is, and run `fleet share` again. Fleet has no copy of either one, so keep both.
 - **Different general instructions:** each tool keeps its own. If the user wants one text, write it together, show it, and name that one file under `parts` of every tool in `fleet.toml`. Then `fleet sync`.
-- **Only one of the new skills?** Copy its folder to `~/.config/fleet/skills`, add `"OWNER/NAME"` to the profile in `fleet.toml`, and run `fleet sync --same`. That replaces the original too, if it is exactly the same, and keeps it. `OWNER` is at the top of that file. A completely new skill goes the same way.
+- **Leave one out:** `fleet share --without NAME`, once for each. It stays where it is, and the next `fleet share` offers it again.
+- **A completely new skill:** make `~/.config/fleet/skills/NAME/SKILL.md`, add `"OWNER/NAME"` to the profile in `fleet.toml`, and run `fleet sync`. `OWNER` is at the top of that file.
 
 ## Change, remove, undo
 
