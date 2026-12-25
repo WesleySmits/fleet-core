@@ -3,10 +3,12 @@ use std::fmt::Write as _;
 use fleet::error::{Error, printable};
 use fleet::look::{Question, Seen};
 use fleet::model::Wish;
-use fleet::services::{Container, Origin, Service, ServiceState, Services, Units};
+use fleet::services::{
+    Container, Origin, Service, ServiceState, Services, Timer, TimerState, TimerUnits, Units,
+};
 use lexopt::{Arg, Parser, ValueExt as _};
 
-use super::look::{Place, ask, fit, state};
+use super::look::{Place, ask, fit, since, state, until};
 use super::operate::{How, carry_out};
 use super::{Reply, usage};
 
@@ -29,10 +31,12 @@ pub fn run(mut args: Parser, json: bool) -> Result<Reply, Error> {
             return Err(fleet::look::mixed_up());
         };
         let mut reply = Reply::new(&services, title.to_owned() + &text(&services, is_all))?;
+        let timers = services.timers.as_ref();
         let has_failed = [
             services.system.has_failed(),
             services.user.has_failed(),
             services.docker.has_failed(),
+            timers.is_some_and(|timers| timers.system.has_failed() || timers.user.has_failed()),
         ];
         reply.exit = u8::from(has_failed.contains(&true));
         Ok(reply)
@@ -86,11 +90,29 @@ fn text(services: &Services, is_all: bool) -> String {
         let all = (units.services.len(), units.services_left_out);
         table(&mut text, title, rows.collect(), all, rest);
     }
-    let states = [
+    let mut states = vec![
         state("Docker", &services.docker),
         state("Services of this user", &services.user),
         state("Services of the computer", &services.system),
     ];
+    let timers = services.timers.iter();
+    for (title, source) in timers.flat_map(|timers| {
+        [
+            ("Timers of this user", &timers.user),
+            ("Timers of the computer", &timers.system),
+        ]
+    }) {
+        states.push(state(title, source));
+        let Some(units) = source.data() else { continue };
+        let is_shown = |t: &&Timer| {
+            is_all || t.origin == Origin::Other && (is_on(t) || t.state == TimerState::Failed)
+        };
+        let rows = units.timers.iter().filter(is_shown);
+        let rows = rows.map(|one| timer(one, services.now_ms));
+        let rest = |hidden| hidden_timers(units, hidden);
+        let all = (units.timers.len(), units.timers_left_out);
+        table(&mut text, title, rows.collect(), all, rest);
+    }
     let states = states.concat();
     if !text.is_empty() && !states.is_empty() {
         text.push('\n');
@@ -112,6 +134,18 @@ fn hidden_units(units: &Units, hidden: usize) -> String {
     };
     let rest = hidden.saturating_sub(system + count(Origin::App));
     format!("{system} of the system run{apps}, and {rest} others do not run")
+}
+
+/// It goes off again, as far as anybody knows.
+fn is_on(timer: &Timer) -> bool {
+    matches!(timer.state, TimerState::Running | TimerState::Waiting)
+}
+
+fn hidden_timers(units: &TimerUnits, hidden: usize) -> String {
+    let on = |t: &&Timer| t.origin == Origin::System && is_on(t);
+    let system = units.timers.iter().filter(on).count();
+    let rest = hidden.saturating_sub(system);
+    format!("{system} of the system are on, and {rest} others do not go off again")
 }
 
 fn table(
@@ -161,4 +195,87 @@ fn service(service: &Service) -> [String; 3] {
         (ServiceState::Idle, ..) => ("idle", String::new()),
     };
     [printable(&service.name), state.into(), details]
+}
+
+fn timer(timer: &Timer, now_ms: u64) -> [String; 3] {
+    let state = match timer.state {
+        TimerState::Running => "running",
+        TimerState::Waiting => "waiting",
+        TimerState::Failed => "failed",
+        TimerState::Elapsed => "elapsed",
+        TimerState::Idle => "idle",
+    };
+    let mut details = Vec::new();
+    details.extend(timer.next_ms.map(|at| until(now_ms, at)));
+    details.extend(
+        timer
+            .last_ms
+            .map(|at| format!("last {}", since(now_ms, at))),
+    );
+    // Mostly the service with the same name.
+    let starts = timer.starts.as_deref();
+    let starts = starts.filter(|starts| starts.strip_suffix(".service") != Some(&timer.name));
+    details.extend(starts.map(|starts| format!("starts {}", printable(starts))));
+    [printable(&timer.name), state.into(), details.join("  ")]
+}
+
+#[cfg(test)]
+mod tests {
+    use fleet::contract::decode;
+
+    use super::*;
+
+    fn promised() -> Services {
+        decode(include_bytes!("../../tests/client/services.json")).unwrap()
+    }
+
+    #[test]
+    fn timers_are_shown_like_services() {
+        let short = text(&promised(), false);
+        let (_, timers) = short.split_once("\nTimers of the computer").unwrap();
+        let lines: Vec<Vec<_>> = timers
+            .lines()
+            .skip(1)
+            .map(|line| line.split_whitespace().collect())
+            .collect();
+        let lines: Vec<_> = lines.iter().map(|words| words.join(" ")).collect();
+        assert_eq!(
+            lines[..5],
+            [
+                "index running last 5 min ago starts example-index.service",
+                "backup waiting in 3 h last 21 h ago",
+                "broken failed last 2 days ago",
+                "Not shown: 1 of the system are on, and 1 others do not go off again. \
+                 --all shows them.",
+                "",
+            ],
+            "{short}"
+        );
+        assert!(short.contains("\nTimers of this user: not on this computer\n"));
+        let all = text(&promised(), true);
+        assert!(all.contains("systemd-tmpfiles-clean") && all.contains("elapsed"));
+        assert!(!all.contains("Not shown"), "{all}");
+    }
+
+    #[test]
+    fn a_computer_that_says_nothing_about_timers_gets_no_word_about_them() {
+        let services = Services {
+            timers: None,
+            ..promised()
+        };
+        for is_all in [false, true] {
+            let text = text(&services, is_all);
+            assert!(!text.to_lowercase().contains("timer"), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_moment_that_has_come_is_now() {
+        let mut one = promised().timers.unwrap().system.data().unwrap().timers[1].clone();
+        one.name = "back\u{1b}up".into();
+        (one.next_ms, one.last_ms, one.starts) = (Some(5), None, None);
+        let [name, _, details] = timer(&one, 6);
+        assert_eq!(details, "now");
+        assert!(!name.contains('\u{1b}'));
+    }
 }

@@ -32,7 +32,7 @@ pub enum Question {
     Computer,
     /// What runs now, without arguments.
     Processes,
-    /// What works in the background: services and containers.
+    /// What works in the background: services, timers and containers.
     Services,
     /// The Git projects. With `refresh` it looks in these folders, or in the usual
     /// one if there are none. Otherwise it only gives what is stored.

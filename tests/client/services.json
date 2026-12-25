@@ -1,6 +1,6 @@
 {
   "schema": "fleet.services",
-  "version": {"major": 1, "minor": 0},
+  "version": {"major": 1, "minor": 1},
   "data": {
     "now_ms": 1767225600000,
     "system": {
@@ -45,6 +45,69 @@
         "containers_left_out": 0
       },
       "problems": []
+    },
+    "timers": {
+      "system": {
+        "state": "complete",
+        "read_at_ms": 1767225599995,
+        "data": {
+          "timers": [
+            {
+              "name": "index",
+              "state": "running",
+              "origin": "other",
+              "starts": "example-index.service",
+              "next_ms": null,
+              "last_ms": 1767225300000
+            },
+            {
+              "name": "backup",
+              "state": "waiting",
+              "origin": "other",
+              "starts": "backup.service",
+              "next_ms": 1767236400000,
+              "last_ms": 1767150000000
+            },
+            {
+              "name": "systemd-tmpfiles-clean",
+              "state": "waiting",
+              "origin": "system",
+              "starts": "systemd-tmpfiles-clean.service",
+              "next_ms": 1767229200000,
+              "last_ms": null
+            },
+            {
+              "name": "broken",
+              "state": "failed",
+              "origin": "other",
+              "starts": "broken.service",
+              "next_ms": null,
+              "last_ms": 1767052800000
+            },
+            {
+              "name": "once",
+              "state": "elapsed",
+              "origin": "other",
+              "starts": null,
+              "next_ms": null,
+              "last_ms": null
+            }
+          ],
+          "timers_left_out": 0
+        },
+        "problems": []
+      },
+      "user": {
+        "state": "absent",
+        "read_at_ms": 1767225599992,
+        "data": null,
+        "problems": [
+          {
+            "error": {"code": "not-reachable", "message": "for people"},
+            "count": 1
+          }
+        ]
+      }
     }
   }
 }

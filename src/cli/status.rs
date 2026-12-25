@@ -170,11 +170,16 @@ pub fn ago(age: Option<Millis>) -> String {
     let Some(age) = age else {
         return "at an unknown moment, because the clock was set back".into();
     };
-    match age / 1000 {
-        s @ 0..60 => format!("{s} s ago"),
-        s @ 60..3600 => format!("{} min ago", s / 60),
-        s @ 3600..172_800 => format!("{} h ago", s / 3600),
-        s => format!("{} days ago", s / 86_400),
+    format!("{} ago", span(age))
+}
+
+/// A time that passes, in a unit that fits.
+pub fn span(ms: Millis) -> String {
+    match ms / 1000 {
+        s @ 0..60 => format!("{s} s"),
+        s @ 60..3600 => format!("{} min", s / 60),
+        s @ 3600..172_800 => format!("{} h", s / 3600),
+        s => format!("{} days", s / 86_400),
     }
 }
 

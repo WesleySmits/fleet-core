@@ -113,6 +113,8 @@ Without `--refresh` nobody looks at the pairing, so a computer that was never pa
 
 The exit code is 1 if a source is `failed`, and the document still has the others. `problems[].error.code` can be used, and `problems[].count` says how often it happened. **`now_ms` and all times in these documents come from the clock of the computer that was asked.** Calculate an age with the `now_ms` of the same document.
 
+A source that is not in the document at all, such as [`timers`](services.md#services-in-json) of a Mac, says nothing. Do not show it as empty either.
+
 If the whole computer gave no answer, you get a `fleet.error`, such as `not-reachable`, and nothing of an earlier answer.
 
 ## Show the last day

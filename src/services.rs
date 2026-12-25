@@ -1,5 +1,6 @@
 //! What works in the background on this computer: the services of the system and of
-//! the user, as `launchd` or `systemd` knows them, and the containers of Docker.
+//! the user, as `launchd` or `systemd` knows them, the timers of `systemd`, and the
+//! containers of Docker.
 //! Fleet asks for no arguments and no environment, because those can hold secrets.
 
 use std::path::Path;
@@ -7,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
-use crate::contract::{Message, Room};
+use crate::contract::{Message, Room, Version};
 use crate::docker::{Docker, Port};
 use crate::error::{Error, ErrorCode};
 use crate::look::{Here, Progress};
@@ -34,10 +35,16 @@ pub struct Services {
     /// Those of the user who is asked, for as long as that user is logged in.
     pub user: Source<Units>,
     pub docker: Source<Containers>,
+    /// Only where `systemd` is the manager, because `launchd` has none apart from its
+    /// services. An older Fleet says nothing about them either.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timers: Option<Timers>,
 }
 
 impl Message for Services {
     const SCHEMA: &'static str = "fleet.services";
+    /// 1.1: `timers`.
+    const VERSION: Version = Version { major: 1, minor: 1 };
 }
 
 /// What runs comes first, then what failed. Each group is by name.
@@ -82,6 +89,51 @@ pub enum Origin {
     Other,
 }
 
+/// They start something at a moment.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Timers {
+    pub system: Source<TimerUnits>,
+    pub user: Source<TimerUnits>,
+}
+
+/// In the order of their states. Each group is by name.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TimerUnits {
+    pub timers: Vec<Timer>,
+    pub timers_left_out: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Timer {
+    pub name: String,
+    pub state: TimerState,
+    pub origin: Origin,
+    /// The unit that it starts, with its whole name.
+    pub starts: Option<String>,
+    /// When it goes off. `None` if no moment is known.
+    pub next_ms: Option<Millis>,
+    /// When it went off. `None` if `systemd` does not remember that.
+    pub last_ms: Option<Millis>,
+}
+
+/// About the timer itself. How its work ended is in the state of the service.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum TimerState {
+    /// What it starts is active now.
+    Running,
+    Waiting,
+    /// It could not start its unit, and does not go on.
+    Failed,
+    /// It is on, but no moment is left at which it goes off.
+    Elapsed,
+    /// It is not on.
+    Idle,
+}
+
 /// Those that run come first. Each group is by name.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -109,12 +161,12 @@ pub struct Container {
 /// seconds that another computer waits, so a Docker that hangs does not hide them.
 const DOCKER: Duration = Duration::from_secs(12);
 
-/// Looks at all three now.
+/// Looks at all of them now.
 pub fn read(
     here: &Here<'_>,
     tell: &mut dyn FnMut(Progress) -> Result<(), Error>,
 ) -> Result<Services, Error> {
-    // If not all fits, containers are missed most and the system least.
+    // If not all fits, containers are missed most and the timers of the system least.
     let mut room = Room::default();
     tell(Progress::default())?;
     let docker = containers(here, &mut room, tell)?;
@@ -122,11 +174,22 @@ pub fn read(
     let user = units((here.clock)(), manager::user, &mut room)?;
     tell(Progress::default())?;
     let system = units((here.clock)(), manager::system, &mut room)?;
+    let timers = match manager::TIMERS {
+        None => None,
+        Some(find) => {
+            tell(Progress::default())?;
+            let user = timers((here.clock)(), find.user, &mut room)?;
+            tell(Progress::default())?;
+            let system = timers((here.clock)(), find.system, &mut room)?;
+            Some(Timers { system, user })
+        }
+    };
     Ok(Services {
         now_ms: (here.clock)(),
         system,
         user,
         docker,
+        timers,
     })
 }
 
@@ -134,6 +197,15 @@ pub fn read(
 struct Nobody(Error);
 
 type Found = Result<Vec<Service>, Error>;
+
+/// The timers, and what is not known about them.
+type FoundTimers = Result<(Vec<Timer>, Problems), Error>;
+
+/// How a manager that has timers finds them.
+struct FindTimers {
+    system: fn() -> Result<FoundTimers, Nobody>,
+    user: fn() -> Result<FoundTimers, Nobody>,
+}
 
 fn units(
     at: Millis,
@@ -151,7 +223,27 @@ fn units(
         services,
         services_left_out,
     };
-    Ok(Source::new(at, units, cut(services_left_out)))
+    let problems = cut(Problems::default(), services_left_out);
+    Ok(Source::new(at, units, problems))
+}
+
+fn timers(
+    at: Millis,
+    find: fn() -> Result<FoundTimers, Nobody>,
+    room: &mut Room,
+) -> Result<Source<TimerUnits>, Error> {
+    let (mut timers, problems) = match find() {
+        Err(Nobody(why)) => return Ok(Source::absent(at, why)),
+        Ok(Err(e)) => return Ok(Source::without(at, e)),
+        Ok(Ok(found)) => found,
+    };
+    timers.sort_by(|a, b| (a.state, &a.name).cmp(&(b.state, &b.name)));
+    let timers_left_out = room.fit(&mut timers)?;
+    let units = TimerUnits {
+        timers,
+        timers_left_out,
+    };
+    Ok(Source::new(at, units, cut(problems, timers_left_out)))
 }
 
 fn containers(
@@ -186,11 +278,12 @@ fn containers(
         containers,
         containers_left_out,
     };
-    Ok(Source::new(at, containers, cut(containers_left_out)))
+    let problems = cut(Problems::default(), containers_left_out);
+    Ok(Source::new(at, containers, problems))
 }
 
-fn cut(left_out: u32) -> Problems {
-    let mut problems = Problems::default();
+/// Adds that some did not fit, if that is so.
+fn cut(mut problems: Problems, left_out: u32) -> Problems {
     if left_out > 0 {
         let message = format!("there are {left_out} more than fit in one answer");
         problems.add(Error::new(ErrorCode::MessageTooLarge, message));
@@ -203,4 +296,54 @@ fn cut(left_out: u32) -> Problems {
 fn session_folder(uid: u32) -> Option<std::path::PathBuf> {
     let folder = Path::new("/run/user").join(uid.to_string());
     folder.join("bus").exists().then_some(folder)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::remote::LIMIT;
+
+    #[test]
+    fn everything_together_fits_in_the_time_that_another_computer_waits() {
+        // The system and the user. For the timers there are two questions each.
+        let all = DOCKER + 2 * systemd::SERVICES + 4 * systemd::TIMER;
+        assert!(all + Duration::from_secs(1) < LIMIT, "{all:?}");
+    }
+
+    fn four_timers() -> Result<FoundTimers, Nobody> {
+        let timer = |(name, state): (&str, TimerState)| Timer {
+            name: name.into(),
+            state,
+            origin: Origin::Other,
+            starts: Some("x".repeat(400_000)),
+            next_ms: None,
+            last_ms: None,
+        };
+        use TimerState::*;
+        let all = [("b", Idle), ("c", Waiting), ("a", Waiting), ("d", Running)];
+        Ok(Ok((all.map(timer).into(), Problems::default())))
+    }
+
+    #[test]
+    fn a_user_without_a_session_is_not_one_without_timers() {
+        use crate::model::SourceState::{Absent, Failed};
+        fn error() -> Error {
+            Error::new(ErrorCode::NotReachable, "no session")
+        }
+        let mut room = Room::default();
+        let found = timers(5, || Err(Nobody(error())), &mut room).unwrap();
+        assert_eq!((found.state(), found.data()), (Absent, None));
+        // Nor is one whose session gives no answer.
+        let found = timers(5, || Ok(Err(error())), &mut room).unwrap();
+        assert_eq!((found.state(), found.data()), (Failed, None));
+    }
+
+    #[test]
+    fn a_long_list_of_timers_says_how_many_are_missing() {
+        let found = timers(5, four_timers, &mut Room::default()).unwrap();
+        assert_eq!(found.state(), crate::model::SourceState::Partial);
+        let units = found.data().unwrap();
+        assert_eq!((&*units.timers[0].name, units.timers.len()), ("d", 1));
+        assert_eq!(units.timers_left_out, 3);
+    }
 }

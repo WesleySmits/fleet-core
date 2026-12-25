@@ -182,8 +182,9 @@ impl Message for Reply {
     const SCHEMA: &'static str = "fleet.reply";
     /// 1.1: `progress`, `seen`, `proposed` and `operation`, and two error codes. 1.2:
     /// the answer `tools`, and `foreign`, the action `remove` and instructions in a plan
-    /// and a report. 1.3: `kept` and `still_kept` in those.
-    const VERSION: Version = Version { major: 1, minor: 3 };
+    /// and a report. 1.3: `kept` and `still_kept` in those. 1.4: `timers` in the answer
+    /// `services`.
+    const VERSION: Version = Version { major: 1, minor: 4 };
 }
 
 /// The texts come from the other side. Quote them before you show them.

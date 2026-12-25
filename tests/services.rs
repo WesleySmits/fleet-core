@@ -926,3 +926,69 @@ fn clients_can_rely_on_this_document() {
         .map(|bytes| serde_json::from_slice::<serde_json::Value>(bytes).unwrap());
     assert_eq!(now, promised);
 }
+
+/// A target that was not updated yet is still read, and it says nothing about timers.
+#[test]
+fn a_document_from_before_the_timers_is_still_read() {
+    let mut old: serde_json::Value =
+        serde_json::from_slice(include_bytes!("client/services.json")).unwrap();
+    old["version"]["minor"] = 0.into();
+    old["data"].as_object_mut().unwrap().remove("timers");
+    let services: Services = decode(old.to_string().as_bytes()).unwrap();
+    assert_eq!(services.timers, None);
+
+    let reply = serde_json::json!({
+        "schema": "fleet.reply",
+        "version": {"major": 1, "minor": 3},
+        "data": {"seen": {"services": old["data"]}},
+    });
+    let reply: Reply = decode(reply.to_string().as_bytes()).unwrap();
+    let seen = Reply::Seen(Box::new(fleet::look::Seen::Services(services.clone())));
+    assert_eq!(reply, seen);
+    // And what is not known is left out, not written as `null`.
+    let now = String::from_utf8(encode(&services).unwrap()).unwrap();
+    assert!(!now.contains("timers"), "{now}");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_mac_has_no_word_about_timers() {
+    let (text, json) = World::new().both(&["services", "--all"]);
+    assert!(services(&json).timers.is_none());
+    assert!(!text.contains("Timers of"), "{text}");
+}
+
+/// It only reads, and compares with what `systemctl` says for people.
+#[cfg(target_os = "linux")]
+#[test]
+fn it_knows_the_timers_of_the_computer() {
+    let (text, json) = World::new().both(&["services", "--all"]);
+    let seen = services(&json);
+    let timers = seen.timers.unwrap();
+    assert_eq!(timers.user.state(), seen.user.state(), "{timers:?}");
+    if !Path::new("/run/systemd/system").exists() {
+        assert_eq!(timers.system.state(), SourceState::Absent);
+        assert!(text.contains("Timers of the computer: not on"), "{text}");
+        return;
+    }
+    let units = timers.system.data().unwrap();
+    let args = [
+        "list-units",
+        "--all",
+        "--type=timer",
+        "--plain",
+        "--no-legend",
+    ];
+    let there = String::from_utf8(route::run("/usr/bin/systemctl", &args)).unwrap();
+    let there = there.lines().map(|line| line.split_whitespace());
+    let mut there: Vec<_> = there
+        .map(|mut words| [words.next().unwrap(), words.next().unwrap()])
+        .filter(|[_, load]| *load == "loaded")
+        .map(|[name, _]| name.strip_suffix(".timer").unwrap())
+        .collect();
+    let mut found: Vec<_> = units.timers.iter().map(|timer| &*timer.name).collect();
+    there.sort();
+    found.sort();
+    assert_eq!(found, there);
+    assert!(text.contains("Timers of the computer "), "{text}");
+}

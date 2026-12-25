@@ -20,7 +20,16 @@ Not shown: 188 of the system run, 12 apps that are open, and 240 others do not r
 
 This shows what works in the background, on this computer or on [a paired one](pairing.md). It reads everything at this moment, changes nothing and stores nothing. It keeps to [the rules for every command that looks](readers.md).
 
-Without `--all` you see what runs or went wrong and does not belong to the operating system. The rest is counted. `--json` always has everything.
+On Linux there are also the timers of `systemd`, which start something at a moment:
+
+```text
+Timers of the computer                   State           Details
+index                                    running         last 5 min ago  starts example-index.service
+backup                                   waiting         in 3 h  last 21 h ago
+Not shown: 1 of the system are on, and 4 others do not go off again. --all shows them.
+```
+
+Without `--all` you see what runs, waits for its time or went wrong, and does not belong to the operating system. The rest is counted. `--json` always has everything that [fits in one document](readers.md#what-could-not-be-read).
 
 ## Where it comes from
 
@@ -29,11 +38,14 @@ Without `--all` you see what runs or went wrong and does not belong to the opera
 | `docker` | All containers of the Docker that `docker` uses for you |
 | `user` | What `launchd` or `systemd` runs for the user who is asked |
 | `system` | What `launchd` or `systemd` runs for the computer itself |
+| `timers.user`, `timers.system` | The timers that `systemd` has for that user and for the computer itself |
 
 - **On macOS `user` has the services of the session with a screen, and those that run for the user without one.** What needs a screen is only there while that user is logged in on it. On Linux it is `absent` if the user has no session of `systemd`.
 - **Docker that is installed and does not answer is `failed`**, with `not-reachable`. It was maybe not started. If there is no `docker`, or it is set to use another computer, the source is `absent`.
-- `launchd` and `systemd` tell only what was loaded. A service that somebody turned off is not in the list.
-- **Fleet does not ask for arguments, environment or paths**, because those can hold secrets.
+- `launchd` and `systemd` tell only what was loaded. A service or timer that somebody turned off is not in the list.
+- **macOS has no `timers`.** What starts there at a moment is a service of `launchd`, and is in that list. `cron` is in none of them.
+- **`timers` is `absent` in the same cases as the services of `systemd`:** for the user if there is no session, and for both if `systemd` does not manage the computer.
+- **Fleet does not ask for arguments, environment or paths**, because those can hold secrets. Of a timer it asks only for its name, its state, what it starts and the two moments.
 
 ## Services in JSON
 
@@ -47,6 +59,31 @@ Without `--all` you see what runs or went wrong and does not belong to the opera
 | `pid` | The main process, or `null` |
 | `last_exit` | How it ended the last time, or `null` if it never did, or nobody knows. Below zero is a signal |
 
+`timers` has a `system` and a `user` of its own, each a source like the others. The whole field is left out on macOS, and by a Fleet from before version 1.1 of this document. Then nothing is known about timers, which is not the same as none. Both sources have `timers`, and `timers_left_out` with how many did not fit:
+
+| Field | Meaning |
+|---|---|
+| `name` | As `systemd` calls it, without `.timer` |
+| `state` | See below |
+| `origin` | As for a service |
+| `starts` | The whole name of the unit that it starts, such as `backup.service`, or `null` if `systemd` does not say it |
+| `next_ms` | When it goes off, or `null` if no moment is known. It can be just before `now_ms` |
+| `last_ms` | When it went off the last time, or `null` if `systemd` does not remember one. For most timers it forgets that when the computer starts |
+
+These are all the states that `systemd` has for a timer:
+
+| `state` | In `systemd` | Meaning |
+|---|---|---|
+| `running` | `active (running)` | What it starts is active now. The next moment is mostly only known after that |
+| `waiting` | `active (waiting)` | It goes off at `next_ms`. That is `null` if it waits for something else, such as a change of the clock |
+| `failed` | `failed` | It could not start its unit, and it does not go on |
+| `elapsed` | `active (elapsed)` | It is on, but has no moment left, such as a timer for once after the start |
+| `idle` | `inactive (dead)` | It is not on |
+
+**A state is about the timer, not about its work.** If a backup goes wrong, its timer still waits for the next time. Look for the unit in `starts` among the services to see how that ended.
+
+Fleet asks `systemctl` twice: for the moments and for the states. If a timer comes or goes in between, its moments or the whole timer can be missing. The source is then `partial`.
+
 `docker` has `containers` and `containers_left_out`:
 
 | Field | Meaning |
@@ -57,7 +94,7 @@ Without `--all` you see what runs or went wrong and does not belong to the opera
 | `restart` | When Docker starts it again by itself: `no`, `always`, `unless-stopped` or `on-failure` |
 | `ports` | What can be reached from outside it: `port` on the computer, `inside` for the one in the container, such as `80/tcp`, and `is_local`, which is `true` if only that computer itself can reach it |
 
-The exit code is 1 if a source is `failed`.
+The exit code is 1 if a source is `failed`, also one in `timers`.
 
 # Stop a Docker container
 

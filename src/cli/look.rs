@@ -16,7 +16,7 @@ use fleet::remote::{self, LIMIT};
 use fleet::store::state_root;
 use lexopt::{Parser, ValueExt as _};
 
-use super::status::{ago, sentence};
+use super::status::{ago, sentence, span};
 use super::{Reply, config, once, usage};
 
 /// The options `--target` and `--config`.
@@ -261,6 +261,14 @@ pub fn state<T>(name: &str, source: &Source<T>) -> String {
 /// A moment on the clock of the computer that was asked.
 pub fn since(now_ms: u64, at_ms: u64) -> String {
     ago(now_ms.checked_sub(at_ms))
+}
+
+/// A moment that is still to come on that clock.
+pub fn until(now_ms: u64, at_ms: u64) -> String {
+    match at_ms.checked_sub(now_ms) {
+        Some(left) => format!("in {}", span(left)),
+        None => "now".into(),
+    }
 }
 
 #[cfg(test)]

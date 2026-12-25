@@ -4,11 +4,14 @@
 
 use std::time::Duration;
 
-use super::{Found, Nobody, Origin, Service, ServiceState};
+use super::{FindTimers, Found, Nobody, Origin, Service, ServiceState};
 use crate::error::{Error, ErrorCode};
 use crate::tool::Tool;
 
 const LAUNCHCTL: &str = "/bin/launchctl";
+
+/// What starts at a moment is a service here.
+pub const TIMERS: Option<FindTimers> = None;
 
 pub fn system() -> Result<Found, Nobody> {
     print("system")
