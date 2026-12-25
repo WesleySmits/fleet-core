@@ -94,5 +94,5 @@ A record says which paths a run left alone. It holds up to 64 KiB of them and co
 Call `crash::point("...")` before and after each step that changes something durable. With the feature `crash-test`, `FLEET_CRASH_AT=3` kills the process at the third point it reaches. `FLEET_PAUSE_AT=3` waits there for a line of input, so that a test can do what a user might do. `FLEET_FAIL_AT=3` lets the third flush fail instead, and `3-` also all later ones. `FLEET_NO_FLUSH=1` skips the waiting for the disk in tests that are not about it. With `FLEET_DAYS_LATER=3` Fleet thinks that it is three days later, because nobody can make a file that did not change today. The tests count up until the work finishes, so they include a new point by themselves. A release build refuses the feature.
 
 ```sh
-cargo test --features crash-test
+cargo nextest run --features crash-test
 ```
