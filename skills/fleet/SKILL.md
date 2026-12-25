@@ -36,7 +36,7 @@ curl -fsSL https://github.com/WesleySmits/fleet-core/releases/latest/download/in
 
 It is for a Mac with Apple Silicon and for Linux on x86-64. A shell that was open already needs the full path, `~/.local/bin/fleet`. If the download fails, there may be no release yet: tell the user and stop. Never install another program named fleet.
 
-To update another computer, update here first and then run its `fleet add` line again. To take Fleet itself away, follow https://github.com/WesleySmits/fleet-core/blob/main/docs/verify.md#remove-fleet.
+After an update, run `fleet share`: it offers the newer text of this skill. Then run the `fleet add` line of each other computer again, which updates Fleet there. To take Fleet itself away, follow https://github.com/WesleySmits/fleet-core/blob/main/docs/verify.md#remove-fleet.
 
 ## Begin, or share new skills
 

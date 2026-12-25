@@ -17,7 +17,7 @@ New windows find it, because of a line in /Users/example/.zshrc. In this window,
 Type next: fleet share
 ```
 
-**To update Fleet, paste the same line again.** Fleet never updates itself.
+**To update Fleet, paste the same line again.** Fleet never updates itself. Then run `fleet share`, which offers the newer text of the skill `fleet`, and the `fleet add` line of each other computer, which updates Fleet there.
 
 | Your computer | What it needs |
 | --- | --- |

@@ -18,7 +18,7 @@ const RELEASED: &[&str] = &[
     // The tests need an older one.
     #[cfg(feature = "crash-test")]
     "cdc8ede0168f4460694255bff21a2e9beed52b00e183893fec90169c175a7d42",
-    "3333ea424e833a89029e60084b816da858b2b16615790ea16b70eac59e457b10",
+    "294d88b8d4289cc92f9b3b17855c35317c90f58576845ca4cbfca070de12dfdf",
 ];
 
 /// The one file of the skill, with this text.
