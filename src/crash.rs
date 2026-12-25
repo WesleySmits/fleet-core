@@ -39,6 +39,13 @@ pub fn later_ms() -> u64 {
     0
 }
 
+/// Never in the program that users get.
+#[cfg(not(feature = "crash-test"))]
+#[inline(always)]
+pub fn fast_measure() -> bool {
+    false
+}
+
 /// `FLEET_DAYS_LATER=<n>` sets the clock ahead. Everything that a test made happened
 /// just now, and some of what Fleet does needs something that was left alone for days.
 #[cfg(feature = "crash-test")]
@@ -91,6 +98,13 @@ pub static NO_FLUSH: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBo
 #[cfg(feature = "crash-test")]
 pub fn skips_flushes() -> bool {
     NO_FLUSH.load(Ordering::Relaxed) || std::env::var_os("FLEET_NO_FLUSH").is_some()
+}
+
+/// `FLEET_FAST_MEASURE=1` shortens the one-second CPU sample in tests that do not test
+/// CPU measurement itself.
+#[cfg(feature = "crash-test")]
+pub fn fast_measure() -> bool {
+    std::env::var_os("FLEET_FAST_MEASURE").is_some()
 }
 
 /// Counts one more and tells whether the variable asks for this number.

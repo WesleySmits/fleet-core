@@ -981,7 +981,7 @@ fn an_approval_that_comes_after_a_reconcile_changes_nothing() {
 }
 
 #[cfg(feature = "crash-test")]
-mod interrupted {
+mod crash_test {
     use rustix::event::{PollFd, PollFlags, poll};
     use std::io::{BufRead, BufReader, Read};
     use std::sync::atomic::{AtomicUsize, Ordering};

@@ -405,7 +405,7 @@ fn a_login_script_that_prints_something_is_in_the_way_and_nothing_more() {
     assert!(error.to_string().contains("missing"), "{error}");
 }
 
-const SHORT: Duration = Duration::from_millis(1500);
+const SHORT: Duration = Duration::from_millis(600);
 
 /// The question has its own time, and does not have to do with what is left.
 #[test]
@@ -413,7 +413,7 @@ fn a_slow_proof_takes_no_time_from_the_answer() {
     let two = Two::new();
     two.pair();
     with_worker(&two, "slow");
-    let limit = Duration::from_millis(3500);
+    let limit = Duration::from_millis(1800);
     let ask = Ask {
         target: id(),
         product: None,
@@ -437,11 +437,11 @@ fn a_slow_proof_takes_time_from_the_measurement() {
     two.pair();
     with_worker(&two, "slow");
     let started = Instant::now();
-    let status = two.refresh_within(Duration::from_secs(3)).unwrap();
+    let status = two.refresh_within(Duration::from_secs(2)).unwrap();
     let took = started.elapsed();
     let error = status.cpu.reading.failure.unwrap().error;
-    assert!(error.to_string().contains("within 3 s"), "{error}");
-    assert!(took < Duration::from_millis(3500), "{took:?}");
+    assert!(error.to_string().contains("within 2 s"), "{error}");
+    assert!(took < Duration::from_millis(2500), "{took:?}");
 }
 
 /// Otherwise a value could be older than it seems.
@@ -891,7 +891,7 @@ fn what_was_typed_before_the_question_does_not_count() {
 }
 
 #[cfg(feature = "crash-test")]
-mod crash {
+mod crash_test {
     use super::*;
 
     /// A route that is used for many attempts, each with empty state folders.

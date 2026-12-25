@@ -1931,96 +1931,99 @@ fn a_listed_folder_that_is_no_skill_says_why() {
 /// Writes `text` to the lock file while `fleet config pin` waits at a step of
 /// its own write. Gives the exit code and document of that run.
 #[cfg(feature = "crash-test")]
-fn pin_while_writing(dir: &Path, step: u32, text: &str) -> (Option<i32>, Vec<u8>) {
-    use std::io::{BufRead, BufReader, Write};
-    let mut child = Command::new(env!("CARGO_BIN_EXE_fleet"))
-        .args(["config", "pin", "--json", "--config"])
-        .arg(dir.join("fleet.toml"))
-        .env_clear()
-        .env("FLEET_PAUSE_AT", step.to_string())
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut line = String::new();
-    let mut errors = BufReader::new(child.stderr.take().unwrap());
-    errors.read_line(&mut line).unwrap();
-    assert!(line.starts_with("paused at"), "{line}");
-    fs::write(dir.join("fleet.lock"), text).unwrap();
-    child.stdin.take().unwrap().write_all(b"\n").unwrap();
-    let out = child.wait_with_output().unwrap();
-    // Both files and the skills, and nothing temporary.
-    assert_eq!(fs::read_dir(dir).unwrap().count(), 3);
-    (out.status.code(), out.stdout)
-}
+mod crash_test {
+    use super::*;
 
-/// The first four steps are before the new file is put in place.
-#[cfg(feature = "crash-test")]
-#[test]
-fn a_change_by_somebody_else_during_the_write_is_kept() {
-    for step in 1..=4 {
-        let dir = folder(CONFIG, &lock());
-        fs::write(dir.path().join("skills/other/SKILL.md"), "new").unwrap();
-        let edited = lock() + "# mine\n";
-        let (exit, out) = pin_while_writing(dir.path(), step, &edited);
-        assert_eq!(read_lock(dir.path()), edited, "step {step}");
-        assert_eq!(exit, Some(5));
-        assert_eq!(decode::<Error>(&out).unwrap().code, ErrorCode::Busy);
+    fn pin_while_writing(dir: &Path, step: u32, text: &str) -> (Option<i32>, Vec<u8>) {
+        use std::io::{BufRead, BufReader, Write};
+        let mut child = Command::new(env!("CARGO_BIN_EXE_fleet"))
+            .args(["config", "pin", "--json", "--config"])
+            .arg(dir.join("fleet.toml"))
+            .env_clear()
+            .env("FLEET_PAUSE_AT", step.to_string())
+            .env("FLEET_NO_FLUSH", "1")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut line = String::new();
+        let mut errors = BufReader::new(child.stderr.take().unwrap());
+        errors.read_line(&mut line).unwrap();
+        assert!(line.starts_with("paused at"), "{line}");
+        fs::write(dir.join("fleet.lock"), text).unwrap();
+        child.stdin.take().unwrap().write_all(b"\n").unwrap();
+        let out = child.wait_with_output().unwrap();
+        // Both files and the skills, and nothing temporary.
+        assert_eq!(fs::read_dir(dir).unwrap().count(), 3);
+        (out.status.code(), out.stdout)
     }
-}
 
-#[cfg(feature = "crash-test")]
-#[test]
-fn two_runs_at_the_same_time_agree() {
-    for start in [None, Some("schema = 1\n")] {
-        let prepared = || {
-            let dir = folder(CONFIG, start.unwrap_or_default());
-            if start.is_none() {
-                fs::remove_file(dir.path().join("fleet.lock")).unwrap();
-            }
-            dir
-        };
-        let other = prepared();
-        pinned(other.path());
-        let new = read_lock(other.path());
+    /// The first four steps are before the new file is put in place.
+    #[test]
+    fn a_change_by_somebody_else_during_the_write_is_kept() {
         for step in 1..=4 {
-            let dir = prepared();
-            let (exit, _) = pin_while_writing(dir.path(), step, &new);
-            assert_eq!((exit, read_lock(dir.path())), (Some(0), new.clone()));
-
-            let dir = prepared();
-            let (exit, out) = pin_while_writing(dir.path(), step, "schema = 1 # mine\n");
+            let dir = folder(CONFIG, &lock());
+            fs::write(dir.path().join("skills/other/SKILL.md"), "new").unwrap();
+            let edited = lock() + "# mine\n";
+            let (exit, out) = pin_while_writing(dir.path(), step, &edited);
+            assert_eq!(read_lock(dir.path()), edited, "step {step}");
             assert_eq!(exit, Some(5));
             assert_eq!(decode::<Error>(&out).unwrap().code, ErrorCode::Busy);
-            assert_eq!(read_lock(dir.path()), "schema = 1 # mine\n");
         }
     }
-}
 
-#[cfg(feature = "crash-test")]
-#[test]
-fn an_interrupted_pin_leaves_the_old_or_the_new_lock() {
-    let dir = folder(CONFIG, &lock());
-    fs::write(dir.path().join("skills/other/SKILL.md"), "new").unwrap();
-    let path = dir.path().join("fleet.lock");
-    let mut results = Vec::new();
-    for step in 1.. {
-        fs::write(&path, lock()).unwrap();
-        let config = dir.path().join("fleet.toml");
-        let out = Command::new(env!("CARGO_BIN_EXE_fleet"))
-            .args(["config", "pin", "--config", config.to_str().unwrap()])
-            .env("FLEET_CRASH_AT", step.to_string())
-            .output()
-            .unwrap();
-        let is_new = read_lock(dir.path()) != lock();
-        results.push(is_new);
-        // What is left does not hinder the next run, which finishes the work.
-        assert_eq!(pinned(dir.path()).is_empty(), is_new);
-        assert_eq!(problems(dir.path()), []);
-        if out.status.success() {
-            break;
+    #[test]
+    fn two_runs_at_the_same_time_agree() {
+        for start in [None, Some("schema = 1\n")] {
+            let prepared = || {
+                let dir = folder(CONFIG, start.unwrap_or_default());
+                if start.is_none() {
+                    fs::remove_file(dir.path().join("fleet.lock")).unwrap();
+                }
+                dir
+            };
+            let other = prepared();
+            pinned(other.path());
+            let new = read_lock(other.path());
+            for step in 1..=4 {
+                let dir = prepared();
+                let (exit, _) = pin_while_writing(dir.path(), step, &new);
+                assert_eq!((exit, read_lock(dir.path())), (Some(0), new.clone()));
+
+                let dir = prepared();
+                let (exit, out) = pin_while_writing(dir.path(), step, "schema = 1 # mine\n");
+                assert_eq!(exit, Some(5));
+                assert_eq!(decode::<Error>(&out).unwrap().code, ErrorCode::Busy);
+                assert_eq!(read_lock(dir.path()), "schema = 1 # mine\n");
+            }
         }
     }
-    assert!(results.len() > 5 && results.is_sorted(), "{results:?}");
+
+    #[test]
+    fn an_interrupted_pin_leaves_the_old_or_the_new_lock() {
+        let dir = folder(CONFIG, &lock());
+        fs::write(dir.path().join("skills/other/SKILL.md"), "new").unwrap();
+        let path = dir.path().join("fleet.lock");
+        let mut results = Vec::new();
+        for step in 1.. {
+            fs::write(&path, lock()).unwrap();
+            let config = dir.path().join("fleet.toml");
+            let out = Command::new(env!("CARGO_BIN_EXE_fleet"))
+                .args(["config", "pin", "--config", config.to_str().unwrap()])
+                .env("FLEET_CRASH_AT", step.to_string())
+                .env("FLEET_NO_FLUSH", "1")
+                .output()
+                .unwrap();
+            let is_new = read_lock(dir.path()) != lock();
+            results.push(is_new);
+            // What is left does not hinder the next run, which finishes the work.
+            assert_eq!(pinned(dir.path()).is_empty(), is_new);
+            assert_eq!(problems(dir.path()), []);
+            if out.status.success() {
+                break;
+            }
+        }
+        assert!(results.len() > 5 && results.is_sorted(), "{results:?}");
+    }
 }

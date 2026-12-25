@@ -222,7 +222,7 @@ fn what_has_to_stay_is_refused_before_any_question() {
 /// Everything in a test happened just now. So Fleet has to think that it is some days
 /// later, and only a program for tests can.
 #[cfg(feature = "crash-test")]
-mod days_later {
+mod crash_test {
     use std::any::Any;
     use std::process::{Child, Stdio};
 
@@ -238,7 +238,10 @@ mod days_later {
     const FORGETTING: &str = "before Git forgets a worktree";
 
     fn later(mut command: Command) -> Command {
-        command.env("FLEET_DAYS_LATER", "3");
+        fleet::crash::NO_FLUSH.store(true, std::sync::atomic::Ordering::Relaxed);
+        command
+            .env("FLEET_DAYS_LATER", "3")
+            .env("FLEET_NO_FLUSH", "1");
         command
     }
 
@@ -757,16 +760,26 @@ mod days_later {
     /// How the points are called where it can be stopped, from the first one that this
     /// is about.
     fn points(from: &str) -> Vec<(usize, String)> {
-        let shop = Shop::seen();
-        let terminal = quickly(shop.command(), &[("FLEET_PAUSE_AT", "1-".to_owned())]);
-        let mut names = Vec::new();
-        while let Some(name) = terminal.pause() {
-            names.push(name);
-            terminal.answer("\n");
-        }
-        assert_eq!(report(&terminal.end()).outcome, Outcome::Done);
-        let all = names.into_iter().zip(1..).map(|(name, at)| (at, name));
-        all.skip_while(|(_, name)| name != from).collect()
+        static ALL: std::sync::OnceLock<Vec<(usize, String)>> = std::sync::OnceLock::new();
+        let all = ALL.get_or_init(|| {
+            let shop = Shop::seen();
+            let terminal = quickly(shop.command(), &[("FLEET_PAUSE_AT", "1-".to_owned())]);
+            let mut names = Vec::new();
+            while let Some(name) = terminal.pause() {
+                names.push(name);
+                terminal.answer("\n");
+            }
+            assert_eq!(report(&terminal.end()).outcome, Outcome::Done);
+            names
+                .into_iter()
+                .zip(1..)
+                .map(|(name, at)| (at, name))
+                .collect()
+        });
+        all.iter()
+            .skip_while(|(_, name)| name != from)
+            .cloned()
+            .collect()
     }
 
     /// How often it comes at that point before the folder is gone.

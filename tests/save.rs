@@ -1154,23 +1154,28 @@ impl Job {
             .env("TEST_JOB", folder)
             .env("TEST_WISH", serde_json::to_string(wish).unwrap())
             .env("FLEET_HOME", root);
+        #[cfg(feature = "crash-test")]
+        if fleet::crash::skips_flushes() {
+            command.env("FLEET_NO_FLUSH", "1");
+        }
         command
     }
 }
 
 /// Fleet is killed, or somebody else is at work, at each moment of a save and a restore.
 #[cfg(feature = "crash-test")]
-mod interrupted {
+mod crash_test {
     use std::fs::File;
     use std::io::Write as _;
 
     use super::*;
-    use terminal::{Done, Terminal, each, quickly};
+    use terminal::{Done, Terminal, each, quickly, until_done};
 
     const NEW: &[u8] = b"alice made this just now";
 
     /// One change of each kind that moves in its own way.
     fn start() -> Shop {
+        fleet::crash::NO_FLUSH.store(true, std::sync::atomic::Ordering::Relaxed);
         let shop = Shop::new();
         shop.write("changed", "new\n");
         shop.write("staged", "staged\n");
@@ -1239,14 +1244,24 @@ mod interrupted {
     }
 
     fn names_of(is_restore: bool) -> Vec<String> {
-        let shop = start();
-        let wish = match is_restore {
-            true => restoring(&save(&shop)),
-            false => saving(&shop),
+        static SAVE_NAMES: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+        static RESTORE_NAMES: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+        let cell = if is_restore {
+            &RESTORE_NAMES
+        } else {
+            &SAVE_NAMES
         };
-        let names = moments(&shop, &wish);
-        assert!(names.len() > 30, "{names:?}");
-        names
+        cell.get_or_init(|| {
+            let shop = start();
+            let wish = match is_restore {
+                true => restoring(&save(&shop)),
+                false => saving(&shop),
+            };
+            let names = moments(&shop, &wish);
+            assert!(names.len() > 30, "{names:?}");
+            names
+        })
+        .clone()
     }
 
     type Version = (u32, i64, i64, Vec<u8>);
@@ -1473,10 +1488,10 @@ mod interrupted {
     /// The files are there, but the disk did not promise to keep them.
     #[test]
     fn a_flush_that_failed_is_told_although_it_is_done() {
+        fleet::crash::NO_FLUSH.store(true, std::sync::atomic::Ordering::Relaxed);
         for is_restore in [false, true] {
             let told = std::sync::atomic::AtomicUsize::new(0);
-            let all: Vec<_> = (1..=60).collect();
-            each(&all, |&at: &usize| {
+            until_done(60, |at| {
                 let shop = start();
                 let before = files(&shop.side);
                 let wish = match is_restore {
@@ -1497,6 +1512,7 @@ mod interrupted {
                     }
                 }
                 nothing_is_lost(&shop, &before, &what);
+                has_failed
             });
             assert!(told.into_inner() > 0, "{is_restore}");
         }

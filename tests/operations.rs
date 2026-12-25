@@ -456,59 +456,63 @@ fn old_plans_that_nobody_carried_out_do_not_pile_up() {
 
 /// Killed at every point, and with every flush that can fail.
 #[cfg(feature = "crash-test")]
-#[test]
-fn an_operation_that_is_stopped_anywhere_is_never_repeated_and_never_lies() {
-    support::interrupt_at_every_point(
-        "operate",
-        20,
-        23,
-        0,
-        |store| {
-            // The process makes its own containers.
-            let other = tempfile::tempdir().unwrap();
-            planned(
-                store,
-                &Files::new(&other.path().join("fleet")),
-                &["one", "two"],
-            );
-        },
-        |root, store, _| {
-            let files = Files::new(root);
-            let name = &store.list("operations/plans").unwrap()[0];
-            let run: RunId = name.strip_suffix(".json").unwrap().parse().unwrap();
-            let left = [files.runs("one"), files.runs("two")];
-            let before = files.log();
+mod crash_test {
+    use super::*;
 
-            // The next operation is not held up, and settles this one first.
-            let next = planned(store, &files, &["next"]);
-            assert_eq!(
-                approved(store, &files, &next).unwrap().outcome,
-                Outcome::Done
-            );
-            let known = report(store, &run).unwrap();
-            let Some(course) = &known.course else {
-                assert!(before.is_empty() && known.outcome == Outcome::NotStarted);
-                return;
-            };
-            assert!(course.ended_at_ms.is_some());
-            for (step, runs) in course.steps.iter().zip(left) {
-                match step.state {
-                    StepState::Done => assert!(!runs),
-                    StepState::Unknown | StepState::Waiting => assert!(runs),
-                    other => panic!("{other:?}"),
+    #[test]
+    fn an_operation_that_is_stopped_anywhere_is_never_repeated_and_never_lies() {
+        support::interrupt_at_every_point(
+            "operate",
+            20,
+            23,
+            0,
+            |store| {
+                // The process makes its own containers.
+                let other = tempfile::tempdir().unwrap();
+                planned(
+                    store,
+                    &Files::new(&other.path().join("fleet")),
+                    &["one", "two"],
+                );
+            },
+            |root, store, _| {
+                let files = Files::new(root);
+                let name = &store.list("operations/plans").unwrap()[0];
+                let run: RunId = name.strip_suffix(".json").unwrap().parse().unwrap();
+                let left = [files.runs("one"), files.runs("two")];
+                let before = files.log();
+
+                // The next operation is not held up, and settles this one first.
+                let next = planned(store, &files, &["next"]);
+                assert_eq!(
+                    approved(store, &files, &next).unwrap().outcome,
+                    Outcome::Done
+                );
+                let known = report(store, &run).unwrap();
+                let Some(course) = &known.course else {
+                    assert!(before.is_empty() && known.outcome == Outcome::NotStarted);
+                    return;
+                };
+                assert!(course.ended_at_ms.is_some());
+                for (step, runs) in course.steps.iter().zip(left) {
+                    match step.state {
+                        StepState::Done => assert!(!runs),
+                        StepState::Unknown | StepState::Waiting => assert!(runs),
+                        other => panic!("{other:?}"),
+                    }
                 }
-            }
-            assert_eq!(settle(store, &files, &run, &|| NOW).unwrap(), known);
-            // Docker had its time, so what is not done now never will be.
-            let later = NOW + known.operation.body.steps[0].goes_on_ms();
-            let known = settle(store, &files, &run, &|| later).unwrap();
-            assert_ne!(known.outcome, Outcome::Unknown);
-            // Asking again changes nothing any more.
-            assert_eq!(settle(store, &files, &run, &|| NOW).unwrap(), known);
-            assert_eq!(approved(store, &files, &known.operation).unwrap(), known);
-            assert_eq!([files.runs("one"), files.runs("two")], left);
-            assert_eq!(files.log().len(), before.len() + 1);
-            assert!(before.len() <= 2);
-        },
-    );
+                assert_eq!(settle(store, &files, &run, &|| NOW).unwrap(), known);
+                // Docker had its time, so what is not done now never will be.
+                let later = NOW + known.operation.body.steps[0].goes_on_ms();
+                let known = settle(store, &files, &run, &|| later).unwrap();
+                assert_ne!(known.outcome, Outcome::Unknown);
+                // Asking again changes nothing any more.
+                assert_eq!(settle(store, &files, &run, &|| NOW).unwrap(), known);
+                assert_eq!(approved(store, &files, &known.operation).unwrap(), known);
+                assert_eq!([files.runs("one"), files.runs("two")], left);
+                assert_eq!(files.log().len(), before.len() + 1);
+                assert!(before.len() <= 2);
+            },
+        );
+    }
 }

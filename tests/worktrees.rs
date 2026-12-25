@@ -487,8 +487,15 @@ fn a_file_that_a_filter_changes_keeps_a_worktree() {
     let clean = "sed s/password=.*/password=/";
     git(&shop.main, &["config", "filter.x.clean", clean]);
     let side = shop.add("side");
-    fs::write(side.join("conf"), "password=secret\n").unwrap();
-    std::thread::sleep(Duration::from_millis(1100));
+    let conf = side.join("conf");
+    fs::write(&conf, "password=secret\n").unwrap();
+    let old = SystemTime::now() - Duration::from_secs(2);
+    fs::File::options()
+        .write(true)
+        .open(&conf)
+        .unwrap()
+        .set_modified(old)
+        .unwrap();
     git(&side, &["add", "--all"]);
     assert_eq!(git(&side, &["status", "--porcelain"]), "");
     let found = shop.examine(&side);

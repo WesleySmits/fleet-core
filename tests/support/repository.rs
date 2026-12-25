@@ -15,9 +15,29 @@ use fleet::model::{
 use fleet::projects::Projects;
 use fleet::projects::prefer::Shown;
 
+/// Bypasses the slow `/usr/bin/git` shim on macOS by resolving the real binary once.
+pub fn real_git() -> &'static str {
+    static PATH: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    PATH.get_or_init(|| {
+        if cfg!(target_os = "macos")
+            && let Ok(out) = Command::new("/usr/bin/xcode-select").arg("-p").output()
+            && out.status.success()
+        {
+            let path = format!(
+                "{}/usr/bin/git",
+                String::from_utf8_lossy(&out.stdout).trim()
+            );
+            if Path::new(&path).exists() {
+                return path;
+            }
+        }
+        "/usr/bin/git".to_owned()
+    })
+}
+
 /// Asks Git without checking how it ends.
 pub fn ask(folder: &Path, args: &[&str]) -> Output {
-    let mut command = Command::new("/usr/bin/git");
+    let mut command = Command::new(real_git());
     for (name, value) in [
         ("GIT_CONFIG_GLOBAL", "/dev/null"),
         ("GIT_CONFIG_NOSYSTEM", "1"),

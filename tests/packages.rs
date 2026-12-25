@@ -872,94 +872,96 @@ fn what_cannot_be_read_is_neither_good_nor_replaced() {
 }
 
 #[cfg(feature = "crash-test")]
-#[test]
-fn an_interrupted_store_leaves_no_object_or_a_good_one() {
-    let digest = Digest::of(LARGE_TEXT);
-    let store_again = |store: &Store| {
-        store
-            .store_object(&digest, LARGE as u64, LARGE_TEXT)
-            .unwrap();
-        store.read_object(&digest, &mut io::sink()).unwrap();
-    };
-    support::interrupt_at_every_point(
-        "object",
-        5,
-        5,
-        0,
-        |_| {},
-        |_, store, _| {
-            match store.read_object(&digest, &mut io::sink()) {
-                Ok(_) => {}
-                Err(e) => assert_eq!(e.code, ErrorCode::MissingObject, "{e}"),
-            }
-            store_again(store);
-        },
-    );
-    // The same while a damaged object is being replaced.
-    let (folder, name) = digest.hex().split_at(2);
-    let path = format!("objects/{folder}/{name}");
-    support::interrupt_at_every_point(
-        "object",
-        3,
-        3,
-        0,
-        |store| store.create(&path, b"damaged").unwrap(),
-        |_, store, _| {
-            match store.read_object(&digest, &mut io::sink()) {
-                Ok(_) => {}
-                Err(e) => assert_eq!(e.code, ErrorCode::DamagedObject, "{e}"),
-            }
-            store_again(store);
-        },
-    );
-    // One that is already there may not be durable yet.
-    support::interrupt_at_every_point("object", 0, 1, 0, store_again, |_, store, _| {
-        store.read_object(&digest, &mut io::sink()).unwrap();
-    });
-}
+mod crash_test {
+    use super::*;
 
-#[cfg(feature = "crash-test")]
-#[test]
-fn an_interrupted_build_is_finished_by_the_next_attempt() {
-    support::interrupt_at_every_point("build", 12, 16, 0, store_all, |root, store, _| {
-        let package = package();
-        // What is there under the final name is complete. Only its folder can
-        // still be writable, and that is never mistaken for a finished release.
-        if release(root, &package).exists() {
-            let found = store
-                .compare_release(&package.tree, &package.files)
+    #[test]
+    fn an_interrupted_store_leaves_no_object_or_a_good_one() {
+        let digest = Digest::of(LARGE_TEXT);
+        let store_again = |store: &Store| {
+            store
+                .store_object(&digest, LARGE as u64, LARGE_TEXT)
                 .unwrap();
-            assert!(found.iter().all(|d| d.path == "."), "{found:?}");
-        }
-        build(store, &package).unwrap();
-        clean(store).unwrap();
-        assert!(store.list("staging").unwrap().is_empty());
-        store.verify_release(&package.tree, &package.files).unwrap();
-    });
-}
-
-#[cfg(feature = "crash-test")]
-#[test]
-fn an_interrupted_cleanup_can_be_repeated() {
-    let (scratch, root, store) = empty_store();
-    // Removing needs no flush, so only the kills are of interest here.
-    let staged = root.join("staging").join(run(1).as_str());
-    for n in 1.. {
-        fs::create_dir_all(staged.join("a/b")).unwrap();
-        fs::write(staged.join("a/b/file"), "").unwrap();
-        chmod(&staged.join("a/b"), 0o555);
-        let out = support::process("clean", &root)
-            .env("FLEET_CRASH_AT", n.to_string())
-            .output()
-            .unwrap();
-        clean(&store).unwrap();
-        assert!(!staged.exists());
-        if out.status.success() {
-            assert!(n > 6);
-            break;
-        }
+            store.read_object(&digest, &mut io::sink()).unwrap();
+        };
+        support::interrupt_at_every_point(
+            "object",
+            5,
+            5,
+            0,
+            |_| {},
+            |_, store, _| {
+                match store.read_object(&digest, &mut io::sink()) {
+                    Ok(_) => {}
+                    Err(e) => assert_eq!(e.code, ErrorCode::MissingObject, "{e}"),
+                }
+                store_again(store);
+            },
+        );
+        // The same while a damaged object is being replaced.
+        let (folder, name) = digest.hex().split_at(2);
+        let path = format!("objects/{folder}/{name}");
+        support::interrupt_at_every_point(
+            "object",
+            3,
+            3,
+            0,
+            |store| store.create(&path, b"damaged").unwrap(),
+            |_, store, _| {
+                match store.read_object(&digest, &mut io::sink()) {
+                    Ok(_) => {}
+                    Err(e) => assert_eq!(e.code, ErrorCode::DamagedObject, "{e}"),
+                }
+                store_again(store);
+            },
+        );
+        // One that is already there may not be durable yet.
+        support::interrupt_at_every_point("object", 0, 1, 0, store_again, |_, store, _| {
+            store.read_object(&digest, &mut io::sink()).unwrap();
+        });
     }
-    drop(scratch);
+
+    #[test]
+    fn an_interrupted_build_is_finished_by_the_next_attempt() {
+        support::interrupt_at_every_point("build", 12, 16, 0, store_all, |root, store, _| {
+            let package = package();
+            // What is there under the final name is complete. Only its folder can
+            // still be writable, and that is never mistaken for a finished release.
+            if release(root, &package).exists() {
+                let found = store
+                    .compare_release(&package.tree, &package.files)
+                    .unwrap();
+                assert!(found.iter().all(|d| d.path == "."), "{found:?}");
+            }
+            build(store, &package).unwrap();
+            clean(store).unwrap();
+            assert!(store.list("staging").unwrap().is_empty());
+            store.verify_release(&package.tree, &package.files).unwrap();
+        });
+    }
+
+    #[test]
+    fn an_interrupted_cleanup_can_be_repeated() {
+        let (scratch, root, store) = empty_store();
+        // Removing needs no flush, so only the kills are of interest here.
+        let staged = root.join("staging").join(run(1).as_str());
+        for n in 1.. {
+            fs::create_dir_all(staged.join("a/b")).unwrap();
+            fs::write(staged.join("a/b/file"), "").unwrap();
+            chmod(&staged.join("a/b"), 0o555);
+            let out = support::process("clean", &root)
+                .env("FLEET_CRASH_AT", n.to_string())
+                .output()
+                .unwrap();
+            clean(&store).unwrap();
+            assert!(!staged.exists());
+            if out.status.success() {
+                assert!(n > 6);
+                break;
+            }
+        }
+        drop(scratch);
+    }
 }
 
 /// Links to instructions lead to a file, so the folder of the release says too little.

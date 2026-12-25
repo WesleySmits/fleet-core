@@ -336,10 +336,19 @@ pub fn quickly(mut command: Command, variables: &[(&str, String)]) -> Terminal {
 }
 
 /// Does the work in a few threads, because most time goes to waiting.
+/// Caps concurrency on macOS to avoid kernel lock contention when spawning many processes.
 pub fn each<T: Sync>(work: &[T], job: impl Fn(&T) + Sync) {
     let next = std::sync::atomic::AtomicUsize::new(0);
+    let limit = if std::env::var_os("NEXTEST_RUN_ID").is_some() {
+        if cfg!(target_os = "macos") { 3 } else { 4 }
+    } else if cfg!(target_os = "macos") {
+        4
+    } else {
+        6
+    };
+    let count = limit.min(work.len().max(1));
     thread::scope(|threads| {
-        for _ in 0..6 {
+        for _ in 0..count {
             threads.spawn(|| {
                 while let Some(item) =
                     work.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
@@ -349,6 +358,31 @@ pub fn each<T: Sync>(work: &[T], job: impl Fn(&T) + Sync) {
             });
         }
     });
+}
+
+/// Runs `work` for step 1, 2, ... up to `most`, stopping early once a step returns `false`.
+/// Returns how many steps returned `true`.
+#[cfg(feature = "crash-test")]
+pub fn until_done(most: usize, work: impl Fn(usize) -> bool + Sync) -> usize {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let next = AtomicUsize::new(1);
+    let end = AtomicUsize::new(most.saturating_add(1));
+    let count = AtomicUsize::new(0);
+    each(&[(); 6], |()| {
+        loop {
+            let at = next.fetch_add(1, Ordering::Relaxed);
+            if at >= end.load(Ordering::Relaxed) {
+                return;
+            }
+            if work(at) {
+                count.fetch_add(1, Ordering::Relaxed);
+            } else {
+                end.fetch_min(at, Ordering::Relaxed);
+                return;
+            }
+        }
+    });
+    count.into_inner()
 }
 
 pub const MINE: &str = "alice made this";

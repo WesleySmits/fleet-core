@@ -39,6 +39,14 @@ pub fn this_computer(home: Option<&Path>) -> Attempt {
 
 fn cpu() -> Result<BasisPoints, Error> {
     let earlier = system::cpu_ticks()?;
+    if crash::fast_measure() {
+        for pause in [30, 60, 120] {
+            std::thread::sleep(Duration::from_millis(pause));
+            if let Ok(value) = system::cpu_ticks()?.busy_since(earlier) {
+                return Ok(value);
+            }
+        }
+    }
     std::thread::sleep(Duration::from_secs(1));
     system::cpu_ticks()?.busy_since(earlier)
 }

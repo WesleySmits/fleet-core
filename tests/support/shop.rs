@@ -11,7 +11,7 @@ use fleet::measure::clock;
 use fleet::model::{CheckoutId, Millis};
 use fleet::worktrees::Worktrees;
 
-use crate::repository::{commit, git, repository};
+use crate::repository::{commit, git, real_git, repository};
 use crate::world::{World, chmod};
 
 /// Everything in a test happened just now. So look at it as somebody will in three
@@ -37,24 +37,7 @@ impl Shop {
 
     pub fn of(world: World) -> Self {
         let main = world.path("private/Projects/shop");
-        repository(&main);
-        let files = [
-            (".gitignore", ".env*\nnode_modules\ndist\n*.db\n"),
-            ("package.json", "{}\n"),
-            ("changed", "old\n"),
-            ("staged", "old\n"),
-            ("gone", "old\n"),
-            ("unlisted", "old\n"),
-            ("deep/er/one", "old\n"),
-            ("run.sh", "#!/bin/sh\n"),
-            ("same", "same\n"),
-        ];
-        for (name, text) in files {
-            write(&main.join(name), text);
-        }
-        chmod(&main.join("run.sh"), 0o755);
-        symlink("same", main.join("link")).unwrap();
-        commit(&main);
+        copy_tree(template_shop(), &main);
         let side = world.path("side");
         let shop = Self {
             id: CheckoutId::of(side.to_str().unwrap()),
@@ -62,7 +45,8 @@ impl Shop {
             main,
             side,
         };
-        shop.add();
+        let side = shop.side.to_str().unwrap();
+        git(&shop.main, &["worktree", "add", "--quiet", "--force", side]);
         let out = shop.world.fleet(&["worktrees", "--refresh", "--json"]);
         decode::<Worktrees>(&out.stdout).unwrap();
         shop
@@ -126,7 +110,7 @@ impl Shop {
 
     /// The tree of the last commit, as Git keeps it.
     fn entries(&self) -> Vec<u8> {
-        let mut git = std::process::Command::new("/usr/bin/git");
+        let mut git = std::process::Command::new(real_git());
         git.arg("-C")
             .arg(&self.side)
             .args(["cat-file", "tree", "HEAD^{tree}"]);
@@ -174,4 +158,52 @@ impl Shop {
 pub fn write(path: &Path, text: &str) {
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     fs::write(path, text).unwrap();
+}
+
+/// Builds the base `shop` repository once per test binary and clones it for each test.
+fn template_shop() -> &'static Path {
+    static TEMPLATE: std::sync::OnceLock<(tempfile::TempDir, PathBuf)> = std::sync::OnceLock::new();
+    &TEMPLATE
+        .get_or_init(|| {
+            let dir = tempfile::tempdir().unwrap();
+            let main = dir.path().join("shop");
+            repository(&main);
+            let files = [
+                (".gitignore", ".env*\nnode_modules\ndist\n*.db\n"),
+                ("package.json", "{}\n"),
+                ("changed", "old\n"),
+                ("staged", "old\n"),
+                ("gone", "old\n"),
+                ("unlisted", "old\n"),
+                ("deep/er/one", "old\n"),
+                ("run.sh", "#!/bin/sh\n"),
+                ("same", "same\n"),
+            ];
+            for (name, text) in files {
+                write(&main.join(name), text);
+            }
+            chmod(&main.join("run.sh"), 0o755);
+            symlink("same", main.join("link")).unwrap();
+            commit(&main);
+            (dir, main)
+        })
+        .1
+}
+
+fn copy_tree(from: &Path, to: &Path) {
+    fs::create_dir_all(to).unwrap();
+    for entry in fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let src = entry.path();
+        let dst = to.join(entry.file_name());
+        let stat = fs::symlink_metadata(&src).unwrap();
+        if stat.is_symlink() {
+            symlink(fs::read_link(&src).unwrap(), &dst).unwrap();
+        } else if stat.is_dir() {
+            copy_tree(&src, &dst);
+        } else {
+            fs::copy(&src, &dst).unwrap();
+            fs::set_permissions(&dst, stat.permissions()).unwrap();
+        }
+    }
 }

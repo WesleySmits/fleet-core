@@ -239,7 +239,7 @@ fn a_computer_that_gives_no_answer_is_given_up() {
             &desired,
             &id(),
             &Question::Computer,
-            Duration::from_secs(2),
+            Duration::from_millis(600),
             |_| {},
         );
         assert_eq!(answer.unwrap_err().code, ErrorCode::NotReachable, "{job}");

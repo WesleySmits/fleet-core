@@ -476,7 +476,7 @@ fn a_lost_answer_is_unknown_and_can_be_asked_for_later() {
             last = Some(report(&out).outcome);
             break;
         }
-        std::thread::sleep(std::time::Duration::from_millis(200));
+        std::thread::sleep(std::time::Duration::from_millis(30));
     }
     assert_eq!(last, Some(Outcome::Done));
     assert_eq!(docker.stops(), 1);

@@ -1676,7 +1676,7 @@ fn the_clock_of_the_target_counts() {
 
 /// Skipping flushes makes hundreds of rounds possible.
 #[cfg(feature = "crash-test")]
-mod interrupted {
+mod crash_test {
     use std::sync::atomic::AtomicUsize;
     use std::time::Duration;
 
@@ -1980,7 +1980,7 @@ mod interrupted {
             };
             let desired = two.desired();
             let sources = two.desk.path("");
-            let limit = Duration::from_secs(4);
+            let limit = Duration::from_millis(1500);
             let is_over = AtomicBool::new(false);
             let (error, after) = thread::scope(|threads| {
                 let revoke = threads.spawn(|| {

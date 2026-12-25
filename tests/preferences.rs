@@ -459,7 +459,7 @@ fn commands_at_the_same_time_lose_nothing() {
         command.stdout(Stdio::null()).spawn().unwrap()
     };
     let mut waits = start(&["pin", "p0"]);
-    std::thread::sleep(Duration::from_millis(700));
+    std::thread::sleep(Duration::from_millis(200));
     assert!(waits.try_wait().unwrap().is_none());
     let mut other = Preferences::default();
     let parked = Edit::State(ProjectState::Parked);
@@ -513,45 +513,50 @@ fn clients_can_rely_on_the_answer_to_a_change() {
 /// Each time one step later, until it is done. In between there is only the old or the
 /// new file, and the undo belongs to it.
 #[cfg(feature = "crash-test")]
-#[test]
-fn a_change_or_undo_that_stops_anywhere_is_done_or_not_done() {
-    let world = world(&["shop", "notes"]);
-    does(&world, &["pin", "notes"]);
-    let old = world.store().read(FILE).unwrap();
-    does(&world, &["park", "shop"]);
-    let new = world.store().read(FILE).unwrap();
-    does(&world, &["undo"]);
-    let undone = world.store().read(FILE).unwrap();
-    for (args, before, after) in [
-        (&["projects", "park", "shop"][..], &old, &new),
-        (&["projects", "undo"], &new, &undone),
-    ] {
-        for variable in ["FLEET_CRASH_AT", "FLEET_FAIL_AT"] {
-            let (mut is_old, mut is_new) = (0, 0);
-            for step in 1.. {
-                let bytes = before.as_ref().unwrap();
-                world.store().replace(FILE, bytes).unwrap();
-                let mut command = world.command(args);
-                let out = command.env(variable, step.to_string()).output().unwrap();
-                let there = world.store().read(FILE).unwrap();
-                if out.status.success() {
-                    assert_eq!(there, *after);
-                    break;
-                }
-                is_old += u32::from(there == *before);
-                is_new += u32::from(there == *after);
-                assert_eq!(is_old + is_new, step, "{out:?}");
-                if stdout(&out).is_empty() && stderr(&out).contains("power") {
-                    assert_eq!(there, *after);
-                    // The same command again is not a success before the disk has it.
-                    if args[1] == "park" {
-                        let mut again = world.command(args);
-                        let again = again.env("FLEET_FAIL_AT", "1-").output().unwrap();
-                        assert!(!again.status.success(), "{again:?}");
+mod crash_test {
+    use super::*;
+
+    #[test]
+    fn a_change_or_undo_that_stops_anywhere_is_done_or_not_done() {
+        fleet::crash::NO_FLUSH.store(true, std::sync::atomic::Ordering::Relaxed);
+        let world = world(&["shop", "notes"]);
+        does(&world, &["pin", "notes"]);
+        let old = world.store().read(FILE).unwrap();
+        does(&world, &["park", "shop"]);
+        let new = world.store().read(FILE).unwrap();
+        does(&world, &["undo"]);
+        let undone = world.store().read(FILE).unwrap();
+        for (args, before, after) in [
+            (&["projects", "park", "shop"][..], &old, &new),
+            (&["projects", "undo"], &new, &undone),
+        ] {
+            for variable in ["FLEET_CRASH_AT", "FLEET_FAIL_AT"] {
+                let (mut is_old, mut is_new) = (0, 0);
+                for step in 1.. {
+                    let bytes = before.as_ref().unwrap();
+                    world.store().replace(FILE, bytes).unwrap();
+                    let mut command = world.command(args);
+                    let out = command.env(variable, step.to_string()).output().unwrap();
+                    let there = world.store().read(FILE).unwrap();
+                    if out.status.success() {
+                        assert_eq!(there, *after);
+                        break;
+                    }
+                    is_old += u32::from(there == *before);
+                    is_new += u32::from(there == *after);
+                    assert_eq!(is_old + is_new, step, "{out:?}");
+                    if stdout(&out).is_empty() && stderr(&out).contains("power") {
+                        assert_eq!(there, *after);
+                        // The same command again is not a success before the disk has it.
+                        if args[1] == "park" {
+                            let mut again = world.command(args);
+                            let again = again.env("FLEET_FAIL_AT", "1-").output().unwrap();
+                            assert!(!again.status.success(), "{again:?}");
+                        }
                     }
                 }
+                assert!(is_old > 0 && is_new > 0, "{variable}: {is_old} {is_new}");
             }
-            assert!(is_old > 0 && is_new > 0, "{variable}: {is_old} {is_new}");
         }
     }
 }

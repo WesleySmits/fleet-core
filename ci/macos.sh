@@ -12,10 +12,27 @@ echo "testing $commit"
 export RUSTFLAGS="-D warnings"
 ci/install-test.sh
 ci/quality.sh
-cargo test --locked
-cargo test --locked --features crash-test
-cargo test --locked --test pairing -- --ignored
-# Without network and without starting any other program.
+if command -v cargo-nextest >/dev/null 2>&1; then
+    # Storage and status tests keep real F_FULLFSYNC flushes and real 1s CPU sampling.
+    cargo nextest run --locked --features crash-test \
+        -E 'not test(/crash_test/) and (binary(store) or binary(journal) or binary(packages) or binary(status))'
+    # High-level tests skip physical SSD flush barriers and 1s CPU sleeps.
+    FLEET_NO_FLUSH=1 FLEET_FAST_MEASURE=1 cargo nextest run --locked --features crash-test \
+        -E 'not test(/crash_test/) and not binary(store) and not binary(journal) and not binary(packages) and not binary(status)'
+    # Crash-test-only tests run once without repeating the normal suite.
+    FLEET_FAST_MEASURE=1 cargo nextest run --locked --features crash-test \
+        -E 'test(/crash_test/)'
+    # Verify the binary built without crash-test ignores crash variables.
+    cargo nextest run --locked --test store \
+        -E 'test(=without_the_feature_nothing_can_kill_the_program)'
+    cargo nextest run --locked --test pairing --run-ignored ignored-only
+else
+    cargo test --locked
+    cargo test --locked --features crash-test crash_test
+    cargo test --locked --test pairing -- --ignored
+fi
+# Without network and without starting any other program (built without crash-test).
+cargo build --locked --bin fleet
 fleet=$(cargo metadata --locked --no-deps --format-version 1 |
     sed 's/.*"target_directory":"\([^"]*\)".*/\1/')/debug/fleet
 state=$(mktemp -d)

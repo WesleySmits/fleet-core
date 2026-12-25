@@ -905,7 +905,7 @@ fn it_starts_no_other_program_and_uses_no_network() {
 /// Installed: an old `format-note`. Planned: a first `other` as change 1, and a
 /// new `format-note` as change 2.
 #[cfg(feature = "crash-test")]
-mod interrupted {
+mod crash_test {
     use fleet::store::Store;
 
     use super::*;
@@ -964,6 +964,14 @@ mod interrupted {
     /// The names of all steps, from one run that stops at each of them. At one of
     /// them the user does something.
     fn steps(disturb: Option<(usize, Act)>) -> Vec<String> {
+        if disturb.is_none() {
+            static PLAIN: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+            return PLAIN.get_or_init(|| measure_steps(None)).clone();
+        }
+        measure_steps(disturb)
+    }
+
+    fn measure_steps(disturb: Option<(usize, Act)>) -> Vec<String> {
         let (world, plan) = start();
         let mut command = applying(&world, &plan.run, &[]);
         command.env("FLEET_PAUSE_AT", "1-");
@@ -1728,6 +1736,7 @@ mod interrupted {
     /// another process ends the run.
     #[test]
     fn undoing_a_removal_brings_its_record_back() {
+        fleet::crash::NO_FLUSH.store(true, std::sync::atomic::Ordering::Relaxed);
         let is_removed = |name: &str, history: Option<&History>| {
             let is_late = history.is_some_and(|h| h.run().state == RunState::Verifying);
             is_late && name == "after removing a file"
