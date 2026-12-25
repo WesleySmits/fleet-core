@@ -27,7 +27,7 @@ What happens:
   'fleet rollback' puts it back. The ID for that comes at the end.
 ```
 
-An agent has no terminal to answer in. It shows you the list, and passes your yes on with [`--yes CODE`](operations.md#pass-on-a-yes). The code is only for exactly these files, on this computer.
+An agent has no terminal to answer in. It shows you the list, and passes your yes on with [`--yes CODE`](operations.md#pass-on-a-yes). The code is only for exactly this, on this computer: the files of each skill, where a link leads, and everything that is written and placed.
 
 ## Where it looks
 
@@ -39,13 +39,17 @@ An agent has no terminal to answer in. It shows you the list, and passes your ye
 
 `CLAUDE_CONFIG_DIR` and `CODEX_HOME` move the folder of their tool, if they are set. The skills of Codex stay in `~/.agents/skills`, because Codex looks there in both cases. Fleet writes the folders that it found in the configuration. A tool that is in the configuration already is used as it is there, under the name that it has there.
 
+A tool is left alone, and the others go on, if Fleet cannot place anything for it: its folder in the configuration is gone, or it has none yet and you are not allowed to make it.
+
 A skill is a folder with a `SKILL.md` in it, or a link to such a folder. A name that begins with a dot belongs to the tool itself and is skipped. So is what Fleet placed.
 
 ## What it shares
 
 - **The same files under the same name** in several tools are one skill. So is a link from one tool to the skill of another.
 - **Different files under the same name** are left alone, all of them. Fleet never chooses and never merges.
-- **What Fleet cannot take** is left alone too, with the reason: a name with other characters than lowercase letters, digits and single hyphens, a link or a `.git` inside, a file that cannot be read, or a skill that is [too large](configuration.md#limits).
+- **What Fleet cannot take** is left alone too, with the reason: a name with other characters than lowercase letters, digits and single hyphens, a link, a `.git` or an empty folder inside, a file that cannot be read, or a skill that is [too large](configuration.md#limits).
+- **Names that differ only in upper and lower case,** such as `Review` and `review`, are left alone, all of them. Many disks see one name there.
+- **A link to a place outside the folders of the tools,** for example to a repository, is followed once. Fleet copies what is there and the list shows that place. From then on edits there do not count any more: the tools have the copy. The place itself stays as it is.
 - **A folder that is a source of your configuration** is left alone, as [`sync --same`](sync.md#take-over-what-is-exactly-the-same) does. So is a tool that reads its skills from the folder where Fleet keeps the copies.
 - **Every other skill goes to every tool.** You cannot choose them one by one. To take one out later, [remove it](sync.md#remove-a-skill).
 
@@ -53,13 +57,17 @@ It starts nothing that is in a skill.
 
 ## What it changes
 
+Only what is in the list happens. If the configuration asks for more, such as general instructions, or a skill for another profile that you edited, the list says that `fleet sync` has more to do and leaves that alone.
+
 1. It copies the skills to `skills` in the folder of the configuration, `~/.config/fleet` if you did not choose another one. Only you can read what it makes there.
-2. It pins them in `fleet.lock` and writes `fleet.toml`. A new one has your user name as the owner, the name of this computer as the target and one profile, `shared`.
-3. It does what [`fleet sync --same`](sync.md#take-over-what-is-exactly-the-same) does. So your own folder, if it is exactly the same, makes place for a link and is kept. Computers that are [paired](pairing.md) and have the same profile get the new skills as well.
+2. It pins them in `fleet.lock` and writes `fleet.toml`. A skill that the configuration has without a pin is pinned too, because nothing can be placed as long as one is missing. The list names it. A new one has your user name as the owner, the name of this computer as the target and one profile, `shared`.
+3. It does what [`fleet sync --same`](sync.md#take-over-what-is-exactly-the-same) does, for the skills in the list. So your own folder, if it is exactly the same, makes place for a link and is kept. Computers with the same profile get the new skills as well, if they are [paired](pairing.md). The list names them.
+
+This takes a while with many skills, because each one is flushed to the disk for each tool. After every 50 it says how far it is.
 
 If you have a configuration, Fleet only adds to it: the skills to the profile that this computer has, and a tool that is not in it. Every other byte stays, also your comments. If it cannot do that safely because of how the file is written, it changes nothing, shows the lines to add and ends with exit code 3. A folder in `skills` with other files is never overwritten.
 
-**Stopped halfway?** Run it again. The old configuration is there or the new one, never half of one. Folders named `.share` and files named `.share.toml` or `.tmp-…` next to it can be left behind. The next `fleet share` that writes something removes the first two.
+**Stopped halfway?** Run it again. The old configuration is there or the new one, never half of one. A folder `.share-` with 16 letters and digits, or a file `.tmp-…`, can be left behind next to it. Nothing uses those any more, and Fleet does not remove them. You can.
 
 **Changed in the meantime?** If a skill or the configuration is not the same any more as in the list, Fleet stops before it changes anything (`not-approved`). Look again.
 
@@ -75,6 +83,7 @@ The end of the answer has the command, `fleet rollback ID`. It puts back exactly
 
 ## When it stops
 
+- **Too many files together.** All files of all skills have to fit in one [lock file](configuration.md#limits). If they do not, Fleet names the largest skills and asks nothing.
 - **No AI tool that it knows.** It says where it looked and changes nothing.
 - **Another computer decides here.** If this computer is paired as a target and has no configuration of its own, run `fleet share` on the other one (`wrong-target`). Fleet does not fetch the skills that are only on this computer. Copy them by hand.
 - **The configuration has a problem.** The answer is that of [`fleet config check`](configuration.md#problems).
@@ -85,8 +94,9 @@ The end of the answer has the command, `fleet rollback ID`. It puts back exactly
 
 - `config` is the path of the configuration.
 - `tools` has the `name` and the folder `skills` of each. `is_new` says that the configuration did not have it, and `is_missing` that its folder was not there.
-- `skills` are the new ones: `name`, the paths where it was found (`from`), the tools that had it (`had_by`) and that it was new for (`new_for`), its `files`, and `is_copied` if the folder of the configuration had it already.
+- `skills` are the new ones: `name`, the paths where it was found (`from`), the tools that had it (`had_by`) and that it was new for (`new_for`), its `files`, the places outside the tools where a link led (`links`), and `is_copied` if the folder of the configuration had it already.
 - `left_alone` has the name of each (`what`), its `paths` and the `reason`, which is an [error](contracts.md). A name can hold any character.
+- `has_more` says that the configuration asks for more than was in the list, which `fleet sync` places.
 - `add_by_hand` has the lines to add if Fleet could not do that, and is `null` otherwise.
 - `sync` is the [answer of `sync`](sync.md#for-programs), or `null` if nothing was placed.
 

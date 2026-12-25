@@ -28,7 +28,7 @@ laptop
 To undo all of this on the computers: fleet rollback 65e814b7
 ```
 
-A changed skill comes in the place of the old one. A second `sync` right after it changes nothing and says so.
+A changed skill comes in the place of the old one. A second `sync` right after it changes nothing and says so. With many skills this takes a while, and after every 50 it says how far it is.
 
 **A skill that you take out of the configuration stays on the computers.** `sync` never removes one by itself. To do that, [remove it](#remove-a-skill).
 

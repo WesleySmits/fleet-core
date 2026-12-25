@@ -222,9 +222,15 @@ fn an_account_without_tools_stays_as_it_is() {
     same(&home.all(), &was);
 
     // A tool without skills is nothing to share either.
-    let home = Home::with(&[".claude"]);
+    let home = Home::with(&[CLAUDE]);
     let shared = home.no_news();
     assert_eq!((shared.tools.len(), shared.skills.len()), (1, 0));
+    assert_eq!(
+        stdout(&home.fleet(&["share"])),
+        "There is nothing new to share.\nAI tools on this computer:\n  claude  \
+         \"~/.claude/skills\"\nA skill is a folder with a SKILL.md, for example \
+         \"~/.claude/skills/my-skill/SKILL.md\".\nNothing was changed.\n"
+    );
 }
 
 #[test]
@@ -332,6 +338,7 @@ fn what_cannot_be_taken_is_reported_and_not_touched() {
     let folder = home.at(CLAUDE);
     for name in [
         "Upper",
+        "hollow",
         "a b",
         "x\n\u{1b}[31my",
         "instructions",
@@ -344,6 +351,7 @@ fn what_cannot_be_taken_is_reported_and_not_touched() {
     symlink("/etc/hosts", folder.join("linked/hosts")).unwrap();
     fs::create_dir(folder.join("git/.git")).unwrap();
     chmod(&folder.join("secret/SKILL.md"), 0);
+    fs::create_dir(folder.join("hollow/empty")).unwrap();
     symlink("nowhere", folder.join("gone")).unwrap();
     // Too large for a skill, without any contents on the disk.
     home.skill(CLAUDE, "large", "x");
@@ -367,6 +375,7 @@ fn what_cannot_be_taken_is_reported_and_not_touched() {
         ("a b", ErrorCode::InvalidValue),
         ("git", ErrorCode::InvalidValue),
         ("gone", ErrorCode::MissingFile),
+        ("hollow", ErrorCode::InvalidValue),
         ("instructions", ErrorCode::NameConflict),
         ("large", ErrorCode::PackageTooLarge),
         ("linked", ErrorCode::UnsafePath),
@@ -382,6 +391,7 @@ fn what_cannot_be_taken_is_reported_and_not_touched() {
     // A name can do nothing to the terminal.
     let text = stdout(&home.fleet(&["share"]));
     assert!(text.contains("  \"x\\n\\u{1b}[31my\": its name"), "{text}");
+    assert!(text.contains(": hollow/empty is an empty folder"), "{text}");
 }
 
 /// Written by hand, with everything that a careless program would lose.
@@ -417,7 +427,7 @@ fn a_configuration_of_somebody_gets_only_what_is_new() {
         "\n  agents  \"~/.agents/skills\"\n  claude  \"~/.claude/skills\"\n",
         "\n  bob/notes: from claude; new for agents\n",
         "\n  bob/old for agents\n  bob/old for claude\n",
-        "\nOther computers with the same profile get this too: laptop.\n",
+        "\nOther computers with the same profile get the new skills too: laptop.\n",
         "\n  Fleet adds to \"~/.config/fleet/fleet.toml\"\n",
     ] {
         assert!(list.contains(line), "{line} {list}");
@@ -497,10 +507,246 @@ fn another_skill_in_the_configuration_is_never_overwritten() {
         ("notes", ErrorCode::NameConflict),
         ("old", ErrorCode::NotManaged),
     ];
+    // Nobody paired with the laptop here, and it gets the new skill too.
     assert_eq!((exit, left(&shared)), (Some(5), expected.to_vec()));
     assert_eq!(snapshot(&home.at(sources)), was);
     assert_eq!(home.placed(CLAUDE), ["draw"]);
     assert_eq!(home.placed(CODEX), ["draw", "old"]);
+}
+
+/// The rest of the configuration is for `fleet sync`.
+#[test]
+fn nothing_is_pinned_or_placed_that_is_not_in_the_list() {
+    let home = configured();
+    let rules = home.at(".codex/AGENTS.md").display().to_string();
+    let config = own(&home).replace(
+        ".agents/skills\"\n",
+        &format!(
+            ".agents/skills\"\n  instructions.file = {rules:?}\n  \
+             instructions.parts = [\"rules.md\"]\n"
+        ),
+    );
+    let desk = "\n[profiles.other]\nskills = [\"bob/else\", \"bob/more\"]\n[targets.server]\n\
+                platform = \"linux-x86_64\"\ntransport = \"ssh\"\nssh = \"server\"\n\
+                fleet = \"/home/example/fleet\"\nprofiles = [\"other\"]\n\
+                products.codex.skills = \"/home/example/.codex/skills\"\n";
+    let sources = ".config/fleet/skills";
+    fs::write(home.at(".config/fleet/rules.md"), "Be kind.\n").unwrap();
+    home.skill(sources, "else", "One.\n");
+    home.skill(sources, "more", "One.\n");
+    home.configure(&(config + desk));
+    assert_eq!(home.fleet(&["config", "pin"]).status.code(), Some(0));
+    let lock = || fs::read_to_string(home.at(".config/fleet/fleet.lock")).unwrap();
+    let pinned = lock();
+
+    // All of this waits: a text that is not placed, and an edit for another computer.
+    fs::write(home.at(&rules), "Be kind.\n").unwrap();
+    home.skill(sources, "else", "Two.\n");
+    home.skill(CLAUDE, "notes", "One.\n");
+    let (list, code) = home.list();
+    let more = "  'fleet sync' has more to do: the configuration also asks for something that is \
+                not\n  in this list.\n";
+    assert!(list.contains(more), "{list}");
+    assert!(!list.contains("server") && !list.contains("fleet.lock"));
+    // It does not count for the code either, because nothing happens to it.
+    home.skill(sources, "else", "Three.\n");
+    assert_eq!(home.list().1, code);
+
+    let was = snapshot(Path::new(&rules));
+    let (_, shared) = home.share();
+    assert!(shared.has_more);
+    assert_eq!(snapshot(Path::new(&rules)), was);
+    let synced = shared.sync.unwrap();
+    let targets: Vec<_> = synced.computers.iter().map(|c| c.target.as_str()).collect();
+    assert_eq!(targets, ["desk", "laptop"]);
+    assert_eq!(home.placed(CLAUDE), ["notes", "old"]);
+    let (now, notes) = (lock(), "\n[[package]]\nname = \"bob/notes\"");
+    assert_eq!(now.split(notes).next().unwrap(), pinned);
+
+    // An edit that this computer waits for is in the list, and in the code with its files.
+    home.skill(sources, "old", "New.\n");
+    let (list, code) = home.list();
+    assert!(
+        list.contains("\n  bob/old for agents\n  bob/old for claude\n"),
+        "{list}"
+    );
+    assert!(
+        list.contains("fleet.lock in line with the files of bob/old.\n"),
+        "{list}"
+    );
+    assert!(!list.contains("laptop"), "{list}");
+    home.skill(sources, "old", "Now.\n");
+    let (same, other) = home.list();
+    assert_eq!(list.split("yes ").next(), same.split("yes ").next());
+    assert_ne!(code, other);
+    // So is one without a pin, which would make the configuration useless.
+    let (start, rest) = now
+        .split_once("\n[[package]]\nname = \"bob/more\"")
+        .unwrap();
+    let rest = rest.split_once("\n[[package]]").unwrap().1;
+    let less = format!("{start}\n[[package]]{rest}");
+    fs::write(home.at(".config/fleet/fleet.lock"), less).unwrap();
+    let (list, code) = home.list();
+    assert!(
+        list.contains("the files of bob/old and bob/more.\n"),
+        "{list}"
+    );
+    home.skill(sources, "more", "Two.\n");
+    assert_ne!(home.list().1, code);
+}
+
+#[test]
+fn files_of_somebody_else_next_to_the_configuration_stay() {
+    let home = Home::with(&[CLAUDE, ".config/fleet/.share"]);
+    home.skill(CLAUDE, "notes", "One.\n");
+    let own = [".share/mine", ".share.toml", ".share-1"].map(|name| {
+        let path = home.at(".config/fleet").join(name);
+        fs::write(&path, "Mine.\n").unwrap();
+        path
+    });
+    home.shared();
+    for path in own {
+        assert_eq!(fs::read_to_string(path).unwrap(), "Mine.\n");
+    }
+    let all = [
+        ".share",
+        ".share-1",
+        ".share.toml",
+        "fleet.lock",
+        "fleet.toml",
+        "skills",
+    ];
+    assert_eq!(names(&home.at(".config/fleet")), all);
+}
+
+#[test]
+fn a_tool_that_nothing_can_be_placed_for_does_not_stop_the_others() {
+    let home = Home::with(&[CLAUDE, ".codex", CODEX, ".gemini"]);
+    home.skill(CLAUDE, "one", "One.\n");
+    // Nobody can make a folder in there.
+    chmod(&home.at(".gemini"), 0o555);
+    let (list, _) = home.list();
+    assert!(list.contains("antigravity: its skills folder is not there and cannot be made: "));
+    let (exit, shared) = home.share();
+    let antigravity = ("antigravity", ErrorCode::NotPermitted);
+    assert_eq!((exit, left(&shared)), (Some(0), vec![antigravity]));
+    assert!(!home.config().contains("antigravity"));
+
+    // The folder of a tool in the configuration is gone. That is said once.
+    fs::remove_dir_all(home.at(".agents")).unwrap();
+    home.skill(CLAUDE, "three", "Three.\n");
+    home.skill(CLAUDE, "two", "Two.\n");
+    let (exit, shared) = home.share();
+    let codex = ("codex", ErrorCode::MissingFile);
+    assert_eq!((exit, left(&shared)), (Some(0), vec![antigravity, codex]));
+    assert_eq!(home.placed(CLAUDE), ["one", "three", "two"]);
+    assert!(!home.at(CODEX).exists());
+    fs::create_dir_all(home.at(CODEX)).unwrap();
+    chmod(&home.at(".gemini"), 0o755);
+    home.shared();
+    assert_eq!(home.placed(CODEX), ["one", "three", "two"]);
+    assert_eq!(home.placed(ANTIGRAVITY), ["one", "three", "two"]);
+}
+
+#[test]
+fn one_that_fails_leaves_nothing_and_an_edit_after_it_is_shared() {
+    let home = Home::with(&[CLAUDE, ".codex", ".config/fleet"]);
+    home.skill(CLAUDE, "notes", "One.\n");
+    chmod(&home.at(".config/fleet"), 0o555);
+    let was = home.items();
+    let (_, code) = home.list();
+    let out = home.fleet(&["share", "--yes", &code, "--json"]);
+    assert_eq!(error(&out).code, ErrorCode::Internal);
+    same(&home.items(), &was);
+    assert!(!home.at(".agents").exists());
+    assert_eq!(names(&home.at(".config/fleet")), [""; 0]);
+
+    chmod(&home.at(".config/fleet"), 0o755);
+    home.skill(CLAUDE, "notes", "Two.\n");
+    home.shared();
+    assert_eq!(home.placed(CODEX), ["notes"]);
+    let text = fs::read_to_string(home.at(CODEX).join("notes/SKILL.md"));
+    assert_eq!(text.unwrap(), "Two.\n");
+}
+
+#[test]
+fn too_many_files_together_are_found_before_the_question() {
+    let home = Home::with(&[CLAUDE]);
+    for (name, count) in [("big", 900), ("bigger", 950), ("small", 1)] {
+        home.skill(CLAUDE, name, "One.\n");
+        for number in 0..count {
+            let file = format!("{number}-{}", "x".repeat(240));
+            fs::write(home.at(CLAUDE).join(name).join(file), "").unwrap();
+        }
+    }
+    let out = home.fleet(&["share", "--json"]);
+    let error = error(&out);
+    assert_eq!(error.code, ErrorCode::MessageTooLarge);
+    let message = error.to_string();
+    let largest = "alice-b/bigger (952 files), alice-b/big (902 files), alice-b/small (3 files)";
+    assert!(message.contains(largest), "{message}");
+    assert!(message.contains("fleet.lock is larger than"), "{message}");
+    assert!(!home.at(".config").exists() && !home.at("state").exists());
+    fs::rename(home.at(CLAUDE).join("bigger"), home.at("bigger")).unwrap();
+    home.shared();
+    assert_eq!(home.placed(CLAUDE), ["big", "small"]);
+}
+
+#[test]
+fn a_link_out_of_the_tools_is_in_the_list_and_in_the_code() {
+    let home = Home::with(&[CLAUDE, ".codex", CODEX, "work", "other"]);
+    home.skill("work", "notes", "One.\n");
+    home.skill("other", "notes", "One.\n");
+    let link = home.at(CODEX).join("notes");
+    symlink(home.at("work/notes"), &link).unwrap();
+    symlink("../../.agents/skills/notes", home.at(CLAUDE).join("notes")).unwrap();
+    // One in the folder of another tool is none of these.
+    home.skill(CODEX, "review", "Two.\n");
+    symlink(
+        "../../.agents/skills/review",
+        home.at(CLAUDE).join("review"),
+    )
+    .unwrap();
+    let (list, code) = home.list();
+    let line = "  alice-b/notes: from claude and codex\n    That is a link to \"~/work/notes\". \
+                Edits there no longer count.\n  alice-b/review: from claude and codex\n\n";
+    assert!(list.contains(line), "{list}");
+
+    fs::remove_file(&link).unwrap();
+    symlink(home.at("other/notes"), &link).unwrap();
+    let was = home.all();
+    let out = home.fleet(&["share", "--yes", &code, "--json"]);
+    assert_eq!(error(&out).code, ErrorCode::NotApproved);
+    same(&home.all(), &was);
+    let (_, shared) = home.share();
+    let to = home.at("other/notes").display().to_string();
+    assert_eq!(shared.skills[0].links, [to]);
+    assert!(home.at("other/notes/SKILL.md").exists());
+}
+
+/// Many disks see one name there.
+#[test]
+fn names_that_differ_only_in_case_are_all_left_alone() {
+    let home = Home::with(&[CLAUDE, ".codex", CODEX]);
+    home.skill(CLAUDE, "Review", "One.\n");
+    home.skill(CODEX, "review", "One.\n");
+    let shared = home.no_news();
+    let both = ["Review", "review"].map(|name| (name, ErrorCode::NameConflict));
+    assert_eq!(left(&shared), both);
+
+    // The configuration has it already, and the place of the other tool is taken.
+    let home = configured();
+    home.skill(CLAUDE, "Old", "Old.\n");
+    let (list, _) = home.list();
+    assert!(!list.contains("bob/old for claude"), "{list}");
+    let was = snapshot(&home.at(CLAUDE));
+    let (exit, shared) = home.share();
+    assert_eq!(
+        (exit, left(&shared)),
+        (Some(0), vec![("Old", ErrorCode::NameConflict)])
+    );
+    assert_eq!(snapshot(&home.at(CLAUDE)), was);
+    assert_eq!(home.placed(CODEX), ["old"]);
 }
 
 /// The next sync would find a link where the source was.
@@ -525,6 +771,7 @@ fn a_source_of_the_configuration_stays_where_it_is() {
     let (list, _) = home.list();
     assert!(list.contains("old: ") && list.contains("source of your configuration"));
     let (exit, shared) = home.share();
+    // The laptop is not paired.
     assert_eq!(
         (exit, left(&shared)),
         (Some(5), vec![("old", ErrorCode::NotManaged)])
@@ -673,13 +920,11 @@ fn one_that_was_killed_anywhere_is_finished_by_the_next() {
                 let home = start(is_new);
                 let was = home.items();
                 let old = (!is_new).then(|| home.config());
-                let share = |at: usize| {
-                    let (_, code) = home.list();
-                    let mut command = home.command(&["share", "--yes", &code, "--json"]);
-                    command.env("FLEET_CRASH_AT", at.to_string());
-                    command.env("FLEET_NO_FLUSH", "1").output().unwrap()
-                };
-                let out = share(at);
+                let ask = || run(&home, &["share", "--json"]);
+                let code = code_in(&ask());
+                let mut command = home.command(&["share", "--yes", &code]);
+                command.env("FLEET_CRASH_AT", at.to_string());
+                let out = command.env("FLEET_NO_FLUSH", "1").output().unwrap();
                 if out.status.code().is_some() {
                     return;
                 }
@@ -697,21 +942,29 @@ fn one_that_was_killed_anywhere_is_finished_by_the_next() {
                 }
 
                 let is_done = |tool| home.placed(tool).contains(&"extra".into());
-                if run(&home, &["share"]).status.code() == Some(4) {
-                    share(usize::MAX);
+                let asked = ask();
+                if asked.status.code() == Some(4) {
+                    run(&home, &["share", "--yes", &code_in(&asked)]);
                 }
                 assert!(is_done(CLAUDE) && is_done(CODEX), "{at}");
                 // A file that was being written can stay behind, under a name of its own.
+                let is_left =
+                    |name: &String| [".tmp-", ".share-"].iter().any(|s| name.starts_with(s));
                 let mut folder = names(&home.at(".config/fleet"));
-                folder.retain(|name| !name.starts_with(".tmp-"));
+                folder.retain(|name| !is_left(name));
                 assert_eq!(folder, ["fleet.lock", "fleet.toml", "skills"], "{at}");
                 // Every sync that there was is undone. One that has to wait for a later one is
-                // refused, and has its turn in the next round. A rollback leaves a record too:
-                // that is not one to undo.
-                let syncs = names(&home.at("state/syncs"));
-                for id in syncs.iter().cycle().take(3 * syncs.len()) {
-                    run(&home, &["rollback", id.trim_end_matches(".json")]);
+                // refused, and has its turn after that. A rollback leaves a record too: that is
+                // not one to undo.
+                let mut syncs = names(&home.at("state/syncs"));
+                syncs.retain(|name| !is_left(name));
+                for _ in 0..syncs.len() {
+                    syncs.retain(|id| {
+                        let id = id.trim_end_matches(".json");
+                        run(&home, &["rollback", id]).status.code() != Some(0)
+                    });
                 }
+                assert!(syncs.is_empty(), "{at}: {syncs:?}");
                 let now = home.items();
                 let gone: Vec<_> = was.iter().filter(|item| !now.contains(item)).collect();
                 assert!(gone.is_empty(), "{at}: {gone:?}");

@@ -300,8 +300,7 @@ fn finish(
     let wish = sync::Wish {
         only: Some(id),
         take_over: TakeOver::Same,
-        is_dry_run: false,
-        remove: None,
+        ..sync::Wish::default()
     };
     let unplaced = |e: Error| {
         let message = format!(

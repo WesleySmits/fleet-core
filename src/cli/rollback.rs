@@ -9,7 +9,7 @@ use fleet::plan::{Answer, Outcome};
 use fleet::remote::{self, Finished, LIMIT, MOMENT};
 use fleet::rollback::propose;
 use fleet::store::Store;
-use fleet::sync::{made, patiently, undo};
+use fleet::sync::{News, made, patiently, undo};
 
 use super::apply::there;
 use super::{Reply, find_with, plan, sync};
@@ -26,7 +26,10 @@ pub fn run(args: lexopt::Parser) -> Result<Reply, Error> {
             "If this stops halfway, give the same command again: fleet rollback {}",
             sync::short(&run)
         );
-        let tell = |_: &RunId| sync::say(&again);
+        let tell = |news: News| match news {
+            News::Starts(_) => sync::say(&again),
+            News::Done(..) => sync::started(news),
+        };
         return sync::reply(&undo(&root, &store, &run, made, &tell)?, sync::Did::Undo);
     }
     let sent = remote::sent(&store, &run)?;

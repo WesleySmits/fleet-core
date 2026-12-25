@@ -2,7 +2,6 @@ use std::env::var_os;
 use std::fmt::Write as _;
 
 use fleet::apply::reconcile;
-use fleet::config::pin;
 use fleet::error::{Error, ErrorCode, quoted};
 use fleet::measure::clock;
 use fleet::model::TakeOver;
@@ -79,26 +78,24 @@ fn carry_out(here: &Here, shown: Found) -> Result<(Found, Synced), Error> {
     if let Some(run) = &shown.halfway {
         reconcile(&store, here.root, run, clock)?;
     }
-    let mut packages = write(&shown, here.location)?;
+    let pinned = write(&shown, here.location)?;
     let written = |e: Error| {
         let message =
             format!("{e}; the configuration was written already. Run 'fleet share' again to go on");
         Error::new(e.code, message)
     };
-    let pinned = pin(here.location).map_err(written)?;
-    packages.extend(pinned.packages);
-    let desired = pinned.checked.desired.ok_or_else(|| {
-        let message = "somebody changed the configuration at this moment";
-        written(Error::new(ErrorCode::Busy, message))
-    })?;
+    let Some(desired) = pinned.checked.desired else {
+        return Err(Error::new(ErrorCode::Internal, "no configuration"));
+    };
     let sources = pinned.checked.folder.to_string_lossy();
     let wish = Wish {
         take_over: TakeOver::Same,
+        these: Some(&shown.goals),
         ..Wish::default()
     };
     let synced = sync(here.root, &store, &desired, &sources, wish, &started);
     let mut synced = synced.map_err(written)?;
-    synced.pinned = packages;
+    synced.pinned = pinned.packages;
     Ok((shown, synced))
 }
 
@@ -110,9 +107,13 @@ fn reply(found: Found, synced: Synced) -> Result<Reply, Error> {
         text += "That puts back what was there before. The configuration stays, so the next \
                  'fleet sync' places it again.\n";
     }
+    text += "\nWhat is next:\n";
+    if found.has_more {
+        text += "  'fleet sync' has more to do: the configuration asks for more than this.\n";
+    }
     let _ = write!(
         text,
-        "\nWhat is next:\n  \
+        "  \
          To change a skill, edit it in {} and run 'fleet sync'.\n  \
          To share a new one, run 'fleet share' again.\n  \
          For another computer, run 'fleet add NAME'.\n  \
@@ -143,23 +144,7 @@ fn near(path: &str) -> String {
 
 /// Everything that the yes is for.
 fn list(found: &Found) -> Text {
-    let mut text = Text::from("AI tools on this computer:\n");
-    let width = found.tools.iter().map(|tool| tool.name.as_str().len());
-    let width = width.max().unwrap_or(0);
-    for Tool {
-        name,
-        skills,
-        is_missing,
-        ..
-    } in &found.tools
-    {
-        let made = if *is_missing {
-            " (Fleet makes this folder)"
-        } else {
-            ""
-        };
-        let _ = writeln!(text, "  {:width$}  {}{made}", name.as_str(), near(skills));
-    }
+    let mut text = Text::from(tools(found));
     if !found.skills.is_empty() {
         text += "\nNew skills to share. Each goes to every tool above:\n";
     }
@@ -184,12 +169,45 @@ fn list(found: &Found) -> Text {
         let others = and(&found.others);
         let _ = writeln!(
             text,
-            "\nOther computers with the same profile get this too: {others}."
+            "\nOther computers with the same profile get the new skills too: {others}."
         );
     }
     let _ = writeln!(text, "\nWhat happens:\n  {}", copied(found));
+    if !found.repinned.is_empty() {
+        let names = and(&found.repinned);
+        let _ = writeln!(
+            text,
+            "  Fleet brings fleet.lock in line with the files of {names}."
+        );
+    }
     text += "  Every tool gets a link to the same skill. What was in that place is kept, and\n  \
              'fleet rollback' puts it back. The ID for that comes at the end.\n";
+    if found.has_more {
+        text += "  'fleet sync' has more to do: the configuration also asks for something that is not\n  \
+                 in this list.\n";
+    }
+    text
+}
+
+/// Which tools there are, with their folders.
+fn tools(found: &Found) -> String {
+    let mut text = String::from("AI tools on this computer:\n");
+    let width = found.tools.iter().map(|tool| tool.name.as_str().len());
+    let width = width.max().unwrap_or(0);
+    for Tool {
+        name,
+        skills,
+        is_missing,
+        ..
+    } in &found.tools
+    {
+        let made = if *is_missing {
+            " (Fleet makes this folder)"
+        } else {
+            ""
+        };
+        let _ = writeln!(text, "  {:width$}  {}{made}", name.as_str(), near(skills));
+    }
     text
 }
 
@@ -198,7 +216,15 @@ fn line(skill: &Skill) -> String {
     if !skill.new_for.is_empty() {
         let _ = write!(line, "; new for {}", and(&skill.new_for));
     }
-    line + "\n"
+    line.push('\n');
+    for to in &skill.links {
+        let _ = writeln!(
+            line,
+            "    That is a link to {}. Edits there no longer count.",
+            near(to)
+        );
+    }
+    line
 }
 
 fn and(names: &[impl ToString]) -> String {
@@ -249,16 +275,28 @@ fn left_alone(found: &Found) -> String {
 /// For when there is nothing to say yes to.
 fn nothing(here: &Here, found: &Found) -> Result<String, Error> {
     let mut text = String::new();
-    if found.tools.is_empty() {
+    if found.tools.is_empty() && !found.left_alone.is_empty() {
+        text += "There is no AI tool here that Fleet can use.\n";
+    } else if found.tools.is_empty() {
         text += "There is no AI tool here that Fleet knows. It looked for:\n";
         for (name, folder) in known(here)? {
             let _ = writeln!(text, "  {name}: {}", near(&folder.to_string_lossy()));
         }
-        text += &left_alone(found);
-        return Ok(text + "Nothing was changed.\n");
+    } else {
+        text += "There is nothing new to share.\n";
+        text += &tools(found);
+        if found.left_alone.is_empty() && !found.has_more {
+            let _ = writeln!(
+                text,
+                "A skill is a folder with a SKILL.md, for example {}.",
+                near(&format!("{}/my-skill/SKILL.md", found.tools[0].skills))
+            );
+        }
     }
-    text += "There is nothing new to share.\n";
     text += &left_alone(found);
+    if found.has_more {
+        text += "'fleet sync' has more to do.\n";
+    }
     Ok(text + "Nothing was changed.\n")
 }
 

@@ -6,7 +6,7 @@ use std::os::fd::OwnedFd;
 use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 
-use rustix::fs::{self, AtFlags, Mode, OFlags};
+use rustix::fs::{self, Access, AtFlags, Mode, OFlags};
 use rustix::io::Errno;
 
 use super::{Here, LeftAlone, Tool};
@@ -18,28 +18,45 @@ use crate::products::{KNOWN, Known};
 use crate::store::dir;
 
 /// The products of the configuration as they are, and the known tools that it does not
-/// have yet.
+/// have yet. One with a folder that Fleet cannot place in is left out.
 pub(super) fn tools(
     here: &Here<'_>,
     target: &DesiredTarget,
 ) -> Result<(Vec<Tool>, Vec<LeftAlone>), Error> {
-    let of_config = |(name, skills): (&ProductId, &String)| Tool {
-        name: name.clone(),
-        skills: skills.clone(),
-        is_new: false,
-        is_missing: false,
-    };
-    let mut tools: Vec<_> = target.products.iter().map(of_config).collect();
-    let mut left_alone = Vec::new();
+    let (mut tools, mut left_alone) = (Vec::new(), Vec::new());
+    for (name, skills) in &target.products {
+        match placeable(skills, here.root) {
+            Ok(()) => tools.push(Tool {
+                name: name.clone(),
+                skills: skills.clone(),
+                is_new: false,
+                is_missing: false,
+            }),
+            Err(mut reason) => {
+                if reason.code == ErrorCode::MissingFile {
+                    let message = "its skills folder is gone. Make it again if you still use this \
+                                   tool, or take the tool out of the configuration";
+                    reason = Error::new(reason.code, message);
+                }
+                left_alone.push(LeftAlone {
+                    what: name.to_string(),
+                    paths: vec![skills.clone()],
+                    reason,
+                });
+            }
+        }
+    }
     for (known, folder) in looked(here)? {
-        let has_name = |tool: &Tool| tool.name.as_str() == known.name;
-        if !folder.is_dir() || tools.iter().any(has_name) {
+        let mut products = target.products.iter();
+        let skills = known.at(known.skills, &here.home()?, here.env)?;
+        let is_known = |(name, path): (&ProductId, &String)| {
+            name.as_str() == known.name || is_one_place(Path::new(path), &skills)
+        };
+        if !folder.is_dir() || products.any(is_known) {
             continue;
         }
-        let skills = known.at(known.skills, &here.home()?, here.env)?;
         let is_same = |tool: &&Tool| is_one_place(Path::new(&tool.skills), &skills);
         let found = match tools.iter().find(is_same) {
-            Some(tool) if !tool.is_new => continue,
             Some(tool) => {
                 let message = format!(
                     "it uses the same skills folder as {0}, so it has the skills of {0}",
@@ -103,27 +120,59 @@ fn usable(path: &Path, root: &Path) -> Result<(String, bool), Error> {
         let message = "the path of its skills folder is not UTF-8";
         return Err(Error::new(ErrorCode::InvalidValue, message));
     };
-    if !is_missing {
-        open_folder(&path, &real_root(root)?)?;
+    if is_missing {
+        can_be_made(Path::new(&path)).map_err(|e| {
+            let message = format!("its skills folder is not there and cannot be made: {e}");
+            Error::new(ErrorCode::NotPermitted, message)
+        })?;
+    } else {
+        placeable(&path, root)?;
     }
     Ok((path, is_missing))
+}
+
+/// Whether Fleet can place anything in this folder.
+fn placeable(path: &str, root: &Path) -> Result<(), Error> {
+    open_folder(path, &real_root(root)?)?;
+    may_change(Path::new(path)).map_err(|e| {
+        let message = format!("its skills folder cannot be changed by you: {e}");
+        Error::new(ErrorCode::NotPermitted, message)
+    })
+}
+
+/// Whether there can be a folder at this path, where nothing is yet.
+fn can_be_made(path: &Path) -> Result<(), Errno> {
+    let is_there = |path: &&Path| std::fs::symlink_metadata(path).is_ok();
+    let above = path.ancestors().find(is_there).ok_or(Errno::NOENT)?;
+    dir::open_path(above)?;
+    may_change(above)
+}
+
+fn may_change(folder: &Path) -> Result<(), Errno> {
+    fs::access(folder, Access::WRITE_OK | Access::EXEC_OK)
 }
 
 /// One place where a skill is.
 pub(super) struct Copy {
     pub tool: ProductId,
+    pub name: String,
     pub path: String,
+    /// Where it really is, if that is in none of the folders of the tools.
+    pub to: Option<String>,
     /// An error says why Fleet cannot take it.
     pub files: Result<Vec<PackageFile>, Error>,
 }
 
-/// Everything in the folders of these tools that is a skill, by its name. What leads to a
-/// release in `releases` is there because of Fleet, so it is left out.
+/// Everything in the folders of these tools that is a skill, by its name without upper case:
+/// on many disks that is one name. What leads to a release in `releases` is there because of
+/// Fleet, so it is left out.
 pub(super) fn skills(
     tools: &[Tool],
     releases: &Path,
 ) -> Result<BTreeMap<String, Vec<Copy>>, Error> {
     let mut all = BTreeMap::<_, Vec<_>>::new();
+    let folders = tools.iter().map(|tool| std::fs::canonicalize(&tool.skills));
+    let folders: Vec<_> = folders.filter_map(Result::ok).collect();
     for tool in tools {
         // One that cannot be used is refused with its reason later.
         let Ok(folder) = dir::open_path(Path::new(&tool.skills)) else {
@@ -147,8 +196,17 @@ pub(super) fn skills(
             let files = match item.and_then(|item| Ok((has_skill_file(&item)?, item))) {
                 // A file or something else that is no skill.
                 Err(Errno::NOTDIR) | Ok((false, _)) => continue,
-                Ok((true, item)) => config::files_in(&item, &shown)
-                    .map_err(|(code, reason)| Error::new(code, reason)),
+                Ok((true, item)) => match config::files_in(&item, &shown) {
+                    Ok((files, None)) => Ok(files),
+                    Ok((_, Some(empty))) => {
+                        let message = format!(
+                            "{shown}/{empty} is an empty folder, and Fleet cannot keep that. Take \
+                             it away or put a file in it"
+                        );
+                        Err(Error::new(ErrorCode::InvalidValue, message))
+                    }
+                    Err((code, reason)) => Err(Error::new(code, reason)),
+                },
                 Err(Errno::NOENT) if link.is_ok() => {
                     let message = "the link leads to something that is not there";
                     Err(Error::new(ErrorCode::MissingFile, message))
@@ -159,9 +217,16 @@ pub(super) fn skills(
                 }
             };
             let path = format!("{}/{shown}", tool.skills);
-            all.entry(shown).or_default().push(Copy {
+            let real = link.is_ok().then(|| std::fs::canonicalize(&path).ok());
+            let real = real.flatten();
+            let to = real.filter(|real| !folders.iter().any(|folder| real.starts_with(folder)));
+            // One letter can have more than one small or capital form.
+            let folded = shown.to_uppercase().to_lowercase();
+            all.entry(folded).or_default().push(Copy {
                 tool: tool.name.clone(),
+                name: shown,
                 path,
+                to: to.map(|to| to.to_string_lossy().into_owned()),
                 files,
             });
         }

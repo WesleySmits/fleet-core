@@ -7,6 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Not;
 use std::panic::resume_unwind;
 use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, PoisonError};
 use std::thread;
 
@@ -19,8 +20,8 @@ use crate::error::{Error, ErrorCode};
 use crate::inspect::untold;
 use crate::measure::clock;
 use crate::model::{
-    Desired, DesiredTarget, LinkChange, Millis, PackageName, Plan, ProductId, RunId, RunState,
-    TakeOver, TargetId, kept_folder, kept_path, reserved,
+    Desired, DesiredTarget, LinkChange, Millis, PackageName, Plan, ProductId, Refusal, RunId,
+    RunState, TakeOver, TargetId, kept_folder, kept_path, reserved,
 };
 use crate::overview::allow_many_files;
 use crate::plan::{
@@ -165,6 +166,9 @@ pub fn made(store: &Store, id: &RunId) -> Result<Option<Made>, Error> {
     })
 }
 
+/// One skill for one product of a target.
+pub type Goal = (TargetId, ProductId, PackageName);
+
 /// What somebody wants of a [`sync`].
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Wish<'a> {
@@ -174,6 +178,8 @@ pub struct Wish<'a> {
     pub take_over: TakeOver,
     /// Only takes this skill away, for every product.
     pub remove: Option<&'a PackageName>,
+    /// Places nothing else than these. `None` for everything.
+    pub these: Option<&'a BTreeSet<Goal>>,
     /// Makes the plans and carries out none.
     pub is_dry_run: bool,
 }
@@ -214,28 +220,11 @@ pub fn sync(
         .filter(|(id, _)| is_here(root, desired, id).is_ok());
     let here: Vec<_> = here.map(|(id, _)| id.as_str()).collect();
     let jobs = all.into_iter().map(|(id, target)| {
-        let asks = |product: &ProductId| {
-            let ask = |skill: &PackageName| Ask {
-                target: id.clone(),
-                product: Some(product.clone()),
-                skill: skill.clone(),
-                take_over: wish.take_over == TakeOver::Links,
-                same: wish.take_over == TakeOver::Same,
-                remove: wish.remove.is_some(),
-            };
-            if let Some(skill) = wish.remove {
-                return vec![ask(skill)];
-            }
-            let selected = desired.selected(target, [product]);
-            let text = target.instructions.contains_key(product);
-            let text = instructions.iter().filter(|_| text);
-            selected.keys().chain(text).map(ask).collect::<Vec<_>>()
-        };
-        (
-            id.clone(),
-            target.products.keys().flat_map(asks).collect::<Vec<_>>(),
-        )
+        let asks = asked(desired, (id, target), &instructions, wish);
+        (id.clone(), asks)
     });
+    // Nobody has to answer who gets nothing of these.
+    let jobs = jobs.filter(|(_, asks)| wish.these.is_none() || !asks.is_empty());
     let jobs: Vec<_> = jobs.collect();
     if wish.remove.is_some() {
         // Nothing goes anywhere as long as it is wanted somewhere.
@@ -246,7 +235,10 @@ pub fn sync(
     let places = looks.then(|| SourcePlaces::find(desired, Path::new(sources)));
     let places = places.transpose()?;
     at_once(store, jobs, tell, |id, asks, log, skills| {
-        let told = |ask: &Ask, ended| skills.push(Skill::new(ask, ended));
+        let told = |ask: &Ask, ended| {
+            skills.push(Skill::new(ask, ended));
+            log.is_done();
+        };
         if plan::target(desired, id)?.route.is_some() {
             let start = |ask: &Ask, run: &RunId| log.add(ask, run, true);
             let start = (!is_dry_run).then_some(start);
@@ -254,12 +246,7 @@ pub fn sync(
         }
         is_here(root, desired, id)?;
         if here.len() > 1 {
-            let message = format!(
-                "this computer can be any of {}; run 'fleet sync --target ID' once with the one \
-                 that it is",
-                here.join(", ")
-            );
-            return Err(Error::new(ErrorCode::WrongTarget, message));
+            return Err(plan::any_of(&here));
         }
         if wish.remove.is_none() {
             apart(root, plan::target(desired, id)?)?;
@@ -279,6 +266,38 @@ pub fn sync(
             told,
         )
     })
+}
+
+/// Everything that is wanted for this target.
+fn asked(
+    desired: &Desired,
+    (id, target): (&TargetId, &DesiredTarget),
+    instructions: &[PackageName],
+    wish: Wish<'_>,
+) -> Vec<Ask> {
+    let asks = |product: &ProductId| {
+        let ask = |skill: &PackageName| Ask {
+            target: id.clone(),
+            product: Some(product.clone()),
+            skill: skill.clone(),
+            take_over: wish.take_over == TakeOver::Links,
+            same: wish.take_over == TakeOver::Same,
+            remove: wish.remove.is_some(),
+        };
+        if let Some(skill) = wish.remove {
+            return vec![ask(skill)];
+        }
+        let selected = desired.selected(target, [product]);
+        let text = target.instructions.contains_key(product);
+        let text = instructions.iter().filter(|_| text);
+        let is_wanted = |skill: &&PackageName| {
+            let goal = || (id.clone(), product.clone(), (*skill).clone());
+            wish.these.is_none_or(|these| these.contains(&goal()))
+        };
+        let skills = selected.keys().chain(text).filter(is_wanted);
+        skills.map(ask).collect::<Vec<_>>()
+    };
+    target.products.keys().flat_map(asks).collect()
 }
 
 /// Refuses two instruction files that are one file on this disk: the text of one product
@@ -312,7 +331,10 @@ pub fn undo(
     let mut answer = at_once(store, jobs, tell, |id, runs, log, skills| {
         if made.remote.contains(id) {
             let start = |ask: &Ask, run: &RunId| log.add(ask, run, true);
-            let told = |ask: &Ask, ended| skills.push(Skill::new(ask, ended));
+            let told = |ask: &Ask, ended| {
+                skills.push(Skill::new(ask, ended));
+                log.is_done();
+            };
             return remote::rollback_all(store, id, runs, start, told);
         }
         let propose = |(_, run): &(Ask, RunId)| {
@@ -328,7 +350,10 @@ pub fn undo(
             }
         };
         let start = |(ask, _): &(Ask, RunId), run: &RunId| log.add(ask, run, false);
-        let told = |(ask, _): &(Ask, RunId), ended| skills.push(Skill::new(ask, ended));
+        let told = |(ask, _): &(Ask, RunId), ended| {
+            skills.push(Skill::new(ask, ended));
+            log.is_done();
+        };
         each(store, root, runs, propose, Some(start), told)
     })?;
     answer.undo_first = in_the_way(store, id, &answer);
@@ -359,8 +384,15 @@ fn in_the_way(store: &Store, undone: &RunId, answer: &Synced) -> Vec<RunId> {
         .collect()
 }
 
-/// Hears the ID of a sync when its first run is about to start.
-pub type Tell<'a> = &'a (dyn Fn(&RunId) + Sync);
+/// What somebody can hear while it goes on.
+pub enum News<'a> {
+    /// The ID of this sync. Its first run is about to start.
+    Starts(&'a RunId),
+    /// How many answers there are, and how many there will be.
+    Done(usize, usize),
+}
+
+pub type Tell<'a> = &'a (dyn Fn(News<'_>) + Sync);
 
 /// Writes down each run before it starts, so that all of them can be undone
 /// whatever happens then.
@@ -369,6 +401,8 @@ struct Log<'a> {
     id: RunId,
     made: Mutex<Made>,
     tell: Tell<'a>,
+    done: AtomicUsize,
+    all: usize,
 }
 
 impl Log<'_> {
@@ -386,9 +420,15 @@ impl Log<'_> {
             Error::new(e.code, message)
         })?;
         if made.runs.len() == 1 {
-            (self.tell)(&self.id);
+            (self.tell)(News::Starts(&self.id));
         }
         Ok(())
+    }
+
+    /// One more has its answer.
+    fn is_done(&self) {
+        let before = self.done.fetch_add(1, Ordering::Relaxed);
+        (self.tell)(News::Done(before + 1, self.all));
     }
 }
 
@@ -404,6 +444,8 @@ fn at_once<T: Send + Sync>(
         id: RunId::from_random(random()?),
         made: Mutex::default(),
         tell,
+        done: AtomicUsize::new(0),
+        all: jobs.iter().map(|(_, items)| items.len()).sum(),
     };
     allow_many_files();
     let one = |(target, items): (TargetId, Vec<T>)| {
@@ -497,10 +539,7 @@ impl Skill {
             Err(e) => (Outcome::Refused, None, Some(e)),
             Ok(Finished::Not(answer)) => match answer.outcome {
                 plan::Outcome::Refused(refusals) => {
-                    let code = refusals[0].reason.code;
-                    let all = refusals.iter().map(|r| format!("{}: {}", r.path, r.reason));
-                    let all = all.collect::<Vec<_>>().join("; ");
-                    (Outcome::Refused, None, Some(Error::new(code, all)))
+                    (Outcome::Refused, None, Refusal::together(&refusals))
                 }
                 plan::Outcome::Planned(plan) => {
                     taken_over = taken(&plan, false);

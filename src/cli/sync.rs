@@ -7,7 +7,7 @@ use fleet::config::{Location, Pinned, pin};
 use fleet::error::{Error, ErrorCode, quoted};
 use fleet::model::{RunId, TakeOver};
 use fleet::store::{Lock, Store, state_root};
-use fleet::sync::{Computer, LOCK, Outcome, Skill, Synced, TakenOver, Wish, sync};
+use fleet::sync::{Computer, LOCK, News, Outcome, Skill, Synced, TakenOver, Wish, sync};
 use lexopt::{Arg, ValueExt as _};
 
 use super::{Lost, Reply, config, once, usage};
@@ -36,7 +36,7 @@ pub fn run(mut args: lexopt::Parser) -> Result<Reply, Error> {
         only: target.as_ref(),
         take_over,
         is_dry_run,
-        remove: None,
+        ..Wish::default()
     };
     let location = config::locate(option)?;
     let root = state_root(|name| var_os(name))?;
@@ -81,12 +81,19 @@ pub fn place(
     Ok(Placed::Synced(synced))
 }
 
-/// Says how to undo it, as soon as there can be something to undo.
-pub fn started(id: &RunId) {
-    say(&format!(
-        "If this stops halfway: fleet rollback {}",
-        short(id)
-    ));
+/// Says how to undo it, as soon as there can be something to undo, and how far it is if it
+/// takes long.
+pub fn started(news: News) {
+    match news {
+        News::Starts(id) => say(&format!(
+            "If this stops halfway: fleet rollback {}",
+            short(id)
+        )),
+        News::Done(done, all) if done % 50 == 0 && done < all => {
+            say(&format!("{done} of {all} done"));
+        }
+        News::Done(..) => {}
+    }
 }
 
 /// Waits until no other sync or undo of one is going on.

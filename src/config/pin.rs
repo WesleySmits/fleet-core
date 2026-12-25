@@ -10,6 +10,7 @@ use std::os::fd::OwnedFd;
 use std::path::Path;
 
 use rustix::fs::{self, AtFlags, FileType, Mode, OFlags, RenameFlags};
+use rustix::io::Errno;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 use toml::Spanned;
@@ -23,8 +24,8 @@ use super::{
 use crate::contract::Message;
 use crate::error::{Error, ErrorCode};
 use crate::model::{
-    Digest, MAX_PACKAGE_BYTES, PackageFile, PackageName, RelativePath, SKILL_FILE, path_clashes,
-    tree_digest,
+    Digest, MAX_PACKAGE_BYTES, Package, PackageFile, PackageName, RelativePath, SKILL_FILE,
+    path_clashes, tree_digest,
 };
 use crate::store::{dir, publish};
 
@@ -89,10 +90,41 @@ pub(crate) fn pin_only(location: &Location, scope: Scope<'_>) -> Result<Pinned, 
     draft(location, scope)?.write(location)
 }
 
-/// What the configuration asks for after a [`pin`]. Writes nothing. A lock file that is
-/// not there yet is no problem if no skill needs it.
-pub(crate) fn preview(location: &Location) -> Result<Checked, Error> {
-    Ok(draft(location, Scope::default())?.pinned.checked)
+/// What the configuration asks for after a [`pin_only`]. Writes nothing.
+pub(crate) fn preview(location: &Location, scope: Scope<'_>) -> Result<Pinned, Error> {
+    Ok(draft(location, scope)?.pinned)
+}
+
+/// Why the configuration in this scope cannot be used once these packages are next to it,
+/// as far as the two texts can say that.
+pub(crate) fn foresee(
+    location: &Location,
+    scope: Scope<'_>,
+    packages: &[&Package],
+) -> Result<Option<Reason>, Error> {
+    let Draft { pinned, text } = draft(location, scope)?;
+    let Some((_, lock)) = text else {
+        let mut problems = pinned.checked.report.problems.into_iter();
+        return Ok(problems.next().map(Problem::reason));
+    };
+    let root = DeTable::parse(&lock).map_err(|e| Error::new(ErrorCode::Internal, e.message()))?;
+    let list = root.get_ref().get_key_value("package");
+    let mut edits = Edits::new(&lock);
+    let add = |p: &&Package| edits.package(list, &p.name, &p.source, &p.files);
+    if let Err(reason) = packages.iter().try_for_each(add) {
+        return Ok(Some(reason));
+    }
+    let (lock, _) = edits.apply();
+    if let Err((code, reason)) = check_size(lock.as_bytes()) {
+        return Ok(Some((code, format!("{LOCK_FILE} {reason}"))));
+    }
+    let mut problems = Vec::new();
+    let config = read_config(location, scope.config, &mut problems);
+    if let Some((config, lock)) = config.zip(parse::lock(&lock, &mut problems)) {
+        parse::combine(config, lock, &mut problems);
+    }
+    let mut problems = problems.into_iter();
+    Ok(problems.next().map(Problem::reason))
 }
 
 /// The digest of the files that are in the folder of this package now.
@@ -104,6 +136,8 @@ pub(crate) fn tree(location: &Location, source: &RelativePath) -> Result<Digest,
 /// What a draft is for.
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Scope<'a> {
+    /// The text of the configuration if that is not written yet.
+    pub config: Option<&'a str>,
     /// Pins only these packages, and only if their files are exactly these. `None` for all
     /// as they are.
     pub only: Option<&'a BTreeMap<PackageName, Digest>>,
@@ -166,7 +200,7 @@ fn draft(location: &Location, scope: Scope<'_>) -> Result<Draft, Error> {
     let folder = location.folder();
     let path = folder.join(LOCK_FILE);
     let mut problems = Vec::new();
-    let config = read_config(location, &mut problems);
+    let config = read_config(location, scope.config, &mut problems);
     let is_new = is_missing(&path);
     let old = if is_new {
         Some("schema = 1\n".to_owned())
@@ -320,7 +354,11 @@ pub(crate) fn write(
         let config = Path::new(&location.path).to_owned();
         (path.to_owned(), config, RenameFlags::NOREPLACE)
     };
-    let mode = Mode::from_raw_mode(fs::stat(&like).map_err(|e| failed(e.into()))?.st_mode);
+    let mode = match fs::stat(&like) {
+        // The configuration itself is not there yet.
+        Err(Errno::NOENT) if old.is_none() => dir::PRIVATE_FILE,
+        found => Mode::from_raw_mode(found.map_err(|e| failed(e.into()))?.st_mode),
+    };
     // Another run may have written the same already.
     let holds = |text| read_text(&real).is_ok_and(|now| now == text);
     let busy = || {
@@ -346,16 +384,18 @@ fn scan(folder: &Path, source: &RelativePath) -> Result<Vec<PackageFile>, Reason
     let root = dir::open_path(folder)
         .and_then(|folder| dir::descend(folder, source.as_str().split('/')))
         .map_err(|e| named(source, unreadable(&e.into())))?;
-    files_in(&root, source.as_str())
+    Ok(files_in(&root, source.as_str())?.0)
 }
 
 /// The same for the open folder of a skill that can be anywhere. Messages call it
-/// `source`. It follows no link in there.
-pub(crate) fn files_in(root: &OwnedFd, source: &str) -> Result<Vec<PackageFile>, Reason> {
+/// `source`. It follows no link in there. Also gives the path of a folder without files,
+/// which no package can have.
+pub(crate) fn files_in(root: &OwnedFd, source: &str) -> Result<ScannedFiles, Reason> {
     let mut scan = Scan {
         source,
         left: MAX_PACKAGE_BYTES,
         files: Vec::new(),
+        empty: None,
     };
     scan.folder(root, "")?;
     let mut files = scan.files;
@@ -369,8 +409,10 @@ pub(crate) fn files_in(root: &OwnedFd, source: &str) -> Result<Vec<PackageFile>,
         let reason = format!("has {path} and {first}, which some file systems cannot tell apart");
         return Err(named(source, (ErrorCode::NameConflict, reason)));
     }
-    Ok(files)
+    Ok((files, scan.empty))
 }
+
+type ScannedFiles = (Vec<PackageFile>, Option<String>);
 
 fn named(path: impl std::fmt::Display, (code, reason): Reason) -> Reason {
     (code, format!("{path} {reason}"))
@@ -381,6 +423,8 @@ struct Scan<'a> {
     /// How many bytes the other files may have.
     left: u64,
     files: Vec<PackageFile>,
+    /// One of the folders without a file in them.
+    empty: Option<String>,
 }
 
 impl Scan<'_> {
@@ -395,7 +439,7 @@ impl Scan<'_> {
             let path = format!("{prefix}{}", name.to_string_lossy());
             let shown = format!("{}/{path}", self.source);
             let refuse = |code, reason: &str| Err(named(&shown, (code, reason.to_owned())));
-            let failed = |e: rustix::io::Errno| named(&shown, unreadable(&e.into()));
+            let failed = |e: Errno| named(&shown, unreadable(&e.into()));
             let stat = fs::statat(dir, &*name, AtFlags::SYMLINK_NOFOLLOW).map_err(failed)?;
             let kind = FileType::from_raw_mode(stat.st_mode);
             let is_file = match kind {
@@ -422,7 +466,11 @@ impl Scan<'_> {
                 self.files.push(file);
             } else {
                 let folder = dir::open(dir, &*name, OFlags::DIRECTORY).map_err(failed)?;
+                let before = self.files.len();
                 self.folder(&folder, &format!("{path}/"))?;
+                if self.files.len() == before {
+                    self.empty.get_or_insert(path);
+                }
             }
         }
         Ok(())

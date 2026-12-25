@@ -21,7 +21,7 @@ pub use self::extend::{Draft, Drafted, Entry, extend};
 pub(crate) use self::insert::{Line, Setting, insert, listed, written};
 pub use self::parse::{absolute_path, host, remote_program};
 pub use self::pin::{Change, PinReport, Pinned, PinnedPackage, pin};
-pub(crate) use self::pin::{Scope, files_in, pin_only, preview, tree, write};
+pub(crate) use self::pin::{Scope, files_in, foresee, pin_only, preview, tree, write};
 use self::reader::At;
 use crate::contract::Message;
 use crate::error::{Error, ErrorCode, printable};
@@ -127,6 +127,10 @@ impl Problem {
             message: printable(message.as_ref()),
         }
     }
+
+    fn reason(self) -> Reason {
+        (self.code, self.message)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -180,42 +184,41 @@ impl Checked {
 pub fn load(location: &Location) -> Checked {
     let folder = location.folder();
     let mut problems = Vec::new();
-    let config = read_config(location, &mut problems);
+    let config = read_config(location, None, &mut problems);
     let lock = read(File::Lock, &folder.join(LOCK_FILE), &mut problems);
     let desired = check(folder, config, lock.as_deref(), &mut problems);
     Checked::new(location, problems, desired)
 }
 
-/// The text of the configuration, with what it would ask for after a [`pin`]. `None` if
-/// there is no configuration yet.
-pub(crate) fn current(location: &Location) -> Result<Option<(String, Checked)>, Error> {
+/// The text of the configuration, with what a [`pin`] would do now. `None` if there is no
+/// configuration yet.
+pub(crate) fn current(location: &Location) -> Result<Option<(String, Pinned)>, Error> {
     let path = Path::new(&location.path);
     if pin::is_missing(path) {
         return Ok(None);
     }
-    let checked = preview(location)?;
+    let pinned = preview(location, Scope::default())?;
     // An unreadable one is a problem in the report already.
     let text = read_text(path).unwrap_or_default();
     let is_other = |desired: &Desired| desired.config != Digest::of(text.as_bytes());
-    if checked.desired.as_ref().is_some_and(is_other) {
+    if pinned.checked.desired.as_ref().is_some_and(is_other) {
         let message = format!("{} was changed in the meantime; try again", location.path);
         return Err(Error::new(ErrorCode::Busy, message));
     }
-    Ok(Some((text, checked)))
+    Ok(Some((text, pinned)))
 }
 
-fn read_config(location: &Location, problems: &mut Vec<Problem>) -> Option<parse::Config> {
-    let text = read(File::Config, Path::new(&location.path), problems)?;
-    config_in(location, &text, problems)
-}
-
-/// As if this was the text of the configuration file.
-fn config_in(
+/// `new` is the text if that is not written yet.
+fn read_config(
     location: &Location,
-    text: &str,
+    new: Option<&str>,
     problems: &mut Vec<Problem>,
 ) -> Option<parse::Config> {
-    let mut config = parse::config(text, problems)?;
+    let text = match new {
+        None => read(File::Config, Path::new(&location.path), problems)?,
+        Some(new) => new.to_owned(),
+    };
+    let mut config = parse::config(&text, problems)?;
     read_instructions(location.folder(), &mut config, problems);
     Some(config)
 }

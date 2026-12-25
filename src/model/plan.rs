@@ -436,6 +436,15 @@ pub struct Refusal {
     pub reason: Error,
 }
 
+impl Refusal {
+    /// All of them as one reason, if there are any.
+    pub fn together(all: &[Self]) -> Option<Error> {
+        let code = all.first()?.reason.code;
+        let all = all.iter().map(|r| format!("{}: {}", r.path, r.reason));
+        Some(Error::new(code, all.collect::<Vec<_>>().join("; ")))
+    }
+}
+
 impl Observed {
     /// The text of a link that Fleet did not make and could take over, or `None` if there
     /// is no such link. An error says why it has to be left alone.

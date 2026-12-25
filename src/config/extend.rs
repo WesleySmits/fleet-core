@@ -7,7 +7,7 @@ use std::path::Path;
 
 use super::pin::{Edits, write};
 use super::{
-    File, LOCK_FILE, Location, Problem, check, check_size, config_in, parse, read, read_text,
+    File, LOCK_FILE, Location, Problem, check, check_size, parse, read, read_config, read_text,
 };
 use crate::error::{Error, ErrorCode};
 use crate::model::{Desired, Platform, ProductId, RelativePath, Route, TargetId};
@@ -110,7 +110,7 @@ pub fn extend(location: &Location, entry: &Entry<'_>) -> Result<Drafted, Error> 
 /// What the owner wants if this is the text of the configuration file.
 fn read_as(location: &Location, text: &str, problems: &mut Vec<Problem>) -> Option<Desired> {
     check_size(text.as_bytes()).ok()?;
-    let config = config_in(location, text, problems);
+    let config = read_config(location, Some(text), problems);
     let lock = read(File::Lock, &location.folder().join(LOCK_FILE), problems);
     check(location.folder(), config, lock.as_deref(), problems)
 }

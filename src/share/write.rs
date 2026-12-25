@@ -3,109 +3,139 @@
 //! at any moment leaves the old or the new one, and the next `fleet share` goes on.
 
 use std::os::fd::OwnedFd;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-use rustix::fs::{RenameFlags, renameat_with};
+use rustix::fs::{Mode, OFlags, RenameFlags, mkdirat, renameat_with};
 use rustix::io::Errno;
 
 use super::{Edit, Found};
-use crate::config::{self, Checked, ChosenBy, Location, PinnedPackage, pin};
+use crate::config::{self, Location, Pinned, Scope};
 use crate::crash;
 use crate::error::{Error, ErrorCode};
+use crate::plan::random;
 use crate::store::{copy_files, dir, publish};
 
-/// Next to the configuration, for as long as this takes.
-const STAGE: &str = ".share";
-const CANDIDATE: &str = ".share.toml";
 const SKILLS: &str = "skills";
 
 /// Changes the configuration, and what is next to it, as `found` says. After an error the
-/// configuration is as it was. Gives what was written in the lock file. The caller has
-/// the lock of `sync` since before it looked.
-pub fn write(found: &Found, location: &Location) -> Result<Vec<PinnedPackage>, Error> {
-    let shown = location.folder().display().to_string();
-    let folder = dir::make_path(location.folder()).map_err(|e| failed(&shown, e))?;
-    clean(&folder).map_err(|e| failed(&shown, e))?;
+/// configuration is as it was. The caller has the lock of `sync` since before it looked.
+pub fn write(found: &Found, location: &Location) -> Result<Pinned, Error> {
+    let scope = Scope {
+        only: Some(&found.pins),
+        ..Scope::default()
+    };
     let Edit::Write { old, new } = &found.edit else {
-        return Ok(Vec::new());
+        return config::pin_only(location, scope).and_then(usable);
     };
-    let candidate = Location {
-        path: location.folder().join(CANDIDATE).display().to_string(),
-        chosen_by: ChosenBy::Option,
+    let scope = Scope {
+        config: Some(new),
+        ..scope
     };
-    let mut moved = Vec::new();
-    let checked = put(found, &folder, &mut moved).and_then(|()| check(&candidate, new));
-    if let Err(e) = checked {
-        // Nothing is about these yet. One that stays is found again next time.
-        for name in moved {
-            let skills = dir::descend(&folder, [SKILLS]);
-            let _ = skills.and_then(|skills| dir::remove_all(skills, name));
-        }
-        let _ = clean(&folder);
+    let mut made = Made::default();
+    let ready = made
+        .put(found, location)
+        .and_then(|()| config::preview(location, scope))
+        .and_then(usable);
+    if let Err(e) = ready {
+        made.undo();
         return Err(e);
     }
     // From here the lock file can have pins that nothing asks for yet, so their folders
     // have to stay.
-    let pinned = pin(&candidate)?;
-    if pinned.checked.desired.is_none() {
-        return Err(refused(&pinned.checked));
-    }
-    for tool in found.tools.iter().filter(|tool| tool.is_missing) {
-        dir::make_path(Path::new(&tool.skills)).map_err(|e| failed(&tool.skills, e))?;
-    }
+    let pinned = config::pin_only(location, scope).and_then(usable)?;
     replace(location, old.as_deref(), new)?;
-    clean(&folder).map_err(|e| failed(&shown, e))?;
-    Ok(pinned.packages)
+    Ok(pinned)
 }
 
-/// Removes what one that stopped halfway left.
-fn clean(folder: &OwnedFd) -> Result<(), Errno> {
-    dir::remove_all(folder, CANDIDATE)?;
-    dir::remove_all(folder, STAGE)
+/// What was not there before. Nothing asks for it as long as the configuration is the old
+/// one.
+#[derive(Default)]
+struct Made {
+    /// Each comes after the ones that it is in.
+    folders: Vec<PathBuf>,
+    skills: Vec<PathBuf>,
 }
 
-/// Copies each new skill to its place in `skills`. `moved` gets the names.
-fn put<'a>(found: &'a Found, folder: &OwnedFd, moved: &mut Vec<&'a str>) -> Result<(), Error> {
-    let stage = dir::make_dir(folder, STAGE).map_err(|e| failed(STAGE, e))?;
-    let new = || found.skills.iter().filter(|skill| !skill.is_copied);
-    for skill in new() {
-        let (name, from) = (skill.name.link_name(), &skill.from[0]);
-        let source = dir::open_path(Path::new(from)).map_err(|e| failed(from, e))?;
-        let copy = dir::make_dir(&stage, name).map_err(|e| failed(name, e))?;
-        copy_files(&source, &skill.files, &copy).map_err(|e| {
-            let message = format!("{from}: {e}; nothing was shared. Look again with 'fleet share'");
-            Error::new(e.code, message)
-        })?;
+impl Made {
+    /// Makes every folder that a tool does not have yet, and copies each new skill to its
+    /// place.
+    fn put(&mut self, found: &Found, location: &Location) -> Result<(), Error> {
+        for tool in found.tools.iter().filter(|tool| tool.is_missing) {
+            self.folder(Path::new(&tool.skills))?;
+        }
+        let folder = self.folder(location.folder())?;
+        let skills = location.folder().join(SKILLS);
+        let there = self.folder(&skills)?;
+        // Only this process knows the name, so whatever else is there is not touched.
+        let stage = format!(".share-{:016x}", u64::from_ne_bytes(random()?));
+        mkdirat(&folder, &*stage, Mode::RWXU).map_err(|e| failed(&stage, e))?;
+        let copied = dir::open(&folder, &*stage, OFlags::DIRECTORY)
+            .map_err(|e| failed(&stage, e))
+            .and_then(|stage| self.copy(found, &stage, (&skills, &there)));
+        dir::remove_all(&folder, &*stage).map_err(|e| failed(&stage, e))?;
+        copied
     }
-    dir::sync(&stage).map_err(|e| failed(STAGE, e))?;
-    let skills = dir::make_dir(folder, SKILLS).map_err(|e| failed(SKILLS, e))?;
-    for skill in new() {
-        let name = skill.name.link_name();
-        crash::point("before putting a skill in its place");
-        renameat_with(&stage, name, &skills, name, RenameFlags::NOREPLACE)
-            .map_err(|e| failed(name, e))?;
-        moved.push(name);
-        crash::point("after putting a skill in its place");
+
+    fn folder(&mut self, path: &Path) -> Result<OwnedFd, Error> {
+        let missing = path.ancestors().take_while(|path| !path.exists());
+        let missing: Vec<_> = missing.map(Path::to_owned).collect();
+        self.folders.extend(missing.into_iter().rev());
+        dir::make_path(path).map_err(|e| failed(&path.to_string_lossy(), e))
     }
-    dir::sync(&skills).map_err(|e| failed(SKILLS, e))
+
+    fn copy(
+        &mut self,
+        found: &Found,
+        stage: &OwnedFd,
+        (skills, there): (&Path, &OwnedFd),
+    ) -> Result<(), Error> {
+        let new = || found.skills.iter().filter(|skill| !skill.is_copied);
+        for skill in new() {
+            let (name, from) = (skill.name.link_name(), &skill.from[0]);
+            let source = dir::open_path(Path::new(from)).map_err(|e| failed(from, e))?;
+            let copy = dir::make_dir(stage, name).map_err(|e| failed(name, e))?;
+            copy_files(&source, &skill.files, &copy).map_err(|e| {
+                let message =
+                    format!("{from}: {e}; nothing was shared. Look again with 'fleet share'");
+                Error::new(e.code, message)
+            })?;
+        }
+        dir::sync(stage).map_err(|e| failed(SKILLS, e))?;
+        for skill in new() {
+            let name = skill.name.link_name();
+            crash::point("before putting a skill in its place");
+            renameat_with(stage, name, there, name, RenameFlags::NOREPLACE)
+                .map_err(|e| failed(name, e))?;
+            self.skills.push(skills.join(name));
+            crash::point("after putting a skill in its place");
+        }
+        dir::sync(there).map_err(|e| failed(SKILLS, e))
+    }
+
+    /// Takes it all away again, as far as nobody else put something in it.
+    fn undo(self) {
+        for skill in self.skills {
+            // What stays is found again next time.
+            if let (Some(folder), Some(name)) = (skill.parent(), skill.file_name()) {
+                let _ = dir::open_path(folder).and_then(|folder| dir::remove_all(folder, name));
+            }
+        }
+        for folder in self.folders.iter().rev() {
+            let _ = std::fs::remove_dir(folder);
+        }
+    }
 }
 
-/// Writes the new configuration next to its place, and checks it with everything around it.
-fn check(candidate: &Location, new: &str) -> Result<(), Error> {
-    let (path, flags) = (Path::new(&candidate.path), RenameFlags::NOREPLACE);
-    publish(path, new, dir::PRIVATE_FILE, flags, || Ok(()))?;
-    let checked = config::preview(candidate)?;
-    match checked.desired {
-        Some(_) => Ok(()),
-        None => Err(refused(&checked)),
+fn usable(pinned: Pinned) -> Result<Pinned, Error> {
+    if pinned.checked.desired.is_some() {
+        return Ok(pinned);
     }
-}
-
-fn refused(checked: &Checked) -> Error {
-    let problem = checked.report.problems.first();
-    let why = problem.map_or("it has a problem", |problem| &problem.message);
-    let message = format!("the new configuration cannot be used, so it was not written: {why}");
-    Error::new(ErrorCode::InvalidValue, message)
+    let problem = pinned.checked.report.problems.first();
+    let (code, why) = problem.map_or((ErrorCode::InvalidValue, "it has a problem"), |problem| {
+        (problem.code, &problem.message)
+    });
+    let message = format!("the configuration could not be used, so it was not changed: {why}");
+    Err(Error::new(code, message))
 }
 
 /// Puts the new text in the place of the old one, which has to be there still.

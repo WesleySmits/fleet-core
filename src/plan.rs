@@ -358,6 +358,15 @@ pub fn is_here(root: &Path, desired: &Desired, id: &TargetId) -> Result<(), Erro
     .map(|_| ())
 }
 
+/// The error if this computer can be several targets.
+pub(crate) fn any_of(ids: &[&str]) -> Error {
+    let message = format!(
+        "this computer can be any of {}; run 'fleet sync --target ID' once with the one that it is",
+        ids.join(", ")
+    );
+    Error::new(ErrorCode::WrongTarget, message)
+}
+
 /// The identity that this computer has or would get. Refuses work that is
 /// meant for another one.
 pub(crate) fn here(
