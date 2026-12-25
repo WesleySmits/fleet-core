@@ -59,7 +59,8 @@ pub(super) fn tools(
         let found = match tools.iter().find(is_same) {
             Some(tool) => {
                 let message = format!(
-                    "it uses the same skills folder as {0}, so it has the skills of {0}",
+                    "it uses the same skills folder as {0}, so it has the skills of {0}. Its \
+                     general instructions stay as they are",
                     tool.name
                 );
                 Err(Error::new(ErrorCode::NameConflict, message))

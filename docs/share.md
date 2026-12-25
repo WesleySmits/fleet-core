@@ -16,7 +16,9 @@ New skills to share. Each goes to every tool above:
   alice/review: from claude; new for codex
 
 General instructions. Every tool gets this text:
-  "instructions/general.md": from claude; new for codex
+  "instructions/general.md":
+    from claude "~/.claude/CLAUDE.md"
+    new for codex "~/.codex/AGENTS.md"
 
 Left alone:
   deploy: the tools have different files under this name. Make them the same, or give one of them another name, and run 'fleet share' again
@@ -61,11 +63,13 @@ It starts nothing that is in a skill.
 
 ## General instructions
 
-- **All the same, or only one tool has a text?** Then that is `instructions/general.md`, and every tool gets it.
-- **Different texts?** Then each tool keeps exactly its own, in a file with the name of the tool, such as `instructions/claude.md`. A tool without a text stays without one. Fleet never merges them. To make one of them later, name the same file under [`parts`](configuration.md#general-instructions) for each tool and run `fleet sync`.
-- **Left alone,** with the reason: an empty file, one that is not UTF-8 or is [too large](configuration.md#limits), and one that imports another file with `@` and a relative path. That path would not work from another folder. Write it in full or beginning with `~/`, and run `fleet share` again.
+- **All the same, or only one tool has a text?** Then that is `instructions/general.md`, and every tool gets it. The list shows the file of each tool, both what is replaced and what is made.
+- **Different texts?** Then each tool keeps exactly its own, in a file with the name of the tool, such as `instructions/claude.md`. A tool without a text stays without one. Fleet never merges them. To make one of them later, name the same file under [`parts`](configuration.md#general-instructions) for each tool and run `fleet sync`. Texts that differ only in the empty space at the end are different too, and the list says so.
+- **A text that Fleet leaves alone** counts as a different one, unless it is empty. So the only other text stays with its own tool.
+- **Left alone,** with the reason: an empty file, one that is not UTF-8 or is [too large](configuration.md#limits), and one that imports another file with `@` and a relative path. That path would not work from another folder. Write it in full or beginning with `~/`, and run `fleet share` again. Not every tool takes in a file with `@`, so the list warns if such a text goes to another tool.
+- **The skills folder in the configuration has to go with the file.** If you have `~/.claude/skills` in there and `CLAUDE_CONFIG_DIR` is another folder now, Fleet cannot know which `CLAUDE.md` you mean. Then it leaves the instructions of that tool alone.
 - **Codex reads `AGENTS.override.md` instead of `AGENTS.md`** if there is one. Then Fleet leaves the instructions of Codex alone.
-- **A link to a file outside these tools** is shown in the list. From then on edits there do not count any more.
+- **A link to another file** is shown in the list, unless that is the file of another tool that gets the same text now. From then on edits there do not count any more.
 - **Two tools with one skills folder,** because one of the folders is a link to the other, count as one tool. The second one is left alone, with its instructions.
 - **Tools that have instructions in the configuration** keep what is there.
 
@@ -111,7 +115,7 @@ The end of the answer has the command, `fleet rollback ID`. It puts back exactly
 - `config` is the path of the configuration.
 - `tools` has the `name` and the folder `skills` of each. `is_new` says that the configuration did not have it, and `is_missing` that its folder was not there.
 - `skills` are the new ones: `name`, the paths where it was found (`from`), the tools that had it (`had_by`) and that it was new for (`new_for`), its `files`, the places where a link led (`links`), and `is_copied` if the folder of the configuration had it already.
-- `instructions` are the texts for tools that had none in the configuration: the files `parts` in the folder of the configuration, `from`, `had_by`, `new_for`, `sha256`, `size`, where a link led (`links`), and `is_copied` if those files were there already.
+- `instructions` are the texts for tools that had none in the configuration: the files `parts` in the folder of the configuration, the files that the tools had (`from`, in the order of `had_by`) and those that are made (`to`, in the order of `new_for`), `has_import` if it takes in another file with `@`, `sha256`, `size`, where a link led (`links`), and `is_copied` if those parts were there already.
 - `left_alone` has the name of each (`what`), its `paths` and the `reason`, which is an [error](contracts.md). A name can hold any character.
 - `has_more` says that the configuration asks for more than was in the list, which `fleet sync` places.
 - `add_by_hand` has the lines to add if Fleet could not do that, and is `null` otherwise.

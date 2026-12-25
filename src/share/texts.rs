@@ -7,11 +7,10 @@ use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
-use super::{Base, Here, LeftAlone, SharedText, Tool, find, folder_of, together};
+use super::{Base, Here, LeftAlone, Now, SharedText, Tool, Waiting, find, together};
 use crate::config::{self, unreadable};
 use crate::error::{Error, ErrorCode};
-use crate::model::{Digest, Instructions, LinkName, ProductId, Refusal, RelativePath};
-use crate::plan::real_root;
+use crate::model::{Digest, Instructions, ProductId, RelativePath, reserved};
 use crate::products::{KNOWN, Known};
 
 /// Next to the configuration.
@@ -25,34 +24,51 @@ pub struct NewText {
 }
 
 /// What the tools have, and what that means for the configuration.
-#[derive(Default)]
 pub(super) struct Texts {
     /// Those that a tool gets which has none in the configuration.
     pub new: Vec<NewText>,
     /// The tools that keep having none, because the others do not all have the same.
     pub without: Vec<ProductId>,
-    pub is_one: bool,
-    pub left_alone: Vec<LeftAlone>,
+    pub common: Common,
 }
 
-/// What is in the place where a tool reads its instructions.
-enum Own {
+/// What the texts of the tools have in common, which decides who gets which.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub enum Common {
+    /// They are the same, so a tool without one gets it too.
+    All,
+    /// Only what is at the end differs, and nobody sees that.
+    AllButTheEnd,
+    /// There is one, but another tool has something that Fleet leaves alone.
+    Unknown,
     Nothing,
-    /// A link to a release. The configuration knows about it or the owner took it out.
-    Placed,
-    Text(String),
-    /// Whoever has an empty file has no other text than the rest.
-    Refused {
-        path: PathBuf,
-        reason: Error,
-        is_empty: bool,
-    },
 }
 
-/// Adds the texts of these tools to what is wanted.
-pub(super) fn choose(here: &Here<'_>, base: &mut Base, tools: &[Tool]) -> Result<Texts, Error> {
-    let releases = real_root(here.root)?.join("releases");
-    let mut found = Texts::default();
+/// A tool that can get a text.
+struct Taker {
+    tool: ProductId,
+    file: String,
+    /// What it has now.
+    text: Option<String>,
+}
+
+impl Taker {
+    /// Whether this place is its own file, and not only what a link leads to.
+    fn is_file_at(&self, place: &Path) -> bool {
+        let file = Path::new(&self.file);
+        !file.is_symlink() && find::is_one_place(file, place)
+    }
+}
+
+/// Adds the texts of these tools to what is wanted. First it finds out who can get one at
+/// all, because that decides about everything after it.
+pub(super) fn choose(
+    now: &Now<'_>,
+    base: &mut Base,
+    tools: &[Tool],
+    (waiting, left_alone): (&mut Vec<Waiting>, &mut Vec<LeftAlone>),
+) -> Result<Texts, Error> {
+    let (takers, has_other) = takers(now, base, tools, left_alone)?;
     let mut all: Vec<NewText> = Vec::new();
     for known in base.target().instructions.values() {
         let parts = known.parts.iter().map(ToString::to_string).collect();
@@ -60,77 +76,45 @@ pub(super) fn choose(here: &Here<'_>, base: &mut Base, tools: &[Tool]) -> Result
             all.push(new_text(known.text.clone(), parts));
         }
     }
-    let (mut chosen, mut has_other, mut links) = (Vec::new(), false, Vec::new());
-    for (tool, known) in products(here, base, tools)? {
-        let folder = known.at(known.folder, &here.home()?, here.env)?;
-        // Fleet places nothing in a folder that is a link itself.
-        let folder = match folder.is_symlink() {
-            true => std::fs::canonicalize(&folder).unwrap_or(folder),
-            false => folder,
+    wait(now, base, tools, (waiting, left_alone))?;
+    for Taker { tool, file, text } in &takers {
+        let Some(text) = text else {
+            continue;
         };
-        let name = known.instructions.rsplit('/').next().unwrap_or_default();
-        let place = folder.join(name);
-        let file = place.to_string_lossy().into_owned();
-        match own(known, &folder, &place, &releases) {
-            Own::Placed => {}
-            Own::Nothing => found.without.push(tool.clone()),
-            Own::Text(text) => {
-                let at = all.iter().position(|one| one.text == text);
-                let at = at.unwrap_or_else(|| {
-                    all.push(new_text(text, Vec::new()));
-                    all.len() - 1
-                });
-                all[at].shown.from.push(file.clone());
-                all[at].shown.had_by.push(tool.clone());
-                if place.is_symlink() {
-                    let to = std::fs::canonicalize(&place).ok();
-                    links.extend(to.map(|to| (at, to)));
-                }
-            }
-            Own::Refused {
-                path,
-                reason,
-                is_empty,
-            } => {
-                has_other |= !is_empty;
-                let what = path.file_name().unwrap_or_default().to_string_lossy();
-                found.left_alone.push(LeftAlone {
-                    what: what.into_owned(),
-                    paths: vec![path.to_string_lossy().into_owned()],
-                    reason,
-                });
-            }
-        }
-        chosen.push((tool, file));
-    }
-    // A link to the file of another tool leads to what is replaced itself.
-    for (at, to) in links {
-        let is_own = |(_, file): &(ProductId, String)| {
-            std::fs::canonicalize(file).is_ok_and(|real| real == to)
-                && !Path::new(file).is_symlink()
-        };
-        let to = to.to_string_lossy().into_owned();
-        let known = &mut all[at].shown.links;
-        if !chosen.iter().any(is_own) && !known.contains(&to) {
-            known.push(to);
+        let at = all.iter().position(|one| one.text == *text);
+        let at = at.unwrap_or_else(|| {
+            all.push(new_text(text.clone(), Vec::new()));
+            all.len() - 1
+        });
+        let shown = &mut all[at].shown;
+        shown.from.push(file.clone());
+        shown.had_by.push(tool.clone());
+        if let Some(to) = leads_out(file, &takers).filter(|to| !shown.links.contains(to)) {
+            shown.links.push(to);
         }
     }
-    found.is_one = all.len() == 1 && !has_other;
-    if found.is_one {
-        all[0].shown.new_for = std::mem::take(&mut found.without);
-    } else if all.is_empty() {
-        found.without.clear();
+    let common = Common::of(&all, has_other);
+    let mut without = Vec::new();
+    for Taker { tool, file, .. } in takers.iter().filter(|taker| taker.text.is_none()) {
+        match &mut all[..] {
+            [NewText { shown, .. }] if common == Common::All => {
+                shown.to.push(file.clone());
+                shown.new_for.push(tool.clone());
+            }
+            [] => {}
+            _ => without.push(tool.clone()),
+        }
     }
     for at in 0..all.len() {
         if all[at].shown.parts.is_empty() {
-            let (part, is_copied) = part(here, &all, at, found.is_one);
+            let (part, is_copied) = part(now.here, &all, at, (common, &takers));
             all[at].shown.parts = vec![part];
             all[at].shown.is_copied = is_copied;
         }
         let NewText { shown, text } = &all[at];
         let parts = shown.parts.iter().map(|part| part.parse());
         let parts = parts.collect::<Result<Vec<_>, _>>()?;
-        for (tool, file) in chosen.iter().filter(|(tool, _)| shown.is_for(tool)) {
+        for Taker { tool, file, .. } in takers.iter().filter(|taker| shown.is_for(&taker.tool)) {
             let instructions = Instructions {
                 file: file.clone(),
                 text: text.clone(),
@@ -140,50 +124,132 @@ pub(super) fn choose(here: &Here<'_>, base: &mut Base, tools: &[Tool]) -> Result
             wanted.insert(tool.clone(), instructions);
         }
     }
-    all.retain(|one| one.shown.is_used());
-    found.new = all;
-    Ok(found)
+    all.retain(|one| !one.shown.had_by.is_empty() || !one.shown.new_for.is_empty());
+    Ok(Texts {
+        new: all,
+        without,
+        common,
+    })
+}
+
+/// The tools without a text in the configuration that can get one, and whether another one
+/// has something that no text can be compared with.
+fn takers(
+    now: &Now<'_>,
+    base: &mut Base,
+    tools: &[Tool],
+    left_alone: &mut Vec<LeftAlone>,
+) -> Result<(Vec<Taker>, bool), Error> {
+    let (mut takers, mut has_other) = (Vec::new(), false);
+    for (tool, known) in products(now.here, base, tools)? {
+        let place = place(now.here, known)?;
+        // The configuration knows about a link to a release, or the owner took it out.
+        if std::fs::read_link(&place).is_ok_and(|to| to.starts_with(&now.releases)) {
+            continue;
+        }
+        let file = place.to_string_lossy().into_owned();
+        let (left, is_other) = match own(now.here, tool, known, &place)? {
+            Err(left) => {
+                let is_there = Path::new(&left.paths[0]).symlink_metadata().is_ok();
+                // Whoever has an empty file has no other text than the rest.
+                let is_empty = left.reason.code == ErrorCode::InvalidValue;
+                (left, is_there && !is_empty)
+            }
+            Ok(text) => {
+                // Which text it is does not count if there is none yet.
+                let wanted = Instructions {
+                    file: file.clone(),
+                    text: text.clone().unwrap_or_default(),
+                    parts: Vec::new(),
+                };
+                let all = &mut base.target_mut().instructions;
+                all.insert(tool.name.clone(), wanted);
+                let refused = refused(now, base, tool, &file);
+                base.target_mut().instructions.remove(&tool.name);
+                let Some(left) = refused?.flatten() else {
+                    let tool = tool.name.clone();
+                    takers.push(Taker { tool, file, text });
+                    continue;
+                };
+                (left, text.is_some())
+            }
+        };
+        has_other |= is_other;
+        left_alone.push(left);
+    }
+    Ok((takers, has_other))
+}
+
+/// Finds the texts of the configuration that are not in their place yet.
+fn wait(
+    now: &Now<'_>,
+    base: &Base,
+    tools: &[Tool],
+    (waiting, left_alone): (&mut Vec<Waiting>, &mut Vec<LeftAlone>),
+) -> Result<(), Error> {
+    for tool in tools {
+        let Some(wanted) = base.target().instructions.get(&tool.name) else {
+            continue;
+        };
+        match refused(now, base, tool, &wanted.file)? {
+            Some(Some(left)) => left_alone.push(left),
+            Some(None) => {
+                let (name, at) = (reserved(&base.desired.owner)?, wanted.file.clone());
+                waiting.push(Waiting::new(name, tool, at, &now.releases));
+            }
+            None => {}
+        }
+    }
+    Ok(())
+}
+
+/// Why this tool cannot get its text in this file, if there is a reason. `None` if it has
+/// it already.
+fn refused(
+    now: &Now<'_>,
+    base: &Base,
+    tool: &Tool,
+    file: &str,
+) -> Result<Option<Option<LeftAlone>>, Error> {
+    let refusals = base.refusals(now, tool, &reserved(&base.desired.owner)?)?;
+    let left = |(path, reason)| LeftAlone {
+        what: file_name(Path::new(file)),
+        paths: vec![path],
+        reason,
+    };
+    Ok(refusals.map(|all| together(&all).map(left)))
+}
+
+fn file_name(path: &Path) -> String {
+    let name = path.file_name().unwrap_or_default();
+    name.to_string_lossy().into_owned()
+}
+
+/// Where this file is, if it is a link to something that does not get a text of Fleet
+/// itself.
+fn leads_out(file: &str, takers: &[Taker]) -> Option<String> {
+    if !Path::new(file).is_symlink() {
+        return None;
+    }
+    let to = std::fs::canonicalize(file).ok()?;
+    let is_replaced = takers.iter().any(|taker| taker.is_file_at(&to));
+    (!is_replaced).then(|| to.to_string_lossy().into_owned())
+}
+
+impl Common {
+    fn of(all: &[NewText], has_other: bool) -> Self {
+        let mut ends = all.iter().map(|one| one.text.trim_end());
+        let first = ends.next();
+        match all {
+            [] | [_] if !has_other => Self::All,
+            [] | [_] => Self::Unknown,
+            _ if !has_other && ends.all(|text| Some(text) == first) => Self::AllButTheEnd,
+            _ => Self::Nothing,
+        }
+    }
 }
 
 impl Texts {
-    /// Whether the configuration has a text for this tool that is not there yet. A tool that
-    /// cannot get its text is left alone. `refused` is the answer for `link`, as in
-    /// [`Base::refusals`].
-    pub fn is_waiting(
-        &mut self,
-        base: &mut Base,
-        tool: &ProductId,
-        link: &LinkName,
-        refused: Option<&[Refusal]>,
-    ) -> bool {
-        let is_new = self.parts(tool).is_some();
-        let Some((path, reason)) = refused.and_then(together) else {
-            return refused.is_some() && !is_new;
-        };
-        if is_new {
-            self.forget(base, tool);
-        }
-        self.left_alone.push(LeftAlone {
-            what: link.as_str().into(),
-            paths: vec![path],
-            reason,
-        });
-        false
-    }
-
-    /// This tool cannot get what [`choose`] gave it.
-    fn forget(&mut self, base: &mut Base, tool: &ProductId) {
-        base.target_mut().instructions.remove(tool);
-        for NewText { shown, .. } in &mut self.new {
-            if let Some(at) = shown.had_by.iter().position(|had| had == tool) {
-                shown.had_by.remove(at);
-                shown.from.remove(at);
-            }
-            shown.new_for.retain(|new| new != tool);
-        }
-        self.new.retain(|one| one.shown.is_used());
-    }
-
     /// The parts that this tool gets, if it has none in the configuration yet.
     pub fn parts(&self, tool: &ProductId) -> Option<&[String]> {
         let mut shown = self.new.iter().map(|one| &one.shown);
@@ -197,10 +263,6 @@ impl SharedText {
     fn is_for(&self, tool: &ProductId) -> bool {
         self.had_by.contains(tool) || self.new_for.contains(tool)
     }
-
-    fn is_used(&self) -> bool {
-        !self.had_by.is_empty() || !self.new_for.is_empty()
-    }
 }
 
 fn new_text(text: String, parts: Vec<String>) -> NewText {
@@ -212,6 +274,8 @@ fn new_text(text: String, parts: Vec<String>) -> NewText {
         links: Vec::new(),
         had_by: Vec::new(),
         new_for: Vec::new(),
+        to: Vec::new(),
+        has_import: has_import(&text),
         sha256: Digest::of(text.as_bytes()),
         size: text.len() as u64,
     };
@@ -229,34 +293,55 @@ pub(super) fn to_write(texts: &[NewText]) -> Result<BTreeMap<RelativePath, Strin
 
 /// The tools that have no instructions in the configuration, each as Fleet knows it. One
 /// with another name there is known by its skills folder.
-fn products(
+fn products<'a>(
     here: &Here<'_>,
     base: &Base,
-    tools: &[Tool],
-) -> Result<Vec<(ProductId, &'static Known)>, Error> {
+    tools: &'a [Tool],
+) -> Result<Vec<(&'a Tool, &'static Known)>, Error> {
     let is_known = |tool: &&Tool| KNOWN.iter().any(|known| known.name == tool.name.as_str());
     let mut all = Vec::new();
     for (known, folder) in find::looked(here)? {
-        let skills = known.at(known.skills, &here.home()?, here.env)?;
         let named = tools.iter().find(|tool| tool.name.as_str() == known.name);
+        let skills = known.at(known.skills, &here.home()?, here.env)?;
         let tool = named.or_else(|| {
             let mut others = tools.iter().filter(|tool| !is_known(tool));
             others.find(|tool| find::is_one_place(Path::new(&tool.skills), &skills))
         });
         let has_some = |tool: &&Tool| base.target().instructions.contains_key(&tool.name);
         if let Some(tool) = tool.filter(|tool| folder.is_dir() && !has_some(tool)) {
-            all.push((tool.name.clone(), known));
+            all.push((tool, known));
         }
     }
     Ok(all)
 }
 
-fn own(known: &Known, folder: &Path, file: &Path, releases: &Path) -> Own {
-    let refused = |path: &Path, code, why: String| Own::Refused {
-        path: path.to_owned(),
-        is_empty: code == ErrorCode::InvalidValue,
-        reason: Error::new(code, why),
+/// Where this product reads its instructions.
+fn place(here: &Here<'_>, known: &Known) -> Result<PathBuf, Error> {
+    let folder = known.at(known.folder, &here.home()?, here.env)?;
+    // Fleet places nothing in a folder that is a link itself.
+    let folder = match folder.is_symlink() {
+        true => std::fs::canonicalize(&folder).unwrap_or(folder),
+        false => folder,
     };
+    let name = known.instructions.rsplit('/').next().unwrap_or_default();
+    Ok(folder.join(name))
+}
+
+/// The text that a tool has in this file, if there is one, or why Fleet leaves it alone.
+fn own(
+    here: &Here<'_>,
+    tool: &Tool,
+    known: &Known,
+    file: &Path,
+) -> Result<Result<Option<String>, LeftAlone>, Error> {
+    let left = |path: &Path, code, why: String| {
+        Ok(Err(LeftAlone {
+            what: file_name(path),
+            paths: vec![path.to_string_lossy().into_owned()],
+            reason: Error::new(code, why),
+        }))
+    };
+    let folder = file.parent().unwrap_or(file);
     if let Some(name) = known.read_first {
         let first = folder.join(name);
         if std::fs::metadata(&first).is_ok_and(|found| found.len() > 0) {
@@ -264,56 +349,84 @@ fn own(known: &Known, folder: &Path, file: &Path, releases: &Path) -> Own {
                 "it goes before the file that Fleet would place for {}",
                 known.name
             );
-            return refused(&first, ErrorCode::NameConflict, why);
+            return left(&first, ErrorCode::NameConflict, why);
         }
     }
-    if std::fs::read_link(file).is_ok_and(|to| to.starts_with(releases)) {
-        return Own::Placed;
+    let skills = known.at(known.skills, &here.home()?, here.env)?;
+    if !find::is_one_place(Path::new(&tool.skills), &skills) {
+        let why = format!(
+            "the configuration has another skills folder for {}, so this may not be the file that \
+             goes with it. Add it to the configuration yourself if it is",
+            tool.name
+        );
+        return left(file, ErrorCode::NameConflict, why);
     }
     if let Err(e) = find::may_change(folder) {
         let why = format!("Fleet cannot place anything next to it: {e}");
-        return refused(file, ErrorCode::NotPermitted, why);
+        return left(file, ErrorCode::NotPermitted, why);
     }
     match std::fs::symlink_metadata(file) {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Own::Nothing,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Ok(None)),
         _ => {}
     }
+    // An import can be next to the link or next to the file that it leads to.
+    let real = std::fs::canonicalize(file).ok();
+    let real = real.as_deref().and_then(Path::parent).unwrap_or(folder);
     match config::text_in(file) {
-        Err((code, why)) => refused(file, code, format!("it {why}")),
+        Err((code, why)) => left(file, code, format!("it {why}")),
         Ok(text) if text.starts_with('\u{feff}') => {
             let why = "it begins with an invisible byte order mark; save it without one";
-            refused(file, ErrorCode::InvalidSyntax, why.into())
+            left(file, ErrorCode::InvalidSyntax, why.into())
         }
-        Ok(text) if imports(&text, folder) => {
+        Ok(text) if would_break(&text, &[folder, real]) => {
             let why = "it imports a file with '@' and a relative path, which would not work from \
                        another folder. Use the full path or one that begins with '~/'";
-            refused(file, ErrorCode::UnsafePath, why.into())
+            left(file, ErrorCode::UnsafePath, why.into())
         }
-        Ok(text) => Own::Text(text),
+        Ok(text) => Ok(Ok(Some(text))),
     }
 }
 
-/// Whether the text of a file in this folder takes in another one by a relative path. Not
-/// every word with an `@` does that.
-fn imports(text: &str, folder: &Path) -> bool {
-    text.split_whitespace().any(|word| {
+/// The paths behind an `@` in a text. Not every word with an `@` is an import.
+fn after_at(text: &str) -> impl Iterator<Item = String> {
+    // A backslash keeps a path with a space together.
+    let text = text.replace("\\ ", "\0");
+    let words = text.split_whitespace().filter_map(|word| {
         let path = word.trim_start_matches(['(', '`', '"', '\'', '*', '-']);
-        let Some(path) = path.strip_prefix('@') else {
-            return false;
-        };
+        let path = path.strip_prefix('@')?;
         let path = path.trim_end_matches([')', '`', '"', '\'', '*', '.', ',', ';', ':']);
-        let is_relative = !path.is_empty() && !path.starts_with(['/', '~']);
-        let is_file = Path::new(path).extension().is_some_and(|end| end == "md");
-        is_relative && (is_file || folder.join(path).exists())
-    })
+        (!path.is_empty()).then(|| path.replace('\0', " "))
+    });
+    words.collect::<Vec<_>>().into_iter()
+}
+
+fn is_text(path: &str) -> bool {
+    Path::new(path).extension().is_some_and(|end| end == "md")
+}
+
+/// Whether a text takes in a file by a path from one of these folders, where it is now.
+fn would_break(text: &str, folders: &[&Path]) -> bool {
+    let mut paths = after_at(text).filter(|path| !path.starts_with(['/', '~']));
+    paths.any(|path| is_text(&path) || folders.iter().any(|folder| folder.join(&path).exists()))
+}
+
+/// Whether a text takes in a file by a path that is good everywhere.
+fn has_import(text: &str) -> bool {
+    let mut paths = after_at(text).filter(|path| path.starts_with(['/', '~']));
+    paths.any(|path| is_text(&path) || Path::new(&path).is_file())
 }
 
 /// The file for this text, and whether it is there already. One with another text stays.
-fn part(here: &Here<'_>, all: &[NewText], at: usize, is_one: bool) -> (String, bool) {
+fn part(
+    here: &Here<'_>,
+    all: &[NewText],
+    at: usize,
+    (common, takers): (Common, &[Taker]),
+) -> (String, bool) {
     let had_by: Vec<_> = all[at].shown.had_by.iter().map(ProductId::as_str).collect();
-    let name = match is_one {
-        true => "general".to_owned(),
-        false => had_by.join("-"),
+    let name = match common {
+        Common::All => "general".to_owned(),
+        _ => had_by.join("-"),
     };
     let mut number = 1;
     loop {
@@ -325,11 +438,13 @@ fn part(here: &Here<'_>, all: &[NewText], at: usize, is_one: bool) -> (String, b
         if all.iter().any(|other| other.shown.parts.contains(&part)) {
             continue;
         }
-        let place = folder_of(here).join(&part);
+        let place = here.location.folder().join(&part);
+        // A file that makes place for a link cannot be the one that it leads to.
         match std::fs::symlink_metadata(&place) {
             Err(e) if unreadable(&e).0 == ErrorCode::MissingFile => return (part, false),
             Ok(found)
                 if found.is_file()
+                    && !takers.iter().any(|taker| taker.is_file_at(&place))
                     && std::fs::read(&place).is_ok_and(|text| text == all[at].text.as_bytes()) =>
             {
                 return (part, true);
@@ -346,9 +461,16 @@ mod tests {
     #[test]
     fn only_a_relative_path_is_an_import_that_would_break() {
         let folder = tempfile::tempdir().unwrap();
-        std::fs::create_dir(folder.path().join("rules")).unwrap();
-        for text in ["@RULES.md", "See @docs/a.md.", "- `@x.md`", "a\n@./rules\n"] {
-            assert!(imports(text, folder.path()), "{text}");
+        std::fs::create_dir(folder.path().join("my rules")).unwrap();
+        let folders = [Path::new("/"), folder.path()];
+        for text in [
+            "@RULES.md",
+            "See @docs/a.md.",
+            "- `@x.md`",
+            "a\n@./my\\ rules\n",
+            "@my\\ own\\ rules.md",
+        ] {
+            assert!(would_break(text, &folders), "{text}");
         }
         for text in [
             "",
@@ -357,7 +479,8 @@ mod tests {
             "Read @~/rules.md and @/etc/rules.md",
             "Use `@types/node`.",
         ] {
-            assert!(!imports(text, folder.path()), "{text}");
+            assert!(!would_break(text, &folders), "{text}");
+            assert_eq!(has_import(text), text.contains("/etc/"), "{text}");
         }
     }
 }

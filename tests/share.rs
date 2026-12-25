@@ -548,7 +548,8 @@ fn nothing_is_pinned_or_placed_that_is_not_in_the_list() {
                 not\n  in this list.\n";
     assert!(list.contains(more), "{list}");
     assert!(!list.contains("server") && !list.contains("fleet.lock"));
-    assert!(list.contains("\n  bob/instructions for agents\n"), "{list}");
+    let line = "\n  bob/instructions for agents \"~/.codex/AGENTS.md\"\n";
+    assert!(list.contains(line), "{list}");
     // It does not count for the code either, because nothing happens to it.
     home.skill(sources, "else", "Three.\n");
     assert_eq!(home.list().1, code);
@@ -799,6 +800,19 @@ fn only_what_is_copied_is_counted() {
     let (list, _) = home.list();
     assert!(list.contains("next to it: 2 files, "), "{list}");
     home.shared();
+
+    // The same for a text.
+    let home = instructed([Some("One.\n"), None, None]);
+    fs::create_dir_all(home.at(".config/fleet/instructions")).unwrap();
+    fs::write(home.at(".config/fleet/instructions/general.md"), "One.\n").unwrap();
+    let (list, _) = home.list();
+    assert!(list.contains(line), "{list}");
+    home.skill(CLAUDE, "review", "Two.\n");
+    let (list, _) = home.list();
+    let line = "puts copies of what is not there yet next to it: 2 files, ";
+    assert!(list.contains(line), "{list}");
+    let (_, shared) = home.share();
+    assert!(shared.instructions[0].is_copied);
 }
 
 #[test]
@@ -969,6 +983,8 @@ fn variables_and_links_can_move_the_folders_of_a_tool() {
     home.skill(CODEX, "notes", "One.\n");
     let (exit, shared) = home.share();
     assert_eq!(left(&shared), [("codex", ErrorCode::NameConflict)]);
+    let reason = shared.left_alone[0].reason.to_string();
+    assert!(reason.contains("general instructions stay"), "{reason}");
     assert_eq!((exit, home.placed(CODEX)), (Some(0), vec!["notes".into()]));
     assert!(home.at(CLAUDE).is_symlink());
     assert!(!home.config().contains("/.claude"));
@@ -1071,7 +1087,10 @@ fn the_same_instructions_become_one_file_for_every_tool() {
         symlink("../.claude/CLAUDE.md", home.at(OWN_FILES[2])).unwrap();
         let (list, code) = home.list();
         let expected = "\nGeneral instructions. Every tool gets this text:\n  \
-                        \"instructions/general.md\": from claude and antigravity; new for codex\n";
+                        \"instructions/general.md\":\n    \
+                        from claude \"~/.claude/CLAUDE.md\"\n    \
+                        from antigravity \"~/.gemini/GEMINI.md\"\n    \
+                        new for codex \"~/.codex/AGENTS.md\"\n";
         assert!(list.contains(expected), "{list}");
         assert!(!list.contains("Be kind"), "{list}");
         let out = home.fleet(&["share", "--yes", &code]);
@@ -1099,10 +1118,8 @@ fn the_same_instructions_become_one_file_for_every_tool() {
         assert!(!home.at(OWN_FILES[0]).is_symlink());
         assert!(home.at(OWN_FILES[2]).is_symlink());
         let (list, _) = home.list();
-        assert!(
-            list.contains("\n  alice-b/instructions for codex\n"),
-            "{list}"
-        );
+        let line = "\n  alice-b/instructions for codex \"~/.codex/AGENTS.md\"\n";
+        assert!(list.contains(line), "{list}");
     }
 }
 
@@ -1111,8 +1128,10 @@ fn different_instructions_stay_with_their_own_tool() {
     let home = instructed([Some("One.\n"), Some("Two.\n"), None]);
     let (list, _) = home.list();
     let expected = "\nGeneral instructions. The tools do not have the same, so each keeps exactly \
-                    its own text:\n  \"instructions/claude.md\": from claude\n  \
-                    \"instructions/codex.md\": from codex\n  To make one of them later, name the \
+                    its own text:\n  \
+                    \"instructions/claude.md\":\n    from claude \"~/.claude/CLAUDE.md\"\n  \
+                    \"instructions/codex.md\":\n    from codex \"~/.codex/AGENTS.md\"\n  \
+                    To make one of them later, name the \
                     same file under 'parts' for each tool in\n  \"~/.config/fleet/fleet.toml\", \
                     and run 'fleet sync'.\n  Without a text, as now: antigravity\n";
     assert!(list.contains(expected), "{list}");
@@ -1134,6 +1153,16 @@ fn different_instructions_stay_with_their_own_tool() {
     };
     assert_eq!(text.parts, ["instructions/claude.md"]);
     assert_eq!(read_by_tools(&home), [one.clone(), one.clone(), one]);
+
+    // Nobody sees this difference in an editor.
+    let home = instructed([Some("One.\n"), Some("One."), None]);
+    let (list, _) = home.list();
+    let line = "\nGeneral instructions. Only the empty space at the end differs, so each tool \
+                keeps\nexactly its own text:\n";
+    assert!(list.contains(line), "{list}");
+    home.shared();
+    let [one, two] = ["One.\n", "One."].map(|text| Some((text.to_owned(), true)));
+    assert_eq!(read_by_tools(&home), [one, two, None]);
 }
 
 #[test]
@@ -1156,6 +1185,11 @@ fn instructions_that_cannot_be_taken_stay_where_they_are() {
     // The text of the others is not the only one, so nobody else gets it.
     fs::remove_file(&file).unwrap();
     fs::remove_file(home.at(OWN_FILES[2])).unwrap();
+    let (list, _) = home.list();
+    let line = "\nGeneral instructions. Another tool has some that Fleet leaves alone, so nobody \
+                else\ngets this text:\n  \"instructions/codex.md\":\n";
+    assert!(list.contains(line), "{list}");
+    assert!(!list.contains("To make one of them"), "{list}");
     let (_, shared) = home.share();
     let [text] = &shared.instructions[..] else {
         panic!("{shared:?}")
@@ -1177,8 +1211,9 @@ fn a_text_that_is_a_link_or_that_cannot_be_replaced_is_in_the_list() {
     symlink(home.at("work/rules.md"), &link).unwrap();
     chmod(&home.at(".gemini"), 0o555);
     let (list, code) = home.list();
-    let line = "from claude; new for codex\n    That is a link to \"~/work/rules.md\". Edits there \
-                no longer count.\n";
+    let line = "    from claude \"~/.claude/CLAUDE.md\"\n    That is a link to \
+                \"~/work/rules.md\". Edits there no longer count.\n    new for codex \
+                \"~/.codex/AGENTS.md\"\n";
     assert!(list.contains(line), "{list}");
 
     // The same text, but from another place.
@@ -1207,6 +1242,126 @@ fn a_text_that_is_a_link_or_that_cannot_be_replaced_is_in_the_list() {
     assert_eq!(home.placed(CODEX), ["notes"]);
 }
 
+/// What stays as it is does not become what the link of another tool leads to.
+#[test]
+fn a_link_to_the_text_of_a_tool_that_is_left_alone_is_in_the_list() {
+    for is_first in [true, false] {
+        let home = instructed([None, Some("One.\n"), None]);
+        symlink("../.codex/AGENTS.md", home.at(OWN_FILES[0])).unwrap();
+        fs::create_dir(home.at(".agents")).unwrap();
+        if is_first {
+            fs::write(home.at(".codex/AGENTS.override.md"), "Mine.\n").unwrap();
+        } else {
+            chmod(&home.at(".codex"), 0o555);
+        }
+        let (list, _) = home.list();
+        let line = "    from claude \"~/.claude/CLAUDE.md\"\n    That is a link to \
+                    \"~/.codex/AGENTS.md\". Edits there no longer count.\n";
+        assert!(list.contains(line), "{list}");
+        let (exit, shared) = home.share();
+        let to = home.at(OWN_FILES[1]).display().to_string();
+        assert_eq!((exit, &shared.instructions[0].links), (Some(0), &vec![to]));
+        assert_eq!(shared.left_alone.len(), 1);
+        let one = |is_ours| Some(("One.\n".to_owned(), is_ours));
+        assert_eq!(read_by_tools(&home), [one(true), one(false), None]);
+    }
+}
+
+#[test]
+fn an_import_is_found_and_the_list_warns_if_it_goes_to_another_tool() {
+    // Without the backslash this is not one path, and without the link not the right folder.
+    let home = instructed([Some("Read @my\\ rules.md first.\n"), None, None]);
+    let unsafe_path = [("CLAUDE.md", ErrorCode::UnsafePath)];
+    assert_eq!(left(&home.no_news()), unsafe_path);
+    fs::create_dir_all(home.at("work/rules")).unwrap();
+    fs::write(home.at("work/all.md"), "Read @./rules first.\n").unwrap();
+    fs::remove_file(home.at(OWN_FILES[0])).unwrap();
+    symlink("../work/all.md", home.at(OWN_FILES[0])).unwrap();
+    assert_eq!(left(&home.no_news()), unsafe_path);
+
+    let warning = "    It takes in another file with '@'. Not every tool can do that.\n";
+    fs::write(home.at("work/all.md"), "Read @~/work/more.md first.\n").unwrap();
+    let (list, _) = home.list();
+    let line = format!(
+        "    new for codex \"~/.codex/AGENTS.md\"\n    new for antigravity \
+                        \"~/.gemini/GEMINI.md\"\n{warning}"
+    );
+    assert!(list.contains(&line), "{list}");
+    // It stays with the tool that has it, so there is nothing to say.
+    fs::write(home.at(OWN_FILES[1]), "Two.\n").unwrap();
+    assert!(!home.list().0.contains(warning));
+}
+
+/// The configuration and the environment have to mean the same folder.
+#[test]
+fn the_instructions_of_a_tool_that_was_moved_are_left_alone() {
+    let home = instructed([Some("Old.\n"), None, None]);
+    home.skill(CLAUDE, "notes", "One.\n");
+    fs::create_dir(home.at(".claude-work")).unwrap();
+    let own = home.at(".claude/skills").display().to_string();
+    home.configure(&format!(
+        "schema = 1\nowner = \"alice\"\n[targets.desk]\nplatform = \"{}\"\n\
+         transport = \"local\"\nprofiles = [\"shared\"]\nproducts.claude.skills = {own:?}\n\
+         [profiles.shared]\nskills = []\n",
+        fleet::version::platform()
+    ));
+    fs::write(home.at(".config/fleet/fleet.lock"), "schema = 1\n").unwrap();
+    let moved = |args: &[&str]| {
+        let mut command = home.command(args);
+        command.env("CLAUDE_CONFIG_DIR", home.at(".claude-work"));
+        command.output().unwrap()
+    };
+    for text in [None, Some("Work.\n")] {
+        if let Some(text) = text {
+            fs::write(home.at(".claude-work/CLAUDE.md"), text).unwrap();
+        }
+        let out = moved(&["share", "--json"]);
+        let list = stderr(&out);
+        assert!(!list.contains("General instructions"), "{list}");
+        let line = "\n  \"CLAUDE.md\": the configuration has another skills folder for claude, ";
+        assert!(list.contains(line), "{list}");
+        assert!(
+            list.contains("\n    \"~/.claude-work/CLAUDE.md\"\n"),
+            "{list}"
+        );
+    }
+    let out = moved(&["share", "--json"]);
+    let out = moved(&["share", "--yes", &code_in(&out), "--json"]);
+    let (exit, shared) = read(&out);
+    assert_eq!((exit, shared.instructions), (Some(0), vec![]));
+    let work = fs::read_to_string(home.at(".claude-work/CLAUDE.md")).unwrap();
+    assert_eq!(work, "Work.\n");
+    let old = Some(("Old.\n".to_owned(), false));
+    assert_eq!(read_by_tools(&home), [old, None, None]);
+
+    // Without the variable both are the same folder again.
+    let (list, _) = home.list();
+    assert!(
+        list.contains("    from claude \"~/.claude/CLAUDE.md\"\n"),
+        "{list}"
+    );
+}
+
+/// An older Fleet placed one part with a line end that the part itself does not have.
+#[test]
+fn a_text_of_one_part_is_placed_as_it_is() {
+    let home = instructed([Some("One.\n"), None, None]);
+    home.shared();
+    let part = home.at(".config/fleet/instructions/general.md");
+    fs::write(&part, "One.").unwrap();
+    let (list, _) = home.list();
+    let lines = "\nThe configuration has these already, and they are placed too:\n  \
+                 alice-b/instructions for antigravity \"~/.gemini/GEMINI.md\"\n  \
+                 alice-b/instructions for claude \"~/.claude/CLAUDE.md\"\n  \
+                 alice-b/instructions for codex \"~/.codex/AGENTS.md\"\n";
+    assert!(list.contains(lines), "{list}");
+    assert!(!list.contains("That is a link"), "{list}");
+    home.shared();
+    let one = || Some(("One.".to_owned(), true));
+    assert_eq!(read_by_tools(&home), [one(), one(), one()]);
+    home.no_news();
+}
+
 #[test]
 fn a_file_with_another_text_in_the_folder_of_the_configuration_stays() {
     let home = instructed([Some("One.\n"), None, None]);
@@ -1221,6 +1376,24 @@ fn a_file_with_another_text_in_the_folder_of_the_configuration_stays() {
     );
     let one = || Some(("One.\n".to_owned(), true));
     assert_eq!(read_by_tools(&home), [one(), one(), one()]);
+
+    // One that is the file of the tool itself, under a second name, cannot be both.
+    let home = instructed([Some("One.\n"), None, None]);
+    fs::create_dir_all(home.at(".config/fleet/instructions")).unwrap();
+    let part = home.at(".config/fleet/instructions/general.md");
+    fs::hard_link(home.at(OWN_FILES[0]), &part).unwrap();
+    home.shared();
+    assert_eq!(read_by_tools(&home), [one(), one(), one()]);
+    assert!(home.config().contains("general-2.md"));
+    // A link to it can go.
+    let home = instructed([None, None, None]);
+    fs::create_dir_all(home.at(".config/fleet/instructions")).unwrap();
+    let part = home.at(".config/fleet/instructions/general.md");
+    fs::write(&part, "One.\n").unwrap();
+    symlink(&part, home.at(OWN_FILES[0])).unwrap();
+    home.shared();
+    assert_eq!(read_by_tools(&home), [one(), one(), one()]);
+    assert!(!home.config().contains("general-2.md"));
 
     // Somebody changes the text while the question is there.
     let home = instructed([Some("One.\n"), None, None]);

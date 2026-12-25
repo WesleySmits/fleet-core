@@ -14,8 +14,8 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use self::find::Copy;
-pub use self::texts::NewText;
 use self::texts::Texts;
+pub use self::texts::{Common, NewText};
 pub use self::write::write;
 use crate::config::{self, Change, Checked, Line, Location, PinnedPackage, Scope, Setting};
 use crate::contract::Message;
@@ -78,8 +78,7 @@ pub struct Found {
     pub skills: Vec<Skill>,
     /// Texts for the tools that have no instructions in the configuration yet.
     pub texts: Vec<NewText>,
-    /// Whether all tools have the same text, or none.
-    pub is_one_text: bool,
+    pub common_text: Common,
     /// The tools that get none, because the others do not all have the same.
     pub without_text: Vec<ProductId>,
     /// The digest of the instructions for each tool that gets them now.
@@ -145,6 +144,10 @@ pub struct SharedText {
     /// The tools that have it already, and those that get it.
     pub had_by: Vec<ProductId>,
     pub new_for: Vec<ProductId>,
+    /// The full paths where Fleet makes a file for these.
+    pub to: Vec<String>,
+    /// Whether it takes in another file with an `@`, which not every tool does.
+    pub has_import: bool,
     pub sha256: Digest,
     pub size: u64,
     /// Whether these files are there already.
@@ -247,7 +250,6 @@ pub fn look(here: &Here) -> Result<Look, Error> {
     let folders = tools.iter().map(|t| (t.name.clone(), t.skills.clone()));
     base.target_mut().products = folders.collect();
 
-    let mut texts = texts::choose(here, &mut base, &tools)?;
     let (mut skills, taken) = base.choose_all(here, &tools, &mut left_alone)?;
     let now = Now {
         here,
@@ -255,9 +257,9 @@ pub fn look(here: &Here) -> Result<Look, Error> {
         store: store.as_ref(),
         identity: plan::identity(&base.id, &base.desired.owner, known)?,
         places: SourcePlaces::find(&base.desired, here.location.folder())?,
+        releases: real_root(here.root)?.join("releases"),
     };
-    let releases = real_root(here.root)?.join("releases");
-    let (mut waiting, mut has_more) = (Vec::new(), false);
+    let mut waiting = Vec::new();
     for tool in &tools {
         let selected = base.desired.selected(base.target(), [&tool.name]);
         for name in selected.into_keys() {
@@ -269,7 +271,7 @@ pub fn look(here: &Here) -> Result<Look, Error> {
             let Some((path, reason)) = refused.as_ref().and_then(|all| together(all)) else {
                 if refused.is_some() && place.is_none() {
                     let at = format!("{}/{}", tool.skills, name.link_name());
-                    waiting.push(Waiting::new(name, tool, at, &releases));
+                    waiting.push(Waiting::new(name, tool, at, &now.releases));
                 }
                 continue;
             };
@@ -284,27 +286,17 @@ pub fn look(here: &Here) -> Result<Look, Error> {
                 reason,
             });
         }
-        let Some(wanted) = base.target().instructions.get(&tool.name) else {
-            continue;
-        };
-        let (_, link) = split(&wanted.file)?;
-        let name = reserved(&base.desired.owner)?;
-        let refused = base.refusals(&now, tool, &name)?;
-        let at = wanted.file.clone();
-        if texts.is_waiting(&mut base, &tool.name, &link, refused.as_deref()) {
-            waiting.push(Waiting::new(name, tool, at, &releases));
-        }
     }
+    let texts = texts::choose(&now, &mut base, &tools, (&mut waiting, &mut left_alone))?;
     Waiting::settle(&mut waiting);
     base.leave_out(here.without, &mut skills, &mut left_alone)?;
-    left_alone.append(&mut texts.left_alone);
     left_alone.sort_by(|a, b| a.what.cmp(&b.what));
     if skills.is_empty() {
         base.others.clear();
     }
     let text_digests = base.text_digests(&texts, &waiting);
     let pins = base.pins(&skills, &waiting, &changed)?;
-    has_more |= base.has_more(&changed, &pins);
+    let has_more = base.has_more(&changed, &pins);
     let is_repinned = |one: &PinnedPackage| pins.contains_key(&one.name);
     let repinned = changed.into_iter().filter(is_repinned);
     let edit = base.edit(old, &tools, &skills, &texts);
@@ -324,7 +316,7 @@ pub fn look(here: &Here) -> Result<Look, Error> {
         skills,
         texts: texts.new,
         text_digests,
-        is_one_text: texts.is_one,
+        common_text: texts.common,
         without_text: texts.without,
         waiting,
         left_alone,
@@ -368,6 +360,11 @@ impl Waiting {
         }
     }
 
+    /// Whether these are general instructions. No skill can have their name.
+    pub fn is_text(&self) -> bool {
+        self.name.link_name() == "instructions"
+    }
+
     /// A link to a place that is replaced with the same is nothing to tell.
     fn settle(all: &mut [Self]) {
         let own = all.iter().filter(|one| !Path::new(&one.at).is_symlink());
@@ -383,11 +380,6 @@ impl Waiting {
             }
         }
     }
-}
-
-/// Where the configuration is, and all that belongs to it.
-fn folder_of<'a>(here: &Here<'a>) -> &'a Path {
-    here.location.folder()
 }
 
 /// All refusals of one skill in one folder as one, with the path of the first.
@@ -440,6 +432,8 @@ struct Now<'a> {
     identity: Identity,
     halfway: Halfway,
     places: SourcePlaces,
+    /// Where the links of Fleet lead.
+    releases: PathBuf,
 }
 
 /// The configuration as it would be, and what in it is new.
@@ -701,9 +695,8 @@ impl Base {
     ) -> Result<BTreeMap<PackageName, Digest>, Error> {
         let mut pins = BTreeMap::new();
         // Instructions have no pin.
-        let texts = reserved(&self.desired.owner)?;
-        let waiting = waiting.iter().map(|one| &one.name);
-        let waiting = waiting.filter(|name| **name != texts);
+        let waiting = waiting.iter().filter(|one| !one.is_text());
+        let waiting = waiting.map(|one| &one.name);
         let names = skills.iter().map(|skill| &skill.name);
         for name in names.chain(waiting) {
             let packages = self.desired.closure(name)?.into_iter();
@@ -718,9 +711,8 @@ impl Base {
     /// What each tool gets whose instructions are new or not in their place yet.
     fn text_digests(&self, texts: &Texts, waiting: &[Waiting]) -> BTreeMap<ProductId, Digest> {
         let is_waiting = |tool: &ProductId| {
-            let mut waiting = waiting.iter().filter(|one| one.tool == *tool);
-            // Only instructions have a name without a package.
-            waiting.any(|one| !self.desired.packages.contains_key(&one.name))
+            let mut texts = waiting.iter().filter(|one| one.is_text());
+            texts.any(|one| one.tool == *tool)
         };
         let all = self.target().instructions.iter();
         let all = all.filter(|(tool, _)| texts.parts(tool).is_some() || is_waiting(tool));

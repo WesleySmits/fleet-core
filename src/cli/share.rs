@@ -6,7 +6,7 @@ use fleet::error::{Error, ErrorCode, quoted};
 use fleet::measure::clock;
 use fleet::model::TakeOver;
 use fleet::remote::this_computer;
-use fleet::share::{Edit, Found, Here, Look, NewText, Skill, Tool, known, look, write};
+use fleet::share::{Common, Edit, Found, Here, Look, NewText, Skill, Tool, known, look, write};
 use fleet::store::{Store, state_root};
 use fleet::sync::{Synced, Wish, sync};
 use lexopt::{Arg, ValueExt as _};
@@ -163,7 +163,12 @@ fn list(found: &Found) -> Text {
         text += "\nThe configuration has these already, and they are placed too:\n";
     }
     for one in &found.waiting {
-        let _ = writeln!(text, "  {} for {}", one.name, one.tool);
+        // The folder of a skill is above. The file of a text is not.
+        let at = match one.is_text() {
+            true => format!(" {}", near(&one.at)),
+            false => String::new(),
+        };
+        let _ = writeln!(text, "  {} for {}{at}", one.name, one.tool);
         text += &links(&one.link);
     }
     text += &left_alone(found);
@@ -247,22 +252,34 @@ fn and(names: &[impl ToString]) -> String {
     }
 }
 
-/// The texts and who gets them, but not what they say.
+/// The texts, and the file of each tool that gets one, but not what they say.
 fn instructions(found: &Found) -> String {
-    let mut text = String::from("\nGeneral instructions");
-    text += match found.is_one_text {
-        true => ". Every tool gets this text:\n",
-        false => ". The tools do not have the same, so each keeps exactly its own text:\n",
+    let mut text = String::from("\nGeneral instructions. ");
+    text += match found.common_text {
+        Common::All => "Every tool gets this text:\n",
+        Common::AllButTheEnd => {
+            "Only the empty space at the end differs, so each tool keeps\nexactly its own text:\n"
+        }
+        Common::Unknown => {
+            "Another tool has some that Fleet leaves alone, so nobody else\ngets this text:\n"
+        }
+        Common::Nothing => "The tools do not have the same, so each keeps exactly its own text:\n",
     };
     for NewText { shown, .. } in &found.texts {
         let parts: Vec<_> = shown.parts.iter().map(|part| quoted(part)).collect();
-        let from = (!shown.had_by.is_empty()).then(|| format!("from {}", and(&shown.had_by)));
-        let new = (!shown.new_for.is_empty()).then(|| format!("new for {}", and(&shown.new_for)));
-        let both: Vec<_> = from.into_iter().chain(new).collect();
-        let _ = writeln!(text, "  {}: {}", and(&parts), both.join("; "));
+        let _ = writeln!(text, "  {}:", and(&parts));
+        for (tool, file) in shown.had_by.iter().zip(&shown.from) {
+            let _ = writeln!(text, "    from {tool} {}", near(file));
+        }
         text += &links(&shown.links);
+        for (tool, file) in shown.new_for.iter().zip(&shown.to) {
+            let _ = writeln!(text, "    new for {tool} {}", near(file));
+        }
+        if shown.has_import && !shown.new_for.is_empty() {
+            text += "    It takes in another file with '@'. Not every tool can do that.\n";
+        }
     }
-    if !found.is_one_text {
+    if matches!(found.common_text, Common::AllButTheEnd | Common::Nothing) {
         let _ = writeln!(
             text,
             "  To make one of them later, name the same file under 'parts' for each tool in\n  \
@@ -287,8 +304,10 @@ fn copied(found: &Found) -> String {
     let (count, bytes) = files.fold((0, 0), |(count, bytes), file| {
         (count + 1, bytes + file.size)
     });
-    let new = found.texts.iter().map(|text| text.shown.size);
-    let (count, bytes) = (count + new.len(), bytes + new.sum::<u64>());
+    let new = found.texts.iter().filter(|text| !text.shown.is_copied);
+    let (count, bytes) = new.fold((count, bytes), |(count, bytes), text| {
+        (count + 1, bytes + text.shown.size)
+    });
     let config = near(&found.config);
     let word = if found.is_new { "makes" } else { "adds to" };
     if found.edit == Edit::Nothing {
@@ -297,8 +316,14 @@ fn copied(found: &Found) -> String {
     if count == 0 {
         return format!("Fleet {word} {config}.");
     }
+    let has_some = found.skills.iter().any(|skill| skill.is_copied)
+        || found.texts.iter().any(|text| text.shown.is_copied);
+    let what = match has_some {
+        true => "what is not there yet",
+        false => "all this",
+    };
     format!(
-        "Fleet {word} {config}\n  and puts copies of all this next to it: {count} {}, {}.",
+        "Fleet {word} {config}\n  and puts copies of {what} next to it: {count} {}, {}.",
         if count == 1 { "file" } else { "files" },
         size(bytes)
     )
