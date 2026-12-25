@@ -79,6 +79,39 @@ fn help_lists_every_command_in_text_and_in_json() {
 }
 
 #[test]
+fn help_after_any_command_does_nothing_else() {
+    let home = tempfile::tempdir().unwrap();
+    let run = |args: &[&str]| {
+        let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_fleet"));
+        command.env_clear().env("HOME", home.path()).args(args);
+        command.output().unwrap()
+    };
+    let help = run(&["help"]);
+    let json = run(&["help", "--json"]);
+    for args in [
+        &["--help"][..],
+        &["-h"],
+        &["share", "--help"],
+        &["share", "--yes", "wrong", "-h", "--nonsense"],
+        &["sync", "-h", "--take-over"],
+        &["pair", "revoke", "--help"],
+        &["worker", "--help"],
+    ] {
+        let out = run(args);
+        assert_eq!(out.status.code(), Some(0), "{args:?}");
+        assert_eq!((out.stdout, out.stderr), (help.stdout.clone(), Vec::new()));
+        let out = run(&[args, &["--json"]].concat());
+        assert_eq!(
+            (out.status.code(), out.stdout),
+            (Some(0), json.stdout.clone())
+        );
+    }
+    // After two dashes it is a name.
+    assert_eq!(run(&["version", "--", "--help"]).status.code(), Some(2));
+    assert_eq!(std::fs::read_dir(home.path()).unwrap().count(), 0);
+}
+
+#[test]
 fn a_huge_wrong_argument_still_gives_a_document() {
     // Linux allows no argument over 128 KiB.
     let out = fleet(&["\u{1b}".repeat(100_000).as_str(), "--json"]);

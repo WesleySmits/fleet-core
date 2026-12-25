@@ -210,6 +210,11 @@ pub fn main(mut args: Vec<OsString>) -> ExitCode {
         .unwrap_or(args.len());
     let json = args[..end].iter().position(|arg| arg == "--json");
     let json = json.map(|at| args.remove(at)).is_some();
+    // Before the command itself, so whoever asks for help never starts anything.
+    let end = end - usize::from(json);
+    if args[..end].iter().any(|arg| arg == "--help" || arg == "-h") {
+        args = vec!["help".into()];
+    }
 
     if args.first().is_some_and(|command| command == "worker") {
         let args = lexopt::Parser::from_args(args.drain(1..));
@@ -241,7 +246,7 @@ fn run(mut args: Vec<OsString>, json: bool) -> Result<Reply, Error> {
     }
     let args = lexopt::Parser::from_args(args);
     match command.to_str() {
-        Some("help" | "--help" | "-h") => {
+        Some("help") => {
             no_more(args)?;
             let help = Help {
                 usage: USAGE.into(),
