@@ -1,0 +1,22 @@
+[profile.default]
+retries = 0
+slow-timeout = { period = "60s", terminate-after = 10 }
+
+[test-groups]
+# Heavy crash tests spawn internal worker threads and many subprocesses.
+# Capping how many run together avoids macOS kernel lock contention.
+heavy-crash = { max-threads = 3 }
+
+[[profile.default.overrides]]
+filter = 'test(/crash_test/) & (binary(save) | binary(share) | binary(recovery) | binary(remove) | binary(apply) | binary(remote) | binary(add) | binary(sync))'
+test-group = 'heavy-crash'
+
+# Spawns 100 concurrent SSH connections; isolate it from timing-sensitive and lsof tests.
+[[profile.default.overrides]]
+filter = 'binary(overview) & test(/a_hundred_silent_computers/)'
+threads-required = 'num-test-threads'
+
+# Sandboxed child process can briefly be unreadable to concurrent macOS lsof scans.
+[[profile.default.overrides]]
+filter = 'test(/starts_no_other_program/)'
+threads-required = 'num-test-threads'

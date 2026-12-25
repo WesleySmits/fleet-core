@@ -879,7 +879,7 @@ fn a_lost_connection_does_not_leave_half_of_it() {
 
 /// Somebody else is at work in the folder while Fleet deletes it, or Fleet is killed.
 #[cfg(feature = "crash-test")]
-mod interrupted {
+mod crash_test {
     use super::*;
     use terminal::{each, quickly};
 
@@ -887,6 +887,7 @@ mod interrupted {
 
     /// A build with three ways to things outside of it.
     fn start() -> (World, PathBuf) {
+        fleet::crash::NO_FLUSH.store(true, std::sync::atomic::Ordering::Relaxed);
         let world = World::new();
         let home = world.path("private");
         let target = built(&home.join("code/app"));

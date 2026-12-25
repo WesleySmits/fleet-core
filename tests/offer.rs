@@ -833,7 +833,7 @@ fn two_that_come_with_the_same_code_do_not_both_get_in() {
 }
 
 #[cfg(feature = "crash-test")]
-mod crash {
+mod crash_test {
     use std::io::{BufRead, BufReader};
     use std::process::Stdio;
     use std::sync::mpsc::channel;

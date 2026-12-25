@@ -96,6 +96,7 @@ const MAX_POINTER: u64 = 16 * 1024;
 /// Git on this computer. All its questions together end at the deadline.
 #[derive(Clone)]
 pub struct Git {
+    program: PathBuf,
     deadline: Instant,
     stop: Arc<AtomicBool>,
 }
@@ -166,21 +167,35 @@ impl Settings {
     }
 }
 
+fn git_program() -> Result<PathBuf, Error> {
+    if cfg!(target_os = "macos") {
+        static REAL: std::sync::OnceLock<Result<PathBuf, String>> = std::sync::OnceLock::new();
+        let found = REAL.get_or_init(|| find_developer_tools().map_err(|e| e.to_string()));
+        found
+            .clone()
+            .map_err(|msg| Error::new(ErrorCode::NotInstalled, msg))
+    } else {
+        tool::first(&[GIT]).map(|_| PathBuf::from(GIT))
+    }
+}
+
 impl Git {
     /// `not-installed` if there is no Git. Everything stops within about a second
     /// when `stop` becomes true.
     pub fn find(stop: Arc<AtomicBool>) -> Result<Self, Error> {
-        match cfg!(target_os = "macos") {
-            true => find_developer_tools()?,
-            false => tool::first(&[GIT]).map(|_| ())?,
-        }
+        let program = git_program()?;
         let deadline = Instant::now() + Duration::from_secs(10);
-        Ok(Self { deadline, stop })
+        Ok(Self {
+            program,
+            deadline,
+            stop,
+        })
     }
 
     /// The same Git with this much time from now on.
     pub fn within(&self, limit: Duration) -> Self {
         Self {
+            program: self.program.clone(),
             deadline: Instant::now() + limit,
             stop: self.stop.clone(),
         }
@@ -248,7 +263,7 @@ impl Git {
 
     fn tool(&self, folder: &Path, args: &[&str]) -> Tool {
         let around = folder.parent().unwrap_or(folder);
-        let mut tool = Tool::new(GIT)
+        let mut tool = Tool::new(&self.program)
             .args(["--no-pager", "--no-optional-locks"])
             .limit(self.deadline.saturating_duration_since(Instant::now()))
             .most(MAX_OUTPUT)
@@ -528,14 +543,16 @@ impl Git {
 
 /// `/usr/bin/git` is always there on a Mac. Without the developer tools it opens a
 /// window that offers to install them, so look for the real one first.
-fn find_developer_tools() -> Result<(), Error> {
+fn find_developer_tools() -> Result<PathBuf, Error> {
     let told = Tool::new("/usr/bin/xcode-select").args(["-p"]).run()?;
     if told.code != Some(0) {
         let message = "Git is not on this computer: there are no developer tools";
         return Err(Error::new(ErrorCode::NotInstalled, message));
     }
     let folder = String::from_utf8_lossy(&told.output);
-    tool::first(&[Path::new(folder.trim_end()).join("usr/bin/git")]).map(|_| ())
+    let path = Path::new(folder.trim_end()).join("usr/bin/git");
+    tool::first(&[path.as_path()])?;
+    Ok(path)
 }
 
 /// Nothing is left if each line had its end.

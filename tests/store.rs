@@ -61,7 +61,13 @@ fn other_process() {
         }
         "sleep" => {
             let _lock = store.lock("store").unwrap();
-            let mut child = Command::new("sleep").arg("5").spawn().unwrap();
+            let mut child = Command::new("sleep")
+                .arg("5")
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap();
             ready();
             child.wait().unwrap();
         }
@@ -134,72 +140,74 @@ fn succeeded(out: &Output) {
 /// finishes. `prepare` makes the starting state and `check` judges what is
 /// left; it returns whether the new value is there.
 #[cfg(feature = "crash-test")]
-fn kill_at_every_point(job: &str, prepare: impl Fn(&Path), check: impl Fn(&Path) -> bool) {
-    use std::os::unix::process::ExitStatusExt;
+mod crash_test {
+    use super::*;
 
-    let (mut before, mut after) = (0, 0);
-    for n in 1.. {
-        let scratch = tempfile::tempdir().unwrap();
-        // Two levels that do not exist, like ~/.local/state on a new system.
-        let root = scratch.path().join("new/state/fleet");
-        prepare(&root);
-        let out = process(job, &root, "")
-            .env("FLEET_CRASH_AT", n.to_string())
-            .output()
-            .unwrap();
-        let new = check(&root);
-        // Whatever was left behind must not stand in the way of a new attempt.
-        let store = Store::open(&root).unwrap();
-        match store.create(FILE, &value(b'n')) {
-            Ok(()) => assert!(!new),
-            Err(e) => assert_eq!(e.code, ErrorCode::AlreadyExists),
-        }
-        store.replace(FILE, &value(b'n')).unwrap();
-        assert_eq!(store.read(FILE).unwrap(), Some(value(b'n')));
-        assert_eq!(store.list("runs/a").unwrap(), ["000001.json"]);
+    fn kill_at_every_point(job: &str, prepare: impl Fn(&Path), check: impl Fn(&Path) -> bool) {
+        use std::os::unix::process::ExitStatusExt;
 
-        if out.status.signal() != Some(9) {
-            succeeded(&out);
-            assert!(new);
-            break;
-        }
-        if new { after += 1 } else { before += 1 }
-    }
-    // At least one stop in every part of the file and on both sides of the rename.
-    assert!(before >= 7 && after >= 2, "{before} before, {after} after");
-}
-
-#[cfg(feature = "crash-test")]
-#[test]
-fn a_killed_create_leaves_nothing_or_the_complete_file() {
-    kill_at_every_point(
-        "create",
-        |_| {},
-        |root| match Store::open(root).unwrap().read(FILE).unwrap() {
-            None => false,
-            Some(bytes) => {
-                assert_eq!(bytes, value(b'n'));
-                true
+        let (mut before, mut after) = (0, 0);
+        for n in 1.. {
+            let scratch = tempfile::tempdir().unwrap();
+            // Two levels that do not exist, like ~/.local/state on a new system.
+            let root = scratch.path().join("new/state/fleet");
+            prepare(&root);
+            let out = process(job, &root, "")
+                .env("FLEET_CRASH_AT", n.to_string())
+                .output()
+                .unwrap();
+            let new = check(&root);
+            // Whatever was left behind must not stand in the way of a new attempt.
+            let store = Store::open(&root).unwrap();
+            match store.create(FILE, &value(b'n')) {
+                Ok(()) => assert!(!new),
+                Err(e) => assert_eq!(e.code, ErrorCode::AlreadyExists),
             }
-        },
-    );
-}
+            store.replace(FILE, &value(b'n')).unwrap();
+            assert_eq!(store.read(FILE).unwrap(), Some(value(b'n')));
+            assert_eq!(store.list("runs/a").unwrap(), ["000001.json"]);
 
-#[cfg(feature = "crash-test")]
-#[test]
-fn a_killed_replace_leaves_the_complete_old_or_new_file() {
-    kill_at_every_point(
-        "replace",
-        |root| {
-            let store = Store::open(root).unwrap();
-            store.create(FILE, &value(b'o')).unwrap();
-        },
-        |root| {
-            let bytes = Store::open(root).unwrap().read(FILE).unwrap().unwrap();
-            assert!(bytes == value(b'o') || bytes == value(b'n'));
-            bytes == value(b'n')
-        },
-    );
+            if out.status.signal() != Some(9) {
+                succeeded(&out);
+                assert!(new);
+                break;
+            }
+            if new { after += 1 } else { before += 1 }
+        }
+        // At least one stop in every part of the file and on both sides of the rename.
+        assert!(before >= 7 && after >= 2, "{before} before, {after} after");
+    }
+
+    #[test]
+    fn a_killed_create_leaves_nothing_or_the_complete_file() {
+        kill_at_every_point(
+            "create",
+            |_| {},
+            |root| match Store::open(root).unwrap().read(FILE).unwrap() {
+                None => false,
+                Some(bytes) => {
+                    assert_eq!(bytes, value(b'n'));
+                    true
+                }
+            },
+        );
+    }
+
+    #[test]
+    fn a_killed_replace_leaves_the_complete_old_or_new_file() {
+        kill_at_every_point(
+            "replace",
+            |root| {
+                let store = Store::open(root).unwrap();
+                store.create(FILE, &value(b'o')).unwrap();
+            },
+            |root| {
+                let bytes = Store::open(root).unwrap().read(FILE).unwrap().unwrap();
+                assert!(bytes == value(b'o') || bytes == value(b'n'));
+                bytes == value(b'n')
+            },
+        );
+    }
 }
 
 #[cfg(not(feature = "crash-test"))]

@@ -43,7 +43,11 @@ jobs:
       - run: cargo clippy --locked --all-targets --features crash-test
       - run: ci/quality.sh
       - run: ci/sshd.sh
-      - run: cargo test --locked --no-fail-fast
+      - name: Install cargo-nextest
+        run: |
+          curl -LsSf https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-0.9.154/cargo-nextest-0.9.154-x86_64-unknown-linux-gnu.tar.gz |
+            tar zxf - -C ~/.cargo/bin
+      - run: cargo nextest run --locked --no-fail-fast
       - name: Data is flushed in the right order
         run: |
           sudo apt-get install -qq -y strace >/dev/null
@@ -56,7 +60,7 @@ jobs:
       - name: A release contains no crash points
         run: |
           cargo check --locked --release --features crash-test 2>&1 | grep 'must not be in a release'
-          ! grep -aE 'FLEET_(CRASH_AT|FAIL_AT|PAUSE_AT|NO_FLUSH|DAYS_LATER)' target/release/fleet
+          ! grep -aE 'FLEET_(CRASH_AT|FAIL_AT|PAUSE_AT|NO_FLUSH|DAYS_LATER|FAST_MEASURE)' target/release/fleet
       # With the harness as a test build, the program stays the one from above.
       - name: Fleet stays within its limits
         run: FLEET_PROGRAM=target/release/fleet cargo bench --locked --profile dev --bench limits
@@ -79,4 +83,8 @@ jobs:
           persist-credentials: false
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: ci/sshd.sh
-      - run: cargo test --locked --no-fail-fast --features crash-test
+      - name: Install cargo-nextest
+        run: |
+          curl -LsSf https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-0.9.154/cargo-nextest-0.9.154-x86_64-unknown-linux-gnu.tar.gz |
+            tar zxf - -C ~/.cargo/bin
+      - run: FLEET_FAST_MEASURE=1 cargo nextest run --locked --no-fail-fast --features crash-test -E 'test(/crash_test/)'

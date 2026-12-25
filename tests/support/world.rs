@@ -186,8 +186,13 @@ impl World {
             .env("FLEET_CONFIG", self.path("fleet.toml"))
             .current_dir("/");
         #[cfg(feature = "crash-test")]
-        if fleet::crash::skips_flushes() {
-            command.env("FLEET_NO_FLUSH", "1");
+        {
+            if fleet::crash::skips_flushes() {
+                command.env("FLEET_NO_FLUSH", "1");
+            }
+            if fleet::crash::fast_measure() {
+                command.env("FLEET_FAST_MEASURE", "1");
+            }
         }
         command
     }

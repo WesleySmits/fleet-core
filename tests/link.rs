@@ -135,141 +135,143 @@ fn other_process() {
 /// Runs the job and pauses at every step. At some of them, somebody does this.
 /// Gives the result, and for each act whether it was done and to what.
 #[cfg(feature = "crash-test")]
-fn disturbed(folder: &Path, job: &str, acts: &[Act]) -> (String, Vec<bool>, usize) {
-    use std::io::{BufRead, BufReader, Read, Write};
-    use std::process::Stdio;
+mod crash_test {
+    use super::*;
 
-    symlink("old", folder.join("note")).unwrap();
-    let mut child = support::process(job, folder)
-        .env("FLEET_PAUSE_AT", "1-")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut stdin = child.stdin.take().unwrap();
-    let mut done = vec![false; acts.len()];
-    let mut steps = 0;
-    for line in BufReader::new(child.stderr.take().unwrap()).lines() {
-        assert!(line.unwrap().starts_with("paused at: "));
-        steps += 1;
-        for (index, act) in acts.iter().enumerate().filter(|(_, a)| a.step == steps) {
-            let path = folder.join(act.name);
-            // Nobody has to lose what is his own. A link of Fleet can go.
-            let is_ours =
-                ["old", "new"].map(|l| fs::read_link(&path).is_ok_and(|f| f == Path::new(l)));
-            if is_ours.contains(&true) {
-                fs::remove_file(&path).unwrap();
+    fn disturbed(folder: &Path, job: &str, acts: &[Act]) -> (String, Vec<bool>, usize) {
+        use std::io::{BufRead, BufReader, Read, Write};
+        use std::process::Stdio;
+
+        symlink("old", folder.join("note")).unwrap();
+        let mut child = support::process(job, folder)
+            .env("FLEET_PAUSE_AT", "1-")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut stdin = child.stdin.take().unwrap();
+        let mut done = vec![false; acts.len()];
+        let mut steps = 0;
+        for line in BufReader::new(child.stderr.take().unwrap()).lines() {
+            assert!(line.unwrap().starts_with("paused at: "));
+            steps += 1;
+            for (index, act) in acts.iter().enumerate().filter(|(_, a)| a.step == steps) {
+                let path = folder.join(act.name);
+                // Nobody has to lose what is his own. A link of Fleet can go.
+                let is_ours =
+                    ["old", "new"].map(|l| fs::read_link(&path).is_ok_and(|f| f == Path::new(l)));
+                if is_ours.contains(&true) {
+                    fs::remove_file(&path).unwrap();
+                }
+                if path.symlink_metadata().is_err() {
+                    put(&path, act.kind);
+                    done[index] = true;
+                }
             }
-            if path.symlink_metadata().is_err() {
-                put(&path, act.kind);
-                done[index] = true;
-            }
+            stdin.write_all(b"\n").unwrap();
         }
-        stdin.write_all(b"\n").unwrap();
+        let mut out = String::new();
+        child
+            .stdout
+            .take()
+            .unwrap()
+            .read_to_string(&mut out)
+            .unwrap();
+        child.wait().unwrap();
+        let result = out.lines().find_map(|l| l.strip_prefix("result: "));
+        (
+            result.unwrap_or_else(|| panic!("{out}")).to_owned(),
+            done,
+            steps,
+        )
     }
-    let mut out = String::new();
-    child
-        .stdout
-        .take()
-        .unwrap()
-        .read_to_string(&mut out)
-        .unwrap();
-    child.wait().unwrap();
-    let result = out.lines().find_map(|l| l.strip_prefix("result: "));
-    (
-        result.unwrap_or_else(|| panic!("{out}")).to_owned(),
-        done,
-        steps,
-    )
-}
 
-#[cfg(feature = "crash-test")]
-#[derive(Clone, Copy, Debug)]
-struct Act {
-    step: usize,
-    name: &'static str,
-    kind: &'static str,
-}
+    #[derive(Clone, Copy, Debug)]
+    struct Act {
+        step: usize,
+        name: &'static str,
+        kind: &'static str,
+    }
 
-/// At every step somebody puts something at one of the two names, and at every
-/// later step something of another kind at one of them.
-#[cfg(feature = "crash-test")]
-#[test]
-fn at_no_moment_does_a_user_lose_anything() {
-    let mut cases = Vec::new();
-    for job in ["exchange", "remove"] {
-        for first in 1..=12 {
-            for name in ["note", "spare"] {
-                for kind in ["a file", "nothing"] {
-                    let act = Act {
-                        step: first,
-                        name,
-                        kind,
-                    };
-                    cases.push((job, vec![act]));
-                    for step in first..=12 {
-                        for name in ["note", "spare"] {
-                            for kind in ["a folder", "a link", "nothing"] {
-                                cases.push((job, vec![act, Act { step, name, kind }]));
+    /// At every step somebody puts something at one of the two names, and at every
+    /// later step something of another kind at one of them.
+    #[test]
+    fn at_no_moment_does_a_user_lose_anything() {
+        let mut cases = Vec::new();
+        for job in ["exchange", "remove"] {
+            for first in 1..=12 {
+                for name in ["note", "spare"] {
+                    for kind in ["a file", "nothing"] {
+                        let act = Act {
+                            step: first,
+                            name,
+                            kind,
+                        };
+                        cases.push((job, vec![act]));
+                        for step in first..=12 {
+                            for name in ["note", "spare"] {
+                                for kind in ["a folder", "a link", "nothing"] {
+                                    cases.push((job, vec![act, Act { step, name, kind }]));
+                                }
                             }
                         }
                     }
                 }
             }
         }
-    }
-    let results = std::sync::Mutex::new(std::collections::BTreeMap::new());
-    std::thread::scope(|threads| {
-        for part in 0..6 {
-            let (cases, results) = (&cases, &results);
-            threads.spawn(move || {
-                for (job, acts) in cases.iter().skip(part).step_by(6) {
-                    let (folder, dir) = folder();
-                    let (result, done, steps) = disturbed(folder.path(), job, acts);
-                    let case = format!("{job}, {acts:?} {done:?}: {result}");
-                    let last = acts.last().unwrap().step;
-                    assert!(steps < 12, "{case}: {steps} steps");
-                    if last > steps {
-                        continue;
-                    }
-                    *results.lock().unwrap().entry(result.clone()).or_insert(0) += 1;
-
-                    let all = ["note", "spare"].map(|name| folder.path().join(name));
-                    let mut is_users = [false; 2];
-                    for (act, _) in acts.iter().zip(&done).filter(|(_, done)| **done) {
-                        if act.kind == "nothing" {
+        let results = std::sync::Mutex::new(std::collections::BTreeMap::new());
+        std::thread::scope(|threads| {
+            for part in 0..6 {
+                let (cases, results) = (&cases, &results);
+                threads.spawn(move || {
+                    for (job, acts) in cases.iter().skip(part).step_by(6) {
+                        let (folder, dir) = folder();
+                        let (result, done, steps) = disturbed(folder.path(), job, acts);
+                        let case = format!("{job}, {acts:?} {done:?}: {result}");
+                        let last = acts.last().unwrap().step;
+                        assert!(steps < 12, "{case}: {steps} steps");
+                        if last > steps {
                             continue;
                         }
-                        let there = all.each_ref().map(|path| is_there(path, act.kind));
-                        assert_eq!(there.iter().filter(|t| **t).count(), 1, "{case}");
-                        is_users = [is_users[0] || there[0], is_users[1] || there[1]];
-                    }
-                    let to = (*job == "exchange").then_some("new");
-                    let is_free = holds(&dir, "spare", None) == Ok(true);
-                    match &result[..] {
-                        // Or it was all done when somebody came.
-                        "changed" => {
-                            let is_new = holds(&dir, "note", to) == Ok(true);
-                            let was_removed = acts.iter().any(|a| a.kind == "nothing");
-                            assert!(is_new || is_users[0] || was_removed, "{case}");
+                        *results.lock().unwrap().entry(result.clone()).or_insert(0) += 1;
+
+                        let all = ["note", "spare"].map(|name| folder.path().join(name));
+                        let mut is_users = [false; 2];
+                        for (act, _) in acts.iter().zip(&done).filter(|(_, done)| **done) {
+                            if act.kind == "nothing" {
+                                continue;
+                            }
+                            let there = all.each_ref().map(|path| is_there(path, act.kind));
+                            assert_eq!(there.iter().filter(|t| **t).count(), 1, "{case}");
+                            is_users = [is_users[0] || there[0], is_users[1] || there[1]];
                         }
-                        "refused" => {
-                            let is_new = holds(&dir, "note", Some("new")) == Ok(true);
-                            assert!(!is_new, "{case}");
-                            assert!(is_free || is_users[1], "{case}");
+                        let to = (*job == "exchange").then_some("new");
+                        let is_free = holds(&dir, "spare", None) == Ok(true);
+                        match &result[..] {
+                            // Or it was all done when somebody came.
+                            "changed" => {
+                                let is_new = holds(&dir, "note", to) == Ok(true);
+                                let was_removed = acts.iter().any(|a| a.kind == "nothing");
+                                assert!(is_new || is_users[0] || was_removed, "{case}");
+                            }
+                            "refused" => {
+                                let is_new = holds(&dir, "note", Some("new")) == Ok(true);
+                                assert!(!is_new, "{case}");
+                                assert!(is_free || is_users[1], "{case}");
+                            }
+                            // Fleet left something of its own, or something of the
+                            // user under the other name. Whoever calls this tells it.
+                            _ => {}
                         }
-                        // Fleet left something of its own, or something of the
-                        // user under the other name. Whoever calls this tells it.
-                        _ => {}
                     }
-                }
-            });
+                });
+            }
+        });
+        let results = results.into_inner().unwrap();
+        println!("{results:?}");
+        for result in ["changed", "refused", "stuck"] {
+            assert!(results.contains_key(result), "{results:?}");
         }
-    });
-    let results = results.into_inner().unwrap();
-    println!("{results:?}");
-    for result in ["changed", "refused", "stuck"] {
-        assert!(results.contains_key(result), "{results:?}");
     }
 }

@@ -694,7 +694,7 @@ fn a_large_result_is_shown_while_a_slow_project_is_read() {
         .stdout(Stdio::null())
         .spawn()
         .unwrap();
-    std::thread::sleep(Duration::from_millis(500));
+    std::thread::sleep(Duration::from_millis(150));
     for _ in 0..3 {
         let out = world.fleet(&["projects", "--json"]);
         let stored = printed(&out);

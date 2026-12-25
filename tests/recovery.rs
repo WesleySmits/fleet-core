@@ -502,64 +502,69 @@ fn only_a_whole_rollback_is_carried_out() {
 
 /// Something can happen after the plan was made. What was true then is checked again.
 #[cfg(feature = "crash-test")]
-#[test]
-fn a_rollback_looks_again_before_it_changes_something() {
-    type Meanwhile = fn(&World);
-    // The two that go, or an update of one of them while the other stays.
-    let cases: [(bool, Meanwhile, ErrorCode); 3] = [
-        // Another skill that needs it was installed.
-        (
-            false,
-            |w| w.install("format-note"),
-            ErrorCode::StillRequired,
-        ),
-        // Another run made the same link, and nobody can tell when.
-        (
-            false,
-            |w| w.write_record(&w.record("other"), "other"),
-            ErrorCode::DamagedJournal,
-        ),
-        // One that stays is a part of the plan.
-        (
-            true,
-            |w| fs::remove_file(w.skill("other")).unwrap(),
-            ErrorCode::OutdatedPlan,
-        ),
-    ];
-    for (is_update, meanwhile, expected) in cases {
-        let world = World::new();
-        let run = if is_update {
-            applied(&world);
-            world.pin_each("2.0.0", "1.0.0");
-            applied(&world).run
-        } else {
-            applied_other(&world).run
-        };
-        // The first step is storing the plan.
-        let pause = [("FLEET_PAUSE_AT", "1".to_owned())];
-        let terminal = quickly(rolling_back(&world, &run), &pause);
-        assert!(terminal.pauses());
-        // The identity of this record has to be the real one.
-        let real = owner(&world, "other").unwrap().target;
-        meanwhile(&world);
-        for name in ["other", "format-note"] {
-            if let Some(record) = owner(&world, name) {
-                let target = real.clone();
-                world.write_record(&OwnerRecord { target, ..record }, name);
+mod crash_test_rollback {
+    use super::*;
+
+    #[test]
+    fn a_rollback_looks_again_before_it_changes_something() {
+        fleet::crash::NO_FLUSH.store(true, std::sync::atomic::Ordering::Relaxed);
+        type Meanwhile = fn(&World);
+        // The two that go, or an update of one of them while the other stays.
+        let cases: [(bool, Meanwhile, ErrorCode); 3] = [
+            // Another skill that needs it was installed.
+            (
+                false,
+                |w| w.install("format-note"),
+                ErrorCode::StillRequired,
+            ),
+            // Another run made the same link, and nobody can tell when.
+            (
+                false,
+                |w| w.write_record(&w.record("other"), "other"),
+                ErrorCode::DamagedJournal,
+            ),
+            // One that stays is a part of the plan.
+            (
+                true,
+                |w| fs::remove_file(w.skill("other")).unwrap(),
+                ErrorCode::OutdatedPlan,
+            ),
+        ];
+        for (is_update, meanwhile, expected) in cases {
+            let world = World::new();
+            let run = if is_update {
+                applied(&world);
+                world.pin_each("2.0.0", "1.0.0");
+                applied(&world).run
+            } else {
+                applied_other(&world).run
+            };
+            // The first step is storing the plan.
+            let pause = [("FLEET_PAUSE_AT", "1".to_owned())];
+            let terminal = quickly(rolling_back(&world, &run), &pause);
+            assert!(terminal.pauses());
+            // The identity of this record has to be the real one.
+            let real = owner(&world, "other").unwrap().target;
+            meanwhile(&world);
+            for name in ["other", "format-note"] {
+                if let Some(record) = owner(&world, name) {
+                    let target = real.clone();
+                    world.write_record(&OwnerRecord { target, ..record }, name);
+                }
             }
+            let before = world.untouched();
+            terminal.answer("\n");
+            let done = terminal.end();
+            let report = done.report();
+            assert_eq!(report.state, Some(RunState::Abandoned), "{report:?}");
+            assert_eq!(report.reason.unwrap().code, expected);
+            if is_update {
+                let named = [world.skill("other").to_str().unwrap().to_owned()];
+                assert_eq!(report.left_alone.paths, named);
+            }
+            assert_eq!(done.exit, Some(5));
+            assert_eq!(world.untouched(), before);
         }
-        let before = world.untouched();
-        terminal.answer("\n");
-        let done = terminal.end();
-        let report = done.report();
-        assert_eq!(report.state, Some(RunState::Abandoned), "{report:?}");
-        assert_eq!(report.reason.unwrap().code, expected);
-        if is_update {
-            let named = [world.skill("other").to_str().unwrap().to_owned()];
-            assert_eq!(report.left_alone.paths, named);
-        }
-        assert_eq!(done.exit, Some(5));
-        assert_eq!(world.untouched(), before);
     }
 }
 
@@ -819,7 +824,7 @@ fn a_damaged_file_is_named_and_the_manual_steps_work() {
 /// - `Same` is `Install` where `other` was a folder of the user with the same files.
 /// - `GiveSame` is `Back` that puts that folder back.
 #[cfg(feature = "crash-test")]
-mod interrupted {
+mod crash_test {
     use std::collections::BTreeSet;
     use std::path::PathBuf;
     use std::process::Output;
@@ -1216,28 +1221,37 @@ mod interrupted {
     /// With `is_every` all of them, otherwise only the first of those at which
     /// recovery finds the same journal, links and records.
     fn moments(is_every: bool) -> Vec<Moment> {
-        let mut found = Vec::new();
-        let mut kinds = Vec::new();
-        for kind in KINDS {
-            let all = steps(kind, None);
-            let [one, two] = disturbances(kind, &all);
-            kinds.extend([(kind, None), (kind, Some(one)), (kind, Some(two))]);
-        }
-        let lists = Mutex::new(Vec::new());
-        each(&kinds, |&(kind, disturb)| {
-            let steps = steps(kind, disturb);
-            lists.lock().unwrap().push((kind, disturb, steps));
-        });
-        for (kind, disturb, steps) in lists.into_inner().unwrap() {
-            let mut seen = BTreeSet::new();
-            let first = disturb.map_or(1, |(at, _)| at + 1);
-            for (index, step) in steps.iter().enumerate().skip(first - 1) {
-                if is_every || seen.insert(&step.1) {
-                    found.push((kind, disturb, index + 1));
+        static UNIQUE: std::sync::OnceLock<Vec<Moment>> = std::sync::OnceLock::new();
+        static EVERY: std::sync::OnceLock<Vec<Moment>> = std::sync::OnceLock::new();
+        let cell = if is_every { &EVERY } else { &UNIQUE };
+        cell.get_or_init(|| {
+            let mut found = Vec::new();
+            let mut lists = Vec::new();
+            let mut disturbed = Vec::new();
+            for kind in KINDS {
+                let all = steps(kind, None);
+                let [one, two] = disturbances(kind, &all);
+                lists.push((kind, None, all));
+                disturbed.extend([(kind, Some(one)), (kind, Some(two))]);
+            }
+            let extra = Mutex::new(Vec::new());
+            each(&disturbed, |&(kind, disturb)| {
+                let steps = steps(kind, disturb);
+                extra.lock().unwrap().push((kind, disturb, steps));
+            });
+            lists.extend(extra.into_inner().unwrap());
+            for (kind, disturb, steps) in lists {
+                let mut seen = BTreeSet::new();
+                let first = disturb.map_or(1, |(at, _)| at + 1);
+                for (index, step) in steps.iter().enumerate().skip(first - 1) {
+                    if is_every || seen.insert(&step.1) {
+                        found.push((kind, disturb, index + 1));
+                    }
                 }
             }
-        }
-        found
+            found
+        })
+        .clone()
     }
 
     /// Runs all of these, and shows the first failures with what they were.

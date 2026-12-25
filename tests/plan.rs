@@ -830,7 +830,7 @@ fn a_first_plan_does_not_take_over_an_identity_made_meanwhile() {
         let args = [&PLAN[..], &["--json"]].concat();
         let child = world.command(&args).stdout(Stdio::piped()).spawn().unwrap();
         // Long enough to look around and wait for the lock.
-        std::thread::sleep(std::time::Duration::from_millis(700));
+        std::thread::sleep(std::time::Duration::from_millis(200));
         let mut other = identity();
         change(&mut other);
         store
@@ -1098,59 +1098,64 @@ fn a_wrong_command_line_is_refused_before_anything_is_read() {
 
 /// Kills the first plan at every step, and makes every flush fail.
 #[cfg(feature = "crash-test")]
-#[test]
-fn an_interrupted_plan_leaves_nothing_half() {
-    use std::os::unix::process::ExitStatusExt;
+mod crash_test {
+    use super::*;
 
-    for (variable, at_least) in [("FLEET_CRASH_AT", 12), ("FLEET_FAIL_AT", 5)] {
-        // Every fourth step in each thread, because most time goes to waiting.
-        let stops_from = |first: usize| {
-            for stop in (first..).step_by(4) {
-                let world = World::new();
-                let before = world.untouched();
-                let args = [&PLAN[..], &["--json"]].concat();
-                let mut command = world.command(&args);
-                let out = command.env(variable, stop.to_string()).output().unwrap();
-                let is_stopped = match variable {
-                    "FLEET_CRASH_AT" => out.status.signal() == Some(9),
-                    _ => stderr(&out).contains("a flush failed"),
-                };
-                assert!(is_stopped || out.status.success(), "{out:?}");
-                assert_eq!(world.untouched(), before, "{stop}");
+    #[test]
+    fn an_interrupted_plan_leaves_nothing_half() {
+        use std::os::unix::process::ExitStatusExt;
 
-                // What is there is complete, and the next plan builds on it.
-                let known = match fleet::store::Store::open_existing(&world.root()).unwrap() {
-                    Some(store) => read_identity(&store).unwrap(),
-                    None => None,
-                };
-                let stored = if known.is_some() {
-                    world.plans()
-                } else {
-                    Vec::new()
-                };
-                assert!(stored.len() <= 1);
-                let next = world.planned();
-                let known =
-                    known.unwrap_or_else(|| read_identity(&world.store()).unwrap().unwrap());
-                assert_eq!(next.body.target, known.target(), "{stop}");
-                assert!(stored.iter().all(|plan| plan.digest == next.digest));
-                assert_eq!(world.plans().len(), stored.len() + 1);
-                if !is_stopped {
-                    return stop - 1;
+        fleet::crash::NO_FLUSH.store(true, std::sync::atomic::Ordering::Relaxed);
+        for (variable, at_least) in [("FLEET_CRASH_AT", 12), ("FLEET_FAIL_AT", 5)] {
+            // Every fourth step in each thread, because most time goes to waiting.
+            let stops_from = |first: usize| {
+                for stop in (first..).step_by(4) {
+                    let world = World::new();
+                    let before = world.untouched();
+                    let args = [&PLAN[..], &["--json"]].concat();
+                    let mut command = world.command(&args);
+                    let out = command.env(variable, stop.to_string()).output().unwrap();
+                    let is_stopped = match variable {
+                        "FLEET_CRASH_AT" => out.status.signal() == Some(9),
+                        _ => stderr(&out).contains("a flush failed"),
+                    };
+                    assert!(is_stopped || out.status.success(), "{out:?}");
+                    assert_eq!(world.untouched(), before, "{stop}");
+
+                    // What is there is complete, and the next plan builds on it.
+                    let known = match fleet::store::Store::open_existing(&world.root()).unwrap() {
+                        Some(store) => read_identity(&store).unwrap(),
+                        None => None,
+                    };
+                    let stored = if known.is_some() {
+                        world.plans()
+                    } else {
+                        Vec::new()
+                    };
+                    assert!(stored.len() <= 1);
+                    let next = world.planned();
+                    let known =
+                        known.unwrap_or_else(|| read_identity(&world.store()).unwrap().unwrap());
+                    assert_eq!(next.body.target, known.target(), "{stop}");
+                    assert!(stored.iter().all(|plan| plan.digest == next.digest));
+                    assert_eq!(world.plans().len(), stored.len() + 1);
+                    if !is_stopped {
+                        return stop - 1;
+                    }
                 }
-            }
-            unreachable!()
-        };
-        let stops_from = &stops_from;
-        let stops = std::thread::scope(|threads| {
-            let threads = [1, 2, 3, 4].map(|first| threads.spawn(move || stops_from(first)));
-            threads
-                .map(|t| t.join().unwrap())
-                .into_iter()
-                .min()
-                .unwrap()
-        });
-        assert!(stops >= at_least, "{variable}: only {stops}");
+                unreachable!()
+            };
+            let stops_from = &stops_from;
+            let stops = std::thread::scope(|threads| {
+                let threads = [1, 2, 3, 4].map(|first| threads.spawn(move || stops_from(first)));
+                threads
+                    .map(|t| t.join().unwrap())
+                    .into_iter()
+                    .min()
+                    .unwrap()
+            });
+            assert!(stops >= at_least, "{variable}: only {stops}");
+        }
     }
 }
 

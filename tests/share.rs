@@ -99,6 +99,10 @@ impl Home {
             .env("USER", "Alice B.")
             .env("FLEET_HOME", self.at("state"))
             .current_dir("/");
+        #[cfg(feature = "crash-test")]
+        if fleet::crash::skips_flushes() {
+            command.env("FLEET_NO_FLUSH", "1");
+        }
         command
     }
 
@@ -1225,57 +1229,62 @@ fn another_skill_that_is_called_fleet_stays() {
 }
 
 #[cfg(feature = "crash-test")]
-#[test]
-fn an_older_text_of_the_skill_is_updated_unless_somebody_edited_it() {
-    // That is what Fleet takes for an older text of its own in these tests.
-    const OLDER: &str = "An older text.\n";
-    let home = Home::with(&[".claude", ".codex"]);
-    home.shared();
-    let sync_with = |text: &str| {
-        fs::write(home.at(OWN_SKILL), text).unwrap();
+mod crash_test_own {
+    use super::*;
+
+    #[test]
+    fn an_older_text_of_the_skill_is_updated_unless_somebody_edited_it() {
+        fleet::crash::NO_FLUSH.store(true, std::sync::atomic::Ordering::Relaxed);
+        // That is what Fleet takes for an older text of its own in these tests.
+        const OLDER: &str = "An older text.\n";
+        let home = Home::with(&[".claude", ".codex"]);
+        home.shared();
+        let sync_with = |text: &str| {
+            fs::write(home.at(OWN_SKILL), text).unwrap();
+            assert_eq!(home.fleet(&["sync"]).status.code(), Some(0));
+        };
+        sync_with("An older text, and mine.\n");
+        home.no_news();
+        sync_with(OLDER);
+        let more = home.at(".config/fleet/skills/fleet/more.md");
+        fs::write(&more, "Mine.\n").unwrap();
         assert_eq!(home.fleet(&["sync"]).status.code(), Some(0));
-    };
-    sync_with("An older text, and mine.\n");
-    home.no_news();
-    sync_with(OLDER);
-    let more = home.at(".config/fleet/skills/fleet/more.md");
-    fs::write(&more, "Mine.\n").unwrap();
-    assert_eq!(home.fleet(&["sync"]).status.code(), Some(0));
-    home.no_news();
-    fs::remove_file(&more).unwrap();
-    sync_with(OLDER);
+        home.no_news();
+        fs::remove_file(&more).unwrap();
+        sync_with(OLDER);
 
-    let config = home.config();
-    let (list, _) = home.list();
-    let line = "\nThe skill that comes with Fleet gets a newer text. You did not edit it.\n";
-    assert!(list.contains(line), "{list}");
-    let (exit, shared) = home.share();
-    assert_eq!((exit, shared.updates_own_skill), (Some(0), true));
-    for file in [OWN_SKILL, ".claude/skills/fleet/SKILL.md"] {
-        assert_eq!(fs::read_to_string(home.at(file)).unwrap(), FLEET_SKILL);
-    }
-    assert_eq!(home.config(), config);
-    home.no_news();
+        let config = home.config();
+        let (list, _) = home.list();
+        let line = "\nThe skill that comes with Fleet gets a newer text. You did not edit it.\n";
+        assert!(list.contains(line), "{list}");
+        let (exit, shared) = home.share();
+        assert_eq!((exit, shared.updates_own_skill), (Some(0), true));
+        for file in [OWN_SKILL, ".claude/skills/fleet/SKILL.md"] {
+            assert_eq!(fs::read_to_string(home.at(file)).unwrap(), FLEET_SKILL);
+        }
+        assert_eq!(home.config(), config);
+        home.no_news();
 
-    // Together with a new skill. If that fails, the older text is there again.
-    sync_with(OLDER);
-    home.skill(CLAUDE, "notes", "One.\n");
-    let folder = home.at(".config/fleet/skills");
-    chmod(&folder, 0o555);
-    let (_, code) = home.list();
-    let out = home.fleet(&["share", "--yes", &code, "--json"]);
-    assert_eq!(error(&out).code, ErrorCode::Internal);
-    assert_eq!(fs::read_to_string(home.at(OWN_SKILL)).unwrap(), OLDER);
-    chmod(&folder, 0o755);
-    let (exit, shared) = home.share();
-    let done = (exit, shared.updates_own_skill, shared.skills.len());
-    assert_eq!(done, (Some(0), true, 1));
-    for tool in [CLAUDE, CODEX] {
-        let file = home.at(tool).join("fleet/SKILL.md");
-        assert_eq!(fs::read_to_string(file).unwrap(), FLEET_SKILL);
-        assert_eq!(home.placed(tool), ["notes"]);
+        // Together with a new skill. If that fails, the older text is there again.
+        sync_with(OLDER);
+        home.skill(CLAUDE, "notes", "One.\n");
+        let folder = home.at(".config/fleet/skills");
+        chmod(&folder, 0o555);
+        let (_, code) = home.list();
+        let out = home.fleet(&["share", "--yes", &code, "--json"]);
+        assert_eq!(error(&out).code, ErrorCode::Internal);
+        assert_eq!(fs::read_to_string(home.at(OWN_SKILL)).unwrap(), OLDER);
+        chmod(&folder, 0o755);
+        let (exit, shared) = home.share();
+        let done = (exit, shared.updates_own_skill, shared.skills.len());
+        assert_eq!(done, (Some(0), true, 1));
+        for tool in [CLAUDE, CODEX] {
+            let file = home.at(tool).join("fleet/SKILL.md");
+            assert_eq!(fs::read_to_string(file).unwrap(), FLEET_SKILL);
+            assert_eq!(home.placed(tool), ["notes"]);
+        }
+        home.no_news();
     }
-    home.no_news();
 }
 
 const OWN_FILES: [&str; 3] = [".claude/CLAUDE.md", ".codex/AGENTS.md", ".gemini/GEMINI.md"];
@@ -1627,43 +1636,108 @@ fn a_file_with_another_text_in_the_folder_of_the_configuration_stays() {
 }
 
 #[cfg(feature = "crash-test")]
-#[test]
-fn the_first_one_that_was_killed_anywhere_is_finished_by_the_next() {
-    killed_anywhere(true);
-}
-
-#[cfg(feature = "crash-test")]
-#[test]
-fn a_later_one_that_was_killed_anywhere_is_finished_by_the_next() {
-    killed_anywhere(false);
-}
-
-#[cfg(feature = "crash-test")]
-fn killed_anywhere(is_new: bool) {
+mod crash_test {
+    use std::collections::BTreeSet;
+    use std::io::{BufRead, BufReader, Write};
+    use std::process::Stdio;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    let start = || {
-        let home = match is_new {
-            true => Home::with(&[CLAUDE, CODEX, ".codex", ".gemini"]),
-            false => configured(),
+    use super::*;
+
+    #[test]
+    fn the_first_one_that_was_killed_anywhere_is_finished_by_the_next() {
+        killed_anywhere(true);
+    }
+
+    #[test]
+    fn a_later_one_that_was_killed_anywhere_is_finished_by_the_next() {
+        killed_anywhere(false);
+    }
+
+    /// Durable files and links under `folder`, ignoring `.tmp-` and `.share-`
+    /// scratch files whose atomic publishing is already covered by `tests/store.rs`.
+    fn durable_state(root: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+        let mut items = Vec::new();
+        let mut stack = vec![root.to_owned()];
+        while let Some(folder) = stack.pop() {
+            for entry in fs::read_dir(&folder).into_iter().flatten().flatten() {
+                let name = entry.file_name();
+                let text = name.to_string_lossy();
+                if text.starts_with(".tmp-") || text.starts_with(".share-") {
+                    continue;
+                }
+                let path = entry.path();
+                let Ok(stat) = fs::symlink_metadata(&path) else {
+                    continue;
+                };
+                let rel = path.strip_prefix(root).unwrap().to_owned();
+                if stat.is_symlink() {
+                    let target = fs::read_link(&path)
+                        .unwrap()
+                        .into_os_string()
+                        .into_encoded_bytes();
+                    items.push((rel, target));
+                } else if stat.is_dir() {
+                    items.push((rel, Vec::new()));
+                    stack.push(path);
+                } else {
+                    items.push((rel, fs::read(&path).unwrap_or_default()));
+                }
+            }
+        }
+        items.sort();
+        items
+    }
+
+    /// Every point with a distinct durable state on disk, or every point if
+    /// `FLEET_TEST_ALL` is set (like `tests/recovery.rs`).
+    fn points(start: &impl Fn() -> Home) -> Vec<usize> {
+        let home = start();
+        let code = code_in(&home.command(&["share", "--json"]).output().unwrap());
+        let mut child = home
+            .command(&["share", "--yes", &code])
+            .env("FLEET_PAUSE_AT", "1-")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut stdin = child.stdin.take().unwrap();
+        let stderr = BufReader::new(child.stderr.take().unwrap());
+        let is_all = std::env::var_os("FLEET_TEST_ALL").is_some();
+        let (mut seen, mut chosen, mut at) = (BTreeSet::new(), Vec::new(), 0usize);
+        for line in stderr.lines() {
+            if line.unwrap().starts_with("paused at: ") {
+                at += 1;
+                if is_all || seen.insert(durable_state(&home.path)) {
+                    chosen.push(at);
+                }
+                stdin.write_all(b"\n").unwrap();
+                stdin.flush().unwrap();
+            }
+        }
+        assert!(child.wait().unwrap().code().is_some());
+        chosen
+    }
+
+    fn killed_anywhere(is_new: bool) {
+        fleet::crash::NO_FLUSH.store(true, Ordering::Relaxed);
+        let start = || {
+            let home = match is_new {
+                true => Home::with(&[CLAUDE, CODEX, ".codex", ".gemini"]),
+                false => configured(),
+            };
+            // The tools have a folder, a link, and no place for it. The skill of Fleet is
+            // nowhere yet.
+            home.skill(CLAUDE, "extra", "Extra.\n");
+            symlink(home.at(CLAUDE).join("extra"), home.at(CODEX).join("extra")).unwrap();
+            fs::write(home.at(OWN_FILES[1]), "Be kind.").unwrap();
+            home
         };
-        // The tools have a folder, a link, and no place for it. The skill of Fleet is
-        // nowhere yet.
-        home.skill(CLAUDE, "extra", "Extra.\n");
-        symlink(home.at(CLAUDE).join("extra"), home.at(CODEX).join("extra")).unwrap();
-        fs::write(home.at(OWN_FILES[1]), "Be kind.").unwrap();
-        home
-    };
-    let run = |home: &Home, args: &[&str]| {
-        let mut command = home.command(args);
-        command.env("FLEET_NO_FLUSH", "1").output().unwrap()
-    };
-    let kills = AtomicUsize::new(0);
-    let next = AtomicUsize::new(1);
-    // Each takes the next step that nobody has yet, until there is none.
-    terminal::each(&[(); 6], |()| {
-        loop {
-            let at = next.fetch_add(1, Ordering::Relaxed);
+        let run = |home: &Home, args: &[&str]| home.command(args).output().unwrap();
+        let steps = points(&start);
+        let kills = AtomicUsize::new(0);
+        terminal::each(&steps, |&at| {
             let home = start();
             let was = home.items();
             let old = (!is_new).then(|| home.config());
@@ -1672,10 +1746,8 @@ fn killed_anywhere(is_new: bool) {
             let code = code_in(&ask());
             let mut command = home.command(&["share", "--yes", &code]);
             command.env("FLEET_CRASH_AT", at.to_string());
-            let out = command.env("FLEET_NO_FLUSH", "1").output().unwrap();
-            if out.status.code().is_some() {
-                return;
-            }
+            let out = command.output().unwrap();
+            assert!(out.status.code().is_none(), "{at}: {out:?}");
             kills.fetch_add(1, Ordering::Relaxed);
             // What is there is the old configuration or a new one that is right.
             let check = run(&home, &["config", "check"]);
@@ -1733,8 +1805,8 @@ fn killed_anywhere(is_new: bool) {
             assert!(gone.is_empty(), "{at}: {gone:?}");
             let theirs = Some(("Be kind.".to_owned(), false));
             assert_eq!(read_by_tools(&home)[..2], [None, theirs], "{at}");
-        }
-    });
-    let kills = kills.into_inner();
-    assert!(kills > 80, "{kills}");
+        });
+        let kills = kills.into_inner();
+        assert!(kills > 80, "{kills}");
+    }
 }

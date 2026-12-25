@@ -718,91 +718,91 @@ fn of_two_processes_with_different_runs_the_second_hears_about_the_first() {
 /// Whatever moment a process is stopped at, its journal holds what it said was
 /// written, at most one record more, and another process can go on from there.
 #[cfg(feature = "crash-test")]
-fn interrupt(job: &str, kills: usize, flushes: usize) {
-    let expected = expected_histories(events_of(job));
-    support::interrupt_at_every_point(
-        job,
-        kills,
-        flushes,
-        1,
-        // A leftover of an earlier run, so that cleaning up is interrupted too.
-        |store| {
-            perform(store, 9, never_started());
-            store.create("open.json", &open_file(9)).unwrap();
-        },
-        |_, store, out| {
-            let written = out.lines().filter(|l| l.starts_with("written ")).count();
-            let history = store.read_run(&id(1)).unwrap();
-            let there = history.as_ref().map_or(0, |history| {
-                1 + expected.iter().position(|h| h == history).unwrap()
-            });
-            assert!(
-                there == written || there == written + 1,
-                "{written} {there}"
-            );
-            let settled = there == 0 || there == expected.len();
-            let unsettled = store.unsettled_run().unwrap();
-            assert_eq!(unsettled, (!settled).then(|| id(1)));
+mod crash_test {
+    use super::*;
 
-            // The next process finishes the run, or starts it if it never did.
-            let lock = store.try_lock(STORE_LOCK).unwrap();
-            let mut journal = match there {
-                0 => start(store, &lock, 1),
-                _ => {
-                    if !settled {
-                        let other = Journal::start(store, &lock, run(2, "alice"));
-                        assert_eq!(code(other), ErrorCode::UnsettledRun);
+    fn interrupt(job: &str, kills: usize, flushes: usize) {
+        let expected = expected_histories(events_of(job));
+        support::interrupt_at_every_point(
+            job,
+            kills,
+            flushes,
+            1,
+            // A leftover of an earlier run, so that cleaning up is interrupted too.
+            |store| {
+                perform(store, 9, never_started());
+                store.create("open.json", &open_file(9)).unwrap();
+            },
+            |_, store, out| {
+                let written = out.lines().filter(|l| l.starts_with("written ")).count();
+                let history = store.read_run(&id(1)).unwrap();
+                let there = history.as_ref().map_or(0, |history| {
+                    1 + expected.iter().position(|h| h == history).unwrap()
+                });
+                assert!(
+                    there == written || there == written + 1,
+                    "{written} {there}"
+                );
+                let settled = there == 0 || there == expected.len();
+                let unsettled = store.unsettled_run().unwrap();
+                assert_eq!(unsettled, (!settled).then(|| id(1)));
+
+                // The next process finishes the run, or starts it if it never did.
+                let lock = store.try_lock(STORE_LOCK).unwrap();
+                let mut journal = match there {
+                    0 => start(store, &lock, 1),
+                    _ => {
+                        if !settled {
+                            let other = Journal::start(store, &lock, run(2, "alice"));
+                            assert_eq!(code(other), ErrorCode::UnsettledRun);
+                        }
+                        Journal::resume(store, &lock, &id(1)).unwrap()
                     }
-                    Journal::resume(store, &lock, &id(1)).unwrap()
+                };
+                for event in events_of(job).into_iter().skip(there.max(1) - 1) {
+                    journal.append(event, 200).unwrap();
                 }
-            };
-            for event in events_of(job).into_iter().skip(there.max(1) - 1) {
-                journal.append(event, 200).unwrap();
-            }
-            assert_eq!(Some(&read(store, 1)), expected.last());
-            start(store, &lock, 2);
-        },
-    );
-}
+                assert_eq!(Some(&read(store, 1)), expected.last());
+                start(store, &lock, 2);
+            },
+        );
+    }
 
-#[cfg(feature = "crash-test")]
-#[test]
-fn an_interrupted_run_can_be_continued_and_committed() {
-    interrupt("success", 50, 27);
-}
+    #[test]
+    fn an_interrupted_run_can_be_continued_and_committed() {
+        interrupt("success", 50, 27);
+    }
 
-#[cfg(feature = "crash-test")]
-#[test]
-fn an_interrupted_undo_can_be_continued() {
-    interrupt("undone", 60, 39);
-}
+    #[test]
+    fn an_interrupted_undo_can_be_continued() {
+        interrupt("undone", 60, 39);
+    }
 
-/// A run that will never start is claimed and closed at once.
-#[cfg(feature = "crash-test")]
-#[test]
-fn an_interrupted_claim_that_nothing_happened_can_be_finished() {
-    interrupt("never started", 20, 12);
-}
+    /// A run that will never start is claimed and closed at once.
+    #[test]
+    fn an_interrupted_claim_that_nothing_happened_can_be_finished() {
+        interrupt("never started", 20, 12);
+    }
 
-/// The process before it can have been killed before its last flush, and the
-/// name of the open run can be another one that is settled.
-#[cfg(feature = "crash-test")]
-#[test]
-fn a_run_is_only_continued_when_what_was_written_is_durable() {
-    support::interrupt_at_every_point(
-        "resume",
-        5,
-        5,
-        0,
-        |store| {
-            perform(store, 9, never_started());
-            drop(start(store, &store.lock(STORE_LOCK).unwrap(), 1));
-            store.replace("open.json", &open_file(9)).unwrap();
-        },
-        |_, store, _| {
-            let lock = store.lock(STORE_LOCK).unwrap();
-            Journal::resume(store, &lock, &id(1)).unwrap();
-            assert_eq!(store.unsettled_run().unwrap(), Some(id(1)));
-        },
-    );
+    /// The process before it can have been killed before its last flush, and the
+    /// name of the open run can be another one that is settled.
+    #[test]
+    fn a_run_is_only_continued_when_what_was_written_is_durable() {
+        support::interrupt_at_every_point(
+            "resume",
+            5,
+            5,
+            0,
+            |store| {
+                perform(store, 9, never_started());
+                drop(start(store, &store.lock(STORE_LOCK).unwrap(), 1));
+                store.replace("open.json", &open_file(9)).unwrap();
+            },
+            |_, store, _| {
+                let lock = store.lock(STORE_LOCK).unwrap();
+                Journal::resume(store, &lock, &id(1)).unwrap();
+                assert_eq!(store.unsettled_run().unwrap(), Some(id(1)));
+            },
+        );
+    }
 }

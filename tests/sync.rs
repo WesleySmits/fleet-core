@@ -1084,93 +1084,96 @@ fn a_run_is_never_told_about_another_skill() {
 /// Kills this command at every step. What was not finished has to be settled first,
 /// and then one command puts everything back.
 #[cfg(feature = "crash-test")]
-fn undone_after_every_kill(args: &[&str], start: impl Fn() -> World + Sync) -> usize {
-    let kills = std::sync::atomic::AtomicUsize::new(0);
-    let threads: Vec<_> = (1..=6).collect();
-    terminal::each(&threads, |first| {
-        for at in (*first..).step_by(6) {
-            let world = start();
-            let syncs = || match world.root().exists() {
-                true => world.store().list("syncs").unwrap(),
-                false => Vec::new(),
-            };
-            let (was, before) = (versions(&world), syncs());
-            let mut command = world.command(args);
-            command.env("FLEET_CRASH_AT", at.to_string());
-            let out = command.env("FLEET_NO_FLUSH", "1").output().unwrap();
-            if out.status.success() {
-                return;
+mod crash_test {
+    use super::*;
+
+    fn undone_after_every_kill(args: &[&str], start: impl Fn() -> World + Sync) -> usize {
+        fleet::crash::NO_FLUSH.store(true, std::sync::atomic::Ordering::Relaxed);
+        let kills = std::sync::atomic::AtomicUsize::new(0);
+        let threads: Vec<_> = (1..=6).collect();
+        terminal::each(&threads, |first| {
+            for at in (*first..).step_by(6) {
+                let world = start();
+                let syncs = || match world.root().exists() {
+                    true => world.store().list("syncs").unwrap(),
+                    false => Vec::new(),
+                };
+                let (was, before) = (versions(&world), syncs());
+                let mut command = world.command(args);
+                command.env("FLEET_CRASH_AT", at.to_string());
+                let out = command.env("FLEET_NO_FLUSH", "1").output().unwrap();
+                if out.status.success() {
+                    return;
+                }
+                kills.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let made = syncs().into_iter().filter(|name| !before.contains(name));
+                let made: Vec<_> = made
+                    .filter_map(|name| Some(name.strip_suffix(".json")?.to_owned()))
+                    .collect();
+                let [id] = &made[..] else {
+                    assert_eq!((made.len(), versions(&world)), (0, was));
+                    continue;
+                };
+                if let Some(run) = world.store().unsettled_run().unwrap() {
+                    world.fleet(&["reconcile", run.as_str()]);
+                }
+                let out = world.fleet(&["rollback", id]);
+                assert_eq!(out.status.code(), Some(0), "{at}: {out:?}");
+                assert_eq!(versions(&world), was, "{at}");
             }
-            kills.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            let made = syncs().into_iter().filter(|name| !before.contains(name));
-            let made: Vec<_> = made
-                .filter_map(|name| Some(name.strip_suffix(".json")?.to_owned()))
-                .collect();
-            let [id] = &made[..] else {
-                assert_eq!((made.len(), versions(&world)), (0, was));
-                continue;
-            };
-            if let Some(run) = world.store().unsettled_run().unwrap() {
-                world.fleet(&["reconcile", run.as_str()]);
-            }
-            let out = world.fleet(&["rollback", id]);
-            assert_eq!(out.status.code(), Some(0), "{at}: {out:?}");
-            assert_eq!(versions(&world), was, "{at}");
-        }
-    });
-    kills.into_inner()
-}
-
-#[cfg(feature = "crash-test")]
-#[test]
-fn a_sync_that_was_killed_anywhere_can_be_undone() {
-    let kills = undone_after_every_kill(&["sync"], one);
-    assert!(kills > 60, "{kills}");
-}
-
-#[cfg(feature = "crash-test")]
-#[test]
-fn a_removal_that_was_killed_anywhere_can_be_undone() {
-    let placed = || {
-        let world = one();
-        assert_eq!(sync(&world).0, Some(0));
-        world.configure(&[]);
-        world
-    };
-    let kills = undone_after_every_kill(&["remove", "example/other"], placed);
-    assert!(kills > 30, "{kills}");
-}
-
-#[cfg(feature = "crash-test")]
-#[test]
-fn a_conflict_is_told_with_what_shows_it() {
-    let world = World::new();
-    let mut command = world.command(&["sync"]);
-    command.env("FLEET_PAUSE_AT", "1-");
-    let terminal = terminal::Terminal::start(command);
-    let mine = world.skill("other");
-    let is_checking = || {
-        let store = fleet::store::Store::open_existing(&world.root()).unwrap()?;
-        let run = store.runs().unwrap().pop()?;
-        let state = store.read_run(&run).unwrap()?.run().state;
-        (state == RunState::Verifying).then_some(())
-    };
-    while terminal.pause().is_some() {
-        if is_checking().is_some() && mine.is_symlink() {
-            fs::remove_file(&mine).unwrap();
-            fs::write(&mine, "mine").unwrap();
-        }
-        terminal.answer("\n");
+        });
+        kills.into_inner()
     }
-    let done = terminal.end();
-    let text = String::from_utf8(done.stdout).unwrap();
-    assert_eq!(done.exit, Some(5), "{text}");
-    let run = world.store().runs().unwrap().remove(0);
-    let start = format!("desk\n  conflict: {SKILL} for codex, run {run}\n    not-managed: ");
-    assert!(text.starts_with(&start), "{text}");
-    let end = format!("; 'fleet inspect {run}' says what it left\n");
-    assert!(text.ends_with(&end), "{text}");
-    assert_eq!(fs::read_to_string(&mine).unwrap(), "mine");
+
+    #[test]
+    fn a_sync_that_was_killed_anywhere_can_be_undone() {
+        let kills = undone_after_every_kill(&["sync"], one);
+        assert!(kills > 60, "{kills}");
+    }
+
+    #[test]
+    fn a_removal_that_was_killed_anywhere_can_be_undone() {
+        let placed = || {
+            let world = one();
+            assert_eq!(sync(&world).0, Some(0));
+            world.configure(&[]);
+            world
+        };
+        let kills = undone_after_every_kill(&["remove", "example/other"], placed);
+        assert!(kills > 30, "{kills}");
+    }
+
+    #[test]
+    fn a_conflict_is_told_with_what_shows_it() {
+        fleet::crash::NO_FLUSH.store(true, std::sync::atomic::Ordering::Relaxed);
+        let world = World::new();
+        let mut command = world.command(&["sync"]);
+        command.env("FLEET_PAUSE_AT", "1-");
+        let terminal = terminal::Terminal::start(command);
+        let mine = world.skill("other");
+        let is_checking = || {
+            let store = fleet::store::Store::open_existing(&world.root()).unwrap()?;
+            let run = store.runs().unwrap().pop()?;
+            let state = store.read_run(&run).unwrap()?.run().state;
+            (state == RunState::Verifying).then_some(())
+        };
+        while terminal.pause().is_some() {
+            if is_checking().is_some() && mine.is_symlink() {
+                fs::remove_file(&mine).unwrap();
+                fs::write(&mine, "mine").unwrap();
+            }
+            terminal.answer("\n");
+        }
+        let done = terminal.end();
+        let text = String::from_utf8(done.stdout).unwrap();
+        assert_eq!(done.exit, Some(5), "{text}");
+        let run = world.store().runs().unwrap().remove(0);
+        let start = format!("desk\n  conflict: {SKILL} for codex, run {run}\n    not-managed: ");
+        assert!(text.starts_with(&start), "{text}");
+        let end = format!("; 'fleet inspect {run}' says what it left\n");
+        assert!(text.ends_with(&end), "{text}");
+        assert_eq!(fs::read_to_string(&mine).unwrap(), "mine");
+    }
 }
 
 /// Three programs that each read their instructions under a name of their own.
@@ -1393,37 +1396,42 @@ fn instructions_that_somebody_wrote_there_stay() {
 
 /// At every step: the old text or the new one, and a next sync finishes the work.
 #[cfg(feature = "crash-test")]
-#[test]
-fn new_instructions_that_were_interrupted_anywhere_are_settled() {
-    let kills = std::sync::atomic::AtomicUsize::new(0);
-    terminal::each(&[1, 2, 3, 4, 5, 6], |first| {
-        for at in (*first..).step_by(6) {
-            let world = instructed();
-            let sync = |at: usize| {
-                let mut command = world.command(&["sync"]);
-                command.env("FLEET_CRASH_AT", at.to_string());
-                command.env("FLEET_NO_FLUSH", "1").status().unwrap()
-            };
-            assert!(sync(usize::MAX).success());
-            fs::write(world.path("texts/codex.md"), "New.").unwrap();
-            let is_done = sync(at).success();
-            let now = fs::read_to_string(home(&world, 1)).unwrap();
-            let texts = ["Only for codex.", "New."].map(|own| format!("Be kind.\n\n{own}\n"));
-            assert!(texts.contains(&now), "{at}: {now:?}");
-            if is_done {
-                return;
+mod crash_test_instructions {
+    use super::*;
+
+    #[test]
+    fn new_instructions_that_were_interrupted_anywhere_are_settled() {
+        fleet::crash::NO_FLUSH.store(true, std::sync::atomic::Ordering::Relaxed);
+        let kills = std::sync::atomic::AtomicUsize::new(0);
+        terminal::each(&[1, 2, 3, 4, 5, 6], |first| {
+            for at in (*first..).step_by(6) {
+                let world = instructed();
+                let sync = |at: usize| {
+                    let mut command = world.command(&["sync"]);
+                    command.env("FLEET_CRASH_AT", at.to_string());
+                    command.env("FLEET_NO_FLUSH", "1").status().unwrap()
+                };
+                assert!(sync(usize::MAX).success());
+                fs::write(world.path("texts/codex.md"), "New.").unwrap();
+                let is_done = sync(at).success();
+                let now = fs::read_to_string(home(&world, 1)).unwrap();
+                let texts = ["Only for codex.", "New."].map(|own| format!("Be kind.\n\n{own}\n"));
+                assert!(texts.contains(&now), "{at}: {now:?}");
+                if is_done {
+                    return;
+                }
+                kills.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                if let Some(run) = world.store().unsettled_run().unwrap() {
+                    let out = world.fleet(&["reconcile", run.as_str()]);
+                    assert_eq!(out.status.code(), Some(0), "{at}: {out:?}");
+                }
+                assert!(sync(usize::MAX).success(), "{at}");
+                assert_eq!(fs::read_to_string(home(&world, 1)).unwrap(), texts[1]);
             }
-            kills.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            if let Some(run) = world.store().unsettled_run().unwrap() {
-                let out = world.fleet(&["reconcile", run.as_str()]);
-                assert_eq!(out.status.code(), Some(0), "{at}: {out:?}");
-            }
-            assert!(sync(usize::MAX).success(), "{at}");
-            assert_eq!(fs::read_to_string(home(&world, 1)).unwrap(), texts[1]);
-        }
-    });
-    let kills = kills.into_inner();
-    assert!(kills > 40, "{kills}");
+        });
+        let kills = kills.into_inner();
+        assert!(kills > 40, "{kills}");
+    }
 }
 
 /// Offers and accepts a pairing with these instruction files on the laptop.

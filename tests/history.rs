@@ -63,6 +63,15 @@ fn fleet(root: &Path, args: &[&str]) -> Output {
     let mut command = Command::new(env!("CARGO_BIN_EXE_fleet"));
     let command = command.arg("status").args(args).env_clear();
     let command = command.env("HOME", root).env("FLEET_HOME", root);
+    #[cfg(feature = "crash-test")]
+    {
+        if fleet::crash::skips_flushes() {
+            command.env("FLEET_NO_FLUSH", "1");
+        }
+        if fleet::crash::fast_measure() {
+            command.env("FLEET_FAST_MEASURE", "1");
+        }
+    }
     command.current_dir("/").output().unwrap()
 }
 
@@ -588,7 +597,7 @@ fn the_file_has_a_fixed_most_size() {
 }
 
 #[cfg(feature = "crash-test")]
-mod crash {
+mod crash_test {
     use super::*;
 
     #[test]
@@ -627,7 +636,11 @@ mod crash {
         let last_flush_fails = || {
             let mut command = Command::new(env!("CARGO_BIN_EXE_fleet"));
             command.args(["status", "--refresh"]).env_clear();
-            command.env("HOME", &root).env("FLEET_HOME", &root);
+            command
+                .env("HOME", &root)
+                .env("FLEET_HOME", &root)
+                .env("FLEET_NO_FLUSH", "1")
+                .env("FLEET_FAST_MEASURE", "1");
             let out = command.env("FLEET_FAIL_AT", "6").output().unwrap();
             assert_eq!(out.status.code(), Some(0), "{out:?}");
             text(&out)

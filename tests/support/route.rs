@@ -46,12 +46,15 @@ impl Two {
             hidden: Hidden::default(),
         };
         fs::create_dir(two.ssh("")).unwrap();
-        for name in ["host", "other-host", "user", "other-user"] {
-            key(&two.ssh(name));
+        for (name, private, public) in cached_keys() {
+            let path = two.ssh(name);
+            fs::write(&path, private).unwrap();
+            chmod(&path, 0o600);
+            fs::write(two.ssh(&format!("{name}.pub")), public).unwrap();
         }
         let folder = two.ssh("");
         let folder = folder.to_str().unwrap().trim_end_matches('/');
-        let name = String::from_utf8(run("/usr/bin/id", &["-un"])).unwrap();
+        let name = cached_user();
         fs::copy(two.ssh("user.pub"), two.ssh("authorized")).unwrap();
         two.know("host");
         fs::write(
@@ -104,8 +107,13 @@ impl Two {
             root.display()
         );
         #[cfg(feature = "crash-test")]
-        if fleet::crash::skips_flushes() {
-            variables += " FLEET_NO_FLUSH=1";
+        {
+            if fleet::crash::skips_flushes() {
+                variables += " FLEET_NO_FLUSH=1";
+            }
+            if fleet::crash::fast_measure() {
+                variables += " FLEET_FAST_MEASURE=1";
+            }
         }
         for (name, value) in more {
             variables += &format!(" {name}={value}");
@@ -368,6 +376,30 @@ pub fn run(program: &str, args: &[&str]) -> Vec<u8> {
     out.stdout
 }
 
+fn cached_user() -> &'static str {
+    static USER: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    USER.get_or_init(|| String::from_utf8(run("/usr/bin/id", &["-un"])).unwrap())
+}
+
+type KeyPair = (&'static str, Vec<u8>, Vec<u8>);
+
+fn cached_keys() -> &'static [KeyPair] {
+    static KEYS: std::sync::OnceLock<Vec<KeyPair>> = std::sync::OnceLock::new();
+    KEYS.get_or_init(|| {
+        let dir = tempfile::tempdir().unwrap();
+        ["host", "other-host", "user", "other-user"]
+            .into_iter()
+            .map(|name| {
+                let path = dir.path().join(name);
+                key(&path);
+                let private = fs::read(&path).unwrap();
+                let public = fs::read(dir.path().join(format!("{name}.pub"))).unwrap();
+                (name, private, public)
+            })
+            .collect()
+    })
+}
+
 fn key(path: &Path) {
     let path = path.to_str().unwrap();
     let args = ["-q", "-t", "ed25519", "-N", "", "-C", "test", "-f", path];
@@ -427,8 +459,8 @@ fn hold() {
     std::process::exit(served.is_err().into());
 }
 
-const SLOW_PROOF: Duration = Duration::from_millis(2500);
-const SLOW_ANSWER: Duration = Duration::from_millis(1500);
+const SLOW_PROOF: Duration = Duration::from_millis(1300);
+const SLOW_ANSWER: Duration = Duration::from_millis(900);
 
 /// A worker that says as many things as asked, and then stays silent until the
 /// other side goes away. Or `slow`: it says all, but takes its time before it
@@ -480,7 +512,7 @@ fn only_first(job: &str) {
     }
     let _ = io::copy(&mut io::stdin(), &mut io::sink());
     if job == "deaf" {
-        thread::sleep(Duration::from_secs(3));
+        thread::sleep(Duration::from_secs(1));
     }
     drop(input);
     child.wait().unwrap();

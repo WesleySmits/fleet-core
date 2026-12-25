@@ -926,71 +926,65 @@ fn a_connection_that_is_lost_is_no_problem_the_next_time() {
 /// Killed at every step of the store on one side: `here`, or there in this command. The
 /// syncing has its own tests, so what counts are the steps before that begins.
 #[cfg(feature = "crash-test")]
-fn killed_everywhere(side: &str, least: usize) {
-    let kill = |at: usize| {
-        let case = Case::new();
-        let config = case.config();
-        let yes = code_in(&case.add(&[]));
-        let mut command = case.command_for("laptop", &["--json", "--yes", &yes]);
-        match side {
-            "here" => drop(command.env("FLEET_CRASH_AT", at.to_string())),
-            _ => case.first(&format!(
-                "[ \"$1\" = {side} ] && export FLEET_CRASH_AT={at}"
-            )),
-        }
-        let out = command.output().unwrap();
-        case.two.hide_stored();
-        case.two.print(stdout(&out) + &stderr(&out));
-        if let Some(offer) = stored_offer(&case.two.laptop) {
-            case.two.hide(offer.code.shown());
-        }
-        let is_configured = case.config() != config;
-        if is_configured {
-            // Never before the pairing works.
-            let (here, there) = (case.two.paired().unwrap(), case.two.pairing().unwrap());
-            assert_eq!(here.enrolment.pairing, there.id, "{side} {at}");
-        }
-        if side != "here" {
-            case.first("");
-        }
-        let out = case.add(&[]);
-        if out.status.code() != Some(0) {
-            added(&case.add(&["--yes", &code_in(&out)]));
-        }
-        case.check();
-        !is_configured
-    };
-    let steps: Vec<usize> = (1..=MOST).collect();
-    let count = std::sync::atomic::AtomicUsize::new(0);
-    terminal::each(&steps, |at| {
-        if kill(*at) {
-            count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        }
-    });
-    let count = count.into_inner();
-    assert!((least..MOST).contains(&count), "{side}: {count}");
-}
+mod crash_test {
+    use super::*;
 
-/// More than there are steps on any side.
-#[cfg(feature = "crash-test")]
-const MOST: usize = 30;
+    fn killed_everywhere(side: &str, least: usize) {
+        fleet::crash::NO_FLUSH.store(true, Ordering::Relaxed);
+        let kill = |at: usize| {
+            let case = Case::new();
+            let config = case.config();
+            let yes = code_in(&case.add(&[]));
+            let mut command = case.command_for("laptop", &["--json", "--yes", &yes]);
+            match side {
+                "here" => drop(command.env("FLEET_CRASH_AT", at.to_string())),
+                _ => case.first(&format!(
+                    "[ \"$1\" = {side} ] && export FLEET_CRASH_AT={at}"
+                )),
+            }
+            let out = command.output().unwrap();
+            case.two.hide_stored();
+            case.two.print(stdout(&out) + &stderr(&out));
+            if let Some(offer) = stored_offer(&case.two.laptop) {
+                case.two.hide(offer.code.shown());
+            }
+            let is_configured = case.config() != config;
+            if is_configured {
+                // Never before the pairing works.
+                let (here, there) = (case.two.paired().unwrap(), case.two.pairing().unwrap());
+                assert_eq!(here.enrolment.pairing, there.id, "{side} {at}");
+            }
+            if side != "here" {
+                case.first("");
+            }
+            let out = case.add(&[]);
+            if out.status.code() != Some(0) {
+                added(&case.add(&["--yes", &code_in(&out)]));
+            }
+            case.check();
+            !is_configured
+        };
+        let count = terminal::until_done(MOST, kill);
+        assert!((least..MOST).contains(&count), "{side}: {count}");
+    }
 
-#[cfg(feature = "crash-test")]
-#[test]
-fn a_kill_here_is_no_problem_the_next_time() {
-    killed_everywhere("here", 8);
-}
+    /// More than there are steps on any side.
+    const MOST: usize = 30;
 
-#[cfg(feature = "crash-test")]
-#[test]
-fn a_kill_there_while_it_offers_is_no_problem_the_next_time() {
-    killed_everywhere("pair", 5);
-}
+    #[test]
+    fn a_kill_here_is_no_problem_the_next_time() {
+        killed_everywhere("here", 8);
+    }
 
-#[cfg(feature = "crash-test")]
-#[test]
-fn a_kill_there_while_it_pairs_is_no_problem_the_next_time() {
-    killed_everywhere("worker", 5);
+    #[test]
+    fn a_kill_there_while_it_offers_is_no_problem_the_next_time() {
+        killed_everywhere("pair", 5);
+    }
+
+    #[test]
+    fn a_kill_there_while_it_pairs_is_no_problem_the_next_time() {
+        killed_everywhere("worker", 5);
+    }
 }
 
 #[test]
