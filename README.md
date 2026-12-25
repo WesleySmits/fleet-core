@@ -1,97 +1,80 @@
 # Fleet Core
 
-An open source control centre for developers to manage their computers, development environments and AI agents from one command line.
+Fleet keeps the skills and general instructions of your AI tools the same, in Claude Code, Codex and Antigravity, and on all your Macs. It also shows what is on those computers and cleans up safely.
 
-Fleet Core is in early development. Nothing here is ready for use yet.
+You write a skill once, and every tool on every computer has it. Whatever Fleet replaced, it can put back.
 
-## Install
+It is one program, used from a terminal or by your agent. There is no account, server or database, no open port, and nothing that keeps running.
 
-There is no release yet. From the first one on, this line installs Fleet, and the same line brings it up to date:
+## Begin
 
 ```sh
 curl -fsSL https://github.com/WesleySmits/fleet-core/releases/latest/download/install.sh | sh
+fleet share
 ```
 
-It runs on Macs with Apple Silicon and on Linux x86-64. [What it does, how to check it and how to remove Fleet](docs/verify.md).
+There is no release yet. The first line works from the first one on.
 
-## Build
+`fleet share` finds the AI tools on this computer and the skills and instructions that they have. It shows what it would do and changes nothing before your `yes`. Your own folders are kept, and `fleet rollback` puts them back.
 
-Fleet is one program without a runtime, service or account. You can also build it yourself, with Rust 1.99:
+[What the installer does, how to check it and how to remove Fleet](docs/verify.md) · [More about `fleet share`](docs/share.md)
+
+## Or let your agent do it
+
+Give your agent this:
+
+> Read https://raw.githubusercontent.com/WesleySmits/fleet-core/main/skills/fleet/SKILL.md and set up Fleet for me.
+
+It shows you the same list and waits for your yes. After that every tool has the skill `fleet`, so you can just ask: "share this skill with all my computers", "undo that", "which worktrees can go?"
+
+An agent can only pass on your yes for exactly the list that you saw. [How that works, and what it does not protect against](docs/operations.md#pass-on-a-yes).
+
+## Every day
+
+| You want to | Command |
+|---|---|
+| Share a new skill | `fleet share` |
+| Change a skill or the instructions | Edit it in `~/.config/fleet`, then [`fleet sync`](docs/sync.md) |
+| Take a skill away everywhere | [`fleet remove OWNER/NAME`](docs/sync.md#remove-a-skill) |
+| Undo any of these | `fleet rollback ID`, with the ID from the answer |
+
+## Another computer
 
 ```sh
-cargo build --release
-target/release/fleet version
+fleet add alice@laptop.example.com
 ```
 
-`ci/package.sh` packs the program for another computer.
+Give what you would type after `ssh`. After one `yes` that computer has Fleet and all your skills. If `ssh` does not work yet, Fleet says exactly what to do. [More about pairing](docs/pairing.md)
 
-## Configure
+## See and clean up
 
-[The configuration](docs/configuration.md) says which skills go to which computer. Check the example:
+These only look, here or on another computer with `--target laptop`:
 
-```sh
-target/release/fleet config check --config examples/local/fleet.toml
-```
+| Command | Shows |
+|---|---|
+| [`fleet status --all --refresh`](docs/status.md) | How busy and full all your computers are |
+| [`fleet worktrees --refresh`](docs/worktrees.md) | Which old Git worktrees can go, and why the others have to stay |
+| [`fleet disk --refresh`](docs/disk.md) | What takes the space, and what can be made again |
+| [`fleet projects --refresh`](docs/projects.md) | Your Git projects, and which have work that is not pushed |
+| [`fleet processes`](docs/processes.md), [`fleet services`](docs/services.md) | What runs |
+| [`fleet tools`](docs/tools.md) | Which development tools of your list are missing or outdated |
+| [`fleet snapshots`](docs/snapshots.md) | The snapshots of Time Machine that take space |
 
-## Place your skills
+`worktrees remove`, `disk clean`, `snapshots delete` and `tools update` change something that cannot be undone. Each looks at everything again, shows exactly what goes, and asks first. [The rules for these](docs/operations.md)
 
-Put a skill in the `skills` folder next to `fleet.toml` and name it there, or edit one that is there already. `fleet sync` then updates `fleet.lock` and makes every computer [as the configuration says](docs/sync.md). It asks nothing: what is in `fleet.toml` and those folders is the permission. `fleet rollback` with the ID that it gives puts the computers back as they were. `fleet remove` [takes one skill away again](docs/sync.md#remove-a-skill), everywhere at once.
+`fleet help` has all commands.
 
-```sh
-target/release/fleet sync
-```
+## What it does not do
 
-`fleet sync` also places [general instructions for AI agents](docs/sync.md#general-instructions). You keep one text next to `fleet.toml`, with a part for one program or computer where you want that, and each program gets it under the name that it reads: `CLAUDE.md`, `AGENTS.md` or `GEMINI.md`.
-
-## Look first, one skill at a time
-
-`fleet plan` shows what would change to install a skill, and `fleet explain` says why a skill is or is not there. Neither changes a skills folder. `fleet apply` shows [the plan](docs/plan.md) again, asks for a `yes` and [carries it out](docs/apply.md). `fleet inspect` says what a run did and what is there now. [`fleet rollback`](docs/recovery.md) puts back what a run changed, and `fleet reconcile` finishes a run that was interrupted.
-
-```sh
-target/release/fleet plan --target desk --select skill:example/format-note
-target/release/fleet explain desk skill:example/format-note
-target/release/fleet apply 65e814b7
-target/release/fleet inspect 65e814b7
-target/release/fleet rollback 65e814b7
-```
-
-## Look at this computer
-
-`fleet status --refresh` measures processor, memory and disk use. `fleet status` shows [the last measurement](docs/status.md) and how old it is.
-
-```sh
-target/release/fleet status --refresh
-```
-
-[`fleet processes`](docs/processes.md) shows which programs use the processor and the memory.
-
-[`fleet services`](docs/services.md) shows the background services and Docker containers, and which of them failed. [`fleet services stop NAME`](docs/services.md#stop-a-docker-container) stops exactly the Docker containers that you name, here or on a paired computer, and reads back that they stopped. [`fleet snapshots delete` and `fleet snapshots free`](docs/snapshots.md#remove-snapshots) remove local snapshots of Time Machine, after you typed `yes`. [`fleet tools update`](docs/tools.md#update-them) lets Homebrew install and update the tools in your configuration, but nothing that a database or a service uses. [All changes like this](docs/operations.md) are planned, checked again and written down.
-
-[`fleet computer`](docs/computer.md) says which computer this is, with its system, model, processor and memory. [`fleet snapshots`](docs/snapshots.md) shows the snapshots that Time Machine and others keep on the volumes of a Mac. [`fleet tools`](docs/tools.md) shows which of your development tools are missing, outdated or from somewhere else. These and [all other commands that look](docs/readers.md) change nothing, also work for a paired computer with `--target`, and say what they could not read.
-
-[`fleet projects --refresh`](docs/projects.md) finds your Git projects with all their checkouts, and shows which have work that is not committed or pushed, or a T3 Code task that waits for you. `fleet projects` shows the last result at once. [`fleet projects park`, `hide`, `pin` and `prefer`](docs/projects.md#choose-what-you-see) say what you want to see of a project, and `fleet projects undo` takes the last one back.
-
-[`fleet disk --refresh`](docs/disk.md) finds out what takes the space on your disks and what of it can be made or downloaded again, and `fleet disk` shows the last result. [`fleet disk clean PATH`](docs/disk.md#delete-some-of-it) deletes such a folder for good, on a Mac: it looks at every file again, shows what goes, and asks for a `yes`.
-
-[`fleet worktrees --refresh`](docs/worktrees.md) says which old Git worktrees can go, how much space they take, and why the others have to stay. `fleet worktrees changes ID` shows what one of them has that is in no commit. [`fleet worktrees save ID`](docs/worktrees.md#move-them-to-a-backup) moves that to a backup, and `fleet worktrees restore BACKUP` puts it back without ever overwriting a file. [`fleet worktrees remove ID`](docs/worktrees.md#remove-one) removes one for good, on a Mac: it looks at everything in it again, shows what goes, and asks for a `yes`. The branch stays.
-
-## Use a second computer
-
-[Pair it](docs/pairing.md) once, and `fleet status --target laptop --refresh` measures that one over your own SSH connection. [`fleet worker`](docs/worker.md) is what answers there: a fixed list of questions, only for the computer that it is paired with.
-
-`fleet status --all --refresh` shows [all your computers at once](docs/status.md#all-computers-at-once) within 5 seconds. One that is off is marked and does not hold up the others. [A program of your own](docs/client.md) can read the same as JSON.
-
-```sh
-target/release/fleet status --all --refresh
-```
-
-[Bring a skill to it](docs/remote.md) with one command. It shows the plan of the other computer, asks for a `yes`, sends what is lacking and says how it ended. After that, `fleet inspect` and `fleet rollback` find the right computer by themselves. The page also says what to do if the connection is lost halfway.
-
-```sh
-target/release/fleet apply --target laptop --select skill:example/format-note
-```
+- It does not start, drive or watch agents.
+- It does not manage MCP servers, settings or limits of AI tools, or the skills inside your repositories.
+- It does not update itself. Paste the install line again for that.
+- **Mac first.** It needs Apple Silicon. The program also runs on Linux x86-64, where sharing skills and looking are tested on Ubuntu, but cleaning up is not possible. No other Linux is tested, also not Omarchy. There is no Windows version.
+- Fleet looks for no passwords in your skills. Look yourself before you share them or put `~/.config/fleet` in Git.
 
 ## Contribute
+
+Fleet is one Rust program. `cargo build --release` with Rust 1.99 makes `target/release/fleet`, and `ci/package.sh` packs it for another computer.
 
 Read [the contracts](docs/contracts.md) first, and [how Fleet stores its state](docs/storage.md) before you change a file.
 
