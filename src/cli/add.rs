@@ -115,7 +115,7 @@ fn question(plan: &Plan, location: &Location) -> Text {
     placed(&mut text, plan);
     if let Some(lines) = plan.lines() {
         let path = quoted(&location.path);
-        let _ = writeln!(text, "\nNew at the end of {path}:\n");
+        let _ = writeln!(text, "\nNew in {path}:\n");
         for line in lines.lines() {
             // The other computer chose some of the paths.
             let indent = if line.is_empty() { "" } else { "  " };

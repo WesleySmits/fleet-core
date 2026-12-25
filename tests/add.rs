@@ -206,7 +206,7 @@ fn one_yes_pairs_configures_and_places_the_skills() {
         "  2 skills: example/format-note, example/other\r\n",
         case.home(".claude/skills").to_str().unwrap(),
         case.home(".agents/skills").to_str().unwrap(),
-        "New at the end of",
+        "New in ",
         "  [targets.laptop]\r\n",
         "  profiles = [\"work\"]\r\n",
         "without a question there",
@@ -706,7 +706,7 @@ fn what_is_new_later_asks_one_yes_for_only_that() {
     assert!(text.contains("let Homebrew install"), "{text}");
     assert!(!text.contains("Docker") && !text.contains("place, change"));
     assert!(text.contains("2 skills: example/format-note, example/other"));
-    assert!(!text.contains("New at the end of"), "{text}");
+    assert!(!text.contains("New in "), "{text}");
     assert_eq!(added(&out).steps, [Step::Paired]);
     case.check();
 
@@ -715,7 +715,7 @@ fn what_is_new_later_asks_one_yes_for_only_that() {
     let (asked, out) = case.add_with_yes();
     let text = stderr(&asked);
     assert!(text.contains("2 skills: example/format-note, example/other"));
-    assert!(!text.contains("New at the end of"), "{text}");
+    assert!(!text.contains("New in "), "{text}");
     assert_eq!(added(&out).steps, [Step::Paired]);
     case.check();
 }
@@ -1027,7 +1027,7 @@ fn fleet_comes_there_with_the_same_yes_and_an_older_one_is_replaced() {
     assert!(text.contains("instead of \"0.0.2\" at "), "{text}");
     // What the sync places is there every time, and the rest is not new.
     assert!(text.contains("2 skills: example/format-note, example/other"));
-    assert!(!text.contains("may do this") && !text.contains("New at the end of"));
+    assert!(!text.contains("may do this") && !text.contains("New in "));
     let out = case.add(&["--yes", &code_in(&asked)]);
     assert_eq!(added(&out).steps, [Step::Installed]);
     is_installed();

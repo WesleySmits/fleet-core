@@ -119,7 +119,7 @@ pub(crate) fn foresee(
         return Ok(Some((code, format!("{LOCK_FILE} {reason}"))));
     }
     let mut problems = Vec::new();
-    let config = read_config(location, scope.config, &mut problems);
+    let config = read_config(location, scope, &mut problems);
     if let Some((config, lock)) = config.zip(parse::lock(&lock, &mut problems)) {
         parse::combine(config, lock, &mut problems);
     }
@@ -200,7 +200,7 @@ fn draft(location: &Location, scope: Scope<'_>) -> Result<Draft, Error> {
     let folder = location.folder();
     let path = folder.join(LOCK_FILE);
     let mut problems = Vec::new();
-    let config = read_config(location, scope.config, &mut problems);
+    let config = read_config(location, scope, &mut problems);
     let is_new = is_missing(&path);
     let old = if is_new {
         Some("schema = 1\n".to_owned())

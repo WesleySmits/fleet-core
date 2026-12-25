@@ -182,9 +182,14 @@ impl Checked {
 /// Reads and checks both files. Anything wrong is a problem in the report, so
 /// that one unreadable file does not hide the other problems.
 pub fn load(location: &Location) -> Checked {
+    load_as(location, Scope::default())
+}
+
+/// The same, with the text of the configuration in this scope.
+fn load_as(location: &Location, scope: Scope<'_>) -> Checked {
     let folder = location.folder();
     let mut problems = Vec::new();
-    let config = read_config(location, None, &mut problems);
+    let config = read_config(location, scope, &mut problems);
     let lock = read(File::Lock, &folder.join(LOCK_FILE), &mut problems);
     let desired = check(folder, config, lock.as_deref(), &mut problems);
     Checked::new(location, problems, desired)
@@ -208,15 +213,17 @@ pub(crate) fn current(location: &Location) -> Result<Option<(String, Pinned)>, E
     Ok(Some((text, pinned)))
 }
 
-/// `new` is the text if that is not written yet.
 fn read_config(
     location: &Location,
-    new: Option<&str>,
+    scope: Scope<'_>,
     problems: &mut Vec<Problem>,
 ) -> Option<parse::Config> {
-    let text = match new {
+    let text = match scope.config {
         None => read(File::Config, Path::new(&location.path), problems)?,
-        Some(new) => new.to_owned(),
+        Some(new) => {
+            let is_right = check_size(new.as_bytes()).map_err(|reason| (None, reason));
+            readable(File::Config, is_right.map(|()| new.to_owned()), problems)?
+        }
     };
     let mut config = parse::config(&text, problems)?;
     read_instructions(location.folder(), &mut config, problems);
@@ -292,7 +299,14 @@ fn check(
 }
 
 fn read(file: File, path: &Path, problems: &mut Vec<Problem>) -> Option<String> {
-    let result = read_text(path);
+    readable(file, read_text(path), problems)
+}
+
+fn readable(
+    file: File,
+    result: Result<String, (Option<u32>, Reason)>,
+    problems: &mut Vec<Problem>,
+) -> Option<String> {
     result
         .map_err(|(line, (code, reason))| {
             let message = format!("this file {reason}");

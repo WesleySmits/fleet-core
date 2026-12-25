@@ -26,7 +26,7 @@ use crate::model::{
     Change, Desired, DesiredTarget, Platform, ProductId, RelativePath, Route, TargetId,
 };
 use crate::pair::{Invitation, Invited, Present};
-use crate::plan::is_here;
+use crate::plan::{any_of, is_here};
 use crate::products::to_look_for;
 use crate::remote::{self, LIMIT};
 use crate::ssh::{self, Way};
@@ -290,13 +290,7 @@ fn local<'a>(
     let targets = desired.targets.iter();
     let mut here = targets.filter(|(id, _)| is_here(root, desired, id).is_ok());
     match (here.next(), here.next()) {
-        (Some((one, _)), Some((other, _))) => {
-            let message = format!(
-                "this computer can be {one} or {other}; run 'fleet sync --target ID' once with \
-                 the one that it is"
-            );
-            refuse(ErrorCode::WrongTarget, message)
-        }
+        (Some((one, _)), Some((other, _))) => Err(any_of(&[one.as_str(), other.as_str()])),
         (one, _) => Ok(one),
     }
 }
@@ -669,7 +663,7 @@ impl Plan {
         })
     }
 
-    /// The new lines at the end of the configuration.
+    /// The new lines in the configuration.
     pub fn lines(&self) -> Option<&str> {
         self.draft.as_ref().map(|draft| draft.lines.as_str())
     }
