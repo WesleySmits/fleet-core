@@ -40,6 +40,9 @@ pub struct Here<'a> {
     pub location: &'a Location,
     /// Looks up an environment variable.
     pub env: &'a dyn Fn(&str) -> Option<OsString>,
+    /// New skills that the owner does not want to share this time, with or without the
+    /// owner in front.
+    pub without: &'a [String],
 }
 
 impl Here<'_> {
@@ -249,6 +252,7 @@ pub fn look(here: &Here) -> Result<Look, Error> {
         }
     }
     Waiting::settle(&mut waiting);
+    base.leave_out(here.without, &mut skills, &mut left_alone)?;
     left_alone.sort_by(|a, b| a.what.cmp(&b.what));
     if skills.is_empty() {
         base.others.clear();
@@ -591,6 +595,44 @@ impl Base {
     /// Takes back what [`choose`](Self::choose) did.
     fn forget(&mut self, name: &PackageName) {
         self.target_mut().skills.remove(name);
+    }
+
+    /// Takes the new skills with these names out again.
+    fn leave_out(
+        &mut self,
+        names: &[String],
+        skills: &mut Vec<Skill>,
+        left_alone: &mut Vec<LeftAlone>,
+    ) -> Result<(), Error> {
+        let is_called = |skill: &Skill, name: &String| {
+            *name == skill.name.link_name() || *name == skill.name.to_string()
+        };
+        let is_other = |name: &&String| !skills.iter().any(|skill| is_called(skill, name));
+        if let Some(other) = names.iter().find(is_other) {
+            let new: Vec<_> = skills.iter().map(|skill| skill.name.link_name()).collect();
+            let new = match new.is_empty() {
+                true => "nothing is new".to_owned(),
+                false => format!("the new ones are {}", new.join(", ")),
+            };
+            let message = format!(
+                "--without {}: there is no such new skill; {new}",
+                quoted(other)
+            );
+            return Err(Error::new(ErrorCode::Usage, message));
+        }
+        let all = std::mem::take(skills).into_iter();
+        let (out, rest) = all.partition(|skill| names.iter().any(|name| is_called(skill, name)));
+        *skills = rest;
+        for Skill { name, from, .. } in out {
+            self.forget(&name);
+            let message = "you asked to leave it out. The next 'fleet share' offers it again";
+            left_alone.push(LeftAlone {
+                what: name.link_name().into(),
+                paths: from,
+                reason: Error::new(ErrorCode::NotApproved, message),
+            });
+        }
+        Ok(())
     }
 
     /// What has to be pinned for these skills. Fleet cannot use a configuration with a skill

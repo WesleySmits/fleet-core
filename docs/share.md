@@ -1,7 +1,7 @@
 # Share the skills that you have already
 
 ```sh
-fleet share [--yes CODE] [--config PATH] [--json]
+fleet share [--without NAME]... [--yes CODE] [--config PATH] [--json]
 ```
 
 Begin here. Fleet looks which AI tools are on this computer and which skills they have, shows you that, and asks one question. After your `yes` every tool has all of those skills, and you have [a configuration](configuration.md) without writing one. Run the same command again whenever you have a new skill.
@@ -51,7 +51,8 @@ A skill is a folder with a `SKILL.md` in it, or a link to such a folder. A name 
 - **Names that differ only in upper and lower case,** such as `Review` and `review`, are left alone, all of them. Many disks see one name there.
 - **A link to another place,** for example to a repository, is followed once. Fleet copies what is there and the list shows that place, also if it is somewhere in the folder of a tool. Only a link to a skill that is shared itself, under the same name, is not worth a line. From then on edits there do not count any more: the tools have the copy. The place itself stays as it is.
 - **A folder that is a source of your configuration** is left alone, as [`sync --same`](sync.md#take-over-what-is-exactly-the-same) does. So is a tool that reads its skills from the folder where Fleet keeps the copies.
-- **Every other skill goes to every tool.** You cannot choose them one by one. To take one out later, [remove it](sync.md#remove-a-skill).
+- **Every other skill goes to every tool.**
+- **Leave one out** with `--without NAME`, for example because there is a password in it. You can give that more than once. It stays where it is and stands under "Left alone". Fleet does not remember it: without the option, the next `fleet share` offers it again. A name that is not that of a new skill is an error, which says which ones are new. To take out a skill that is shared already, [remove it](sync.md#remove-a-skill).
 
 It starts nothing that is in a skill.
 

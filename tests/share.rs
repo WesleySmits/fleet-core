@@ -796,6 +796,77 @@ fn only_what_is_copied_is_counted() {
     home.shared();
 }
 
+#[test]
+fn a_skill_that_somebody_does_not_want_to_share_stays_where_it_is() {
+    let home = Home::full();
+    let was = snapshot(&home.at(".claude/skills/draw"));
+    let (list, all) = home.list();
+    assert!(list.contains("\n  alice-b/draw: from claude"), "{list}");
+    let out = home.fleet(&["share", "--json", "--without", "draw"]);
+    let (list, code) = (stderr(&out), code_in(&out));
+    assert!(!list.contains("alice-b/draw"), "{list}");
+    let line = "\n  draw: you asked to leave it out. The next 'fleet share' offers it again\n    \
+                \"~/.claude/skills/draw\"\n";
+    assert!(list.contains(line), "{list}");
+
+    // A yes is for the whole list, so not with another choice.
+    let before = home.all();
+    for args in [
+        &["share", "--json", "--yes", &code][..],
+        &["share", "--json", "--yes", &all, "--without", "draw"],
+        &[
+            "share",
+            "--json",
+            "--yes",
+            &code,
+            "--without",
+            "draw",
+            "--without",
+            "notes",
+        ],
+    ] {
+        assert_eq!(error(&home.fleet(args)).code, ErrorCode::NotApproved);
+    }
+    // This one is left alone already, and nobody has the other.
+    for name in ["deploy", "nobody"] {
+        let out = home.fleet(&["share", "--json", "--without", name]);
+        assert_eq!(out.status.code(), Some(2));
+        let message = error(&out).to_string();
+        assert!(
+            message.contains(name) && message.contains("draw, notes, review"),
+            "{message}"
+        );
+    }
+    same(&home.all(), &before);
+
+    // With the full name too, and with more than one.
+    let args = [
+        "share",
+        "--json",
+        "--without",
+        "draw",
+        "--without",
+        "alice-b/review",
+    ];
+    let code = code_in(&home.fleet(&args));
+    let (exit, shared) = read(&home.fleet(&[&args[..], &["--yes", &code]].concat()));
+    let alone = ["deploy", "draw", "review"];
+    let names: Vec<_> = left(&shared).into_iter().map(|(name, _)| name).collect();
+    assert_eq!((exit, &names[..]), (Some(0), &alone[..]));
+    assert_eq!(home.placed(CLAUDE), ["notes"]);
+    assert_eq!(snapshot(&home.at(".claude/skills/draw")), was);
+    for name in ["draw", "review"] {
+        assert!(!home.config().contains(name));
+        assert!(!home.at(".config/fleet/skills").join(name).exists());
+    }
+
+    // Nothing remembers it.
+    let (_, shared) = read(&home.fleet(&args));
+    assert_eq!((shared.skills.len(), shared.sync), (0, None));
+    home.shared();
+    assert_eq!(home.placed(CODEX), ["draw", "notes", "review"]);
+}
+
 /// Many disks see one name there.
 #[test]
 fn names_that_differ_only_in_case_are_all_left_alone() {

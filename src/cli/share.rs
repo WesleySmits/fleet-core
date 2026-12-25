@@ -23,13 +23,17 @@ const WHAT: &str = "share this";
 /// `fleet share`. It looks what the AI tools here have, asks once, writes that in the
 /// configuration, and then does what `fleet sync --same` does.
 pub fn run(mut args: lexopt::Parser) -> Result<Reply, Error> {
-    let (mut option, mut yes) = (None, None);
+    let (mut option, mut yes, mut without) = (None, None, Vec::new());
     while let Some(arg) = args.next().map_err(usage)? {
         match arg {
             Arg::Long("config") => once(&mut option, "--config", args.value().map_err(usage)?)?,
             Arg::Long("yes") => {
                 let code = args.value().map_err(usage)?;
                 once(&mut yes, "--yes", code.parse().map_err(usage)?)?;
+            }
+            Arg::Long("without") => {
+                let name = args.value().map_err(usage)?;
+                without.push(name.string().map_err(usage)?);
             }
             other => return Err(usage(other.unexpected())),
         }
@@ -39,6 +43,7 @@ pub fn run(mut args: lexopt::Parser) -> Result<Reply, Error> {
         root: &root,
         location: &config::locate(option)?,
         env: &|name| var_os(name),
+        without: &without,
     };
     let found = match look(&here)? {
         Look::Broken(checked) => {
