@@ -33,8 +33,12 @@ use crate::store::Store;
 
 pub use find::{Category, WayBack};
 pub use item::{Suggestion, Suggestions};
-pub(crate) use system::open_exactly;
+#[cfg(target_os = "linux")]
+pub(crate) use system::{DELETES_ON, mount_of};
+pub(crate) use system::{is_mount, open_exactly};
 pub use volumes::Volume;
+#[cfg(target_os = "linux")]
+pub(crate) use volumes::{Mount, mounts, paths_of, places_of};
 
 /// What to show.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

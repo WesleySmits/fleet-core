@@ -1,6 +1,9 @@
 //! `fleet disk clean` deletes for good, so each test looks at everything that has to
 //! stay too. All of it happens in folders and on disks that the test made.
-#![cfg(target_os = "macos")]
+//!
+//! On Linux nobody can say that something came into its folder before now. So there Fleet
+//! has to think that it is a day later, and only a program for tests can.
+#![cfg(any(target_os = "macos", feature = "crash-test"))]
 
 #[path = "support/image.rs"]
 mod image;
@@ -23,7 +26,6 @@ mod terminal;
 mod world;
 
 use std::collections::BTreeMap;
-use std::ffi::{CString, c_void};
 use std::fs::{self, File};
 use std::os::unix::ffi::OsStrExt as _;
 use std::os::unix::fs::{MetadataExt as _, symlink};
@@ -45,6 +47,17 @@ use world::*;
 
 const HOUR: i64 = 3600;
 
+/// Elsewhere all of this would only prove that Fleet refuses it.
+#[cfg(target_os = "linux")]
+#[test]
+fn these_tests_are_on_the_kind_of_disk_that_they_are_about() {
+    let kind = run(
+        "/usr/bin/stat",
+        &["-f", "-c", "%T", text(&World::new().path(""))],
+    );
+    assert_eq!(kind, b"ext2/ext3\n", "TMPDIR has to be on ext4");
+}
+
 /// What a script of the route starts. A normal run of the tests has no job.
 #[test]
 fn other_process() {
@@ -62,14 +75,23 @@ fn text(path: &Path) -> &str {
 
 /// As if this file or folder, with everything in it, came here two hours ago.
 fn age(path: &Path) {
+    #[cfg(target_os = "linux")]
+    fleet::crash::DAYS_LATER.store(1, std::sync::atomic::Ordering::Relaxed);
     if path.is_dir() && !path.is_symlink() {
         for entry in fs::read_dir(path).unwrap() {
             age(&entry.unwrap().path());
         }
     }
-    let now = fleet::measure::clock() as i64 / 1000;
+    #[allow(unused_variables)]
+    let old = written(path, 2 * HOUR);
+    #[cfg(target_os = "macos")]
+    added(path, old);
+}
+
+/// Somebody wrote it so many seconds ago, on the clock of Fleet.
+fn written(path: &Path, seconds: i64) -> Timespec {
     let old = Timespec {
-        tv_sec: now - 2 * HOUR,
+        tv_sec: fleet::measure::clock() as i64 / 1000 - seconds,
         tv_nsec: 0,
     };
     let times = Timestamps {
@@ -77,6 +99,12 @@ fn age(path: &Path) {
         last_modification: old,
     };
     utimensat(CWD, path, &times, AtFlags::SYMLINK_NOFOLLOW).unwrap();
+    old
+}
+
+/// Says that it came into its folder at this moment.
+#[cfg(target_os = "macos")]
+fn added(path: &Path, old: Timespec) {
     let mut wanted = libc::attrlist {
         bitmapcount: libc::ATTR_BIT_MAP_COUNT,
         reserved: 0,
@@ -86,14 +114,14 @@ fn age(path: &Path) {
         fileattr: 0,
         forkattr: 0,
     };
-    let name = CString::new(path.as_os_str().as_bytes()).unwrap();
+    let name = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
     let mut time = [old.tv_sec, 0];
     // SAFETY: the name ends with a zero byte, and the call only reads both others.
     #[allow(unsafe_code)]
     let result = unsafe {
         libc::setattrlist(
             name.as_ptr(),
-            (&raw mut wanted).cast::<c_void>(),
+            (&raw mut wanted).cast::<std::ffi::c_void>(),
             time.as_mut_ptr().cast(),
             size_of_val(&time),
             libc::FSOPT_NOFOLLOW,
@@ -127,11 +155,46 @@ fn installed(project: &Path) -> PathBuf {
     modules
 }
 
+/// Keeps it from being changed or deleted. On Linux only root can.
+fn lock(path: &Path) {
+    match cfg!(target_os = "macos") {
+        true => run("/usr/bin/chflags", &["uchg", text(path)]),
+        false => run(
+            "/usr/bin/sudo",
+            &["-n", "/usr/bin/chattr", "+i", text(path)],
+        ),
+    };
+}
+
 /// Otherwise nothing can take this folder away after the test.
 fn unlock(folder: &Path) {
-    let mut unlock = Command::new("/usr/bin/chflags");
+    let args = match cfg!(target_os = "macos") {
+        true => &["/usr/bin/chflags", "-R", "nouchg", text(folder)][..],
+        false => &[
+            "/usr/bin/sudo",
+            "-n",
+            "/usr/bin/chattr",
+            "-R",
+            "-f",
+            "-ia",
+            text(folder),
+        ],
+    };
     // It says so if it may not read something, and that has no lock.
-    let _ = unlock.args(["-R", "nouchg", text(folder)]).output();
+    let _ = Command::new(args[0]).args(&args[1..]).output();
+}
+
+/// Gives somebody else a right that is not in its mode.
+fn give_right(path: &Path) {
+    match cfg!(target_os = "macos") {
+        true => run("/bin/chmod", &["+a", "everyone deny delete", text(path)]),
+        false => run("/usr/bin/setfacl", &["-m", "u:nobody:r", text(path)]),
+    };
+}
+
+/// What Fleet says can differ between the systems, with `|` in between.
+fn says(error: &str, reasons: &str) -> bool {
+    reasons.split('|').any(|reason| error.contains(reason))
 }
 
 /// Everything in this folder but what Fleet keeps, what is in `gone` and how old
@@ -276,7 +339,11 @@ fn a_folder_is_shown_by_its_real_path() {
     let home = world.path("private");
     let target = built(&home.join("code/app"));
     symlink(home.join("code"), home.join("short")).unwrap();
-    let other = home.join("SHORT/App/TARGET/");
+    let other = home.join(match cfg!(target_os = "macos") {
+        true => "SHORT/App/TARGET/",
+        // There these are other names.
+        false => "short/app/target/",
+    });
     let out = world.fleet(&clean(&[&other], &["--dry-run", "--json"]));
     let plan = planned(&out).operation.unwrap().body;
     let [Task::CleanFolder(task)] = &plan.steps[..] else {
@@ -303,7 +370,7 @@ fn is_refused_as(mut command: Command, code: ErrorCode, reason: &str) {
     };
     let error = refused.error.to_string();
     assert_eq!(refused.error.code, code, "{error}");
-    assert!(error.contains(reason), "{reason:?} is not in {error:?}");
+    assert!(says(&error, reason), "{reason:?} is not in {error:?}");
     assert_eq!(out.status.code(), Some(code.exit_code().into()));
 }
 
@@ -367,12 +434,16 @@ fn one_thing_in_it_can_be_enough_to_leave_all_of_it() {
         let before = kept(&home, &[]);
         is_refused(&world, &modules, code, reason);
         let after = kept(&home, &[]);
-        unlock(&modules);
+        unlock(modules.parent().unwrap());
         assert_eq!(after, before, "{reason}");
     };
     // Written just now, or old and only brought here just now.
-    let new = |path: &Path| write(&path.join("a/new"), 10);
+    let new = |path: &Path| {
+        write(&path.join("a/new"), 10);
+        written(&path.join("a/new"), 0);
+    };
     refused(Busy, "10 minutes ago", &new);
+    #[cfg(target_os = "macos")]
     refused(Busy, "10 minutes ago", &|path| {
         let from = path.parent().unwrap().join("old");
         write(&from, 10);
@@ -380,14 +451,31 @@ fn one_thing_in_it_can_be_enough_to_leave_all_of_it() {
         fs::rename(from, path.join("a/old")).unwrap();
     });
     refused(NotPermitted, "is locked", &|path| {
-        run(
-            "/usr/bin/chflags",
-            &["uchg", text(&path.join("a/index.js"))],
-        );
+        lock(&path.join("a/index.js"));
     });
     refused(NotPermitted, "special access rights", &|path| {
-        let file = path.join("a/index.js");
-        run("/bin/chmod", &["+a", "everyone deny delete", text(&file)]);
+        give_right(&path.join("a/index.js"));
+    });
+    #[cfg(target_os = "linux")]
+    for (path, code, reason) in [
+        ("a/index.js", NotPermitted, "is locked"),
+        ("..", NotPermitted, "may not delete this folder"),
+    ] {
+        // Then nothing can go, but something can still come.
+        refused(code, reason, &|modules| {
+            let path = modules.join(path);
+            let args = ["-n", "/usr/bin/chattr", "+a", text(&path)];
+            run("/usr/bin/sudo", &args);
+        });
+    }
+    #[cfg(target_os = "linux")]
+    refused(NotPermitted, "special access rights", &|path| {
+        // For what comes in it from now on.
+        let folder = path.join("a");
+        run(
+            "/usr/bin/setfacl",
+            &["-d", "-m", "u:nobody:r", text(&folder)],
+        );
     });
     refused(Unreadable, "may not read", &|path| {
         chmod(&path.join("a"), 0o000);
@@ -420,7 +508,7 @@ fn another_disk_is_never_a_part_of_it() {
     age(&modules);
     let image = Image::new(&world, &inside);
     write(&inside.join("photo"), 10);
-    is_refused(&world, &modules, NotPermitted, "another disk is mounted");
+    is_refused(&world, &modules, NotPermitted, "something is mounted");
     assert!(inside.join("photo").exists());
     drop(image);
     // The disk itself, with everything that packages have.
@@ -428,7 +516,12 @@ fn another_disk_is_never_a_part_of_it() {
     fs::create_dir_all(&at).unwrap();
     let _image = Image::attach(&world, &at);
     installed(&world.path("private/code/disk"));
-    is_refused(&world, &at, NotPermitted, "where a disk begins");
+    is_refused(
+        &world,
+        &at,
+        NotPermitted,
+        "where a disk begins|something is mounted there",
+    );
 }
 
 #[test]
@@ -436,12 +529,30 @@ fn a_disk_that_works_in_another_way_is_left_alone() {
     let world = World::new();
     let at = world.path("private/disk");
     fs::create_dir(&at).unwrap();
-    let _image = Image::of_kind(&world, &at, "HFS+");
+    let (kind, only) = match cfg!(target_os = "macos") {
+        true => ("HFS+", "only on APFS"),
+        false => ("tmpfs", "only on ext4"),
+    };
+    let _image = Image::of_kind(&world, &at, kind);
     let target = at.join("app/target");
     write(&at.join("app/Cargo.toml"), 10);
     write(&target.join("CACHEDIR.TAG"), 10);
-    is_refused(&world, &target, ErrorCode::WrongTarget, "only on APFS");
+    is_refused(&world, &target, ErrorCode::WrongTarget, only);
     assert!(target.join("CACHEDIR.TAG").exists());
+}
+
+/// Without the moment at which a file was made, nobody knows it from one with its number.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_disk_that_does_not_tell_when_a_file_was_made_is_left_alone() {
+    let world = World::new();
+    let at = world.path("private/disk");
+    fs::create_dir(&at).unwrap();
+    let _image = Image::old(&world, &at);
+    let target = built(&at.join("app"));
+    let reason = "does not tell enough about each file";
+    is_refused(&world, &target, ErrorCode::NotPermitted, reason);
+    assert!(target.join("debug/deps/lib").exists());
 }
 
 /// What is behind a link is not a part of the folder, so it says nothing about it.
@@ -501,7 +612,11 @@ fn what_git_keeps_stays() {
     );
     let entry = format!("100644,{blob},Code/SITE/Node_Modules/a/index.js");
     git(&home, &["update-index", "--add", "--cacheinfo", &entry]);
-    refused(NotPermitted, "keeps something in it");
+    match cfg!(target_os = "macos") {
+        true => refused(NotPermitted, "keeps something in it"),
+        // There it is really another folder.
+        false => assert!(is_planned()),
+    }
     fs::remove_dir_all(home.join(".git")).unwrap();
     fs::rename(home.join("aside"), site.join(".git")).unwrap();
     // Its names can be about another folder than the one around it.
@@ -613,27 +728,37 @@ fn if_one_folder_is_refused_all_of_them_stay() {
 type Act = (&'static str, fn(&World, &Path));
 
 const ACTS: [Act; 14] = [
-    ("another folder came in its place", |_, target| {
-        let aside = target.with_file_name("aside");
-        fs::rename(target, &aside).unwrap();
-        run("/bin/cp", &["-Rp", text(&aside), text(target)]);
-        age(target);
-    }),
-    ("something else is there now", |_, target| {
+    (
+        "another folder came in its place|something else",
+        |_, target| {
+            let aside = target.with_file_name("aside");
+            fs::rename(target, &aside).unwrap();
+            run("/bin/cp", &["-Rp", text(&aside), text(target)]);
+            age(target);
+        },
+    ),
+    // On Linux it can have the same number.
+    ("something else is there now|in it changed", |_, target| {
         fs::remove_dir_all(target).unwrap();
         built(target.parent().unwrap());
     }),
-    ("a link or something else", |_, target| {
-        let aside = target.with_file_name("aside");
-        fs::rename(target, &aside).unwrap();
-        symlink(aside, target).unwrap();
-    }),
-    ("a link or something else", |world, _| {
-        let code = world.path("private/code");
-        fs::rename(&code, world.path("private/aside")).unwrap();
-        symlink("aside", code).unwrap();
-    }),
-    ("it is not there", |world, _| {
+    (
+        "a link or something else|something else is there now",
+        |_, target| {
+            let aside = target.with_file_name("aside");
+            fs::rename(target, &aside).unwrap();
+            symlink(aside, target).unwrap();
+        },
+    ),
+    (
+        "a link or something else|something else is there now",
+        |world, _| {
+            let code = world.path("private/code");
+            fs::rename(&code, world.path("private/aside")).unwrap();
+            symlink("aside", code).unwrap();
+        },
+    ),
+    ("it is not there|it is not at its path", |world, _| {
         let code = world.path("private/code");
         fs::rename(&code, world.path("private/aside")).unwrap();
     }),
@@ -651,6 +776,7 @@ const ACTS: [Act; 14] = [
     }),
     ("changed less than 10 minutes ago", |_, target| {
         fs::write(target.join("debug/deps/lib"), "new").unwrap();
+        written(&target.join("debug/deps/lib"), 0);
     }),
     ("whether it can be missed", |_, target| {
         fs::remove_file(target.with_file_name("Cargo.toml")).unwrap();
@@ -665,7 +791,7 @@ const ACTS: [Act; 14] = [
         git(project, &["add", "--force", "target/debug/deps/lib"]);
     }),
     ("something in it is locked", |_, target| {
-        run("/usr/bin/chflags", &["uchg", text(&target.join("debug"))]);
+        lock(&target.join("debug"));
     }),
     ("something in it changed", |world, target| {
         fs::hard_link(target.join("debug/deps/lib"), world.path("private/kept")).unwrap();
@@ -688,7 +814,7 @@ fn what_changes_before_the_yes_stops_it() {
         unlock(&home);
         let (state, error) = ended(&done);
         assert_eq!(state, StepState::Blocked, "{reason}: {error}");
-        assert!(error.contains(reason), "{reason:?} is not in {error:?}");
+        assert!(says(&error, reason), "{reason:?} is not in {error:?}");
         assert_eq!(after, before, "{reason}");
     });
 }
@@ -720,20 +846,128 @@ fn a_disk_or_a_build_that_comes_before_the_yes_stops_it_too() {
     let terminal = started();
     let image = Image::new(&world, &target.join("disk"));
     write(&target.join("disk/photo"), 10);
-    is_blocked(terminal, "another disk is mounted");
+    is_blocked(terminal, "something is mounted");
     assert!(target.join("disk/photo").exists());
     drop(image);
-    // Somebody else did it already, which is what this was for.
+    // Somebody else did it already, which is what this was for. Linux cannot tell.
     let terminal = started();
     fs::remove_dir_all(&target).unwrap();
     terminal.answer("yes\n");
-    assert_eq!(ended(&terminal.end()).0, StepState::Already);
+    let (state, error) = ended(&terminal.end());
+    match cfg!(target_os = "macos") {
+        true => assert_eq!(state, StepState::Already),
+        false => {
+            assert_eq!(state, StepState::Blocked);
+            assert!(error.contains("cannot tell whether it was deleted or moved"));
+        }
+    }
+}
+
+/// One folder can be at two places on Linux, also on the same disk.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_folder_that_is_mounted_at_two_places_is_left_alone() {
+    use ErrorCode::*;
+    let world = World::new();
+    let home = world.path("private");
+    let modules = installed(&home.join("code/site"));
+    let photos = home.join("photos");
+    write(&photos.join("photo"), 10);
+    let (inside, over) = (modules.join("a/photos"), modules.join("a/index.js"));
+    fs::create_dir(&inside).unwrap();
+    age(&modules);
+    let refused = |path: &Path, reason| is_refused(&world, path, NotPermitted, reason);
+
+    // Something else in it, as a folder and as one file.
+    let bind = Image::bind(&photos, &inside);
+    refused(&modules, "something is mounted in it");
+    drop(bind);
+    let bind = Image::bind(&photos.join("photo"), &over);
+    refused(&modules, "something is mounted in it");
+    drop(bind);
+    // A part of it, or all of it, at another place.
+    let other = home.join("other");
+    fs::create_dir(&other).unwrap();
+    let project = home.join("code/site");
+    for part in [&modules.join("a"), &modules, &project, &home.join("code")] {
+        let bind = Image::bind(part, &other);
+        refused(&modules, "it is also mounted at");
+        drop(bind);
+    }
+    // The way to it leads over another place.
+    let bind = Image::bind(&home.join("code"), &other);
+    refused(&other.join("site/node_modules"), "at a second place");
+    drop(bind);
+    // It is over itself.
+    let bind = Image::bind(&modules, &modules);
+    refused(&modules, "something is mounted there");
+    drop(bind);
+    assert!(photos.join("photo").exists());
+
+    // The same between the plan and the `yes`.
+    for (folder, at) in [(&photos, &inside), (&project, &other)] {
+        let terminal = Terminal::start(world.command(&clean(&[&modules], &["--json"])));
+        assert!(terminal.wait());
+        let bind = Image::bind(folder, at);
+        terminal.answer("yes\n");
+        let (state, error) = ended(&terminal.end());
+        assert_eq!(state, StepState::Blocked, "{error}");
+        drop(bind);
+        assert!(photos.join("photo").exists() && over.exists());
+    }
+    assert_eq!(report(&cleaned(&world, &[&modules])).outcome, Outcome::Done);
+    assert!(photos.join("photo").exists() && !modules.exists());
+}
+
+/// Then every folder on it has two paths.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_disk_that_is_mounted_twice_is_left_alone() {
+    let world = World::new();
+    let [one, two] = ["private/one", "private/two"].map(|name| {
+        let at = world.path(name);
+        fs::create_dir(&at).unwrap();
+        at
+    });
+    let _first = Image::new(&world, &one);
+    let target = built(&one.join("app"));
+    let second = Image::attach(&world, &two);
+    assert!(two.join("app/target/debug/deps/lib").exists());
+    for folder in [&target, &two.join("app/target")] {
+        let reason = "it is also mounted at";
+        is_refused(&world, folder, ErrorCode::NotPermitted, reason);
+    }
+    drop(second);
+    assert_eq!(report(&cleaned(&world, &[&target])).outcome, Outcome::Done);
+    assert!(!target.exists());
+}
+
+/// A program can set the time of a file, but not the moment at which it did that.
+#[cfg(target_os = "linux")]
+#[test]
+fn what_only_looks_old_is_new_on_linux() {
+    let world = World::new();
+    let modules = installed(&world.path("private/code/site"));
+    for file in [".package-lock.json", "a/index.js"] {
+        written(&modules.join(file), 9 * 24 * HOUR);
+    }
+    let mut now = world.command(&clean(&[&modules], &["--json"]));
+    now.env("FLEET_DAYS_LATER", "0");
+    is_refused_as(now, ErrorCode::Busy, "10 minutes ago");
+    assert!(modules.exists());
+}
+
+/// Two computers. On Linux the clock of both is ahead, as in [`age`].
+fn two() -> Two {
+    #[cfg(target_os = "linux")]
+    fleet::crash::DAYS_LATER.store(1, std::sync::atomic::Ordering::Relaxed);
+    Two::new()
 }
 
 /// The folder is on the other computer, which makes its own plan each time.
 #[test]
 fn a_yes_that_is_passed_on_is_for_what_was_there_then() {
-    let two = Two::new();
+    let two = two();
     two.pair();
     let there = built(&two.laptop.path("private/code/app"));
     let home = two.laptop.path("private");
@@ -806,7 +1040,7 @@ fn a_yes_that_is_passed_on_is_for_what_was_there_then() {
 /// The other computer decides whether this may be asked for, and does all of the work.
 #[test]
 fn another_computer_deletes_its_own_folder_if_its_owner_allows_that() {
-    let two = Two::new();
+    let two = two();
     two.pair();
     let here = built(&two.desk.path("private/code/app"));
     let there = built(&two.laptop.path("private/code/app"));
@@ -844,7 +1078,7 @@ fn another_computer_deletes_its_own_folder_if_its_owner_allows_that() {
 /// What was approved goes on there. Who asked for it finds out later how it ended.
 #[test]
 fn a_lost_connection_does_not_leave_half_of_it() {
-    let two = Two::new();
+    let two = two();
     two.pair();
     let there = built(&two.laptop.path("private/code/app"));
     let many = there.join("debug/many");
@@ -1028,6 +1262,14 @@ mod crash_test {
             match state {
                 StepState::Done => assert!(!target.exists() && made == 0, "{name} {at}"),
                 StepState::Failed => assert!(error.contains("so Fleet stopped"), "{error}"),
+                // Linux cannot find it at another place.
+                StepState::Unknown if cfg!(target_os = "linux") => {
+                    assert!(
+                        error.contains("a folder was moved, so Fleet stopped"),
+                        "{error}"
+                    );
+                    assert!(error.contains("it is not at its path any more"), "{error}");
+                }
                 other => panic!("{name} {at}: {other:?} {error}"),
             }
         });
@@ -1074,6 +1316,10 @@ mod crash_test {
                             assert!(error.unwrap().contains("the same command does the rest"));
                         }
                         StepState::Blocked | StepState::Waiting => assert_eq!(left, all),
+                        StepState::Unknown if cfg!(target_os = "linux") => {
+                            assert_eq!(left, 0);
+                            assert!(error.unwrap().contains("deleted or moved"));
+                        }
                         other => panic!("{at}: {other:?} {error:?}"),
                     }
                 }
@@ -1175,7 +1421,143 @@ mod crash_test {
                 over_open.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             }
         });
-        assert!(over_open.into_inner() > 0);
+        // Linux still sees what is below it, and finds the disk when that is empty.
+        assert_eq!(over_open.into_inner() > 0, cfg!(target_os = "macos"));
+    }
+
+    /// The last look at the mounts is directly before the first thing goes.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_second_place_that_comes_just_before_the_deletion_stops_it() {
+        let pauses = || [("FLEET_PAUSE_AT", "1-".to_owned())];
+        let (world, target) = start();
+        let terminal = quickly(command(&world, &target), &pauses());
+        let mut before = 0;
+        while terminal.pause().unwrap() != POINT {
+            before += 1;
+            terminal.answer("\n");
+        }
+        drop(terminal);
+
+        let (world, target) = start();
+        let place = world.path("private/place");
+        fs::create_dir(&place).unwrap();
+        let all = kept(&target, &[]);
+        let terminal = quickly(command(&world, &target), &pauses());
+        for at in 1..=before {
+            assert_ne!(terminal.pause().unwrap(), POINT);
+            if at < before {
+                terminal.answer("\n");
+            }
+        }
+        let _bind = Image::bind(target.parent().unwrap(), &place);
+        terminal.answer("\n");
+        while terminal.pause().is_some() {
+            terminal.answer("\n");
+        }
+        let (state, error) = ended(&terminal.end());
+        assert_eq!(state, StepState::Failed, "{error}");
+        assert!(error.contains("it is also mounted at"), "{error}");
+        assert_eq!(kept(&target, &[]), all);
+    }
+
+    /// ext4 gives the number of what is gone to what comes next.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_new_folder_with_an_old_number_stays() {
+        let numbers: Vec<usize> = (1..=9).collect();
+        let same = std::sync::atomic::AtomicUsize::new(0);
+        each(&numbers, |&at| {
+            let (world, target) = start();
+            let deps = target.join("debug/deps");
+            let is_there = std::cell::Cell::new(false);
+            let done = disturbed(&world, &target, at, || {
+                let Ok(before) = deps.metadata() else { return };
+                fs::remove_dir_all(&deps).unwrap();
+                // Next to it, because ext4 keeps what is in one folder together.
+                let others: Vec<_> = (0..500)
+                    .map(|number| target.join(format!("debug/{number}")))
+                    .collect();
+                for new in &others {
+                    fs::create_dir(new).unwrap();
+                    if new.metadata().unwrap().ino() == before.ino() {
+                        same.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        fs::rename(new, &deps).unwrap();
+                        break;
+                    }
+                }
+                for new in &others {
+                    let _ = fs::remove_dir(new);
+                }
+                // Something else on this disk can have the number now.
+                fs::create_dir_all(&deps).unwrap();
+                new(deps.join("lib"));
+                is_there.set(true);
+            });
+            let (state, error) = ended(&done.unwrap());
+            println!("{at}: {state:?} {error}");
+            if is_there.get() {
+                assert_eq!(state, StepState::Failed, "{at}: {error}");
+                assert_eq!(fs::read(deps.join("lib")).unwrap(), NEW.as_bytes());
+            }
+        });
+        assert!(same.into_inner() > 0, "no number was used again");
+    }
+
+    /// The same with a file of two names. Nobody wrote in the old one or the new one after
+    /// it was made, so of each the two moments are the same.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_new_file_with_an_old_number_stays() {
+        let numbers: Vec<usize> = (1..=11).collect();
+        let same = std::sync::atomic::AtomicUsize::new(0);
+        each(&numbers, |&at| {
+            let (world, target) = start();
+            let names = ["debug/deps/pair", "debug/pair"].map(|name| target.join(name));
+            let make = |[one, two]: &[PathBuf; 2]| {
+                fs::File::create(one).unwrap();
+                fs::hard_link(one, two).unwrap();
+            };
+            make(&names);
+            let is_there = std::cell::Cell::new(false);
+            let done = disturbed(&world, &target, at, || {
+                // Later one of the names is gone, and then it was not this one that came.
+                let Ok(before) = names[0].metadata() else {
+                    return;
+                };
+                if before.nlink() != 2 {
+                    return;
+                }
+                let others = world.path("private/others");
+                fs::create_dir(&others).unwrap();
+                for name in &names {
+                    fs::remove_file(name).unwrap();
+                }
+                for number in 0..2000 {
+                    let new = others.join(number.to_string());
+                    fs::File::create(&new).unwrap();
+                    if new.metadata().unwrap().ino() == before.ino() {
+                        same.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        for name in &names {
+                            fs::hard_link(&new, name).unwrap();
+                        }
+                        fs::remove_file(&new).unwrap();
+                        is_there.set(true);
+                        return;
+                    }
+                }
+                // Something else on this disk has the number now.
+                make(&names);
+                is_there.set(true);
+            });
+            let (state, error) = ended(&done.unwrap());
+            println!("{at}: {state:?} {error}");
+            if is_there.get() {
+                assert_eq!(state, StepState::Failed, "{at}: {error}");
+                assert!(names.iter().all(|name| name.exists()), "{at}: {error}");
+            }
+        });
+        assert!(same.into_inner() > 0, "no number was used again");
     }
 
     #[test]
@@ -1220,7 +1602,7 @@ mod crash_test {
     /// The program on the other computer is killed, not the connection.
     #[test]
     fn a_worker_that_is_killed_halfway_leaves_what_can_be_finished() {
-        let two = Two::new();
+        let two = two();
         two.pair();
         let target = built(&two.laptop.path("private/code/app"));
         let home = two.laptop.path("private");

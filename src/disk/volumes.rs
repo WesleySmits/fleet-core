@@ -1,5 +1,8 @@
 //! The disks, as the system itself counts them.
 
+#[cfg(any(target_os = "linux", test))]
+use std::path::{Path, PathBuf};
+
 use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, ErrorCode};
@@ -48,6 +51,20 @@ pub struct Disk {
     pub is_read_only: bool,
     /// Where it is mounted.
     pub path: String,
+    /// Why Fleet cannot be certain what it deletes in this folder.
+    pub doubt: Option<String>,
+}
+
+/// Where a folder is that was seen before.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Whereabouts {
+    There,
+    /// It is not on its disk any more.
+    Gone,
+    /// It is not at its path any more, and this system cannot tell whether somebody
+    /// deleted it or moved it.
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
+    Unknown,
 }
 
 /// More than anybody has, and they fit in a message.
@@ -70,54 +87,115 @@ pub fn read(at: Millis) -> Source<Vec<Volume>> {
 
 /// A line of `/proc/self/mountinfo`.
 #[cfg(any(target_os = "linux", test))]
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Mount {
-    pub path: String,
+    pub id: u64,
+    /// Both parts of the number of the disk, as `8:1`.
+    pub device: String,
+    /// The folder on that disk which can be seen here. It is `/` for a whole disk.
+    pub root: PathBuf,
+    pub path: PathBuf,
     pub kind: String,
+    /// The device or whatever else it was mounted from.
+    pub from: String,
     pub is_read_only: bool,
+}
+
+/// Everything that is mounted, in the order in which that was done.
+#[cfg(any(target_os = "linux", test))]
+pub fn mounts(text: &[u8]) -> Vec<Mount> {
+    let mount = |line: &[u8]| {
+        let parts: Vec<_> = line.split(|byte| *byte == b' ').collect();
+        let [id, _, device, root, path, options, rest @ ..] = &parts[..] else {
+            return None;
+        };
+        // Any number of other fields can come before this sign.
+        let end = rest.iter().position(|part| *part == b"-")?;
+        let [kind, from, whole, ..] = rest[end + 1..] else {
+            return None;
+        };
+        let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+        let is_read_only = |options: &[u8]| options.split(|b| *b == b',').any(|one| one == b"ro");
+        Some(Mount {
+            id: text(id).parse().ok()?,
+            device: text(device),
+            root: unescaped(root),
+            path: unescaped(path),
+            kind: text(kind),
+            from: text(from),
+            is_read_only: is_read_only(options) || is_read_only(whole),
+        })
+    };
+    text.split(|byte| *byte == b'\n')
+        .filter_map(mount)
+        .collect()
 }
 
 /// The mounts that are on a disk of this computer, and always the root. Each disk
 /// counts once, at the place where it was mounted first.
 #[cfg(any(target_os = "linux", test))]
-pub fn mounted(text: &str) -> Vec<Mount> {
+pub fn mounted(text: &[u8]) -> Vec<Mount> {
     let mut devices = std::collections::BTreeSet::new();
-    let mut mount = |line: &str| {
-        let (left, right) = line.split_once(" - ")?;
-        let left: Vec<_> = left.split(' ').collect();
-        let [_, _, device, _, path, options, ..] = left[..] else {
-            return None;
-        };
-        let mut right = right.split(' ');
-        let (kind, from) = (right.next()?, right.next()?);
+    let mut all = mounts(text);
+    all.retain(|one| {
         // A loop device is a file on another disk, such as each program of snap.
-        let is_disk = from.starts_with("/dev/") && !from.starts_with("/dev/loop")
-            || matches!(kind, "zfs" | "btrfs");
-        if !(is_disk || path == "/") || !devices.insert(device.to_owned()) {
-            return None;
-        }
-        Some(Mount {
-            path: unescaped(path),
-            kind: kind.into(),
-            is_read_only: options.split(',').any(|option| option == "ro"),
-        })
-    };
-    text.lines().filter_map(&mut mount).collect()
+        let is_disk = one.from.starts_with("/dev/") && !one.from.starts_with("/dev/loop")
+            || matches!(&*one.kind, "zfs" | "btrfs");
+        (is_disk || one.path == Path::new("/")) && devices.insert(one.device.clone())
+    });
+    all
 }
 
-/// A space in a path is `\040` there.
+/// Every place where a program that has these mounts sees what is at this place on this
+/// disk. One folder can be mounted at more places.
 #[cfg(any(target_os = "linux", test))]
-fn unescaped(path: &str) -> String {
-    let mut text = path.to_owned();
-    for (code, character) in [
-        ("\\040", " "),
-        ("\\011", "\t"),
-        ("\\012", "\n"),
-        ("\\134", "\\"),
-    ] {
-        text = text.replace(code, character);
+pub fn paths_of<'a>(
+    mounts: &'a [Mount],
+    device: &'a str,
+    inner: &'a Path,
+) -> impl Iterator<Item = PathBuf> + 'a {
+    let on_it = mounts.iter().filter(move |one| one.device == device);
+    on_it.filter_map(move |one| Some(one.path.join(inner.strip_prefix(&one.root).ok()?)))
+}
+
+/// The other way around: where on which disk this path can be. More than one mount can
+/// be around it, and a later one can hide one that is deeper, so these are all of them.
+#[cfg(any(target_os = "linux", test))]
+pub fn places_of<'a>(
+    mounts: &'a [Mount],
+    path: &'a Path,
+) -> impl Iterator<Item = (&'a str, PathBuf)> + 'a {
+    mounts.iter().filter_map(move |one| {
+        let below = path.strip_prefix(&one.path).ok()?;
+        Some((&*one.device, one.root.join(below)))
+    })
+}
+
+/// A space in a path is `\040` there: the number of the character with three digits.
+#[cfg(any(target_os = "linux", test))]
+fn unescaped(path: &[u8]) -> PathBuf {
+    use std::os::unix::ffi::OsStringExt as _;
+
+    let (mut bytes, mut rest) = (Vec::with_capacity(path.len()), path);
+    while let [first, after @ ..] = rest {
+        rest = match rest {
+            [
+                b'\\',
+                a @ b'0'..=b'3',
+                b @ b'0'..=b'7',
+                c @ b'0'..=b'7',
+                after @ ..,
+            ] => {
+                bytes.push((a - b'0') * 64 + (b - b'0') * 8 + (c - b'0'));
+                after
+            }
+            _ => {
+                bytes.push(*first);
+                after
+            }
+        };
     }
-    text
+    std::ffi::OsString::from_vec(bytes).into()
 }
 
 #[cfg(test)]
@@ -136,13 +214,47 @@ mod tests {
 33 28 0:50 / /tank rw - zfs tank rw
 broken
 ";
-        let found = mounted(text);
-        let paths: Vec<_> = found.iter().map(|one| &*one.path).collect();
+        let found = mounted(text.as_bytes());
+        let paths: Vec<_> = found.iter().map(|one| one.path.to_str().unwrap()).collect();
         assert_eq!(paths, ["/", "/boot disk", "/tank"]);
         assert!(!found[0].is_read_only && found[1].is_read_only);
         // In a container the root is on no disk that it can see.
-        let found = mounted("1 0 0:99 / / rw - overlay overlay rw\n");
+        let found = mounted(b"1 0 0:99 / / rw - overlay overlay rw\n");
         assert_eq!((found.len(), &*found[0].kind), (1, "overlay"));
+    }
+
+    #[test]
+    fn a_folder_is_found_by_each_path_that_leads_to_it() {
+        let own = mounts(
+            b"\
+1 0 8:1 / / rw - ext4 /dev/sda1 rw
+2 1 8:2 / /home rw - ext4 /dev/sda2 rw
+3 1 8:2 /example/code /srv/code\\134\\043 rw - ext4 /dev/sda2 rw
+",
+        );
+        assert_eq!(own[2].path, Path::new("/srv/code\\#"));
+        // A container has its own list, in which the same folder has another name.
+        let other = mounts(
+            b"\
+7 0 0:50 / / rw - overlay overlay rw
+8 7 8:2 /example/code/one /work rw - ext4 /dev/sda2 rw
+",
+        );
+        let seen = |path: &str| -> Vec<_> {
+            let places: Vec<_> = places_of(&other, Path::new(path)).collect();
+            let known = places
+                .iter()
+                .flat_map(|(device, inner)| paths_of(&own, device, inner));
+            known.collect()
+        };
+        assert_eq!(
+            seen("/work/in"),
+            [
+                Path::new("/home/example/code/one/in"),
+                Path::new("/srv/code\\#/one/in")
+            ]
+        );
+        assert!(seen("/other").is_empty());
     }
 
     #[test]

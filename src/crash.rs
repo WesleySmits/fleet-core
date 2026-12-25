@@ -11,7 +11,7 @@
 compile_error!("the feature crash-test is for tests and must not be in a release");
 
 #[cfg(feature = "crash-test")]
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 /// Does nothing in the program that users get.
 #[cfg(not(feature = "crash-test"))]
@@ -50,9 +50,18 @@ pub fn fast_measure() -> bool {
 /// just now, and some of what Fleet does needs something that was left alone for days.
 #[cfg(feature = "crash-test")]
 pub fn later_ms() -> u64 {
+    days_later() * 24 * 60 * 60 * 1000
+}
+
+/// The same for the process of a test, which passes it on.
+#[cfg(feature = "crash-test")]
+pub static DAYS_LATER: AtomicU64 = AtomicU64::new(0);
+
+#[cfg(feature = "crash-test")]
+pub fn days_later() -> u64 {
     let days = std::env::var("FLEET_DAYS_LATER");
-    let days = days.ok().and_then(|days| days.parse::<u64>().ok());
-    days.unwrap_or(0) * 24 * 60 * 60 * 1000
+    let days = days.ok().and_then(|days| days.parse().ok());
+    days.unwrap_or_else(|| DAYS_LATER.load(Ordering::Relaxed))
 }
 
 /// SIGKILL leaves no chance to clean up, like a real crash.

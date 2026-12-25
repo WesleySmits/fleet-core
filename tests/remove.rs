@@ -1,6 +1,5 @@
 //! `fleet worktrees remove` cannot be undone, so each test looks at everything that has
 //! to stay too. All of it happens in repositories and on disks that the test made.
-#![cfg(target_os = "macos")]
 
 #[allow(dead_code)]
 #[path = "support/app.rs"]
@@ -39,6 +38,16 @@ use fleet::model::{CheckoutId, Proposal};
 use repository::{commit, git, repository};
 use route::perform;
 use world::*;
+
+/// Elsewhere all of this would only prove that Fleet refuses it.
+#[cfg(target_os = "linux")]
+#[test]
+fn these_tests_are_on_the_kind_of_disk_that_they_are_about() {
+    let place = World::new();
+    let args = ["-f", "-c", "%T", text(&place.path(""))].map(str::to_owned);
+    let kind = Command::new("/usr/bin/stat").args(args).output().unwrap();
+    assert_eq!(kind.stdout, b"ext2/ext3\n");
+}
 
 /// What a script of the route starts. A normal run of the tests has no job.
 #[test]
@@ -225,6 +234,8 @@ fn what_has_to_stay_is_refused_before_any_question() {
 mod crash_test {
     use std::any::Any;
     use std::process::{Child, Stdio};
+    #[cfg(target_os = "linux")]
+    use std::sync::mpsc::channel;
 
     use super::*;
     use app::App;
@@ -525,7 +536,8 @@ mod crash_test {
     }
 
     type Guard = Option<Box<dyn Any>>;
-    /// What somebody does, with its name and a part of the reason that it gives.
+    /// What somebody does, with its name and a part of the reason that it gives. That can
+    /// differ between the systems, with `|` in between.
     type Act = (&'static str, &'static str, fn(&Shop) -> Guard);
 
     fn swap(shop: &Shop, make: impl FnOnce(&Path)) -> Guard {
@@ -598,29 +610,37 @@ mod crash_test {
         ("lock", "locked", |shop| {
             does(shop, &["worktree", "lock", "."])
         }),
-        ("copy", "another folder", |shop| {
+        ("copy", "another folder|something else is there", |shop| {
             swap(shop, |aside| {
                 let mut copy = Command::new("/bin/cp");
                 let copy = copy.arg("-Rp").args([aside, &shop.side]).status();
                 assert!(copy.unwrap().success());
             })
         }),
-        ("link", "link", |shop| {
+        ("link", "link|something else is there", |shop| {
             swap(shop, |aside| symlink(aside, &shop.side).unwrap())
         }),
-        ("moved", "moved to another place", |shop| swap(shop, |_| {})),
-        ("other", "something else is there", |shop| {
+        ("moved", "moved to another place|deleted or moved", |shop| {
+            swap(shop, |_| {})
+        }),
+        // On ext4 it can have the number of the old one, and then it has no `.git`.
+        ("other", "something else is there|does not exist", |shop| {
             fs::remove_dir_all(&shop.side).unwrap();
             put(shop, "work")
         }),
-        ("new worktree", "something else is there", |shop| {
-            does(shop, &["worktree", "remove", "--force", "."]);
-            git(
-                &shop.main,
-                &["worktree", "add", "--quiet", text(&shop.side), "side"],
-            );
-            None
-        }),
+        // On ext4 it can have the number of the old one.
+        (
+            "new worktree",
+            "something else is there|another worktree",
+            |shop| {
+                does(shop, &["worktree", "remove", "--force", "."]);
+                git(
+                    &shop.main,
+                    &["worktree", "add", "--quiet", text(&shop.side), "side"],
+                );
+                None
+            },
+        ),
         ("gone", "Git still knows it", |shop| {
             fs::remove_dir_all(&shop.side).unwrap();
             None
@@ -686,7 +706,8 @@ mod crash_test {
             assert_eq!(state, StepState::Blocked, "{name}: {error}");
             assert_ne!(done.exit, Some(0));
             same(&shop.all(), &all.unwrap(), name);
-            assert!(is_judged || error.contains(why), "{name}: {error}");
+            let is_told = why.split('|').any(|why| error.contains(why));
+            assert!(is_judged || is_told, "{name}: {error}");
             drop(guard);
         });
     }
@@ -870,6 +891,13 @@ mod crash_test {
         });
     }
 
+    /// Of a step that failed, and of which somebody did the rest. Later, Linux cannot tell
+    /// whether the folder was deleted.
+    const DONE_LATER: StepState = match cfg!(target_os = "macos") {
+        true => StepState::Done,
+        false => StepState::Failed,
+    };
+
     fn reconciled(shop: &Shop) -> OperationReport {
         let plans = shop.world.store().list("operations/plans").unwrap();
         let run = plans[0].strip_suffix(".json").unwrap();
@@ -924,6 +952,11 @@ mod crash_test {
                         "{error}"
                     );
                     halfway.fetch_add(usize::from(!is_whole), std::sync::atomic::Ordering::Relaxed);
+                }
+                // Linux cannot tell whether it was moved.
+                StepState::Unknown if cfg!(target_os = "linux") => {
+                    assert!(error.contains("deleted or moved"), "{error}");
+                    shop.is_gone(&rest);
                 }
                 other => panic!("{at} {name}: {other:?} {error}"),
             }
@@ -1042,7 +1075,10 @@ mod crash_test {
         let shop = Shop::new();
         let disk = shop.world.path("private/disk");
         fs::create_dir(&disk).unwrap();
-        let _image = Image::of_kind(&shop.world, &disk, "Case-sensitive APFS");
+        let _image = match cfg!(target_os = "macos") {
+            true => Image::of_kind(&shop.world, &disk, "Case-sensitive APFS"),
+            false => Image::new(&shop.world, &disk),
+        };
         let [first, second] = ["pay", "Pay"].map(|name| disk.join(name));
         shop.add("pay", &first);
         shop.add("other-pay", &disk.join("made"));
@@ -1098,7 +1134,7 @@ mod crash_test {
         assert_eq!(state, StepState::Failed, "{error}");
         assert!(error.contains("Git still knows it"), "{error}");
         git(&shop.main, &["worktree", "prune"]);
-        assert_eq!(ended(&reconciled(&shop)).0, StepState::Done);
+        assert_eq!(ended(&reconciled(&shop)).0, DONE_LATER);
     }
 
     #[test]
@@ -1114,7 +1150,7 @@ mod crash_test {
         git(&shop.main, &["worktree", "unlock", text(&shop.side)]);
         git(&shop.main, &["worktree", "prune"]);
         assert!(!shop.own().exists());
-        assert_eq!(ended(&reconciled(&shop)).0, StepState::Done);
+        assert_eq!(ended(&reconciled(&shop)).0, DONE_LATER);
     }
 
     #[test]
@@ -1139,6 +1175,211 @@ mod crash_test {
         assert_eq!(code, ErrorCode::MissingFile, "{error}");
         assert!(error.contains("'git worktree prune -n'"), "{error}");
         same(&shop.all(), &all, "gone");
+    }
+
+    /// A shell that sees only what is in this folder, and works in `at` there. It can also
+    /// have a view of its own of what is mounted.
+    #[cfg(target_os = "linux")]
+    fn jailed(jail: &Path, at: &str, has_own_view: bool) -> impl Drop {
+        use std::io::{BufRead as _, BufReader};
+
+        struct Jailed(Child);
+
+        impl Drop for Jailed {
+            fn drop(&mut self) {
+                // It reads until there is no more.
+                drop(self.0.stdin.take());
+                assert!(self.0.wait().unwrap().success());
+            }
+        }
+
+        let libraries = Command::new("/usr/bin/ldd").arg("/usr/bin/dash").output();
+        let libraries = String::from_utf8(libraries.unwrap().stdout).unwrap();
+        let libraries = libraries.split_whitespace();
+        for file in libraries
+            .filter(|part| part.starts_with('/'))
+            .chain(["/usr/bin/dash"])
+        {
+            let to = jail.join(&file[1..]);
+            fs::create_dir_all(to.parent().unwrap()).unwrap();
+            // An earlier one can still run it.
+            if !to.exists() {
+                fs::copy(file, to).unwrap();
+            }
+        }
+        let own = fs::metadata(jail).unwrap();
+        let user = format!("--userspec={}:{}", own.uid(), own.gid());
+        let script = "cd \"$1\" && echo in && read -r end; exit 0";
+        let view = ["/usr/bin/unshare", "--mount"];
+        let mut command = Command::new("/usr/bin/sudo");
+        command.arg("-n").args(view.iter().filter(|_| has_own_view));
+        // The older and the newer Ubuntu have this in another folder.
+        command.args(["chroot", &user, text(jail)]);
+        command.args(["/usr/bin/dash", "-c", script, "-", at]);
+        let command = command.stdin(Stdio::piped()).stdout(Stdio::piped());
+        let mut program = command.spawn().unwrap();
+        let mut told = String::new();
+        let mut out = BufReader::new(program.stdout.take().unwrap());
+        out.read_line(&mut told).unwrap();
+        assert_eq!(told, "in\n");
+        Jailed(program)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn is_unknown(command: Command) {
+        let (code, error) = refusal(command);
+        assert_eq!(code, ErrorCode::NotPermitted, "{error}");
+        assert!(error.contains("activity unknown"), "{error}");
+    }
+
+    /// Then a program can be in the worktree that Fleet does not know of.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn without_a_list_of_all_programs_it_stays() {
+        let shop = Shop::seen();
+        let own = fs::metadata(&shop.side).unwrap();
+        let hidden = "mount -t proc -o hidepid=2 proc /proc";
+        for (kind, before) in [
+            (&["--mount", "--pid", "--fork", "--mount-proc"][..], "true"),
+            (&["--mount"], hidden),
+        ] {
+            let fleet = shop.command();
+            let script = format!("{before} && exec setpriv \"$@\"");
+            let mut command = Command::new("/usr/bin/sudo");
+            command.args(["-n", "/usr/bin/unshare"]).args(kind);
+            command.args(["/bin/sh", "-c", &script, "-"]);
+            command.arg(format!("--reuid={}", own.uid()));
+            command.arg(format!("--regid={}", own.gid()));
+            command.args(["--clear-groups", "/usr/bin/env", "-i"]);
+            for (name, value) in fleet.get_envs() {
+                let mut variable = name.to_owned();
+                variable.push("=");
+                variable.push(value.unwrap_or_default());
+                command.arg(variable);
+            }
+            command.arg(fleet.get_program()).args(fleet.get_args());
+            is_unknown(command);
+        }
+        assert_eq!(report(&shop.removed()).outcome, Outcome::Done);
+    }
+
+    /// A program can be in it by a path that the worktree does not have.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_program_that_sees_the_folder_at_another_place_is_in_it_too() {
+        let shop = Shop::seen();
+        let place = shop.world.path("place");
+        fs::create_dir(&place).unwrap();
+        let is_busy = |how: &str| {
+            let (code, error) = refusal(shop.command());
+            assert_eq!(code, ErrorCode::Busy, "{how}: {error}");
+            assert!(error.contains("in use"), "{how}: {error}");
+        };
+        let sleep = |command: &mut Command| {
+            let command = command.stdin(Stdio::null()).stdout(Stdio::null());
+            Program(command.spawn().unwrap())
+        };
+
+        let bind = Image::bind(shop.side.parent().unwrap(), &place);
+        let within = place.join(shop.side.file_name().unwrap());
+        let program = sleep(
+            Command::new("/usr/bin/sleep")
+                .arg("600")
+                .current_dir(within),
+        );
+        is_busy("bind");
+        drop(program);
+
+        // A thread that went there alone.
+        let ((there, is_there), (end, has_ended)) = (channel::<()>(), channel::<()>());
+        let side = shop.side.clone();
+        let thread = std::thread::spawn(move || {
+            // SAFETY: it gives only this thread a folder of its own, and shares no memory less.
+            #[allow(unsafe_code)]
+            unsafe { rustix::thread::unshare_unsafe(rustix::thread::UnshareFlags::FS) }.unwrap();
+            std::env::set_current_dir(side).unwrap();
+            there.send(()).unwrap();
+            let _ = has_ended.recv();
+        });
+        is_there.recv().unwrap();
+        is_busy("thread");
+        drop(end);
+        thread.join().unwrap();
+
+        // One that cannot leave a folder, with an earlier one that hides nothing of this.
+        let jail = shop.world.path("jail");
+        let work = jail.join("work");
+        fs::create_dir_all(&work).unwrap();
+        let earlier = jailed(&jail, "/", false);
+        let program = sleep(
+            Command::new("/usr/bin/sleep")
+                .arg("600")
+                .current_dir(place.join(shop.side.file_name().unwrap())),
+        );
+        is_busy("bind, after a program in a jail");
+        drop(program);
+        drop(bind);
+        let bind = Image::bind(shop.side.parent().unwrap(), &work);
+        let within = Path::new("/work").join(shop.side.file_name().unwrap());
+        let program = jailed(&jail, text(&within), false);
+        is_busy("jail");
+        drop((program, earlier));
+
+        // In a view of its own, Fleet cannot translate where that is.
+        let program = jailed(&jail, text(&within), true);
+        is_unknown(shop.command());
+        drop(program);
+        // Nor if that place is gone for everybody else.
+        let program = jailed(&jail, text(&within), false);
+        bind.hide();
+        is_unknown(shop.command());
+        drop(program);
+
+        // Only this program has something mounted there.
+        let script = "mount --bind \"$1\" \"$2\" && cd \"$2\" && echo $$ > \"$3\" && \
+                      exec setpriv --reuid \"$4\" --regid \"$5\" --clear-groups sleep 600";
+        let own = fs::metadata(&shop.side).unwrap();
+        let ids = [own.uid(), own.gid()].map(|id| id.to_string());
+        let told = shop.world.path("private/told");
+        let mut command = Command::new("/usr/bin/sudo");
+        command.args([
+            "-n",
+            "/usr/bin/unshare",
+            "--mount",
+            "/bin/sh",
+            "-c",
+            script,
+            "-",
+        ]);
+        command.args([&shop.side, &place, &told]).args(&ids);
+        let program = sleep(&mut command);
+        let mut number = String::new();
+        while !number.ends_with('\n') {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            number = fs::read_to_string(&told).unwrap_or_default();
+        }
+        let is_sleep = || fs::read_to_string(format!("/proc/{}/comm", number.trim()));
+        while is_sleep().unwrap() != "sleep\n" {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert_eq!(fs::read_dir(&place).unwrap().count(), 0);
+        is_busy("another view");
+        let mut stop = Command::new("/bin/kill");
+        assert!(stop.arg(number.trim()).status().unwrap().success());
+        drop(program);
+        fs::remove_file(told).unwrap();
+
+        // The parts of a browser see nothing of a disk with worktrees. They keep none.
+        let rest = shop.rest();
+        let sandbox = shop.world.path("sandbox");
+        fs::create_dir(&sandbox).unwrap();
+        let empty = Image::of_kind(&shop.world, &sandbox, "tmpfs");
+        let program = jailed(&sandbox, "/", true);
+        assert_eq!(report(&shop.removed()).outcome, Outcome::Done);
+        drop(program);
+        drop(empty);
+        fs::remove_dir(&sandbox).unwrap();
+        shop.is_gone(&rest);
     }
 
     #[test]
@@ -1167,7 +1408,8 @@ mod crash_test {
         let (state, error) = ended(&reconciled(&shop));
         assert_eq!(state, StepState::Failed, "{error}");
         assert!(error.contains("git checkout-index"), "{error}");
-        assert!(!error.contains("not connected"), "{error}");
+        let now = error.split("What was wrong before").next().unwrap();
+        assert!(!now.contains("not connected"), "{error}");
         bring_back(&shop.side);
         let done = shop.removed();
         assert_eq!(report(&done).outcome, Outcome::Done, "{}", done.text());

@@ -7,11 +7,11 @@ use std::os::fd::{AsFd as _, OwnedFd};
 use std::os::unix::ffi::OsStrExt as _;
 use std::path::{Path, PathBuf};
 
-use rustix::fs::{AtFlags, fstat, statat, unlinkat};
+use rustix::fs::{AtFlags, fstat, unlinkat};
 use rustix::io::Errno;
 
-use super::super::entry::{Entry, Kind, device};
-use super::look::{Held, open_in};
+use super::super::entry::{Kind, device};
+use super::look::Held;
 use super::{refuse, system};
 use crate::crash;
 use crate::error::{Error, ErrorCode, quoted};
@@ -83,7 +83,11 @@ impl Removal<'_, '_> {
                 self.one(&above, name(sign), &path)?;
             }
         }
-        self.delete(&held.above, held.name(), Kind::Folder, &held.path)
+        self.delete(&held.above, held.name(), Kind::Folder, &held.path)?;
+        match system::is_deleted(held.folder.as_fd()) {
+            Ok(true) => Ok(()),
+            _ => Err(stopped("somebody moved the folder".into(), &held.path)),
+        }
     }
 
     /// The folder that this sign is in. `None` if somebody else deleted it.
@@ -101,8 +105,8 @@ impl Removal<'_, '_> {
 
     /// `None` if it is gone. Somebody else can have deleted it, which is what this is for.
     fn kind(&self, folder: &OwnedFd, name: &OsStr, path: &Path) -> Result<Option<Kind>, Stopped> {
-        match statat(folder, name, AtFlags::SYMLINK_NOFOLLOW) {
-            Ok(stat) => Ok(Some(Entry::from_stat(b"", &stat).kind)),
+        match system::look_at(folder.as_fd(), name) {
+            Ok((_, entry)) => Ok(Some(entry.kind)),
             Err(Errno::NOENT) => Ok(None),
             Err(e) => Err(stopped(format!("it cannot be read ({e})"), path)),
         }
@@ -128,7 +132,7 @@ impl Removal<'_, '_> {
     fn names(&mut self, folder: &OwnedFd, path: &Path) -> Result<Vec<Vec<u8>>, Stopped> {
         let failed = |e: Errno| stopped(format!("a folder cannot be read ({e})"), path);
         // The one that is open remembers how far it was read.
-        let again = open_in(folder.as_fd(), OsStr::new(".")).map_err(failed)?;
+        let again = system::open_in(folder.as_fd(), OsStr::new(".")).map_err(failed)?;
         // A disk that was mounted over it just now has other names, which are not there
         // for the folder that is open. So this would never end.
         let number = |folder: &OwnedFd| fstat(folder).map(|stat| (device(&stat), stat.st_ino));
@@ -169,17 +173,15 @@ impl Removal<'_, '_> {
 
     /// Opens a folder in this one, which has to be one that was found before.
     fn open(&self, folder: &OwnedFd, name: &OsStr, path: &Path) -> Result<OwnedFd, Stopped> {
-        let opened = open_in(folder.as_fd(), name).and_then(|below| {
-            let stat = fstat(&below)?;
-            Ok((below, stat))
+        let opened = system::open_in(folder.as_fd(), name).and_then(|below| {
+            let is_known = {
+                let (disk, entry) = system::look_at(below.as_fd(), OsStr::new("."))?;
+                disk == self.held.device && self.held.stamps.is_same(&entry)
+            };
+            Ok((below, is_known))
         });
         match opened {
-            Ok((below, stat))
-                if device(&stat) == self.held.device
-                    && self.held.stamps.is_same(Kind::Folder, &stat) =>
-            {
-                Ok(below)
-            }
+            Ok((below, true)) => Ok(below),
             Ok(_) => Err(stopped("another folder came in".into(), path)),
             Err(e) => Err(stopped(format!("a folder cannot be opened ({e})"), path)),
         }
@@ -199,21 +201,19 @@ impl Removal<'_, '_> {
             return Err(stopped("a folder was moved".into(), above));
         }
         let failed = |e: Errno| stopped(format!("it cannot be deleted ({e})"), path);
-        let stat = match statat(folder, name, AtFlags::SYMLINK_NOFOLLOW) {
-            Ok(stat) => stat,
+        let (disk, entry) = match system::look_at(folder.as_fd(), name) {
+            Ok(found) => found,
             Err(Errno::NOENT) => return Ok(()),
             Err(e) => return Err(failed(e)),
         };
         let is_top = path == self.held.path;
         let is_known = match is_top {
             // It is in no list, because nothing that is in it says this.
-            true => fstat(&self.held.folder).is_ok_and(|top| top.st_ino == stat.st_ino),
-            false => self.held.stamps.is_same(kind, &stat),
+            // It is open, so nothing else can get its number.
+            true => fstat(&self.held.folder).is_ok_and(|top| top.st_ino == entry.inode),
+            false => self.held.stamps.is_same(&entry),
         };
-        if device(&stat) != self.held.device
-            || Entry::from_stat(b"", &stat).kind != kind
-            || !is_known
-        {
+        if disk != self.held.device || entry.is_mount || entry.kind != kind || !is_known {
             return Err(stopped("something new or changed is in it".into(), path));
         }
         let how = match kind {

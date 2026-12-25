@@ -46,13 +46,10 @@ impl Folders<'_> {
     }
 
     /// Says what the system did not tell.
-    fn finish(&mut self, own_unread: usize, others: Option<String>) {
-        self.seen.is_whole = own_unread == 0;
-        if own_unread > 0 {
-            let message = format!(
-                "{own_unread} programs of this user do not show what they use, so nobody knows \
-                 whether they work in a worktree"
-            );
+    fn finish(&mut self, own: Option<String>, others: Option<String>) {
+        self.seen.is_whole = own.is_none();
+        if let Some(message) = own {
+            let message = format!("{message}, so nobody knows whether they work in a worktree");
             let error = Error::new(ErrorCode::Unreadable, message);
             self.seen.problems.add(error);
         }
@@ -63,6 +60,12 @@ impl Folders<'_> {
                 .add(Error::new(ErrorCode::NotPermitted, message));
         }
     }
+}
+
+/// What to say about so many programs of this user.
+fn unread(count: usize) -> Option<String> {
+    let message = || format!("{count} programs of this user do not show what they use");
+    (count > 0).then(message)
 }
 
 /// Looks once for all these canonical folders, each as [`short`] says it. An error means that nothing is known.
@@ -118,10 +121,10 @@ mod system {
         // `lsof` leaves out what it cannot read. What was there all the time has to be
         // in its answer.
         let after = running()?;
-        let unread = before.intersection(&after).filter(|id| !seen.contains(id));
+        let left = before.intersection(&after).filter(|id| !seen.contains(id));
         let others = "macOS does not tell what the programs of other users have open";
         let others = (!user.is_root()).then(|| others.to_owned());
-        all.finish(unread.count(), others);
+        all.finish(unread(left.count()), others);
         Ok(())
     }
 
@@ -213,6 +216,11 @@ mod system {
     use std::time::Duration;
 
     use super::*;
+    use crate::disk::{DELETES_ON, Mount, mount_of, mounts, paths_of, places_of};
+
+    /// The name of the list that has every program of the computer. The kernel gives this
+    /// number to no other one. A container has a list of its own.
+    const EVERY_PROGRAM: &str = "pid:[4026531836]";
 
     /// How often to look at a program that shows nothing. One that begins or ends does
     /// that for a moment.
@@ -230,13 +238,17 @@ mod system {
                 left.push(entry.path());
             }
         }
-        let has_first = left.iter().any(|folder| folder.ends_with("1"));
+        // The system can leave out what a user may not look into, also if that is a program
+        // of the same user. Then the first one is not there either.
+        let is_every = fs::read_link("/proc/self/ns/pid").map_err(wrong)?
+            == Path::new(EVERY_PROGRAM)
+            && left.iter().any(|folder| folder.ends_with("1"));
         let mut others = 0;
         for round in 0..ROUNDS {
             if round > 0 && !left.is_empty() {
                 thread::sleep(PAUSE);
             }
-            let mut unread = Vec::new();
+            let mut again = Vec::new();
             for folder in left {
                 if stop.load(Ordering::Relaxed) {
                     return Err(Error::new(ErrorCode::Internal, "nobody waits for it"));
@@ -251,21 +263,22 @@ mod system {
                         // like the one that started it. So not at the first look.
                         Ok(status) if round > 0 && is_of_login(&folder, &status, user) => {}
                         // Its own, or nobody knows of whom.
-                        _ => unread.push(folder),
+                        _ => again.push(folder),
                     },
                 }
             }
-            left = unread;
+            left = again;
         }
-        let others = match (others, has_first) {
+        let others = match (others, is_every) {
             (0, true) => None,
-            // The system can also leave them out of the list.
             (0, false) => Some("this system does not show the programs of other users".into()),
             _ => Some(format!(
                 "{others} programs of other users do not show what they use"
             )),
         };
-        all.finish(left.len(), others);
+        let hidden = || Some("this system does not show all programs of this user".into());
+        let own = unread(left.len()).or_else(|| if is_every { None } else { hidden() });
+        all.finish(own, others);
         Ok(())
     }
 
@@ -300,7 +313,8 @@ mod system {
     /// all worktrees would stay on most computers. They work in no folder.
     fn is_of_login(folder: &Path, status: &str, user: u32) -> bool {
         let read = |path: &Path| fs::read_to_string(path).unwrap_or_default();
-        if is_manager(status, &read(&folder.join("cgroup")), user) {
+        let group = read(&folder.join("cgroup"));
+        if is_manager(status, &group, user) || is_agent(status, &group, user) {
             return true;
         }
         let parent = value(status, "PPid").unwrap_or_default();
@@ -319,6 +333,20 @@ mod system {
             && cgroup.lines().any(|line| line.ends_with(&group))
     }
 
+    /// An agent for keys that Ubuntu itself starts for the user: `ssh-agent` with the
+    /// desktop, and `gpg-agent` when something first signs. These work in the home folder.
+    /// One that somebody starts in a shell has the group of that shell.
+    pub fn is_agent(status: &str, cgroup: &str, user: u32) -> bool {
+        let units = match value(status, "Name") {
+            Some("ssh-agent") => &["ssh-agent.service", "gcr-ssh-agent.service"][..],
+            Some("gpg-agent") => &["gpg-agent.service"],
+            _ => return false,
+        };
+        let group = format!("/user@{user}.service/app.slice/");
+        let mut started = cgroup.lines().filter_map(|line| line.split_once(&group));
+        started.any(|(_, unit)| units.contains(&unit))
+    }
+
     /// The part of `sshd` that has the rights of the user and carries the connection. Only
     /// that one is started by the part of root. What it starts itself is not meant here,
     /// also not if that has the same name, such as the one for files.
@@ -327,22 +355,67 @@ mod system {
         is_sshd(status) && is_sshd(parent) && is_of(parent, 0) == Some(true)
     }
 
+    /// Every path by which Fleet knows what this program uses. One folder can be mounted at
+    /// more places, and a program in a container has other places than this one, so a path
+    /// alone does not tell which folder it is.
     fn program(folder: &Path) -> std::io::Result<Vec<PathBuf>> {
-        let mut paths = vec![fs::read_link(folder.join("cwd"))?];
-        let mut add = |link: PathBuf| match fs::read_link(link) {
-            Ok(path) => {
-                paths.push(path);
-                Ok(())
-            }
-            // One of the system has no program, and a file can be closed in the meantime.
-            Err(e) if is_gone(&e) => Ok(()),
-            Err(e) => Err(e),
-        };
-        add(folder.join("exe"))?;
+        let mut links = vec![folder.join("cwd"), folder.join("exe")];
         for open in fs::read_dir(folder.join("fd"))? {
-            add(open?.path())?;
+            links.push(open?.path());
         }
+        // Each thread can go to a folder of its own.
+        for thread in fs::read_dir(folder.join("task"))? {
+            links.push(thread?.path().join("cwd"));
+        }
+        let (mut paths, mut places) = (Vec::new(), Vec::new());
+        for link in &links {
+            let found = fs::read_link(link).and_then(|path| Ok((path, mount_of(link)?)));
+            match found {
+                Ok((path, place)) => {
+                    paths.push(path);
+                    places.push(place);
+                }
+                // One of the system has no program, and a file can be closed in the meantime.
+                Err(e) if is_gone(&e) && *link != links[0] => {}
+                Err(e) => return Err(e),
+            }
+        }
+
+        // Only now, so that what was unmounted in the meantime is not in these.
+        let own = mounts(&fs::read("/proc/self/mountinfo")?);
+        if !own.iter().any(|one| one.path == Path::new("/")) {
+            return Err(std::io::Error::other("Fleet cannot see the whole system"));
+        }
+        let view = fs::read_link(folder.join("ns/mnt"))?;
+        let seen = if view == fs::read_link("/proc/self/ns/mnt")? {
+            own.clone()
+        } else if fs::read_link(folder.join("root"))? == Path::new("/") {
+            mounts(&fs::read(folder.join("mountinfo"))?)
+        } else {
+            // It cannot leave a folder, such as a part of a browser. The system then tells
+            // only what is mounted in that folder, but gives the paths from the beginning of
+            // the view, so they do not fit together.
+            Vec::new()
+        };
+        if places.iter().any(|place| is_lost(place, &own, &seen)) {
+            return Err(std::io::Error::other("nobody knows where that is"));
+        }
+        let known: BTreeSet<_> = paths
+            .iter()
+            .flat_map(|path| places_of(&seen, path))
+            .flat_map(|(device, inner)| paths_of(&own, device, &inner).collect::<Vec<_>>())
+            .collect();
+        paths.extend(known);
         Ok(paths)
+    }
+
+    /// Whether this can be in a worktree although its path does not say so, because it is on
+    /// a mount that is in neither list. That is so after `umount --lazy`.
+    fn is_lost((id, device): &(Option<u64>, String), own: &[Mount], seen: &[Mount]) -> bool {
+        // Anything else, such as a pipe, is on no disk where Fleet deletes.
+        let mut disks = own.iter().filter(|one| one.kind == DELETES_ON.0);
+        let is_there = |all: &[Mount]| all.iter().any(|one| Some(one.id) == *id);
+        disks.any(|one| one.device == *device) && !is_there(own) && !is_there(seen)
     }
 }
 
@@ -376,7 +449,7 @@ mod tests {
                 folders: &folders,
                 seen: Seen::default(),
             };
-            all.finish(own, others.map(str::to_owned));
+            all.finish(unread(own), others.map(str::to_owned));
             (all.seen.is_whole, all.seen.has_other_users)
         };
         assert_eq!(finish(0, None), (true, true));
@@ -402,6 +475,31 @@ mod tests {
         assert!(!system::has_ended(&status("Z (zombie)", 2)));
         assert!(!system::has_ended(&status("S (sleeping)", 1)));
         assert!(!system::has_ended(""));
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn an_agent_of_ubuntu_may_guard_its_memory_and_another_one_not() {
+        let is_agent = |name: &str, group: &str| {
+            let group = format!("0::/user.slice/user-1000.slice/{group}\n");
+            system::is_agent(&format!("Name:\t{name}\n"), &group, 1000)
+        };
+        let unit = "user@1000.service/app.slice/ssh-agent.service";
+        assert!(is_agent("ssh-agent", unit));
+        let for_gnome = "user@1000.service/app.slice/gcr-ssh-agent.service";
+        assert!(is_agent("ssh-agent", for_gnome));
+        let for_signing = "user@1000.service/app.slice/gpg-agent.service";
+        assert!(is_agent("gpg-agent", for_signing));
+        assert!(!is_agent("ssh-agent", for_signing) && !is_agent("gpg-agent", unit));
+        assert!(!is_agent("other", unit));
+        for group in [
+            "session-2.scope",
+            "user@1000.service/app.slice/my-ssh-agent.service",
+            "user@1000.service/app.slice/ssh-agent.service/more",
+            "user@7.service/app.slice/ssh-agent.service",
+        ] {
+            assert!(!is_agent("ssh-agent", group), "{group}");
+        }
     }
 
     #[test]

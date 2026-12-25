@@ -40,6 +40,9 @@ pub struct Entry<'a> {
     /// may read it. No program can set the second one back.
     pub written: Nanos,
     pub touched: Nanos,
+    /// When it was made. Zero if its number says enough, because that never comes back,
+    /// or if the system does not tell.
+    pub born: Nanos,
     /// When it came into its folder.
     pub added_at_ms: Option<Millis>,
 }
@@ -71,6 +74,7 @@ impl<'a> Entry<'a> {
             has_rights: true,
             written: nanos(stat.st_mtime, stat.st_mtime_nsec as _),
             touched: nanos(stat.st_ctime, stat.st_ctime_nsec as _),
+            born: 0,
             added_at_ms: None,
         }
     }
@@ -190,6 +194,7 @@ mod tests {
         has_rights: false,
         written: 0,
         touched: 0,
+        born: 0,
         added_at_ms: None,
     };
 

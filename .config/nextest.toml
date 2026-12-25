@@ -16,7 +16,8 @@ test-group = 'heavy-crash'
 filter = 'binary(overview) & test(/a_hundred_silent_computers/)'
 threads-required = 'num-test-threads'
 
-# Sandboxed child process can briefly be unreadable to concurrent macOS lsof scans.
+# Sandboxed child process can briefly be unreadable to concurrent macOS lsof scans. The
+# other one starts a program on Linux that shows nobody what it uses, so no worktree can go.
 [[profile.default.overrides]]
-filter = 'test(/starts_no_other_program/)'
+filter = 'test(/starts_no_other_program/) or test(/sees_the_folder_at_another_place/)'
 threads-required = 'num-test-threads'

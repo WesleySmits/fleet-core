@@ -274,6 +274,7 @@ mod tests {
             has_rights: false,
             written: 0,
             touched: 0,
+            born: 0,
             added_at_ms: None,
         }
     }

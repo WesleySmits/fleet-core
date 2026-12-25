@@ -14,7 +14,7 @@ use rustix::fs::{AtFlags, CWD, Mode, OFlags, fstatfs, getpath, openat, statat, s
 use rustix::io::{Errno, retry_on_intr};
 
 use super::entry::{Entry, Kind, device, millis, nanos};
-use super::volumes::{Disk, Volume};
+use super::volumes::{Disk, Volume, Whereabouts};
 use crate::error::{Error, ErrorCode};
 
 unsafe extern "C" {
@@ -90,6 +90,9 @@ impl Default for Buffer {
         Self(vec![0; 256 * 1024])
     }
 }
+
+/// Fleet deletes only on this, because it proved there that it can be certain.
+pub const DELETES_ON: (&str, &str) = ("apfs", "APFS");
 
 /// Tells about everything in a folder, without opening any of it.
 pub fn list(
@@ -242,8 +245,33 @@ fn parse(record: &[u8]) -> Option<Found<'_>> {
         has_rights: common & RIGHTS != 0,
         written: nanos(seconds, nanos_of),
         touched: nanos(changed, changed_nanos),
+        born: 0,
         added_at_ms: (common & ADDED != 0).then(|| millis(added, added_nanos)),
     }))
+}
+
+/// [`list`] tells all of it here.
+pub fn complete<'a>(_: BorrowedFd<'_>, entry: Entry<'a>) -> Result<Entry<'a>, Errno> {
+    Ok(entry)
+}
+
+/// What is there now by this name, and the number of its disk.
+pub fn look_at<'a>(folder: BorrowedFd<'_>, name: &'a OsStr) -> Result<(u64, Entry<'a>), Errno> {
+    let stat = statat(folder, name, AtFlags::SYMLINK_NOFOLLOW)?;
+    Ok((device(&stat), Entry::from_stat(name.as_bytes(), &stat)))
+}
+
+/// Opens a folder in this one, and not what a link leads to.
+pub fn open_in(folder: BorrowedFd<'_>, name: &OsStr) -> Result<OwnedFd, Errno> {
+    let flags = OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    retry_on_intr(|| openat(folder, name, flags, Mode::empty()))
+}
+
+/// Whether something is mounted over this folder.
+pub fn is_mount(folder: &Path) -> bool {
+    let around = folder.parent().unwrap_or(folder);
+    let disk = |path| statat(CWD, path, AtFlags::SYMLINK_NOFOLLOW).map(|stat| device(&stat));
+    disk(folder).is_ok_and(|own| disk(around).is_ok_and(|around| own != around))
 }
 
 /// The folder in which everything of the disk of this folder is.
@@ -285,6 +313,7 @@ pub fn disk(folder: BorrowedFd<'_>) -> Result<Disk, Errno> {
         kind: text(&stat.f_fstypename),
         is_read_only: stat.f_flags & libc::MNT_RDONLY as u32 != 0,
         path: at,
+        doubt: None,
     })
 }
 
@@ -347,13 +376,23 @@ pub fn device_of(id: &str, before: u64) -> Result<Option<u64>, Errno> {
 
 /// Whether something with this number is on the disk, whatever its path is now. APFS
 /// never uses a number again.
-pub fn is_there(device: u64, inode: u64) -> Result<bool, Errno> {
+pub fn whereabouts(device: u64, inode: u64, _: &Path, _: bool) -> Result<Whereabouts, Errno> {
     let path = format!("/.vol/{device}/{inode}");
     match statat(CWD, path, AtFlags::SYMLINK_NOFOLLOW) {
-        Ok(_) => Ok(true),
-        Err(Errno::NOENT) => Ok(false),
+        Ok(_) => Ok(Whereabouts::There),
+        Err(Errno::NOENT) => Ok(Whereabouts::Gone),
         Err(e) => Err(e),
     }
+}
+
+/// Nobody has to know this from a folder that is open, because [`whereabouts`] tells it.
+pub fn is_deleted(_: BorrowedFd<'_>) -> Result<bool, Errno> {
+    Ok(true)
+}
+
+/// Those of the disk that a folder is on.
+pub fn snapshots_on(disk: &Disk) -> Option<u64> {
+    snapshots(std::iter::once(Path::new(&disk.path)))
 }
 
 /// Of all disks with these folders together.

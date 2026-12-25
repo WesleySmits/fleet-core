@@ -9,6 +9,7 @@
 //! Git does that for a folder that is gone without looking at the path again, and
 //! `git worktree remove` deletes what it finds there.
 
+use std::cell::Cell;
 use std::fs;
 use std::io::ErrorKind;
 use std::os::unix::fs::MetadataExt as _;
@@ -19,7 +20,8 @@ use std::sync::atomic::AtomicBool;
 use super::look::{LIMIT, at, newest_of};
 use super::{FILE, Worktrees, contents, examine};
 use crate::crash;
-use crate::disk::clean::{self, Contents, Places};
+use crate::disk::clean::{self, Contents, NOT_THERE, Places, Whereabouts};
+use crate::disk::is_mount;
 use crate::error::{Error, ErrorCode, quoted};
 use crate::git::{self, Git, PRUNE};
 use crate::look::Here;
@@ -70,7 +72,6 @@ fn refuse<T>(code: ErrorCode, message: impl Into<String>) -> Result<T, Error> {
 
 /// What each ID means here. It changes nothing.
 pub fn find(here: &Here<'_>, ids: &[CheckoutId], tell: &mut Ask<'_>) -> Result<Found, Error> {
-    clean::is_mac("fleet worktrees")?;
     if !(1..=MAX_STEPS).contains(&ids.len()) {
         let message = format!("name at least one worktree, and at most {MAX_STEPS}");
         return refuse(ErrorCode::InvalidValue, message);
@@ -299,17 +300,18 @@ pub fn check(
     planned: &WorktreeTask,
     tell: &mut Tell<'_>,
 ) -> Result<Option<Held>, Error> {
-    clean::is_mac("fleet worktrees")?;
-    if is_away(planned)? {
+    let whereabouts = whereabouts(planned, false)?;
+    if whereabouts != Whereabouts::There {
         // Somebody who sees a folder there has to know that it is not the one that went.
         if at(Path::new(&planned.path))?.is_some() {
             let message = "it was removed or moved, and something else is there now; look at it, \
                            and plan it again";
             return refuse(ErrorCode::OutdatedPlan, message);
         }
-        return match is_known(planned)? {
-            false => Ok(None),
-            true => refuse(ErrorCode::OutdatedPlan, left(planned)),
+        return match (is_known(planned)?, whereabouts) {
+            (true, _) => refuse(ErrorCode::OutdatedPlan, left(planned, whereabouts)),
+            (false, Whereabouts::Gone) => Ok(None),
+            (false, _) => refuse(ErrorCode::OutdatedPlan, NOT_THERE),
         };
     }
     let mut tell = |progress| {
@@ -335,22 +337,26 @@ pub fn check(
     }
 }
 
-/// Deletes the folder that was held, and then what Git keeps for it.
+/// Deletes the folder that was held, and then what Git keeps for it. `is_gone` becomes
+/// true once the folder is, which nobody can find out later on every system.
 pub fn remove(
     here: &Here<'_>,
     held: Held,
     planned: &WorktreeTask,
+    is_gone: &Cell<bool>,
     tell: &mut Tell<'_>,
 ) -> Result<(), Error> {
     clean::remove_all(held.folder, || next(planned).into(), tell)?;
+    is_gone.set(true);
     crash::point("before Git forgets a worktree");
     // Somebody else can have done that by now, such as `git gc`.
     if has_own(planned)? {
         is_untouched(here, planned, &held.contents, tell).map_err(|e| {
-            let next = left(planned);
+            let next = left(planned, Whereabouts::Gone);
             Error::new(e.code, format!("{e}. So Fleet stopped: {next}"))
         })?;
-        clean::remove_all(held.own, || what_is_left(planned), tell)?;
+        let next = || what_is_left(planned, Whereabouts::Gone);
+        clean::remove_all(held.own, next, tell)?;
     }
     crash::point("after Git forgot a worktree");
     Ok(())
@@ -383,15 +389,18 @@ fn is_untouched(
         let message = "Git did something in it in the meantime";
         return refuse(ErrorCode::OutdatedPlan, message);
     }
-    if at(Path::new(&planned.path))?.is_some() || !is_away(planned)? {
+    // It was deleted just now, or this is not reached.
+    let is_away = whereabouts(planned, true)? == Whereabouts::Gone;
+    if at(Path::new(&planned.path))?.is_some() || !is_away {
         let message = "the folder was moved, or something else came in its place";
         return refuse(ErrorCode::OutdatedPlan, message);
     }
     Ok(())
 }
 
-fn is_away(planned: &WorktreeTask) -> Result<bool, Error> {
-    clean::is_away(&planned.volume, planned.device, planned.inode)
+fn whereabouts(planned: &WorktreeTask, was_deleted: bool) -> Result<Whereabouts, Error> {
+    let folder = (planned.device, planned.inode, &*planned.path);
+    clean::find_again(&planned.volume, folder, was_deleted)
 }
 
 /// Whether Git still keeps something for this one worktree.
@@ -402,7 +411,8 @@ fn is_known(planned: &WorktreeTask) -> Result<bool, Error> {
     }
     // A copy of it can have come back, and `git worktree repair` can have made a second one.
     Ok(has_own(planned)?
-        || is_covered(Path::new(&planned.own_dir))
+        // Nobody can see then what is below it.
+        || is_mount(Path::new(&planned.own_dir))
         || git::is_registered(Path::new(&planned.git_dir), Path::new(&planned.path))?)
 }
 
@@ -413,13 +423,6 @@ fn has_own(planned: &WorktreeTask) -> Result<bool, Error> {
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(false),
         Err(e) => Err(unread(Path::new(&planned.own_dir), &e)),
     }
-}
-
-/// Whether another disk is mounted over this folder. Nobody can see then what is below it.
-fn is_covered(folder: &Path) -> bool {
-    let disk = |path: &Path| fs::symlink_metadata(path).map(|now| now.dev());
-    let around = folder.parent().unwrap_or(folder);
-    disk(folder).is_ok_and(|own| disk(around).is_ok_and(|around| own != around))
 }
 
 /// What somebody can do if its folder is still there.
@@ -436,12 +439,15 @@ fn next(planned: &WorktreeTask) -> &'static str {
 }
 
 /// Whether it is gone and Git knows that. If not, what is left and what to do about it.
-pub fn is_done(planned: &WorktreeTask) -> Result<After, Error> {
-    let (is_away, is_known) = (is_away(planned)?, is_known(planned)?);
-    let left = match is_away {
-        true if !is_known && at(Path::new(&planned.path))?.is_none() => return Ok(true.into()),
-        true => left(planned),
-        false => format!("{}: {}", next(planned), quoted(&planned.path)),
+/// `was_deleted` is what [`remove`] proved.
+pub fn is_done(planned: &WorktreeTask, was_deleted: bool) -> Result<After, Error> {
+    let (whereabouts, is_known) = (whereabouts(planned, was_deleted)?, is_known(planned)?);
+    let is_empty = !is_known && at(Path::new(&planned.path))?.is_none();
+    let left = match whereabouts {
+        Whereabouts::Gone if is_empty => return Ok(true.into()),
+        Whereabouts::Unknown if is_empty => return refuse(ErrorCode::Unreadable, NOT_THERE),
+        Whereabouts::Gone | Whereabouts::Unknown => left(planned, whereabouts),
+        Whereabouts::There => format!("{}: {}", next(planned), quoted(&planned.path)),
     };
     Ok(After {
         left: Some(left),
@@ -450,16 +456,21 @@ pub fn is_done(planned: &WorktreeTask) -> Result<After, Error> {
 }
 
 /// What somebody can do if its folder is gone, and not everything is as it should be.
-fn left(planned: &WorktreeTask) -> String {
-    format!("{}: {}", what_is_left(planned), quoted(&planned.path))
+fn left(planned: &WorktreeTask, whereabouts: Whereabouts) -> String {
+    let left = what_is_left(planned, whereabouts);
+    format!("{left}: {}", quoted(&planned.path))
 }
 
-fn what_is_left(planned: &WorktreeTask) -> String {
+fn what_is_left(planned: &WorktreeTask, whereabouts: Whereabouts) -> String {
     match at(Path::new(&planned.path)) {
         // Git does not forget one that is locked, and then says nothing.
         Ok(None) if Path::new(&planned.own_dir).join("locked").exists() => format!(
             "its folder is gone, and Git still knows it, because somebody locked it. If you miss \
              nothing, first unlock it with 'git worktree unlock' and its path. Then {PRUNE}"
+        ),
+        Ok(None) if whereabouts == Whereabouts::Unknown => format!(
+            "{NOT_THERE}, and Git still knows it. If somebody moved it, 'git worktree repair' in \
+             it tells Git. If it was deleted and you miss nothing: {PRUNE}"
         ),
         Ok(None) => forget_yourself(),
         _ if is_known(planned).unwrap_or(true) => TAKEN.into(),

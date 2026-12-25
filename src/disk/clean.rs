@@ -14,6 +14,7 @@ use std::path::Path;
 pub use look::{Contents, Held, hold};
 
 use super::system;
+pub use super::volumes::Whereabouts;
 use crate::error::{Error, ErrorCode, quoted};
 use crate::model::{FolderTask, MAX_STEPS, Refused, Task};
 use crate::operate::{Ask, Found, Tell};
@@ -30,20 +31,12 @@ fn refuse<T>(code: ErrorCode, message: impl Into<String>) -> Result<T, Error> {
     Err(Error::new(code, message.into()))
 }
 
-/// Deleting is only tried and proved on a Mac. `list` is the command that shows what there is.
-pub fn is_mac(list: &str) -> Result<(), Error> {
-    if cfg!(target_os = "macos") {
-        return Ok(());
-    }
-    let message = format!(
-        "Fleet deletes folders only on a Mac for now; on Linux '{list}' only shows what can go"
-    );
-    refuse(ErrorCode::WrongTarget, message)
-}
+/// Said when nobody can tell what happened to a folder.
+pub const NOT_THERE: &str = "it is not at its path any more, and Linux cannot tell whether it was \
+                             deleted or moved";
 
 /// What each path means here. It changes nothing.
 pub fn find(places: Places<'_>, paths: &[String], tell: &mut Ask<'_>) -> Result<Found, Error> {
-    is_mac("fleet disk")?;
     if !(1..=MAX_STEPS).contains(&paths.len()) {
         let message = format!("name at least one folder, and at most {MAX_STEPS}");
         return refuse(ErrorCode::InvalidValue, message);
@@ -92,9 +85,9 @@ pub fn check(
     planned: &FolderTask,
     tell: &mut Tell<'_>,
 ) -> Result<Option<Held>, Error> {
-    is_mac("fleet disk")?;
     let path = Path::new(&planned.path);
-    if is_gone(planned)? {
+    let whereabouts = whereabouts(planned, false)?;
+    if whereabouts != Whereabouts::There {
         // Somebody who sees a folder there has to know that it is not the one that went.
         return match path.symlink_metadata() {
             Ok(_) => refuse(
@@ -103,7 +96,10 @@ pub fn check(
                  it again",
             ),
             Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
-                Ok(None)
+                match whereabouts {
+                    Whereabouts::Gone => Ok(None),
+                    _ => refuse(ErrorCode::OutdatedPlan, NOT_THERE),
+                }
             }
             Err(e) => refuse(
                 ErrorCode::Unreadable,
@@ -171,15 +167,27 @@ fn difference(planned: &FolderTask, now: &FolderTask) -> Option<&'static str> {
         .or(is_held.then_some("another snapshot holds on to it"))
 }
 
-/// Whether this one folder is not there any more, wherever it went. An error if its
-/// disk is not there, because then nobody can tell.
-pub fn is_gone(planned: &FolderTask) -> Result<bool, Error> {
-    is_away(&planned.volume, planned.device, planned.inode)
+/// Whether this one folder is not there any more, wherever it went. An error if nobody
+/// can tell, such as when its disk is not there. `was_deleted` is what [`remove`] proved.
+pub fn is_gone(planned: &FolderTask, was_deleted: bool) -> Result<bool, Error> {
+    match whereabouts(planned, was_deleted)? {
+        Whereabouts::There => Ok(false),
+        Whereabouts::Gone => Ok(true),
+        Whereabouts::Unknown => refuse(ErrorCode::Unreadable, NOT_THERE),
+    }
 }
 
-/// The same for the folder with this number on this disk.
-pub fn is_away(volume: &str, device: u64, inode: u64) -> Result<bool, Error> {
-    is_mac("fleet disk")?;
+fn whereabouts(planned: &FolderTask, was_deleted: bool) -> Result<Whereabouts, Error> {
+    let folder = (planned.device, planned.inode, &*planned.path);
+    find_again(&planned.volume, folder, was_deleted)
+}
+
+/// Where the folder is that was on this disk with this number and at this path.
+pub fn find_again(
+    volume: &str,
+    (device, inode, path): (u64, u64, &str),
+    was_deleted: bool,
+) -> Result<Whereabouts, Error> {
     let device = system::device_of(volume, device).map_err(|e| {
         Error::new(
             ErrorCode::Internal,
@@ -192,8 +200,7 @@ pub fn is_away(volume: &str, device: u64, inode: u64) -> Result<bool, Error> {
             "the disk that it was on is not connected now, so nobody can tell",
         );
     };
-    system::is_there(device, inode)
-        .map(|is_there| !is_there)
+    system::whereabouts(device, inode, Path::new(path), was_deleted)
         .map_err(|e| Error::new(ErrorCode::Unreadable, format!("cannot look for it: {e}")))
 }
 

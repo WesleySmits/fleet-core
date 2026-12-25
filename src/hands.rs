@@ -1,6 +1,6 @@
 //! What really changes this computer in an [operation](crate::operate).
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::path::Path;
 
 use crate::disk::clean;
@@ -29,6 +29,8 @@ pub struct System<'a> {
     pub clock: fn() -> Millis,
     /// What the last check found. The step that follows changes only that.
     held: RefCell<Option<Held>>,
+    /// Whether the last step deleted the folder of a worktree, also if the rest went wrong.
+    is_folder_gone: Cell<bool>,
 }
 
 enum Held {
@@ -47,6 +49,7 @@ impl<'a> System<'a> {
             brew: Brew::default(),
             clock: measure::clock,
             held: RefCell::default(),
+            is_folder_gone: Cell::default(),
         }
     }
 
@@ -134,6 +137,7 @@ impl Hands for System<'_> {
                 ..Progress::default()
             });
         };
+        self.is_folder_gone.set(false);
         match task {
             Task::StopContainer(planned) => {
                 let docker = self.docker(planned)?;
@@ -154,7 +158,8 @@ impl Hands for System<'_> {
             },
             Task::RemoveWorktree(planned) => match self.held.take() {
                 Some(Held::Worktree(held)) => {
-                    remove::remove(&self.here(), held, planned, tell).map(|()| None)
+                    let is_gone = &self.is_folder_gone;
+                    remove::remove(&self.here(), held, planned, is_gone, tell).map(|()| None)
                 }
                 _ => Err(outdated("nobody looked at this worktree first")),
             },
@@ -181,8 +186,8 @@ impl Hands for System<'_> {
             }
             Task::DeleteSnapshot(planned) => self.disks.is_deleted(planned).map(After::from),
             Task::ThinSnapshots(planned) => self.disks.is_thinned(planned, ended_well),
-            Task::CleanFolder(planned) => clean::is_gone(planned).map(After::from),
-            Task::RemoveWorktree(planned) => remove::is_done(planned),
+            Task::CleanFolder(planned) => clean::is_gone(planned, ended_well).map(After::from),
+            Task::RemoveWorktree(planned) => remove::is_done(planned, self.is_folder_gone.take()),
             Task::SaveWorktree(planned) => save::is_saved(run, planned),
             Task::RestoreWorktree(planned) => restore::is_restored(planned).map(After::from),
             Task::UpdateTool(planned) => self.brew.is_updated(planned, self.home, ended_well),

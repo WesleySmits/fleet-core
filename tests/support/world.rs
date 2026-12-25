@@ -193,6 +193,9 @@ impl World {
             if fleet::crash::fast_measure() {
                 command.env("FLEET_FAST_MEASURE", "1");
             }
+            if fleet::crash::days_later() > 0 {
+                command.env("FLEET_DAYS_LATER", fleet::crash::days_later().to_string());
+            }
         }
         command
     }

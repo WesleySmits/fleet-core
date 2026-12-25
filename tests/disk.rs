@@ -1039,34 +1039,3 @@ fn clients_can_rely_on_this_document() {
     });
     assert_eq!(now, promised);
 }
-
-/// Nothing there is as it was tried on a Mac, so there is not even a plan.
-#[cfg(not(target_os = "macos"))]
-#[test]
-fn on_linux_nothing_can_be_deleted() {
-    let two = Two::new();
-    two.pair();
-    for world in [&two.desk, &two.laptop] {
-        packages(&world.path("private/code/site"));
-    }
-    let here = two.desk.path("private/code/site/node_modules");
-    let there = two.laptop.path("private/code/site/node_modules");
-    let args = ["disk", "clean", here.to_str().unwrap(), "--json"];
-    let far = [
-        "disk",
-        "clean",
-        there.to_str().unwrap(),
-        "--json",
-        "--target",
-        "laptop",
-    ];
-    for args in [&args[..], &far] {
-        for args in [args, &[args, &["--dry-run"]].concat()] {
-            let out = two.fleet(&two.desk, args);
-            let error: Error = decode(&out.stdout).unwrap();
-            assert_eq!(error.code, ErrorCode::WrongTarget, "{out:?}");
-            assert!(error.to_string().contains("only on a Mac"), "{error}");
-        }
-    }
-    assert!(here.join("a/index.js").exists() && there.join("a/index.js").exists());
-}

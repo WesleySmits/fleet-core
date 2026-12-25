@@ -114,6 +114,9 @@ impl Two {
             if fleet::crash::fast_measure() {
                 variables += " FLEET_FAST_MEASURE=1";
             }
+            if fleet::crash::days_later() > 0 {
+                variables += &format!(" FLEET_DAYS_LATER={}", fleet::crash::days_later());
+            }
         }
         for (name, value) in more {
             variables += &format!(" {name}={value}");
