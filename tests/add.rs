@@ -471,6 +471,13 @@ fn without_a_target_for_this_computer_the_only_profile_is_used() {
         case.two.desk.path("private/.codex/AGENTS.md").display()
     );
     fs::write(case.two.desk.path("fleet.toml"), case.config() + &table).unwrap();
+    // Also if the other computer does not have that tool.
+    let there = [".codex", ".codex-off"].map(|name| case.home(name));
+    fs::rename(&there[0], &there[1]).unwrap();
+    let asked = case.add(&[]);
+    assert_eq!(failed(&asked).code, ErrorCode::ApprovalRequired);
+    assert!(!stderr(&asked).contains("general instructions, which"));
+    fs::rename(&there[1], &there[0]).unwrap();
     let (asked, out) = case.add_with_yes();
     let list = stderr(&asked);
     assert!(

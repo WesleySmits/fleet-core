@@ -88,6 +88,9 @@ pub struct Found {
     pub text_digests: BTreeMap<ProductId, Digest>,
     /// What the configuration asks for already, but what is not there.
     pub waiting: Vec<Waiting>,
+    /// What these skills require and what is not in the configuration for this computer. It is
+    /// placed too.
+    pub required: BTreeSet<PackageName>,
     pub left_alone: Vec<LeftAlone>,
     /// Other computers with the same profile, which get the new skills too.
     pub others: Vec<TargetId>,
@@ -269,7 +272,7 @@ pub fn look(here: &Here) -> Result<Look, Error> {
     let mut waiting = base.waiting(&now, &tools, &taken, &mut skills, &mut left_alone)?;
     let texts = texts::choose(&now, &mut base, &tools, (&mut waiting, &mut left_alone))?;
     Waiting::settle(&mut waiting);
-    base.leave_out(here.without, &mut skills, &mut left_alone)?;
+    base.leave_out(here.without, &mut skills, &waiting, &mut left_alone)?;
     left_alone.sort_by(|a, b| a.what.cmp(&b.what));
     let mut edit = base.edit(old.clone(), &tools, &skills, &texts);
     let own = skills.iter().position(|skill| skill.from.is_empty());
@@ -287,6 +290,8 @@ pub fn look(here: &Here) -> Result<Look, Error> {
     }
     let text_digests = base.text_digests(&texts, &waiting);
     let pins = base.pins(&skills, &waiting, &changed)?;
+    let required = base.required(&skills, &waiting)?;
+    let required = required.into_keys().cloned().collect();
     let has_more = base.has_more(&changed, &pins) || (older.is_some() && has_others);
     let is_repinned = |one: &PinnedPackage| pins.contains_key(&one.name);
     let repinned = changed.into_iter().filter(is_repinned);
@@ -316,6 +321,7 @@ pub fn look(here: &Here) -> Result<Look, Error> {
         common_text: texts.common,
         without_text: texts.without,
         waiting,
+        required,
         left_alone,
         halfway: now.halfway.run,
         edit,
@@ -705,6 +711,7 @@ impl Base {
         &mut self,
         names: &[String],
         skills: &mut Vec<Skill>,
+        waiting: &[Waiting],
         left_alone: &mut Vec<LeftAlone>,
     ) -> Result<(), Error> {
         let is_called = |skill: &Skill, name: &String| {
@@ -713,9 +720,16 @@ impl Base {
         let is_other = |name: &&String| !skills.iter().any(|skill| is_called(skill, name));
         if let Some(other) = names.iter().find(is_other) {
             let new: Vec<_> = skills.iter().map(|skill| skill.name.link_name()).collect();
-            let new = match new.is_empty() {
-                true => "nothing is new".to_owned(),
-                false => format!("the new ones are {}", new.join(", ")),
+            let mut shared = self.target().skills.keys();
+            let is_it =
+                |name: &&PackageName| *other == name.link_name() || *other == name.to_string();
+            let new = match (shared.find(is_it), new.is_empty()) {
+                (Some(name), _) => format!(
+                    "{name} is in fleet.toml already. To take it away, take it out of there and run \
+                     'fleet remove {name}'"
+                ),
+                (None, true) => "nothing is new".to_owned(),
+                (None, false) => format!("the new ones are {}", new.join(", ")),
             };
             let message = format!(
                 "--without {}: there is no such new skill; {new}",
@@ -724,18 +738,58 @@ impl Base {
             return Err(Error::new(ErrorCode::Usage, message));
         }
         let all = std::mem::take(skills).into_iter();
-        let (out, rest) = all.partition(|skill| names.iter().any(|name| is_called(skill, name)));
+        let (out, rest): (Vec<_>, _) =
+            all.partition(|skill| names.iter().any(|name| is_called(skill, name)));
         *skills = rest;
-        for Skill { name, from, .. } in out {
-            self.forget(&name);
-            let message = "you asked to leave it out. The next 'fleet share' offers it again";
+        let is_new = |name: &PackageName| skills.iter().any(|skill| skill.name == *name);
+        for skill in &out {
+            self.forget(&skill.name);
+        }
+        let required = self.required(skills, waiting)?;
+        for skill in out {
+            let name = skill.name;
+            if let Some(by) = required.get(&name) {
+                let how = match self.target().skills.contains_key(*by) && !is_new(by) {
+                    true => "take that one out of fleet.toml first",
+                    false => "leave that one out too",
+                };
+                let message = format!("--without {}: {by} requires it, so {how}", name.link_name());
+                return Err(Error::new(ErrorCode::Usage, message));
+            }
+            let mut message =
+                String::from("you asked to leave it out. The next 'fleet share' offers it again");
+            if skill.is_copied {
+                message += &format!(
+                    ". A copy is in {} next to the configuration already. If nobody may see that, \
+                     delete that folder, and the lines about {name} in fleet.lock if there are any",
+                    self.desired.packages[&name].source
+                );
+            }
             left_alone.push(LeftAlone {
                 what: name.link_name().into(),
-                paths: from,
+                paths: skill.from,
                 reason: Error::new(ErrorCode::NotApproved, message),
             });
         }
         Ok(())
+    }
+
+    /// What these skills require and what this computer does not have in the configuration,
+    /// each with a skill that is the reason for it.
+    fn required<'a>(
+        &'a self,
+        skills: &'a [Skill],
+        waiting: &'a [Waiting],
+    ) -> Result<BTreeMap<&'a PackageName, &'a PackageName>, Error> {
+        let mut required = BTreeMap::new();
+        let waiting = waiting.iter().filter(|one| !one.is_text());
+        let names = skills.iter().map(|skill| &skill.name);
+        for name in names.chain(waiting.map(|one| &one.name)) {
+            let packages = self.desired.closure(name)?.into_iter();
+            let all = packages.map(|package| (&package.name, name));
+            required.extend(all.filter(|(one, _)| !self.target().skills.contains_key(*one)));
+        }
+        Ok(required)
     }
 
     /// What has to be pinned for these skills. Fleet cannot use a configuration with a skill

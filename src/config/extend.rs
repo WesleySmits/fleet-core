@@ -19,6 +19,8 @@ pub struct Entry<'a> {
     pub products: &'a BTreeMap<ProductId, String>,
     /// The products that get general instructions: the file for them, and their parts.
     pub instructions: BTreeMap<&'a ProductId, (&'a str, &'a [RelativePath])>,
+    /// Whether this computer has instructions, also for a product that is not there.
+    pub has_text: bool,
     /// The new target, or the new products, get the profiles that this one has. If there
     /// is none, a new target gets the only profile, or none if there are only instructions.
     pub like: Option<&'a TargetId>,
@@ -60,7 +62,7 @@ pub fn extend(location: &Location, entry: &Entry<'_>) -> Result<Drafted, Error> 
     let known = config.iter().flat_map(|config| config.profiles.keys());
     let known: Vec<_> = known.map(String::as_str).collect();
     // Without any profile, only the general instructions can be meant.
-    let is_only_text = known.is_empty() && !entry.instructions.is_empty();
+    let is_only_text = known.is_empty() && entry.has_text;
     let is_clear = is_known || config.is_none() || known.len() == 1 || is_only_text;
     let new_lines = lines(entry, like.unwrap_or((known.clone(), BTreeMap::new())));
     let lines = written(&new_lines).trim_start().to_owned();

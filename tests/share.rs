@@ -899,6 +899,72 @@ fn a_skill_that_somebody_does_not_want_to_share_stays_where_it_is() {
     assert_eq!((shared.skills.len(), shared.sync), (0, None));
     home.shared();
     assert_eq!(home.placed(CODEX), ["draw", "notes", "review"]);
+
+    let out = home.fleet(&["share", "--json", "--without", "draw"]);
+    let message = error(&out).to_string();
+    let how = "alice-b/draw is in fleet.toml already. To take it away, take it out of there and run \
+               'fleet remove alice-b/draw'";
+    assert!(message.contains(how), "{message}");
+}
+
+/// Fleet places what a skill requires, so it cannot stay away alone.
+#[test]
+fn a_skill_that_another_one_requires_is_not_left_out_alone() {
+    let home = Home::with(&[CLAUDE, CODEX, ".codex"]);
+    home.skill(CLAUDE, "alpha", "One.\n");
+    home.skill(CLAUDE, "beta", "Two.\n");
+    let run = home.shared().id.unwrap().to_string();
+    assert_eq!(home.fleet(&["rollback", &run]).status.code(), Some(0));
+    let lock = home.at(".config/fleet/fleet.lock");
+    let text = fs::read_to_string(&lock).unwrap();
+    let (start, beta) = text.split_at(text.find("name = \"alice-b/beta\"").unwrap());
+    let version = "version = \"1\"\n";
+    let requires = format!("{version}requires = [\"alice-b/alpha\"]\n");
+    fs::write(
+        &lock,
+        start.to_owned() + &beta.replacen(version, &requires, 1),
+    )
+    .unwrap();
+    let all = home.config();
+    let without = |names: &[&str]| {
+        let drop =
+            |text: String, name: &&str| text.replace(&format!("    \"alice-b/{name}\",\n"), "");
+        let text = names.iter().fold(all.clone(), drop);
+        assert_ne!(text, all);
+        home.configure(&text);
+    };
+    let left_out = |names: &[&str]| {
+        let options = names.iter().flat_map(|name| ["--without", name]);
+        let args: Vec<_> = ["share", "--json"].into_iter().chain(options).collect();
+        home.fleet(&args)
+    };
+
+    // Both are new. The files of an earlier run are there.
+    without(&["alpha", "beta"]);
+    let message = error(&left_out(&["alpha"])).to_string();
+    let how = "--without alpha: alice-b/beta requires it, so leave that one out too";
+    assert!(message.contains(how), "{message}");
+    let list = stderr(&left_out(&["alpha", "beta"]));
+    assert!(
+        list.contains("A copy is in skills/alpha next to the configuration already"),
+        "{list}"
+    );
+
+    // Now the other one only waits for its place.
+    without(&["alpha"]);
+    let out = left_out(&["alpha"]);
+    assert_eq!(out.status.code(), Some(2));
+    let message = error(&out).to_string();
+    let how = "alice-b/beta requires it, so take that one out of fleet.toml first";
+    assert!(message.contains(how), "{message}");
+
+    // No tool has it any more, so the list says why it comes.
+    fs::remove_dir_all(home.at(CLAUDE).join("alpha")).unwrap();
+    let (list, _) = home.list();
+    let line = "\nSkills above require these, so they are placed too: alice-b/alpha.\n";
+    assert!(list.contains(line), "{list}");
+    home.shared();
+    assert_eq!(home.placed(CODEX), ["alpha", "beta"]);
 }
 
 /// Many disks see one name there.

@@ -174,6 +174,14 @@ fn list(found: &Found) -> Text {
         let _ = writeln!(text, "  {} for {}{at}", one.name, one.tool);
         text += &links(&one.link);
     }
+    if !found.required.is_empty() {
+        let names: Vec<_> = found.required.iter().collect();
+        let _ = writeln!(
+            text,
+            "\nSkills above require these, so they are placed too: {}.",
+            and(&names)
+        );
+    }
     text += &left_alone(found);
     if let Some(run) = &found.halfway {
         let _ = writeln!(

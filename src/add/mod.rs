@@ -178,6 +178,7 @@ pub fn plan(
                 is_new: is_new.then_some((platform, &route)),
                 products: &new,
                 instructions: parts(local.map(|(_, target)| target), &texts),
+                has_text: local.is_some_and(|(_, target)| !target.instructions.is_empty()),
                 like: local.map(|(id, _)| id),
             },
             tell,
