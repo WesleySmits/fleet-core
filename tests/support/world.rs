@@ -9,6 +9,7 @@ use fleet::config::{Checked, ChosenBy, Location, load};
 use fleet::contract::{decode, encode};
 use fleet::error::{Error, ErrorCode};
 use fleet::explain::Explanation;
+use fleet::look::Here;
 use fleet::measure::clock;
 use fleet::model::*;
 use fleet::plan::{Answer, Outcome, owner_path, read_identity, read_plan};
@@ -202,6 +203,16 @@ impl World {
 
     pub fn fleet(&self, args: &[&str]) -> Output {
         self.command(args).output().unwrap()
+    }
+
+    /// What a reader gets, with a home folder in which nothing of a program is.
+    pub fn here<T>(&self, now: fn() -> Millis, work: impl FnOnce(&Here<'_>) -> T) -> T {
+        work(&Here {
+            root: &self.root(),
+            home: Some(&self.path("private")),
+            clock: now,
+            places: None,
+        })
     }
 
     /// Text and JSON, which have to agree about the exit code.
