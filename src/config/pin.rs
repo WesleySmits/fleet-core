@@ -90,6 +90,17 @@ pub(crate) fn pin_only(location: &Location, scope: Scope<'_>) -> Result<Pinned, 
     draft(location, scope)?.write(location)
 }
 
+/// The same, but only if `check` agrees with exactly what would be written.
+pub(crate) fn pin_if(
+    location: &Location,
+    scope: Scope<'_>,
+    check: impl FnOnce(&Pinned) -> Result<(), Error>,
+) -> Result<Pinned, Error> {
+    let draft = draft(location, scope)?;
+    check(&draft.pinned)?;
+    draft.write(location)
+}
+
 /// What the configuration asks for after a [`pin_only`]. Writes nothing.
 pub(crate) fn preview(location: &Location, scope: Scope<'_>) -> Result<Pinned, Error> {
     Ok(draft(location, scope)?.pinned)

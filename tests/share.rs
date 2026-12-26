@@ -500,7 +500,14 @@ fn a_configuration_that_cannot_be_extended_is_left_to_its_owner() {
         "{text}"
     );
     let (exit, shared) = read(&home.fleet(&["share", "--json"]));
-    assert_eq!((exit, shared.add_by_hand), (Some(3), Some(lines)));
+    assert_eq!((exit, shared.add_by_hand), (Some(3), Some(lines.clone())));
+    let out = home.fleet(&["share", "--review", "--json"]);
+    let review: ShareReview = decode(&out.stdout).unwrap();
+    assert_eq!(out.status.code(), Some(3), "{out:?}");
+    assert_eq!(
+        (review.question, review.share.add_by_hand),
+        (None, Some(lines))
+    );
     same(&home.all(), &was);
 
     // One with a mistake is reported like 'fleet config check' does.

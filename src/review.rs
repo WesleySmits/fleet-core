@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
-use crate::config::{Change, Location, Pinned, PinnedPackage, Scope, pin_only, preview};
+use crate::config::{Change, Location, Pinned, PinnedPackage, Scope, pin_if, preview};
 use crate::contract::Message;
 use crate::error::{Error, ErrorCode};
 use crate::inventory::{Entry, State, Subject, compare, find, wanted};
@@ -70,6 +70,11 @@ impl Review {
             (id.clone(), skill.product.clone(), skill.skill.clone())
         };
         planned.into_iter().map(goal).collect()
+    }
+
+    /// Whether there is something to say yes to. The lock file alone can be behind too.
+    pub fn has_changes(&self) -> bool {
+        !self.goals().is_empty() || !self.pinned.is_empty() && self.exit_code() == 0
     }
 
     pub fn exit_code(&self) -> u8 {
@@ -215,14 +220,7 @@ impl Chosen {
 
     /// Brings the lock file in line for these, if everything still is as it was chosen.
     pub fn pin(&self, location: &Location) -> Result<Pinned, Error> {
-        // First without writing. What changes after that is found once more.
-        self.check(&preview(location, scope(&self.trees))?)?;
-        let pinned = pin_only(location, scope(&self.trees))?;
-        // A problem that came in between says more by itself.
-        if pinned.checked.desired.is_some() {
-            self.check(&pinned)?;
-        }
-        Ok(pinned)
+        pin_if(location, scope(&self.trees), |pinned| self.check(pinned))
     }
 
     fn check(&self, pinned: &Pinned) -> Result<(), Error> {
@@ -241,13 +239,14 @@ impl Chosen {
             .collect()
     }
 
-    /// Adds what was chosen but not even tried, so that it does not look as if all is done.
+    /// Adds what was chosen but not tried, so that it does not look as if all is done, and
+    /// what was right already.
     pub fn add_left_out(&self, review: &Review, synced: &mut Synced) {
         for computer in &review.computers {
-            let refused = computer.skills.iter();
-            let refused = refused.filter(|skill| skill.outcome == Outcome::Refused);
-            let refused: Vec<_> = refused.map(Skill::left_out).collect();
-            if computer.error.is_none() && refused.is_empty() {
+            let others = computer.skills.iter();
+            let others = others.filter(|skill| skill.outcome != Outcome::Planned);
+            let others: Vec<_> = others.map(Skill::left_out).collect();
+            if computer.error.is_none() && others.is_empty() {
                 continue;
             }
             let goals = self.goals.iter().filter(|goal| goal.0 == computer.target);
@@ -256,12 +255,12 @@ impl Chosen {
                 .iter_mut()
                 .find(|c| c.target == computer.target);
             match known {
-                Some(known) => known.skills.extend(refused),
+                Some(known) => known.skills.extend(others),
                 None => synced.computers.push(sync::Computer {
                     target: computer.target.clone(),
                     error: computer.error.clone(),
                     not_tried: goals.count() - computer.skills.len(),
-                    skills: refused,
+                    skills: others,
                 }),
             }
         }

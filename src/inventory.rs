@@ -10,7 +10,7 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 use crate::config::{Location, Pinned, PinnedPackage, Scope, preview};
-use crate::contract::Message;
+use crate::contract::{Message, Room};
 use crate::error::{Error, ErrorCode};
 use crate::model::{
     Desired, Digest, LinkName, Millis, Package, PackageFile, PackageName, ProductId, ResourceKind,
@@ -282,6 +282,8 @@ pub struct Comparison {
     pub state: State,
     /// Only the files that differ, by path.
     pub files: Vec<FileChange>,
+    /// How many more there are that do not fit in one message.
+    pub omitted: u32,
 }
 
 impl Message for Comparison {
@@ -319,7 +321,7 @@ pub enum Contents {
 }
 
 /// The most text of one file in a [`Comparison`], and of all of them together, so that it
-/// always fits in one message, however much of it has to be escaped.
+/// leaves room in one message for the rest.
 const MOST_IN_FILE: u64 = 48 * 1024;
 const MOST_TEXT: u64 = 144 * 1024;
 
@@ -433,12 +435,14 @@ pub fn difference(
             after: new.map(|file| show(file, &|| source(file))),
         });
     }
+    let omitted = Room::default().fit(&mut changes)?;
     Ok(Comparison {
         target: subject.target.clone(),
         product: subject.product.clone(),
         skill: subject.skill.clone(),
         state,
         files: changes,
+        omitted,
     })
 }
 

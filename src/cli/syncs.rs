@@ -28,7 +28,7 @@ pub fn run(args: lexopt::Parser) -> Result<Reply, Error> {
             let _ = write!(text, ", {}: {e}", e.code);
         }
         if let Some(id) = &one.undone_by {
-            let _ = write!(text, ", undone by {}", sync::short(id));
+            let _ = write!(text, ", undo started with {}", sync::short(id));
         }
         text.push('\n');
         for run in &one.runs {

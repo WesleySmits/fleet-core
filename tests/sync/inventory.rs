@@ -313,3 +313,35 @@ fn the_same_files_of_another_publisher_are_right() {
     let mut skills = done.computers.iter().flat_map(|c| &c.skills);
     assert!(skills.all(|s| s.outcome == Outcome::Unchanged), "{done:?}");
 }
+
+#[test]
+fn a_difference_with_many_files_says_how_many_are_left_out() {
+    let world = one();
+    let folder = world
+        .path("src/format-note")
+        .join("a".repeat(110))
+        .join("b".repeat(110));
+    fs::create_dir_all(&folder).unwrap();
+    // JSON needs six bytes for each of these.
+    let text = "\u{1}".repeat(300);
+    for number in 0..900 {
+        fs::write(folder.join(number.to_string()), &text).unwrap();
+    }
+    let found = diff(&world, "desk", "codex", SKILL);
+    assert!(found.omitted > 0 && !found.files.is_empty());
+    assert_eq!(found.files.len() + found.omitted as usize, 902);
+}
+
+/// A Mac refuses such a name.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_skill_with_a_name_that_is_no_text_is_not_hidden() {
+    use std::os::unix::ffi::OsStrExt as _;
+    let world = one();
+    let name = std::ffi::OsStr::from_bytes(b"own-\xff");
+    let folder = world.path("skills").join(name);
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(folder.join("SKILL.md"), "mine").unwrap();
+    let all = look(&world, "desk");
+    assert_eq!(of(&all, "own-\u{fffd}").state, State::External);
+}

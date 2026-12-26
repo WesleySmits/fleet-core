@@ -6,8 +6,8 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use crate::apply::stored;
-use crate::contract::Message;
-use crate::error::Error;
+use crate::contract::{Message, Room};
+use crate::error::{Error, ErrorCode};
 use crate::model::{Millis, PackageName, Plan, PlanAction, ProductId, RunId, TargetId};
 use crate::remote;
 use crate::store::Store;
@@ -15,8 +15,6 @@ use crate::sync::{Made, made};
 
 /// How many are told, the newest first.
 const MOST: usize = 50;
-/// How many runs of all of them together, so that it fits in one message.
-const MOST_RUNS: usize = 2000;
 
 /// The answer to `fleet syncs`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -38,12 +36,12 @@ impl Message for Syncs {
 pub struct Sync {
     /// What `fleet rollback` needs.
     pub id: RunId,
-    /// When its first plan was made. `None` if nobody can tell any more.
+    /// When it began. `None` if nobody can tell any more.
     pub at_ms: Option<Millis>,
     /// The later one that was started to undo this.
     pub undone_by: Option<RunId>,
     pub runs: Vec<Started>,
-    /// Why what is stored about it cannot be used.
+    /// Why what is stored about it cannot be used or shown.
     pub error: Option<Error>,
 }
 
@@ -89,41 +87,34 @@ pub fn syncs(store: &Store, now_ms: Millis) -> Result<Syncs, Error> {
             Ok(Some(made)) => Ok(made),
             Err(e) => Err(e),
         };
-        let first = made.as_ref().ok().and_then(|made| made.runs().first());
-        let at_ms = first.and_then(|(_, run)| Some(plan(store, run)?.created_at_ms));
+        // An earlier Fleet did not write this down. The clock of another computer can be wrong.
+        let first = |made: &Made| Some(plan(store, &made.runs().first()?.1)?.created_at_ms);
+        let known = made.as_ref().ok();
+        let at_ms = known.and_then(|made| made.at_ms().or_else(|| first(made)));
         all.push((at_ms, id, made));
     }
     all.sort_by(|a, b| (b.0, &b.1).cmp(&(a.0, &a.1)));
 
     let count = all.len();
-    let mut syncs = Vec::<Sync>::new();
-    let mut runs = 0;
-    // An undo is newer than what it undoes, so it was here before that. The newest has the
-    // lowest number.
-    let mut undone = BTreeMap::new();
+    let mut syncs = Vec::new();
+    // Which sync undid a run, the newest first.
+    let mut undone = BTreeMap::<RunId, (usize, RunId)>::new();
+    let mut room = Room::default();
     for (number, (at_ms, id, made)) in all.into_iter().take(MOST).enumerate() {
         let (made, error) = match made {
             Ok(made) => (made, None),
             Err(e) => (Made::default(), Some(e)),
         };
-        runs += made.runs().len();
-        if runs > MOST_RUNS && !syncs.is_empty() {
-            break;
-        }
-        let mut by = None;
+        let mut undoes = Vec::new();
         let started = made.runs().iter().map(|(ask, run)| {
             let did = plan(store, run).map(|plan| match plan.body.action {
                 PlanAction::Install => Did::Place,
                 PlanAction::Remove => Did::Remove,
                 PlanAction::Rollback { reverses } => {
-                    undone
-                        .entry(reverses)
-                        .or_insert_with(|| (number, id.clone()));
+                    undoes.push(reverses);
                     Did::Undo
                 }
             });
-            // Two undos can each have done a part.
-            by = by.take().into_iter().chain(undone.get(run).cloned()).min();
             Started {
                 run: run.clone(),
                 target: ask.target.clone(),
@@ -132,15 +123,33 @@ pub fn syncs(store: &Store, now_ms: Millis) -> Result<Syncs, Error> {
                 did,
             }
         });
-        let runs = started.collect();
-        syncs.push(Sync {
-            id,
+        let mut one = Sync {
+            id: id.clone(),
             at_ms,
-            undone_by: by.map(|(_, id)| id),
-            runs,
+            undone_by: None,
+            runs: started.collect(),
             error,
-        });
+        };
+        if room.fit(&mut vec![&one])? > 0 {
+            if !syncs.is_empty() {
+                break;
+            }
+            let message = format!("its {} runs are too many to show", one.runs.len());
+            one.error = Some(Error::new(ErrorCode::MessageTooLarge, message));
+            one.runs.clear();
+        }
+        for run in undoes {
+            undone.entry(run).or_insert_with(|| (number, id.clone()));
+        }
+        syncs.push((one, made));
     }
+    let named = |(mut one, made): (Sync, Made)| {
+        // Two undos can each have done a part.
+        let by = made.runs().iter().filter_map(|(_, run)| undone.get(run));
+        one.undone_by = by.min().map(|(_, id)| id.clone());
+        one
+    };
+    let syncs: Vec<_> = syncs.into_iter().map(named).collect();
     Ok(Syncs {
         now_ms,
         omitted: count - syncs.len(),

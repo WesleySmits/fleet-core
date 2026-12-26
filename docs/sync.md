@@ -210,7 +210,7 @@ If a later `sync` changed the same skill, that one has to be undone first. The a
 | `question` | The list for the person who decides, or `null` if nothing would change |
 | `approval_code` | For `--yes`, only after that person said yes to exactly this `question`. `null` if there is none |
 
-Then give the same command with `--yes CODE` instead of `--review`. The answer is a `fleet.sync` document. It also has what you chose and Fleet left alone, with the reason, and then the exit code is not 0. If the connection to Fleet is lost before that answer, look with [`fleet syncs`](#earlier-syncs) and `fleet inventory` before you try again.
+Then give the same command with `--yes CODE` instead of `--review`. The answer is a `fleet.sync` document. It also has what you chose and was right already, and what Fleet left alone, with the reason. Then the exit code is not 0. If the connection to Fleet is lost before that answer, look with [`fleet syncs`](#earlier-syncs) and `fleet inventory` before you try again.
 
 ### Earlier syncs
 
@@ -219,10 +219,10 @@ Then give the same command with `--yes CODE` instead of `--review`. The answer i
 | Field | Meaning |
 |---|---|
 | `id` | What `fleet rollback` needs |
-| `at_ms` | When its first plan was made, or `null` if nobody can tell |
+| `at_ms` | When it began, by the clock of this computer, or `null` if nobody can tell |
 | `undone_by` | The `id` of the last sync that began to undo this one, or `null` |
 | `runs` | What was about to start: `run`, `target`, `product`, `skill`, and `did`, which is `place`, `remove`, `undo` or `null`. [`fleet inspect RUN`](recovery.md) says how it ended |
-| `error` | Why what is stored about it cannot be used, or `null` |
+| `error` | Why what is stored about it cannot be used, or has too many runs to show (`message-too-large`), or `null` |
 
 ## What you cannot rely on
 

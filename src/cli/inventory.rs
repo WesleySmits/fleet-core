@@ -153,6 +153,7 @@ fn changes(found: &Comparison) -> String {
         skill,
         state,
         files,
+        omitted,
     } = found;
     let mut text = format!("{skill} for {product} on {target}: {}\n", word(*state));
     if files.is_empty() {
@@ -168,6 +169,9 @@ fn changes(found: &Comparison) -> String {
                 Some(side) => text += &lines(sign, side),
             }
         }
+    }
+    if *omitted > 0 {
+        let _ = writeln!(text, "\nand {omitted} more files");
     }
     text
 }

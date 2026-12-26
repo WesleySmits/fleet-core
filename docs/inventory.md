@@ -58,7 +58,7 @@ Names that begin with a dot, and what has no `SKILL.md`, are left out if the con
 
 `fleet inventory diff PRODUCT OWNER/NAME --target ID` shows what the next `fleet sync` changes in the files of one skill. For the general instructions, the name is `OWNER/instructions`. This is the only one of the two that shows what is in a file.
 
-With `--json` it gives `fleet.inventory-diff` with `target`, `product`, `skill`, `state`, and `files` with only the files that differ. Each has a `path`, and `before` and `after`. One of those is `null` if there is no such file. Otherwise it has `sha256`, `size`, `executable` and `contents`:
+With `--json` it gives `fleet.inventory-diff` with `target`, `product`, `skill`, `state`, `files` with only the files that differ, and `omitted`, how many more there are that do not fit in the document. Each file has a `path`, and `before` and `after`. One of those is `null` if there is no such file. Otherwise it has `sha256`, `size`, `executable` and `contents`:
 
 | `contents` | Meaning |
 |---|---|
