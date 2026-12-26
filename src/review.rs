@@ -216,17 +216,21 @@ impl Chosen {
     /// Brings the lock file in line for these, if everything still is as it was chosen.
     pub fn pin(&self, location: &Location) -> Result<Pinned, Error> {
         // First without writing. What changes after that is found once more.
-        self.check(preview(location, scope(&self.trees))?)?;
-        self.check(pin_only(location, scope(&self.trees))?)
-    }
-
-    fn check(&self, pinned: Pinned) -> Result<Pinned, Error> {
-        let is_same = pinned.checked.desired == self.pinned.checked.desired;
-        if pinned.checked.desired.is_some() && !is_same {
-            let message = "the configuration was changed after somebody looked at it";
-            return Err(Error::new(ErrorCode::NotApproved, message));
+        self.check(&preview(location, scope(&self.trees))?)?;
+        let pinned = pin_only(location, scope(&self.trees))?;
+        // A problem that came in between says more by itself.
+        if pinned.checked.desired.is_some() {
+            self.check(&pinned)?;
         }
         Ok(pinned)
+    }
+
+    fn check(&self, pinned: &Pinned) -> Result<(), Error> {
+        if pinned.checked.desired == self.pinned.checked.desired {
+            return Ok(());
+        }
+        let message = "the configuration was changed after somebody looked at it";
+        Err(Error::new(ErrorCode::NotApproved, message))
     }
 
     /// The files that each pin is for. The list only has names.

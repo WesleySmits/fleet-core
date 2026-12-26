@@ -136,8 +136,8 @@ fn files_that_change_at_the_last_moment_are_not_pinned() {
     let chosen = choose(&location, &[goal].into()).unwrap();
     let lock = fs::read(world.path("fleet.lock")).unwrap();
     fs::write(world.path("src/other/SKILL.md"), "worse").unwrap();
-    let pinned = chosen.pin(&location).unwrap();
-    assert!(pinned.checked.desired.is_none());
+    let error = chosen.pin(&location).err().unwrap();
+    assert_eq!(error.code, ErrorCode::NotApproved);
     assert_eq!(fs::read(world.path("fleet.lock")).unwrap(), lock);
 }
 
@@ -361,10 +361,17 @@ fn a_configuration_that_changes_at_the_last_moment_gets_no_pin() {
     let text = fs::read_to_string(&config).unwrap();
     let skills = world.path("skills").display().to_string();
     assert!(text.contains(&skills));
-    fs::write(&config, text.replace(&skills, &format!("{skills}-2"))).unwrap();
-    let error = chosen.pin(&location).err().unwrap();
-    assert_eq!(error.code, ErrorCode::NotApproved);
-    assert_eq!(fs::read(world.path("fleet.lock")).unwrap(), lock);
+    // Another folder, and a name that does not exist.
+    for (old, new) in [
+        (&skills[..], &format!("{skills}-2")[..]),
+        ("example/other\"]", "example/other\", \"example/typo\"]"),
+    ] {
+        assert!(text.contains(old));
+        fs::write(&config, text.replace(old, new)).unwrap();
+        let error = chosen.pin(&location).err().unwrap();
+        assert_eq!(error.code, ErrorCode::NotApproved);
+        assert_eq!(fs::read(world.path("fleet.lock")).unwrap(), lock);
+    }
 }
 
 #[test]
