@@ -146,6 +146,13 @@ pub struct Made {
     remote: BTreeSet<TargetId>,
 }
 
+impl Made {
+    /// The oldest run of each computer first.
+    pub fn runs(&self) -> &[(Ask, RunId)] {
+        &self.runs
+    }
+}
+
 impl Message for Made {
     const SCHEMA: &'static str = "fleet.sync-record";
     /// 1.1 added `take_over` and `remove` to a question, 1.2 `same`.

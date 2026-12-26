@@ -1,0 +1,101 @@
+{
+  "schema": "fleet.sync-review",
+  "version": {
+    "major": 1,
+    "minor": 0
+  },
+  "data": {
+    "pinned": [
+      {
+        "name": "example/other",
+        "change": "changed"
+      }
+    ],
+    "computers": [
+      {
+        "target": "desk",
+        "error": null,
+        "skills": [
+          {
+            "product": "codex",
+            "skill": "example/other",
+            "outcome": "planned",
+            "reason": null,
+            "items": [
+              {
+                "product": "codex",
+                "kind": "skill",
+                "name": "other",
+                "path": "/home/example/.codex/skills/other",
+                "state": "different",
+                "skill": "example/other",
+                "profiles": [
+                  "work"
+                ],
+                "required_by": [],
+                "desired": {
+                  "version": "2",
+                  "tree": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+                },
+                "installed": {
+                  "skill": "example/other",
+                  "version": "1",
+                  "tree": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+                  "run": "0123456789abcdef0123456789abcdef"
+                },
+                "reason": null
+              }
+            ]
+          },
+          {
+            "product": "codex",
+            "skill": "example/spelling",
+            "outcome": "refused",
+            "reason": {
+              "code": "modified-release",
+              "message": "SKILL.md was changed after Fleet placed it"
+            },
+            "items": [
+              {
+                "product": "codex",
+                "kind": "skill",
+                "name": "spelling",
+                "path": "/home/example/.codex/skills/spelling",
+                "state": "edited",
+                "skill": "example/spelling",
+                "profiles": [
+                  "work"
+                ],
+                "required_by": [],
+                "desired": {
+                  "version": "2",
+                  "tree": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+                },
+                "installed": {
+                  "skill": "example/other",
+                  "version": "1",
+                  "tree": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+                  "run": "0123456789abcdef0123456789abcdef"
+                },
+                "reason": {
+                  "code": "modified-release",
+                  "message": "SKILL.md was changed after Fleet placed it"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "target": "laptop",
+        "error": {
+          "code": "not-reachable",
+          "message": "laptop did not answer"
+        },
+        "skills": []
+      }
+    ],
+    "question": "desk\n  place: example/other for codex\n    \"/home/example/.codex/skills/other\": 1 (dddddddd) becomes 2 (bbbbbbbb)\nfleet.lock gets the new files of example/other. Every other place that has it gets those with the next 'fleet sync'.\n",
+    "approval_code": "1a2b3c4d"
+  }
+}

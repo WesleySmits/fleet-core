@@ -1,0 +1,60 @@
+{
+  "schema": "fleet.syncs",
+  "version": {
+    "major": 1,
+    "minor": 0
+  },
+  "data": {
+    "now_ms": 1766700000000,
+    "syncs": [
+      {
+        "id": "fedcba9876543210fedcba9876543210",
+        "at_ms": 1766690000000,
+        "undone_by": null,
+        "runs": [
+          {
+            "run": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "target": "desk",
+            "product": "codex",
+            "skill": "example/other",
+            "did": "undo"
+          }
+        ],
+        "error": null
+      },
+      {
+        "id": "0123456789abcdef0123456789abcdef",
+        "at_ms": 1766680000000,
+        "undone_by": "fedcba9876543210fedcba9876543210",
+        "runs": [
+          {
+            "run": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "target": "desk",
+            "product": "codex",
+            "skill": "example/other",
+            "did": "place"
+          },
+          {
+            "run": "cccccccccccccccccccccccccccccccc",
+            "target": "desk",
+            "product": "codex",
+            "skill": "example/other",
+            "did": null
+          }
+        ],
+        "error": null
+      },
+      {
+        "id": "dddddddddddddddddddddddddddddddd",
+        "at_ms": null,
+        "undone_by": null,
+        "runs": [],
+        "error": {
+          "code": "damaged-plan",
+          "message": "cannot use it"
+        }
+      }
+    ],
+    "omitted": 3
+  }
+}

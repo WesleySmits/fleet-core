@@ -49,6 +49,11 @@ impl Text {
         &self.shown
     }
 
+    /// Whether a yes to the one is also a yes to the other.
+    pub fn is_for_the_same(&self, other: &Self) -> bool {
+        self.bound == other.bound
+    }
+
     /// The code of a yes to exactly this, and to what the question says that it does.
     pub fn yes(&self, what: &str) -> Yes {
         let digest = Digest::of(format!("{what}\n{}", self.bound).as_bytes());

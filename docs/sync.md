@@ -74,6 +74,31 @@ They are placed like a skill: `AGENTS.md` becomes a symbolic link to a read-only
 
 [`fleet inventory --target ID`](inventory.md) shows how one computer differs from your configuration, and writes nothing at all. `fleet sync --dry-run` says what would change on every computer and changes no skill there. It does bring `fleet.lock` in line, because that is what it looks at, and it keeps the plans that it made. Nobody carries those out by themselves.
 
+## Only some of it
+
+```sh
+fleet sync --only desk/codex/example/format-note --only laptop/codex/example/format-note
+```
+
+`--only TARGET/PRODUCT/OWNER/NAME` places one skill for one program on one computer, and `OWNER/instructions` its general instructions. Give it as often as you like. A whole `sync` needs no question, because the whole configuration is the permission. For a part of it Fleet shows what each place has now and what it gets, and asks for a `yes`:
+
+```text
+desk
+  place: example/format-note for codex
+    "/home/example/.codex/skills/format-note": 1 (0f1e2d3c) becomes 1 (4b5a6978)
+laptop
+  nothing is done here: not-reachable: ...
+fleet.lock gets the new files of example/format-note. Every other place that has it gets those with the next 'fleet sync'.
+```
+
+- **What a skill requires goes along.** A skill that is only there because others require it goes together with those.
+- **Only what it needs is pinned** in `fleet.lock`, and also each skill that has no pin yet, because nothing can be placed without. Other skills that you edited stay as they were everywhere.
+- **What Fleet did not make, or what somebody edited, stays.** `--only` cannot have `--take-over` or `--same`.
+- **A yes is for exactly this list.** Fleet looks again just before it begins, on the other computers too. If anything that would change is different by then, or a computer that was off is back, it changes nothing (`not-approved`).
+- [`fleet rollback`](#undo-it) undoes it like every sync.
+
+An agent or a program [passes on a yes](operations.md#pass-on-a-yes) with `--yes CODE`. With `--review --json` it gets the list and that code in one document, see [below](#a-review).
+
 ## Take over links that something else made
 
 A program that placed your skills before can have left links in the folder. Fleet leaves those alone and refuses the skill:
@@ -172,6 +197,32 @@ If a later `sync` changed the same skill, that one has to be undone first. The a
 | `not_tried` | How many skills are missing in `skills` |
 
 `outcome` is `unchanged`, `changed`, `refused`, `conflict` or `unknown`, and with `--dry-run` `planned` instead of `changed`. `run` is `null` if nothing was started, and `reason` is there for the last three. After `unknown`, `error` can be `null` while `not_tried` is not 0.
+
+### A review
+
+`fleet sync --only ... --review --json` only looks. It writes nothing, also not `fleet.lock`, and gives a `fleet.sync-review` document. The exit code is 0 if it could look at the configuration, whatever it found.
+
+| Field | Meaning |
+|---|---|
+| `pinned` | What would be updated in `fleet.lock` |
+| `computers` | Each with `target`, `error`, which says why nothing is done there, and `skills` |
+| `skills` of a computer | `product`, `skill`, `outcome` (`planned`, `unchanged` or `refused`), `reason`, and `items`: this one and everything that it requires, as in [`fleet inventory`](inventory.md#in-json) |
+| `question` | The list for the person who decides, or `null` if nothing would change |
+| `approval_code` | For `--yes`, only after that person said yes to exactly this `question`. `null` if there is none |
+
+Then give the same command with `--yes CODE` instead of `--review`. The answer is a `fleet.sync` document. It also has what you chose and Fleet left alone, with the reason, and then the exit code is not 0. If the connection to Fleet is lost before that answer, look with [`fleet syncs`](#earlier-syncs) and `fleet inventory` before you try again.
+
+### Earlier syncs
+
+`fleet syncs` shows the last 50 syncs that began here, the newest first, also those of `fleet share`, `fleet remove` and an undo. It asks no other computer. With `--json` it gives `fleet.syncs`: `now_ms`, `syncs`, and `omitted`, how many older ones there are. Each of the `syncs` has:
+
+| Field | Meaning |
+|---|---|
+| `id` | What `fleet rollback` needs |
+| `at_ms` | When its first plan was made, or `null` if nobody can tell |
+| `undone_by` | The `id` of the last sync that began to undo this one, or `null` |
+| `runs` | What was about to start: `run`, `target`, `product`, `skill`, and `did`, which is `place`, `remove`, `undo` or `null`. [`fleet inspect RUN`](recovery.md) says how it ended |
+| `error` | Why what is stored about it cannot be used, or `null` |
 
 ## What you cannot rely on
 

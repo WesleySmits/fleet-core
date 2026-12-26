@@ -114,6 +114,13 @@ pub fn this_computer(root: &Path) -> Result<(TargetId, String), Error> {
     }
 }
 
+/// The ID of the installation of Fleet that this one is paired with under this name.
+pub fn that_computer(root: &Path, id: &TargetId) -> Result<String, Error> {
+    let store = Store::open_existing(root)?.ok_or_else(|| unknown(id))?;
+    let (paired, _) = paired(&store, id)?;
+    Ok(paired.enrolment.target.instance.to_string())
+}
+
 /// How this computer calls itself to another one: its name as a target, or else
 /// that of the system. Only for people.
 fn name(root: &Path) -> Result<TargetId, Error> {
