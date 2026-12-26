@@ -97,7 +97,7 @@ Commands:
   rollback RUN                    Put back what a run or a whole sync changed
   services [--all] [--target ID [--config PATH]]
                                   Show which services and Docker containers run
-  services stop NAME... [--target ID [--config PATH]] [--dry-run|--yes CODE]
+  services stop NAME... [--target ID [--config PATH]] [--dry-run|--review --json|--yes CODE]
                                   Stop these Docker containers, and no others
   share [--without NAME]... [--yes CODE] [--config PATH]
                                   Begin here. Share the skills and general instructions that
@@ -125,7 +125,7 @@ Commands:
   tools [--target ID] [--config PATH]
                                   Show which tools of your configuration Homebrew has, which
                                   are missing or outdated, and what else has the same command
-  tools update [NAME...] [--target ID] [--config PATH] [--dry-run|--yes CODE]
+  tools update [NAME...] [--target ID] [--config PATH] [--dry-run|--review --json|--yes CODE]
                                   Let Homebrew install and update these tools, or all that
                                   are missing or outdated. It cannot be undone
   version                         Show the program version, protocol version and platform

@@ -30,10 +30,19 @@ use super::{Reply, once, plan, terminal, usage};
 #[derive(Default)]
 pub struct How {
     is_dry_run: bool,
+    review: bool,
     yes: Option<Yes>,
 }
 
 impl How {
+    pub fn review(&mut self, json: bool) -> Result<(), Error> {
+        if !json || self.review {
+            return Err(usage("use --review once with --json"));
+        }
+        self.review = true;
+        self.check()
+    }
+
     pub fn dry_run(&mut self) -> Result<(), Error> {
         self.is_dry_run = true;
         self.check()
@@ -47,10 +56,13 @@ impl How {
 
     /// Both have no meaning for a command that only looks.
     pub fn is_given(&self) -> bool {
-        self.is_dry_run || self.yes.is_some()
+        self.review || self.is_dry_run || self.yes.is_some()
     }
 
     fn check(&self) -> Result<(), Error> {
+        if self.review && (self.is_dry_run || self.yes.is_some()) {
+            return Err(usage("--review cannot have --dry-run or --yes"));
+        }
         match self.is_dry_run && self.yes.is_some() {
             true => Err(usage("--dry-run changes nothing, so it cannot have --yes")),
             false => Ok(()),
@@ -76,6 +88,7 @@ pub fn carry_out_at(
     let mut line = Line::new(json);
     // Of a wish of which the rest goes on.
     let mut left_out = Vec::new();
+    let mut review = None;
     let mut approve = |proposal: &Proposal, on: &On<'_>, now: &dyn Fn() -> Millis| {
         let Some(operation) = &proposal.operation else {
             return Ok(None);
@@ -89,6 +102,12 @@ pub fn carry_out_at(
             let (title, id) = on()?;
             question(operation, &left_out, (&title, &id))
         };
+        if how.review {
+            let question = text()?;
+            let code = question.yes(action(operation));
+            review = Some((question.shown().to_owned(), code.to_string()));
+            return Ok(None);
+        }
         approve(operation, text, now, how.yes.as_ref()).map(Some)
     };
     let answered = match spot {
@@ -115,6 +134,21 @@ pub fn carry_out_at(
     };
     line.clear();
     match answered? {
+        Answered::Proposal(proposal) if how.review => {
+            let (question, approval_code) = review.unzip();
+            let exit = proposal
+                .refused
+                .first()
+                .map_or(0, |r| r.error.code.exit_code());
+            let review = Review {
+                proposal,
+                question,
+                approval_code,
+            };
+            let mut reply = Reply::new(&review, String::new())?;
+            reply.exit = exit;
+            Ok(reply)
+        }
         Answered::Proposal(proposal) => proposed(&proposal, title),
         Answered::Report(report) => {
             let run = report.operation.run.clone();
@@ -152,6 +186,25 @@ fn here(
     Ok(Answered::Report(report))
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Review {
+    proposal: Proposal,
+    question: Option<String>,
+    approval_code: Option<String>,
+}
+
+impl fleet::contract::Message for Review {
+    const SCHEMA: &'static str = "fleet.operation-review";
+}
+
+fn action(operation: &Operation) -> &'static str {
+    match operation.body.recovery {
+        Recovery::Irreversible => "do this. It cannot be undone",
+        _ => "do this",
+    }
+}
+
 /// A yes that somebody gives is always checked, also if the list became one that needs none.
 fn approve(
     operation: &Operation,
@@ -161,10 +214,7 @@ fn approve(
 ) -> Result<Approval, Error> {
     let is_final = operation.body.recovery == Recovery::Irreversible;
     if is_final || yes.is_some() {
-        let what = match is_final {
-            true => "do this. It cannot be undone",
-            false => "do this",
-        };
+        let what = action(operation);
         let text = text()?;
         // How far another computer was.
         terminal::start_line()?;
