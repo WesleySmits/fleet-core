@@ -1,6 +1,6 @@
 [package]
 name = "fleet"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 rust-version = "1.99"
 description = "Keep the skills and instructions of your AI tools the same on all your computers, and see and clean up what is on them"
