@@ -13,7 +13,7 @@ use crate::inventory::{Entry, State, Subject, compare, find, wanted};
 use crate::model::{Digest, PackageName, ProductId, ResourceKind, TargetId, reserved};
 use crate::placed::Placed;
 use crate::plan;
-use crate::sync::{Goal, Outcome};
+use crate::sync::{self, Goal, Outcome, Synced};
 
 /// The answer to `fleet sync --only ... --review`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -54,8 +54,8 @@ pub struct Skill {
 }
 
 impl Review {
-    /// What it would do. Two looks where this is the same are for the same yes: something
-    /// that Fleet leaves alone can change without a new question.
+    /// What it would do. Something that Fleet leaves alone is not in it, because that can
+    /// change without a new question.
     pub fn changes(&self) -> (&[PinnedPackage], Vec<(&TargetId, &Skill)>) {
         let computers = self.computers.iter().filter(|c| c.error.is_none());
         let skills = computers.flat_map(|c| c.skills.iter().map(|skill| (&c.target, skill)));
@@ -215,7 +215,12 @@ impl Chosen {
 
     /// Brings the lock file in line for these, if everything still is as it was chosen.
     pub fn pin(&self, location: &Location) -> Result<Pinned, Error> {
-        let pinned = pin_only(location, scope(&self.trees))?;
+        // First without writing. What changes after that is found once more.
+        self.check(preview(location, scope(&self.trees))?)?;
+        self.check(pin_only(location, scope(&self.trees))?)
+    }
+
+    fn check(&self, pinned: Pinned) -> Result<Pinned, Error> {
         let is_same = pinned.checked.desired == self.pinned.checked.desired;
         if pinned.checked.desired.is_some() && !is_same {
             let message = "the configuration was changed after somebody looked at it";
@@ -223,9 +228,55 @@ impl Chosen {
         }
         Ok(pinned)
     }
+
+    /// The files that each pin is for. The list only has names.
+    pub fn pins(&self) -> Vec<(&PackageName, Option<&Digest>)> {
+        let packages = self.pinned.packages.iter();
+        packages
+            .map(|package| (&package.name, self.trees.get(&package.name)))
+            .collect()
+    }
+
+    /// Adds what was chosen but not even tried, so that it does not look as if all is done.
+    pub fn add_left_out(&self, review: &Review, synced: &mut Synced) {
+        for computer in &review.computers {
+            let refused = computer.skills.iter();
+            let refused = refused.filter(|skill| skill.outcome == Outcome::Refused);
+            let refused: Vec<_> = refused.map(Skill::left_out).collect();
+            if computer.error.is_none() && refused.is_empty() {
+                continue;
+            }
+            let goals = self.goals.iter().filter(|goal| goal.0 == computer.target);
+            let known = synced
+                .computers
+                .iter_mut()
+                .find(|c| c.target == computer.target);
+            match known {
+                Some(known) => known.skills.extend(refused),
+                None => synced.computers.push(sync::Computer {
+                    target: computer.target.clone(),
+                    error: computer.error.clone(),
+                    not_tried: goals.count() - computer.skills.len(),
+                    skills: refused,
+                }),
+            }
+        }
+    }
 }
 
 impl Skill {
+    fn left_out(&self) -> sync::Skill {
+        sync::Skill {
+            product: self.product.clone(),
+            skill: self.skill.clone(),
+            outcome: self.outcome,
+            run: None,
+            reason: self.reason.clone(),
+            taken_over: Vec::new(),
+            still_kept: Vec::new(),
+        }
+    }
+
     fn new(product: &ProductId, skill: &PackageName, items: Vec<Entry>) -> Self {
         let stays = items.iter().find(|item| {
             !matches!(

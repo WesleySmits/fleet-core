@@ -194,9 +194,14 @@ fn a_computer_that_is_off_keeps_nobody_waiting() {
     assert_eq!(code_of(&out), ErrorCode::NotApproved);
     configure(&two, "no-such-program");
     let (exit, done) = read(&confirm(&two.desk, &goals, &shown));
-    assert_eq!(exit, Some(0), "{done:?}");
-    let targets: Vec<_> = done.computers.iter().map(|c| c.target.as_str()).collect();
-    assert_eq!(targets, ["desk"]);
+    // It is done on the one, and that is not all that was asked.
+    assert_eq!(exit, Some(5), "{done:?}");
+    assert_eq!(outcomes(&done), [Outcome::Changed]);
+    let [desk, laptop] = &done.computers[..] else {
+        panic!("{done:?}")
+    };
+    assert!(desk.error.is_none() && laptop.error.is_some());
+    assert_eq!((laptop.target.as_str(), laptop.not_tried), ("laptop", 1));
     assert_eq!(versions(&two.laptop), [None, None]);
 }
 
@@ -277,4 +282,110 @@ fn a_damaged_record_does_not_hide_the_others() {
         all.syncs[1].error.as_ref().unwrap().code,
         ErrorCode::DamagedPlan
     );
+}
+
+#[test]
+fn what_was_left_alone_is_in_the_answer() {
+    let two = two();
+    assert_eq!(sync(&two.desk).0, Some(0));
+    edit(&two.desk);
+    let file = two.desk.release("other").join("SKILL.md");
+    chmod(&file, 0o644);
+    fs::write(&file, "mine").unwrap();
+    let goals = [DESK, "desk/codex/example/format-note", LAPTOP];
+    let shown = review(&two.desk, &goals);
+    let (exit, done) = read(&confirm(&two.desk, &goals, &shown));
+    assert_eq!(exit, Some(5), "{done:?}");
+    let [desk, laptop] = &done.computers[..] else {
+        panic!("{done:?}")
+    };
+    let of = |computer: &fleet::sync::Computer| -> Vec<_> {
+        let skills = computer.skills.iter();
+        skills.map(|s| (s.skill.to_string(), s.outcome)).collect()
+    };
+    assert_eq!(
+        of(desk),
+        [
+            (SKILL.into(), Outcome::Changed),
+            ("example/other".into(), Outcome::Refused)
+        ]
+    );
+    let why = desk.skills[1].reason.as_ref().unwrap();
+    assert_eq!(why.code, ErrorCode::ModifiedRelease);
+    assert_eq!(of(laptop), [("example/other".into(), Outcome::Changed)]);
+    assert_eq!(fs::read_to_string(&file).unwrap(), "mine");
+}
+
+/// The list only names a skill that gets its first pin on the way.
+#[test]
+fn a_yes_is_also_for_the_files_of_every_pin() {
+    let world = World::new();
+    world.configure(&[BOTH]);
+    let config = world.path("mine/fleet.toml");
+    let write = |name: &str, text: &str| {
+        let folder = world.path("mine/skills").join(name);
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("SKILL.md"), text).unwrap();
+    };
+    write("format-note", "format-note 1");
+    write("other", "other 1");
+    fs::rename(world.path("fleet.toml"), &config).unwrap();
+    let ask = |more: &[&str]| {
+        let config = ["--config", config.to_str().unwrap(), "--json"];
+        world.fleet(&args(&[DESK], &[&config, more].concat()))
+    };
+    let shown: Review = decode(&ask(&["--review"]).stdout).unwrap();
+    assert_eq!(shown.pinned.len(), 2);
+    let code = shown.approval_code.unwrap();
+    write("format-note", "worse");
+    let out = ask(&["--yes", &code]);
+    assert_eq!(code_of(&out), ErrorCode::NotApproved);
+    assert!(!world.path("mine/fleet.lock").exists());
+    write("format-note", "format-note 1");
+    assert_eq!(read(&ask(&["--yes", &code])).0, Some(0));
+}
+
+#[test]
+fn a_configuration_that_changes_at_the_last_moment_gets_no_pin() {
+    let world = one();
+    edit(&world);
+    let config = world.path("fleet.toml");
+    let location = Location::choose(Some(config.clone().into()), None, None).unwrap();
+    let goal: Goal = (
+        "desk".parse().unwrap(),
+        "codex".parse().unwrap(),
+        "example/other".parse().unwrap(),
+    );
+    let chosen = choose(&location, &[goal].into()).unwrap();
+    let lock = fs::read(world.path("fleet.lock")).unwrap();
+    let text = fs::read_to_string(&config).unwrap();
+    let skills = world.path("skills").display().to_string();
+    assert!(text.contains(&skills));
+    fs::write(&config, text.replace(&skills, &format!("{skills}-2"))).unwrap();
+    let error = chosen.pin(&location).err().unwrap();
+    assert_eq!(error.code, ErrorCode::NotApproved);
+    assert_eq!(fs::read(world.path("fleet.lock")).unwrap(), lock);
+}
+
+#[test]
+fn the_last_undo_of_a_sync_is_the_one_that_is_named() {
+    let world = one();
+    let (_, done) = sync(&world);
+    let link = world.skill("other");
+    let to = fs::read_link(&link).unwrap();
+    fs::remove_file(&link).unwrap();
+    fs::create_dir(&link).unwrap();
+    let (exit, first) = undo(&world, &done.id);
+    assert_eq!(exit, Some(5), "{first:?}");
+    fs::remove_dir(&link).unwrap();
+    std::os::unix::fs::symlink(to, &link).unwrap();
+    let (exit, second) = undo(&world, &done.id);
+    assert_eq!(exit, Some(0), "{second:?}");
+    assert!(first.id.is_some() && second.id.is_some() && first.id != second.id);
+    let all = syncs(&world);
+    let old = all
+        .syncs
+        .iter()
+        .find(|one| one.id == *done.id.as_ref().unwrap());
+    assert_eq!(old.unwrap().undone_by, second.id);
 }

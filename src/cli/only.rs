@@ -7,9 +7,9 @@ use std::path::Path;
 use std::thread;
 
 use fleet::config::{Change, Location};
-use fleet::error::{Error, ErrorCode, quoted};
+use fleet::error::{Error, ErrorCode, printable, quoted};
 use fleet::inventory::{Entry, State};
-use fleet::model::{Desired, Digest, TargetId};
+use fleet::model::{Digest, TargetId};
 use fleet::placed::Placed;
 use fleet::remote::{that_computer, this_computer};
 use fleet::review::{Chosen, Review, Skill, choose};
@@ -62,10 +62,10 @@ impl How {
 pub fn run(location: &Location, goals: &BTreeSet<Goal>, how: &How) -> Result<Reply, Error> {
     let root = state_root(|name| var_os(name))?;
     let (chosen, mut review) = look(&root, location, goals)?;
-    let Some(desired) = &chosen.pinned.checked.desired else {
+    if chosen.pinned.checked.desired.is_none() {
         return config::reply(&chosen.pinned.checked);
-    };
-    let text = list(&root, desired, &review)?;
+    }
+    let text = list(&root, &chosen, &review)?;
     let has_changes = !review.goals().is_empty();
     let yes = match how {
         How::Review => {
@@ -88,7 +88,11 @@ pub fn run(location: &Location, goals: &BTreeSet<Goal>, how: &How) -> Result<Rep
     let store = Store::open(&root)?;
     let _alone = alone(&store)?;
     let (chosen, now) = look(&root, location, goals)?;
-    if now.changes() != review.changes() {
+    let is_same = match chosen.pinned.checked.desired {
+        Some(_) => list(&root, &chosen, &now)?.is_for_the_same(&text),
+        None => false,
+    };
+    if !is_same {
         let message = "something in the list changed after it was shown, so nothing was changed. \
                        Look again";
         return Err(Error::new(ErrorCode::NotApproved, message));
@@ -99,7 +103,11 @@ pub fn run(location: &Location, goals: &BTreeSet<Goal>, how: &How) -> Result<Rep
         ..Wish::default()
     };
     match place((&root, &store), location, wish, |at| chosen.pin(at))? {
-        Done::Synced(synced) => reply(&synced, Did::Place),
+        Done::Synced(mut synced) => {
+            // Somebody chose these too.
+            chosen.add_left_out(&now, &mut synced);
+            reply(&synced, Did::Place)
+        }
         Done::Nothing(pinned) => config::pinned(*pinned),
     }
 }
@@ -132,12 +140,15 @@ fn look(
 }
 
 /// Everything that the yes is for. What stays as it is can change without a new yes.
-fn list(root: &Path, desired: &Desired, review: &Review) -> Result<Text, Error> {
+fn list(root: &Path, chosen: &Chosen, review: &Review) -> Result<Text, Error> {
+    let desired = chosen.pinned.checked.desired.as_ref();
+    let targets = desired.map(|desired| &desired.targets);
+    let is_remote = |id| targets.is_some_and(|all| all[id].route.is_some());
     let mut text = Text::default();
-    text.bind(&(this_computer(root)?, review.changes()))?;
+    text.bind(&(this_computer(root)?, review.changes(), chosen.pins()))?;
     for computer in &review.computers {
         let has_changes = computer.skills.iter().any(is_planned);
-        if has_changes && desired.targets[&computer.target].route.is_some() {
+        if has_changes && is_remote(&computer.target) {
             text.bind(&that_computer(root, &computer.target)?)?;
         }
         let title = format!("{}\n", computer.target);
@@ -197,11 +208,11 @@ fn change(item: &Entry) -> String {
     let short = |tree: &Digest| tree.hex()[..8].to_owned();
     let from = item.installed.as_ref();
     let from = from.map_or("nothing".into(), |r| {
-        format!("{} ({})", r.version, short(&r.tree))
+        format!("{} ({})", printable(&r.version), short(&r.tree))
     });
     let to = item.desired.as_ref();
     let to = to.map_or("nothing".into(), |w| {
-        format!("{} ({})", w.version, short(&w.tree))
+        format!("{} ({})", printable(&w.version), short(&w.tree))
     });
     format!("    {}: {from} becomes {to}\n", quoted(&item.path))
 }

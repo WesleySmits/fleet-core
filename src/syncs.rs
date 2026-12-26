@@ -98,9 +98,10 @@ pub fn syncs(store: &Store, now_ms: Millis) -> Result<Syncs, Error> {
     let count = all.len();
     let mut syncs = Vec::<Sync>::new();
     let mut runs = 0;
-    // An undo is newer than what it undoes, so it was here before that.
+    // An undo is newer than what it undoes, so it was here before that. The newest has the
+    // lowest number.
     let mut undone = BTreeMap::new();
-    for (at_ms, id, made) in all.into_iter().take(MOST) {
+    for (number, (at_ms, id, made)) in all.into_iter().take(MOST).enumerate() {
         let (made, error) = match made {
             Ok(made) => (made, None),
             Err(e) => (Made::default(), Some(e)),
@@ -115,11 +116,14 @@ pub fn syncs(store: &Store, now_ms: Millis) -> Result<Syncs, Error> {
                 PlanAction::Install => Did::Place,
                 PlanAction::Remove => Did::Remove,
                 PlanAction::Rollback { reverses } => {
-                    undone.insert(reverses, id.clone());
+                    undone
+                        .entry(reverses)
+                        .or_insert_with(|| (number, id.clone()));
                     Did::Undo
                 }
             });
-            by = by.take().or_else(|| undone.get(run).cloned());
+            // Two undos can each have done a part.
+            by = by.take().into_iter().chain(undone.get(run).cloned()).min();
             Started {
                 run: run.clone(),
                 target: ask.target.clone(),
@@ -132,7 +136,7 @@ pub fn syncs(store: &Store, now_ms: Millis) -> Result<Syncs, Error> {
         syncs.push(Sync {
             id,
             at_ms,
-            undone_by: by,
+            undone_by: by.map(|(_, id)| id),
             runs,
             error,
         });

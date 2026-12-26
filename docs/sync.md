@@ -210,7 +210,7 @@ If a later `sync` changed the same skill, that one has to be undone first. The a
 | `question` | The list for the person who decides, or `null` if nothing would change |
 | `approval_code` | For `--yes`, only after that person said yes to exactly this `question`. `null` if there is none |
 
-Then give the same command with `--yes CODE` instead of `--review`. The answer is a `fleet.sync` document. If the connection to Fleet is lost before that answer, look with [`fleet syncs`](#earlier-syncs) and `fleet inventory` before you try again.
+Then give the same command with `--yes CODE` instead of `--review`. The answer is a `fleet.sync` document. It also has what you chose and Fleet left alone, with the reason, and then the exit code is not 0. If the connection to Fleet is lost before that answer, look with [`fleet syncs`](#earlier-syncs) and `fleet inventory` before you try again.
 
 ### Earlier syncs
 
