@@ -265,14 +265,26 @@ fn a_file_that_the_pairing_does_not_have_is_blocked() {
     }
 }
 
+/// Whether nothing in this document has another name or form now.
+fn is_as_promised<T: fleet::contract::Message>(promised: &[u8]) -> bool {
+    let json = |bytes: &[u8]| serde_json::from_slice::<serde_json::Value>(bytes).unwrap();
+    let all: T = decode(promised).unwrap();
+    json(&encode(&all).unwrap()) == json(promised)
+}
+
 /// The names of the fields that a client can count on.
 #[test]
 fn clients_can_rely_on_these_documents() {
-    let json = |bytes: &[u8]| serde_json::from_slice::<serde_json::Value>(bytes).unwrap();
-    let promised = include_bytes!("../client/inventory.json");
-    let all: Inventory = decode(promised).unwrap();
-    assert_eq!(json(&encode(&all).unwrap()), json(promised));
-    let promised = include_bytes!("../client/inventory-diff.json");
-    let found: Comparison = decode(promised).unwrap();
-    assert_eq!(json(&encode(&found).unwrap()), json(promised));
+    use fleet::{review::Review, syncs::Syncs};
+    assert!(is_as_promised::<Inventory>(include_bytes!(
+        "../client/inventory.json"
+    )));
+    let diff = include_bytes!("../client/inventory-diff.json");
+    assert!(is_as_promised::<Comparison>(diff));
+    assert!(is_as_promised::<Review>(include_bytes!(
+        "../client/sync-review.json"
+    )));
+    assert!(is_as_promised::<Syncs>(include_bytes!(
+        "../client/syncs.json"
+    )));
 }

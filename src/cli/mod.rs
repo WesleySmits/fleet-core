@@ -11,6 +11,7 @@ mod explain;
 mod inspect;
 mod inventory;
 mod look;
+mod only;
 mod operate;
 mod overview;
 mod pair;
@@ -26,6 +27,7 @@ mod share;
 mod snapshots;
 mod status;
 mod sync;
+mod syncs;
 mod terminal;
 mod text;
 mod tools;
@@ -105,7 +107,7 @@ Commands:
                                   Show which services and Docker containers run
   services stop NAME... [--target ID [--config PATH]] [--dry-run|--yes CODE]
                                   Stop these Docker containers, and no others
-  share [--without NAME]... [--yes CODE] [--config PATH]
+  share [--without NAME]... [--review --json|--yes CODE] [--config PATH]
                                   Begin here. Share the skills and general instructions that
                                   your AI tools have already: it writes the configuration and
                                   gives every tool all skills. It shows them and asks first. The
@@ -128,6 +130,10 @@ Commands:
                                   --same also replaces what Fleet did not make, if it is
                                   exactly the same, --take-over does that and replaces every
                                   link, --dry-run only shows what would change
+  sync --only TARGET/PRODUCT/PUBLISHER/NAME... [--config PATH] [--review --json|--yes CODE]
+                                  Place only these, after it showed what changes and asked.
+                                  Give --only once for each
+  syncs                           Show earlier syncs, with the ID that 'rollback' needs
   tools [--target ID] [--config PATH]
                                   Show which tools of your configuration Homebrew has, which
                                   are missing or outdated, and what else has the same command
@@ -276,10 +282,11 @@ fn run(mut args: Vec<OsString>, json: bool) -> Result<Reply, Error> {
         Some("remove") => remove::run(args),
         Some("rollback") => rollback::run(args),
         Some("services") => services::run(args, json),
-        Some("share") => share::run(args),
+        Some("share") => share::run(args, json),
         Some("snapshots") => snapshots::run(args, json),
         Some("status") => status::run(args, json),
-        Some("sync") => sync::run(args),
+        Some("sync") => sync::run(args, json),
+        Some("syncs") => syncs::run(args),
         Some("tools") => tools::run(args, json),
         Some("version") => version::run(args),
         Some("worktrees") => worktrees::run(args, json),

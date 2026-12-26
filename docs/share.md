@@ -1,7 +1,7 @@
 # Share what your AI tools have already
 
 ```sh
-fleet share [--without NAME]... [--yes CODE] [--config PATH] [--json]
+fleet share [--without NAME]... [--review --json|--yes CODE] [--config PATH] [--json]
 ```
 
 Begin here. Fleet looks which AI tools are on this computer and which skills and general instructions they have, shows you that, and asks one question. After your `yes` every tool has all of those skills, and you have [a configuration](configuration.md) without writing one. Run the same command again whenever you have a new skill.
@@ -131,5 +131,7 @@ The end of the answer has the command, `fleet rollback ID`. It puts back exactly
 - `has_more` says that the configuration asks for more than was in the list, which `fleet sync` places.
 - `add_by_hand` has the lines to add if Fleet could not do that, and is `null` otherwise.
 - `sync` is the [answer of `sync`](sync.md#for-programs), or `null` if nothing was placed.
+
+`fleet share --review --json` changes nothing and gives a `fleet.share-review` document with `share`, which is the same without `sync`, and `question` and `approval_code`. Those are the list for the person who decides, and the code to [pass on their yes](operations.md#pass-on-a-yes) with. Both are `null` if there is nothing to share, or if somebody has to add it by hand.
 
 The exit codes are those of `sync`. Without a terminal and without the right code it is 4 (`not-approved`), and nothing was changed.

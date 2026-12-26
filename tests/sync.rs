@@ -7,6 +7,8 @@
 mod image;
 #[path = "sync/inventory.rs"]
 mod inventory;
+#[path = "sync/only.rs"]
+mod only;
 #[allow(dead_code)]
 #[path = "support/route.rs"]
 mod route;

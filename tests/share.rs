@@ -23,7 +23,7 @@ use std::process::{Command, Output};
 use fleet::config::Report;
 use fleet::contract::decode;
 use fleet::error::{Error, ErrorCode};
-use fleet::share::Shared;
+use fleet::share::{ShareReview, Shared};
 use fleet::sync::Synced;
 use route::Two;
 use support::Scratch;
@@ -115,6 +115,12 @@ impl Home {
         let was = self.all();
         let out = self.fleet(&["share", "--json"]);
         assert_eq!(out.status.code(), Some(4), "{out:?}");
+        // The same for a program, in one document.
+        let review = self.fleet(&["share", "--review", "--json"]);
+        assert!(review.status.success() && review.stderr.is_empty());
+        let review: ShareReview = decode(&review.stdout).unwrap();
+        assert_eq!(review.question, Some(stderr(&out)));
+        assert_eq!(review.approval_code, Some(code_in(&out)));
         same(&self.all(), &was);
         (stderr(&out), code_in(&out))
     }

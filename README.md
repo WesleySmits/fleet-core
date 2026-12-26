@@ -40,6 +40,7 @@ Fleet takes a yes from an agent only for exactly the list that it showed. It can
 |---|---|
 | Share a new skill | `fleet share` |
 | Change a skill or the instructions | Edit it in `~/.config/fleet`, then [`fleet sync`](docs/sync.md) |
+| Do that in only some places | [`fleet sync --only COMPUTER/TOOL/OWNER/NAME`](docs/sync.md#only-some-of-it) |
 | Take a skill away everywhere | Take it out of the profile in `~/.config/fleet/fleet.toml`, then [`fleet remove OWNER/NAME`](docs/sync.md#remove-a-skill) |
 | Undo any of these | `fleet rollback ID`, with the ID from the answer. Put your file in `~/.config/fleet` back too, or the next `fleet sync` does it again |
 

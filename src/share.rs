@@ -210,6 +210,21 @@ impl Message for Shared {
     const SCHEMA: &'static str = "fleet.share";
 }
 
+/// The answer to `fleet share --review`: what it found, and what somebody has to decide.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ShareReview {
+    pub share: Shared,
+    /// `None` if there is nothing to say yes to.
+    pub question: Option<String>,
+    /// What `--yes` needs, only after a person said yes to exactly this question.
+    pub approval_code: Option<String>,
+}
+
+impl Message for ShareReview {
+    const SCHEMA: &'static str = "fleet.share-review";
+}
+
 impl Found {
     /// Whether there is anything to say yes to.
     pub fn has_news(&self) -> bool {
