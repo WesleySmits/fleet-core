@@ -3,6 +3,8 @@
 //! no identity and no state folder. `docs/inventory.md` says what it means.
 
 use std::collections::BTreeMap;
+use std::ffi::{OsStr, OsString};
+use std::os::unix::ffi::OsStrExt as _;
 use std::path::Path;
 
 use rustix::fs::Dir;
@@ -151,7 +153,7 @@ pub(crate) fn read(
             continue;
         }
         let found = match is_instructions {
-            true => split(path).map(|(folder, name)| (folder, vec![name.to_string()])),
+            true => split(path).map(|(folder, name)| (folder, vec![name.to_string().into()])),
             false => names(path, &root).map(|names| (path.as_str(), names)),
         };
         let mut error = None;
@@ -159,7 +161,9 @@ pub(crate) fn read(
             error = Some(e);
             (path, Vec::new())
         });
-        for name in names {
+        for file in names {
+            // Only for people if it is not UTF-8. Fleet never placed that.
+            let name = file.to_string_lossy().into_owned();
             if one.is_some_and(|one| one.name.as_str() != name) {
                 continue;
             }
@@ -169,6 +173,7 @@ pub(crate) fn read(
             let place = Named {
                 product,
                 folder,
+                file: &file,
                 name,
                 is_instructions,
             };
@@ -199,18 +204,15 @@ pub(crate) fn read(
 }
 
 /// Every name in a skills folder. One that begins with a dot belongs to the program.
-fn names(path: &str, root: &Path) -> Result<Vec<String>, Error> {
+fn names(path: &str, root: &Path) -> Result<Vec<OsString>, Error> {
     let (_, dir) = open_folder(path, root)?;
     let failed = |e| Error::new(ErrorCode::Unreadable, format!("{path}: {e}"));
     let mut names = Vec::new();
     for entry in Dir::read_from(&dir).map_err(failed)? {
-        let name = entry
-            .map_err(failed)?
-            .file_name()
-            .to_string_lossy()
-            .into_owned();
-        if !name.starts_with('.') {
-            names.push(name);
+        let entry = entry.map_err(failed)?;
+        let name = entry.file_name().to_bytes();
+        if !name.starts_with(b".") {
+            names.push(OsStr::from_bytes(name).to_owned());
         }
     }
     names.sort();
@@ -220,6 +222,8 @@ fn names(path: &str, root: &Path) -> Result<Vec<String>, Error> {
 struct Named<'a> {
     product: &'a ProductId,
     folder: &'a str,
+    /// What it is really called.
+    file: &'a OsStr,
     name: String,
     is_instructions: bool,
 }
@@ -233,10 +237,10 @@ fn look(
     with_files: bool,
 ) -> Result<Option<Item>, Error> {
     let path = format!("{}/{}", at.folder, at.name);
-    let usable = match at.is_instructions {
-        true => Path::new(&path).to_owned(),
-        false => Path::new(&path).join(SKILL_FILE),
-    };
+    let mut usable = Path::new(at.folder).join(at.file);
+    if !at.is_instructions {
+        usable.push(SKILL_FILE);
+    }
     let mut item = Item {
         product: at.product.clone(),
         is_usable: usable.is_file(),

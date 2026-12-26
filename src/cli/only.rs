@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::env::var_os;
 use std::ffi::OsStr;
 use std::fmt::Write as _;
@@ -65,8 +65,9 @@ pub fn run(location: &Location, goals: &BTreeSet<Goal>, how: &How) -> Result<Rep
     if chosen.pinned.checked.desired.is_none() {
         return config::reply(&chosen.pinned.checked);
     }
-    let text = list(&root, &chosen, &review)?;
-    let has_changes = !review.goals().is_empty();
+    let paired = installations(&root, &chosen, &review)?;
+    let text = list(&root, &chosen, &review, &paired)?;
+    let has_changes = review.has_changes();
     let yes = match how {
         How::Review => {
             if has_changes {
@@ -88,8 +89,9 @@ pub fn run(location: &Location, goals: &BTreeSet<Goal>, how: &How) -> Result<Rep
     let store = Store::open(&root)?;
     let _alone = alone(&store)?;
     let (chosen, now) = look(&root, location, goals)?;
+    let paired = installations(&root, &chosen, &now)?;
     let is_same = match chosen.pinned.checked.desired {
-        Some(_) => list(&root, &chosen, &now)?.is_for_the_same(&text),
+        Some(_) => list(&root, &chosen, &now, &paired)?.is_for_the_same(&text),
         None => false,
     };
     if !is_same {
@@ -100,6 +102,7 @@ pub fn run(location: &Location, goals: &BTreeSet<Goal>, how: &How) -> Result<Rep
     let goals = review.goals();
     let wish = Wish {
         these: Some(&goals),
+        paired: Some(&paired),
         ..Wish::default()
     };
     match place((&root, &store), location, wish, |at| chosen.pin(at))? {
@@ -139,18 +142,33 @@ fn look(
     Ok((chosen, review))
 }
 
-/// Everything that the yes is for. What stays as it is can change without a new yes.
-fn list(root: &Path, chosen: &Chosen, review: &Review) -> Result<Text, Error> {
+/// The installation of Fleet on each other computer that gets something.
+fn installations(
+    root: &Path,
+    chosen: &Chosen,
+    review: &Review,
+) -> Result<BTreeMap<TargetId, String>, Error> {
     let desired = chosen.pinned.checked.desired.as_ref();
     let targets = desired.map(|desired| &desired.targets);
     let is_remote = |id| targets.is_some_and(|all| all[id].route.is_some());
+    let all = review.computers.iter();
+    let all = all.filter(|c| c.skills.iter().any(is_planned) && is_remote(&c.target));
+    all.map(|c| Ok((c.target.clone(), that_computer(root, &c.target)?)))
+        .collect()
+}
+
+/// Everything that the yes is for. What stays as it is can change without a new yes.
+fn list(
+    root: &Path,
+    chosen: &Chosen,
+    review: &Review,
+    paired: &BTreeMap<TargetId, String>,
+) -> Result<Text, Error> {
     let mut text = Text::default();
     text.bind(&(this_computer(root)?, review.changes(), chosen.pins()))?;
+    text.bind(paired)?;
     for computer in &review.computers {
         let has_changes = computer.skills.iter().any(is_planned);
-        if has_changes && is_remote(&computer.target) {
-            text.bind(&that_computer(root, &computer.target)?)?;
-        }
         let title = format!("{}\n", computer.target);
         text.append(&match has_changes {
             true => title.into(),

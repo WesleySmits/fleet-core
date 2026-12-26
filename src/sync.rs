@@ -140,6 +140,9 @@ impl Synced {
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Made {
+    /// When this computer began with it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    at_ms: Option<Millis>,
     /// The oldest run of each computer first.
     runs: Vec<(Ask, RunId)>,
     /// Those that are other computers.
@@ -147,6 +150,11 @@ pub struct Made {
 }
 
 impl Made {
+    /// `None` if an earlier Fleet made it.
+    pub fn at_ms(&self) -> Option<Millis> {
+        self.at_ms
+    }
+
     /// The oldest run of each computer first.
     pub fn runs(&self) -> &[(Ask, RunId)] {
         &self.runs
@@ -155,8 +163,8 @@ impl Made {
 
 impl Message for Made {
     const SCHEMA: &'static str = "fleet.sync-record";
-    /// 1.1 added `take_over` and `remove` to a question, 1.2 `same`.
-    const VERSION: Version = Version { major: 1, minor: 2 };
+    /// 1.1 added `take_over` and `remove` to a question, 1.2 `same`, 1.3 `at_ms`.
+    const VERSION: Version = Version { major: 1, minor: 3 };
 }
 
 fn path(id: &RunId) -> String {
@@ -187,6 +195,9 @@ pub struct Wish<'a> {
     pub remove: Option<&'a PackageName>,
     /// Places nothing else than these. `None` for everything.
     pub these: Option<&'a BTreeSet<Goal>>,
+    /// The installations of Fleet on other computers that somebody said yes to. `None` for
+    /// whatever is paired.
+    pub paired: Option<&'a BTreeMap<TargetId, String>>,
     /// Makes the plans and carries out none.
     pub is_dry_run: bool,
 }
@@ -249,7 +260,8 @@ pub fn sync(
         if plan::target(desired, id)?.route.is_some() {
             let start = |ask: &Ask, run: &RunId| log.add(ask, run, true);
             let start = (!is_dry_run).then_some(start);
-            return remote::install_all(store, desired, sources, id, asks, start, told);
+            let paired = wish.paired.map(|all| all.get(id).map(String::as_str));
+            return remote::install_all(store, desired, sources, (id, paired), asks, start, told);
         }
         is_here(root, desired, id)?;
         if here.len() > 1 {
@@ -449,7 +461,10 @@ fn at_once<T: Send + Sync>(
     let log = Log {
         store,
         id: RunId::from_random(random()?),
-        made: Mutex::default(),
+        made: Mutex::new(Made {
+            at_ms: Some(clock()),
+            ..Made::default()
+        }),
         tell,
         done: AtomicUsize::new(0),
         all: jobs.iter().map(|(_, items)| items.len()).sum(),

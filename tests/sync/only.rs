@@ -396,3 +396,99 @@ fn the_last_undo_of_a_sync_is_the_one_that_is_named() {
         .find(|one| one.id == *done.id.as_ref().unwrap());
     assert_eq!(old.unwrap().undone_by, second.id);
 }
+
+#[test]
+fn a_lock_file_that_is_behind_by_itself_can_be_brought_in_line() {
+    let world = one();
+    let old = fs::read(world.path("fleet.lock")).unwrap();
+    edit(&world);
+    assert_eq!(sync(&world).0, Some(0));
+    let new = fs::read(world.path("fleet.lock")).unwrap();
+    assert_ne!(old, new);
+    fs::write(world.path("fleet.lock"), old).unwrap();
+    let goals = [DESK, "desk/codex/example/format-note"];
+    let shown = review(&world, &goals);
+    assert_eq!(shown.computers[0].skills[0].outcome, Outcome::Unchanged);
+    let (exit, done) = read(&confirm(&world, &goals, &shown));
+    assert_eq!(exit, Some(0), "{done:?}");
+    assert_eq!(outcomes(&done), [Outcome::Unchanged; 2]);
+    assert_eq!((done.id, done.pinned), (None, shown.pinned));
+    assert_eq!(fs::read(world.path("fleet.lock")).unwrap(), new);
+}
+
+/// Another computer has its own clock, and this one can be set right in between.
+#[test]
+fn an_undo_is_found_in_any_order() {
+    let world = one();
+    let (_, done) = sync(&world);
+    let (_, undone) = undo(&world, &done.id);
+    let (done, undone) = (done.id.unwrap(), undone.id.unwrap());
+    let ids = |all: &Syncs| -> Vec<RunId> { all.syncs.iter().map(|s| s.id.clone()).collect() };
+    let all = syncs(&world);
+    assert_eq!(ids(&all), [undone.clone(), done.clone()]);
+    assert!(all.syncs[0].at_ms >= all.syncs[1].at_ms);
+
+    let file = world.root().join(format!("syncs/{done}.json"));
+    let mut record: serde_json::Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    record["data"]["at_ms"] = (all.now_ms + 60_000).into();
+    fs::write(&file, record.to_string()).unwrap();
+    let all = syncs(&world);
+    assert_eq!(ids(&all), [done, undone.clone()]);
+    assert_eq!(all.syncs[0].undone_by, Some(undone));
+}
+
+#[test]
+fn a_sync_with_too_many_runs_is_named_without_them() {
+    let world = one();
+    let (_, done) = sync(&world);
+    let file = world
+        .root()
+        .join(format!("syncs/{}.json", done.id.as_ref().unwrap()));
+    let mut record: serde_json::Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    let mut run = record["data"]["runs"][0].clone();
+    run[0]["skill"] = format!("example/{}", "a".repeat(60)).into();
+    run[0]["target"] = "a".repeat(60).into();
+    record["data"]["runs"] = vec![run; 3600].into();
+    let text = record.to_string();
+    assert!(
+        text.len() < fleet::contract::MAX_MESSAGE_BYTES,
+        "{}",
+        text.len()
+    );
+    fs::write(&file, text).unwrap();
+    let all = syncs(&world);
+    assert_eq!((Some(&all.syncs[0].id), all.omitted), (done.id.as_ref(), 0));
+    assert!(all.syncs[0].runs.is_empty());
+    let why = all.syncs[0].error.as_ref().unwrap();
+    assert_eq!(why.code, ErrorCode::MessageTooLarge);
+}
+
+#[test]
+fn a_yes_is_only_for_the_installation_that_was_seen() {
+    let two = two();
+    let location = Location::choose(Some(two.desk.path("fleet.toml").into()), None, None);
+    let checked = fleet::config::load(&location.unwrap());
+    let goals: std::collections::BTreeSet<Goal> = [(
+        "laptop".parse().unwrap(),
+        "codex".parse().unwrap(),
+        "example/other".parse().unwrap(),
+    )]
+    .into();
+    let paired = [("laptop".parse().unwrap(), "0".repeat(32))].into();
+    let wish = fleet::sync::Wish {
+        these: Some(&goals),
+        paired: Some(&paired),
+        ..Default::default()
+    };
+    let sources = checked.folder.to_string_lossy();
+    let desired = checked.desired.as_ref().unwrap();
+    let store = two.desk.store();
+    let done = fleet::sync::sync(&two.desk.root(), &store, desired, &sources, wish, &|_| {});
+    let done = done.unwrap();
+    let why = done.computers[0].error.as_ref().unwrap();
+    assert_eq!(
+        (why.code, done.computers[0].not_tried),
+        (ErrorCode::NotApproved, 1)
+    );
+    assert_eq!(versions(&two.laptop), [None, None]);
+}

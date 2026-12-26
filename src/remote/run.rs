@@ -164,13 +164,18 @@ pub fn install_all(
     store: &Store,
     desired: &Desired,
     sources: &str,
-    id: &TargetId,
+    (id, expected): (&TargetId, Option<Option<&str>>),
     asks: &[Ask],
     start: Option<impl Fn(&Ask, &RunId) -> Result<(), Error>>,
     mut told: impl FnMut(&Ask, Ended),
 ) -> Result<(), Error> {
     let route = route(desired, id)?;
     let (paired, _) = known(store, desired, id)?;
+    let instance = paired.enrolment.target.instance.to_string();
+    if expected.is_some_and(|expected| expected != Some(&*instance)) {
+        let message = format!("{id} was paired again after somebody looked at it");
+        return Err(Error::new(ErrorCode::NotApproved, message));
+    }
     let find = |ask: &Ask| {
         let about = subject(store, desired, sources, ask)?;
         if let (Some(product), Some(file)) = (&ask.product, about.file) {

@@ -65,12 +65,17 @@ pub fn run(mut args: lexopt::Parser, json: bool) -> Result<Reply, Error> {
         How::Do(yes) => yes,
         How::Review => {
             let question = has_question.then(|| question(&root, &found)).transpose()?;
+            let is_by_hand = matches!(found.edit, Edit::ByHand(_));
             let review = ShareReview {
                 question: question.as_ref().map(|text| text.shown().to_owned()),
                 approval_code: question.map(|text| text.yes(WHAT).to_string()),
                 share: found.answer(None),
             };
-            return Reply::new(&review, String::new());
+            let mut reply = Reply::new(&review, String::new())?;
+            if is_by_hand {
+                reply.exit = ErrorCode::InvalidValue.exit_code();
+            }
+            return Ok(reply);
         }
     };
     if let Edit::ByHand(lines) = &found.edit {
