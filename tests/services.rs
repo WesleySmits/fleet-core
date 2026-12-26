@@ -178,6 +178,31 @@ fn it_stops_exactly_what_was_named() {
 }
 
 #[test]
+fn review_never_stops_a_container_and_binds_the_answer() {
+    let world = World::new();
+    let docker = Docker::new(&world);
+    let out = world.fleet(&stop(&["web", "--review", "--json"]));
+    assert!(out.status.success(), "{out:?}");
+    let review: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(review["schema"], "fleet.operation-review");
+    let data = &review["data"];
+    assert!(data["question"].as_str().unwrap().contains("web"));
+    let code = data["approval_code"].as_str().unwrap();
+    for args in [
+        vec!["web", "--review", "--yes", code, "--json"],
+        vec!["web", "--yes", code, "--review", "--json"],
+        vec!["web", "--review"],
+        vec!["db", "--yes", code, "--json"],
+    ] {
+        assert!(!world.fleet(&stop(&args)).status.success());
+    }
+    assert_eq!(docker.stops(), 0);
+    let done = world.fleet(&stop(&["web", "--yes", code, "--json"]));
+    assert_eq!(report(&done).outcome, Outcome::Done);
+    assert_eq!(docker.stops(), 1);
+}
+
+#[test]
 fn a_dry_run_shows_everything_and_stops_nothing() {
     let world = World::new();
     let docker = Docker::new(&world);
