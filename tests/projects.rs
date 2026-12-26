@@ -295,6 +295,7 @@ fn a_disk_that_goes_away_during_the_look_removes_no_project() {
         root: &root,
         home: Some(&folder),
         clock,
+        places: None,
     };
     // Something else is in its place at once, like the folder that it was mounted on.
     let mut has_gone = false;
@@ -628,6 +629,7 @@ fn one_slow_project_gives_problems_only_for_itself() {
         root: &root,
         home: Some(&folder),
         clock,
+        places: None,
     };
     let limit = Duration::from_secs(2);
     let start = Instant::now();

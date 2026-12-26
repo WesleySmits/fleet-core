@@ -9,6 +9,7 @@ mod config;
 mod disk;
 mod explain;
 mod inspect;
+mod inventory;
 mod look;
 mod operate;
 mod overview;
@@ -70,6 +71,11 @@ Commands:
   explain TARGET skill:NAME [--product ID] [--config PATH]
                                   Say why a skill is or is not there
   inspect RUN                     Say what a run or operation did and what is there now
+  inventory --target ID [--config PATH]
+                                  Show for each skill and instruction file whether it is on
+                                  that computer as the configuration says. It changes nothing
+  inventory diff PRODUCT PUBLISHER/NAME --target ID [--config PATH]
+                                  Show what the next sync changes in the files of this one
   pair offer --target ID --owner ID [--product NAME=FOLDER]... [--instructions NAME=FILE]...
              [--allow-changes]
                                   Let another computer manage this one, and show the code for it
@@ -261,6 +267,7 @@ fn run(mut args: Vec<OsString>, json: bool) -> Result<Reply, Error> {
         Some("disk") => disk::run(args, json),
         Some("explain") => explain::run(args),
         Some("inspect") => inspect::run(args),
+        Some("inventory") => inventory::run(args, json),
         Some("pair") => pair::run(args),
         Some("plan") => plan::run(args),
         Some("processes") => processes::run(args, json),

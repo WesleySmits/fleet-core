@@ -63,6 +63,7 @@ These only look, here or on another computer with `--target laptop`:
 | [`fleet projects --refresh`](docs/projects.md) | Your Git projects, and which have work that is not pushed |
 | [`fleet processes`](docs/processes.md), [`fleet services`](docs/services.md) | What runs |
 | [`fleet tools`](docs/tools.md) | Which development tools of your list are missing or outdated |
+| [`fleet inventory --target ID`](docs/inventory.md) | Whether the skills and instructions of a computer are as you want them |
 | [`fleet snapshots`](docs/snapshots.md) | The snapshots of Time Machine that take space |
 
 Fleet looks for projects and their worktrees in `~/Projects`. [Name other folders](docs/configuration.md#projects) in `fleet.toml`.

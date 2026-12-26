@@ -97,6 +97,7 @@ impl Shop {
             root: &self.world.root(),
             home: Some(&self.world.path("private")),
             clock,
+            places: None,
         })
     }
 
@@ -660,6 +661,7 @@ fn a_task_that_is_at_work_or_unknown_keeps_a_worktree() {
             root,
             home,
             clock: later,
+            places: None,
         };
         reasons(&examine(&here, &side, &mut |_| Ok(())).unwrap())
     };

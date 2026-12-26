@@ -11,6 +11,7 @@ use fleet::error::{Error, quoted};
 use fleet::look::{Here, Progress, Question, Seen, answer, paced};
 use fleet::measure::clock;
 use fleet::model::{Desired, DesiredTarget, Problem, Source, SourceState, TargetId};
+use fleet::placed::Places;
 use fleet::plan;
 use fleet::remote::{self, LIMIT};
 use fleet::store::state_root;
@@ -122,6 +123,18 @@ pub fn look(
     question: impl FnOnce(Option<&DesiredTarget>) -> Question,
     json: bool,
 ) -> Result<Seen, Error> {
+    look_in(root, spot, None, question, json)
+}
+
+/// The same for a question about what is placed. `places` is only for this computer: another
+/// one knows where that is.
+pub fn look_in(
+    root: &Path,
+    spot: &Spot<'_>,
+    places: Option<&Places>,
+    question: impl FnOnce(Option<&DesiredTarget>) -> Question,
+    json: bool,
+) -> Result<Seen, Error> {
     let mut line = Line::new(json);
     let seen = match spot {
         Spot::There(desired, target, about) => {
@@ -135,6 +148,7 @@ pub fn look(
                 root,
                 home: home.as_deref().map(Path::new),
                 clock,
+                places,
             };
             let mut show = line.heard();
             let mut show = |progress| {

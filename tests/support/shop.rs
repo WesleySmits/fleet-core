@@ -151,6 +151,7 @@ impl Shop {
             root: &self.world.root(),
             home: Some(&self.world.path("private")),
             clock,
+            places: None,
         })
     }
 }
