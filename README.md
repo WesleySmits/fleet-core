@@ -90,7 +90,7 @@ cargo fmt --check && cargo clippy --all-targets && cargo test --features crash-t
 ci/scan.sh && ci/deps.sh && ci/quality.sh
 ```
 
-On Linux, use `cargo nextest run --features crash-test` for the tests, because one of them needs the computer for itself. They need ext4, and `sudo` without a password.
+On Linux, use `cargo nextest run --features crash-test` for the tests, with [cargo-nextest](https://nexte.st/docs/installation/pre-built-binaries/) installed, because one of them needs the computer for itself. They need ext4, and `sudo` without a password.
 
 GitHub checks a pull request to `main` on Linux only. `ci/macos.sh` runs all tests on a Mac.
 
