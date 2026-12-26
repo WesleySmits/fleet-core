@@ -147,11 +147,7 @@ impl Shop {
     }
 
     pub fn here<T>(&self, clock: fn() -> Millis, work: impl FnOnce(&Here<'_>) -> T) -> T {
-        work(&Here {
-            root: &self.world.root(),
-            home: Some(&self.world.path("private")),
-            clock,
-        })
+        self.world.here(clock, work)
     }
 }
 

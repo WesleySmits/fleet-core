@@ -456,6 +456,7 @@ fn hold() {
         root: &root,
         home: Some(&home),
         clock,
+        places: None,
     };
     let measure = || panic!("nobody asks how busy this computer is");
     let served = fleet::worker::serve(io::stdin(), Holding(third()), &here, measure);

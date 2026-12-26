@@ -65,6 +65,7 @@ impl<'a> System<'a> {
             root: self.root,
             home: self.home,
             clock: self.clock,
+            places: None,
         }
     }
 }

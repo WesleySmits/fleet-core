@@ -14,6 +14,7 @@ use crate::computer::{self, Computer};
 use crate::disk::{self, Disk};
 use crate::error::{Error, ErrorCode};
 use crate::model::{CheckoutId, DevTool, Millis};
+use crate::placed::{self, One, Placed, Places};
 use crate::processes::{self, Processes};
 use crate::projects::{self, Projects};
 use crate::services::{self, Services};
@@ -50,6 +51,9 @@ pub enum Question {
     WorktreeChanges { worktree: CheckoutId },
     /// The backups that Fleet made of such changes.
     Backups,
+    /// What is in the skills folders and instruction files that Fleet may use here, or
+    /// only this one with its files.
+    Placed { one: Option<One> },
 }
 
 /// The answer to the question with the same name.
@@ -68,6 +72,7 @@ pub enum Seen {
     Worktrees(Worktrees),
     WorktreeChanges(WorktreeChanges),
     Backups(Backups),
+    Placed(Placed),
 }
 
 impl Seen {
@@ -84,6 +89,7 @@ impl Seen {
                 | (Question::Worktrees { .. }, Self::Worktrees(_))
                 | (Question::WorktreeChanges { .. }, Self::WorktreeChanges(_))
                 | (Question::Backups, Self::Backups(_))
+                | (Question::Placed { .. }, Self::Placed(_))
         )
     }
 }
@@ -105,6 +111,8 @@ impl Question {
             Self::Disk(ask) => ask.refresh,
             // It reads all names in the worktree.
             Self::WorktreeChanges { .. } => true,
+            // It reads all files that Fleet placed.
+            Self::Placed { .. } => true,
         }
     }
 }
@@ -127,6 +135,9 @@ pub struct Here<'a> {
     pub root: &'a Path,
     pub home: Option<&'a Path>,
     pub clock: fn() -> Millis,
+    /// For [`Question::Placed`]. It comes from the configuration or the pairing here, and
+    /// never from the question.
+    pub places: Option<&'a Places>,
 }
 
 /// Looks, and tells in the meantime how far it is. An error of `tell` means that
@@ -162,6 +173,7 @@ pub fn answer(
             changes::answer(here, worktree, tell).map(Seen::WorktreeChanges)
         }
         Question::Backups => backup::answer(here).map(Seen::Backups),
+        Question::Placed { one } => placed::read(here, one.as_ref(), tell).map(Seen::Placed),
     }
 }
 

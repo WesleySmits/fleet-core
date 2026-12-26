@@ -1,0 +1,71 @@
+{
+  "schema": "fleet.inventory-diff",
+  "version": {
+    "major": 1,
+    "minor": 0
+  },
+  "data": {
+    "target": "desk",
+    "product": "codex",
+    "skill": "example/other",
+    "state": "different",
+    "files": [
+      {
+        "path": "SKILL.md",
+        "before": {
+          "sha256": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "size": 9,
+          "executable": false,
+          "contents": {
+            "text": "# Before\n"
+          }
+        },
+        "after": {
+          "sha256": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "size": 8,
+          "executable": false,
+          "contents": {
+            "text": "# After\n"
+          }
+        }
+      },
+      {
+        "path": "image.png",
+        "before": null,
+        "after": {
+          "sha256": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+          "size": 2048,
+          "executable": false,
+          "contents": "binary"
+        }
+      },
+      {
+        "path": "large.txt",
+        "before": {
+          "sha256": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+          "size": 60000,
+          "executable": false,
+          "contents": "too-large"
+        },
+        "after": null
+      },
+      {
+        "path": "run.sh",
+        "before": {
+          "sha256": "sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+          "size": 12,
+          "executable": false,
+          "contents": "elsewhere"
+        },
+        "after": {
+          "sha256": "sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+          "size": 12,
+          "executable": true,
+          "contents": {
+            "text": "echo hello\n\n"
+          }
+        }
+      }
+    ]
+  }
+}

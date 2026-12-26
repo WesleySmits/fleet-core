@@ -5,6 +5,8 @@
 #[allow(dead_code)]
 #[path = "support/image.rs"]
 mod image;
+#[path = "sync/inventory.rs"]
+mod inventory;
 #[allow(dead_code)]
 #[path = "support/route.rs"]
 mod route;
