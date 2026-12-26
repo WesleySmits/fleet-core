@@ -1,0 +1,36 @@
+{
+  "schema": "fleet.operation-review",
+  "version": {
+    "major": 1,
+    "minor": 0
+  },
+  "data": {
+    "proposal": {
+      "operation": {
+        "run": "0123456789abcdef0123456789abcdef",
+        "digest": "sha256:0101010101010101010101010101010101010101010101010101010101010101",
+        "body": {
+          "made_at_ms": 1782901800000,
+          "recovery": "compensable",
+          "steps": [
+            {
+              "stop-container": {
+                "id": "abababababababababababababababababababababababababababababababab",
+                "name": "web",
+                "image": "example/web:1",
+                "endpoint": "unix:///run/docker.sock",
+                "engine": "engine-1",
+                "restart": "no",
+                "patience_s": 10,
+                "is_removed": false
+              }
+            }
+          ]
+        }
+      },
+      "refused": []
+    },
+    "question": "Target: laptop\nThis is what Fleet would do:\n  Stop the container \"web\"\n    ID:    abababababababababababababababababababababababababababababababab\n    Image: \"example/web:1\"\n    Docker: unix:///run/docker.sock\n    It gets 10 seconds to stop, and is ended by force after that.\n\nThis can be made good again.\n",
+    "approval_code": "1a2b3c4d"
+  }
+}

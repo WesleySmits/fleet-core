@@ -202,6 +202,55 @@ fn review_never_stops_a_container_and_binds_the_answer() {
     assert_eq!(docker.stops(), 1);
 }
 
+/// The other computer has the last word.
+#[test]
+fn a_review_of_another_computer_is_for_what_is_there() {
+    let two = Two::new();
+    two.pair();
+    let docker = Docker::new(&two.laptop);
+    let ask = |names: &[&str], more: &[&str]| {
+        let args = [names, &["--target", "laptop", "--json"], more].concat();
+        two.fleet(&two.desk, &stop(&args))
+    };
+    let read = |out: &Output| serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap();
+    let out = ask(&["web"], &["--review"]);
+    assert_eq!(out.status.code(), Some(0));
+    let review = read(&out);
+    let promised = include_bytes!("client/operation-review.json");
+    let promised = serde_json::from_slice(promised).unwrap();
+    assert_eq!(shape(&review), shape(&promised));
+
+    // Nothing can be approved if one of them cannot be found.
+    let out = ask(&["web", "none"], &["--review"]);
+    let data = &read(&out)["data"];
+    assert_eq!(data["proposal"]["refused"][0]["what"], "none");
+    assert!(data["question"].is_null() && data["approval_code"].is_null());
+    assert_eq!(
+        out.status.code(),
+        Some(ErrorCode::InvalidValue.exit_code().into())
+    );
+
+    let yes = review["data"]["approval_code"].as_str().unwrap();
+    docker.set("engine", "engine-2");
+    let changed = ask(&["web"], &["--yes", yes]);
+    assert_eq!(changed.status.code(), Some(4), "{changed:?}");
+    assert_eq!(docker.stops(), 0);
+    docker.set("engine", "engine-1");
+    let done = ask(&["web"], &["--yes", yes]);
+    assert_eq!(report(&done).outcome, Outcome::Done);
+    assert_eq!(docker.running(), ["db", "temporary"]);
+}
+
+/// The names of all fields, without the values.
+fn shape(value: &serde_json::Value) -> serde_json::Value {
+    use serde_json::Value;
+    match value {
+        Value::Object(all) => all.iter().map(|(k, v)| (k.clone(), shape(v))).collect(),
+        Value::Array(all) => all.iter().map(shape).collect(),
+        _ => Value::Null,
+    }
+}
+
 #[test]
 fn a_dry_run_shows_everything_and_stops_nothing() {
     let world = World::new();
