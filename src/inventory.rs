@@ -240,9 +240,8 @@ impl Wanted {
 /// `None` for what is of nobody that this is about, such as a loose file.
 fn entry(kind: ResourceKind, item: &Item, reason: Option<Asked<'_>>) -> Option<Entry> {
     let release = item.release.as_ref();
-    let is_right = |reason: &Asked<'_>| {
-        release.is_some_and(|r| r.tree == reason.package.tree && r.skill == reason.package.name)
-    };
+    // A sync changes nothing either if only the publisher is another one.
+    let is_right = |reason: &Asked<'_>| release.is_some_and(|r| r.tree == reason.package.tree);
     let state = match (item.holds, &reason) {
         (Holds::Release, Some(reason)) if is_right(reason) => State::Current,
         (Holds::Release, Some(_)) => State::Different,

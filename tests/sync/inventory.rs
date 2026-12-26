@@ -276,3 +276,28 @@ fn clients_can_rely_on_these_documents() {
     let found: Comparison = decode(promised).unwrap();
     assert_eq!(json(&encode(&found).unwrap()), json(promised));
 }
+
+/// What counts is what a sync would do.
+#[test]
+fn the_same_files_of_another_publisher_are_right() {
+    let world = one();
+    assert_eq!(sync(&world).0, Some(0));
+    for file in ["fleet.toml", "fleet.lock"] {
+        let text = fs::read_to_string(world.path(file)).unwrap();
+        assert!(text.contains("example/"));
+        fs::write(world.path(file), text.replace("example/", "renamed/")).unwrap();
+    }
+    let all = look(&world, "desk");
+    let entry = of(&all, "other");
+    assert_eq!(entry.state, State::Current);
+    let names = [
+        &entry.skill,
+        &entry.installed.as_ref().map(|r| r.skill.clone()),
+    ];
+    let names = names.map(|name| name.as_ref().unwrap().to_string());
+    assert_eq!(names, ["renamed/other", "example/other"]);
+    let (exit, done) = sync(&world);
+    assert_eq!(exit, Some(0));
+    let mut skills = done.computers.iter().flat_map(|c| &c.skills);
+    assert!(skills.all(|s| s.outcome == Outcome::Unchanged), "{done:?}");
+}
