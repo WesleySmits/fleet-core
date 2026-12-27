@@ -15,7 +15,7 @@ use rustix::fs::{FileType, Mode, OFlags, RenameFlags, symlinkat};
 use rustix::io::Errno;
 
 use super::backup::{self, Backup, COMMITTED, FILES, FOLDER, MANIFEST};
-use super::changes::{Gathered, Piece, gather, path_of};
+use super::changes::{Gathered, Piece, below, gather, path_of};
 use super::look::{LIMIT, at};
 use super::names::kept_as;
 use super::stop::{self, nobody_works_in};
@@ -109,6 +109,9 @@ fn look(here: &Here<'_>, path: &str, tell: &mut Ask<'_>) -> Result<(SaveTask, He
     for one in seen.pieces.iter().map(|piece| &piece.unsaved) {
         moved.add(&one.path, one.kind, one.disk_bytes);
     }
+    let folders = seen.pieces.iter().filter(|piece| piece.unsaved.is_folder);
+    let folders = folders.map(|piece| below(&folder.at(&piece.unsaved.path), tell));
+    let folders = folders.collect::<Result<Vec<_>, _>>()?;
     let staged = seen.pieces.iter().filter(|piece| is_staged(piece)).count();
     let task = SaveTask {
         worktree: found.id,
@@ -118,7 +121,7 @@ fn look(here: &Here<'_>, path: &str, tell: &mut Ask<'_>) -> Result<(SaveTask, He
         head: seen.head.clone(),
         moved,
         staged: staged as u32,
-        contents: Digest::of(format!("{:?}", seen.pieces).as_bytes()),
+        contents: Digest::of(format!("{:?}", (&seen.pieces, folders)).as_bytes()),
     };
     fits(&seen, &task)?;
     let held = Held {

@@ -32,7 +32,7 @@ An agent has no terminal, so it cannot type `yes`. It can pass on yours, for exa
 
 - **The code is of the list and of all that is behind it.** It is the start of a SHA-256 of what was shown, of what the question says that Fleet does, and of the whole plan. That has more than fits on a screen: which files there are in a folder or worktree and when each one changed, the whole commit, the ID of a container, and every file of a skill. If any of it is different by then, Fleet changes nothing. It shows the new list and ends with `not-approved` and a new code. That list needs a new yes. An old one never counts.
 - **It is for one computer.** The list says which one. The code goes with the ID of the installation of Fleet there, so it is worth nothing on a computer that gets the same name later. On a computer that has no such ID yet, a code lasts until that computer starts again.
-- **What changes by itself does not matter:** the ID and time of a plan, how long ago something was, how many bytes a folder or worktree takes or gives back, how many snapshots hold on to it, that Homebrew's list of versions is old, and the words of the reason why something is not possible. In a terminal Fleet also stops if less becomes free than it said, or if a new snapshot holds on to it. With a code it shows the new numbers and goes on.
+- **What changes by itself does not matter:** the ID and time of a plan, how long ago something was, how many bytes a folder or worktree that goes takes or gives back, how many snapshots hold on to it, that Homebrew's list of versions is old, on which branch or commit a worktree is that gets a backup back, and the words of the reason why something is not possible. In a terminal Fleet also stops if less becomes free than it said, or if a new snapshot holds on to it. With a code it shows the new numbers and goes on.
 - **A code is always checked,** also for something that needs no yes. It cannot go together with `--dry-run`.
 - **It is not a secret, and proves nothing.** Whoever can give the command gets the code too. It keeps an honest agent from passing on a yes to something else than you saw. It does not hold back a program that does not ask you.
 - **All other checks stay the same,** also those on another computer.
@@ -49,7 +49,7 @@ With `--review --json` every command for an operation gives the list and the cod
 
 `question` and `approval_code` are both `null` if nothing can be done. The exit code is 0, or that of the first thing in `refused`: look at the document, because the rest can still be possible.
 
-Then give the same command with `--yes CODE` instead of `--review`. The answer is a `fleet.operation-report`. Without a code `worktrees save`, `worktrees restore` and `services stop` do what you name at once, so a program that asks a person has to give it. If the connection to Fleet is lost before that answer, look what became of it before you try again.
+Then give the same command with `--yes CODE` instead of `--review`. The answer is a `fleet.operation-report`. Without a code `worktrees save`, `worktrees restore` and mostly `services stop` do what you name at once, so a program that asks a person has to give it. If the connection to Fleet is lost before that answer, look what became of it before you try again.
 
 ## The steps
 

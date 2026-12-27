@@ -401,7 +401,8 @@ mod crash_test {
             assert_eq!(report.outcome, Outcome::Done, "{report:?}");
             report.operation.run
         };
-        let notes = shop.side.join("notes");
+        // Git calls all of `notes` one change.
+        let notes = shop.side.join("notes/deep/one");
         write(&notes, "one\n");
         let id = shop.id();
         let save = ["save", id.as_str()];
@@ -420,6 +421,11 @@ mod crash_test {
         let (question, yes) = reviewed(&ask(&restore, &["--review"]));
         assert!(question.contains(text(&shop.side)), "{question}");
         assert!(!notes.exists());
+        // A program can still have it open and write in it.
+        let saved = shop.main.join(".git/fleet-saved").join(backup.as_str());
+        write(&saved.join("files/notes/deep/one"), "six\n");
+        is_old(&ask(&restore, &["--yes", &yes]));
+        let (_, yes) = reviewed(&ask(&restore, &["--review"]));
         // The yes to one thing is not one to another.
         let wrong = yes.chars().rev().collect::<String>();
         is_old(&ask(&restore, &["--yes", &wrong]));
@@ -428,9 +434,9 @@ mod crash_test {
         is_no_question(&ask(&restore, &["--review"]));
         assert_ne!(ask(&restore, &["--yes", &yes]).status.code(), Some(0));
         assert_eq!(fs::read_to_string(&notes).unwrap(), "mine\n");
-        fs::remove_file(&notes).unwrap();
+        fs::remove_dir_all(shop.side.join("notes")).unwrap();
         run(&ask(&restore, &["--yes", &yes]));
-        assert_eq!(fs::read_to_string(&notes).unwrap(), "two\n");
+        assert_eq!(fs::read_to_string(&notes).unwrap(), "six\n");
     }
 
     /// The backup is in the Git folder that all worktrees share.
