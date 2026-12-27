@@ -5,7 +5,8 @@ use serde::{Deserialize, Serialize};
 use crate::contract::{self, Message};
 use crate::error::{Error, ErrorCode};
 use crate::model::{
-    Attempt, BasisPoints, DayHistory, Millis, Observation, Reading, TargetId, Usage,
+    Attempt, Averages, BasisPoints, DayHistory, Millis, Observation, Reading, Series, TargetId,
+    Usage,
 };
 use crate::store::{Lock, Store};
 
@@ -27,6 +28,15 @@ fn history_file(target: Option<&TargetId>) -> String {
     }
 }
 
+/// What the day does not say. A file of its own too, because an older Fleet still adds
+/// to the day, and would leave it alone if there were more in it.
+fn averages_file(target: Option<&TargetId>) -> String {
+    match target {
+        None => "averages/this-computer.json".into(),
+        Some(id) => format!("averages/targets/{id}.json"),
+    }
+}
+
 /// Whoever changes one of these files holds this lock. Each computer has its own,
 /// because writing waits for the disk, and a hundred that wait for each other as
 /// well would take seconds.
@@ -43,6 +53,40 @@ impl Message for Observation {
 
 impl Message for DayHistory {
     const SCHEMA: &'static str = "fleet.history";
+}
+
+impl Message for Averages {
+    const SCHEMA: &'static str = "fleet.averages";
+}
+
+/// The answer to `fleet status --history`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StatusHistory {
+    /// The time on the clock when this was made.
+    pub now_ms: Millis,
+    /// Since when averages, moments and minutes are kept. `None` if nothing is.
+    pub since_ms: Option<Millis>,
+    /// 96 steps of 15 minutes.
+    pub day: Series,
+    /// 60 steps of a minute.
+    pub hour: Series,
+}
+
+impl Message for StatusHistory {
+    const SCHEMA: &'static str = "fleet.status-history";
+}
+
+impl StatusHistory {
+    pub fn new(averages: &Averages, day: &DayHistory, now_ms: Millis) -> Self {
+        let (since_ms, day, hour) = averages.shown(day, now_ms);
+        Self {
+            now_ms,
+            since_ms,
+            day,
+            hour,
+        }
+    }
 }
 
 /// The answer to `fleet status`.
@@ -135,6 +179,21 @@ pub fn history(store: &Store, target: Option<&TargetId>) -> Result<DayHistory, E
     Ok(known.unwrap_or_else(|| DayHistory::empty(0)))
 }
 
+/// The same with averages, moments and the last hour. Only reads.
+pub fn detailed(
+    store: &Store,
+    target: Option<&TargetId>,
+    clock: impl FnOnce() -> Millis,
+) -> Result<StatusHistory, Error> {
+    // In the other order a refresh in between could make the day seem to lack
+    // something, because it stores the day first.
+    let averages = load(store, &averages_file(target)).map_err(|e| advise(target, e))?;
+    let day = history(store, target)?;
+    let now_ms = clock();
+    let averages = averages.unwrap_or_else(|| Averages::empty(now_ms));
+    Ok(StatusHistory::new(&averages, &day, now_ms))
+}
+
 /// Says how to get rid of a damaged file.
 fn advise(target: Option<&TargetId>, e: Error) -> Error {
     if !is_damage(e.code) {
@@ -160,7 +219,8 @@ pub struct Refreshed {
     /// The history as it is stored now. `None` if it cannot be used.
     pub history: Option<DayHistory>,
     /// Why there is no history, why it lacks this attempt or can still lose it, or
-    /// why it started again. The values are stored and right all the same.
+    /// why it started again. If nothing is wrong with it, the same about its averages.
+    /// The values are stored and right all the same.
     pub history_error: Option<Error>,
 }
 
@@ -195,7 +255,27 @@ pub(crate) fn refresh_if(
     store.replace(&file, &contract::encode(&known)?)?;
     // After the values, because whatever is wrong with the history may not keep
     // those from being stored.
-    let (history, history_error) = add(store, &history_file(target), &attempt, now);
+    let (history, mut history_error) = add(
+        store,
+        &history_file(target),
+        "the history of the last day",
+        |known| known,
+        || DayHistory::empty(now),
+        |history| history.record(&attempt, now),
+    );
+    // What is not in the day may not be in the averages either.
+    let is_kept = history_error.as_ref().is_none_or(|e| is_damage(e.code));
+    if let Some(day) = history.as_ref().filter(|_| is_kept) {
+        let (_, error) = add(
+            store,
+            &averages_file(target),
+            "the file with averages of the last day",
+            |known: Option<Averages>| known.filter(|known| known.belongs_to(day, now)),
+            || Averages::empty(now),
+            |averages| averages.record(&attempt, now),
+        );
+        history_error = history_error.or(error);
+    }
     Ok(Refreshed {
         status: Status::new(known, lost, now),
         history,
@@ -203,28 +283,27 @@ pub(crate) fn refresh_if(
     })
 }
 
-/// Adds an attempt to the stored history. Gives what is known afterwards, and what
-/// went wrong, see [`Refreshed`].
-fn add(
+/// Adds an attempt to a stored history, whose `name` is for people. Gives what is known
+/// afterwards, and what went wrong, see [`Refreshed`].
+fn add<T: Message + Clone>(
     store: &Store,
     file: &str,
-    attempt: &Attempt,
-    now: Millis,
-) -> (Option<DayHistory>, Option<Error>) {
-    let problem = |code, what: &str| {
-        let message = format!("the history of the last day {what}");
-        Some(Error::new(code, message))
-    };
-    let (known, damage) = match usable(load(store, file)) {
+    name: &str,
+    still_right: impl FnOnce(Option<T>) -> Option<T>,
+    empty: impl FnOnce() -> T,
+    record: impl FnOnce(&mut T),
+) -> (Option<T>, Option<Error>) {
+    let problem = |code, what: &str| Some(Error::new(code, format!("{name} {what}")));
+    let (known, damage) = match usable(load(store, file).map(still_right)) {
         Ok(found) => found,
         Err(e) => {
             let what = format!("did not get this measurement: {e}");
             return (None, problem(e.code, &what));
         }
     };
-    let before = known.unwrap_or_else(|| DayHistory::empty(now));
+    let before = known.unwrap_or_else(empty);
     let mut history = before.clone();
-    history.record(attempt, now);
+    record(&mut history);
     let stored = contract::encode(&history).and_then(|bytes| store.replace(file, &bytes));
     match (stored, damage) {
         (Ok(()), None) => (Some(history), None),
@@ -271,6 +350,7 @@ pub(crate) fn forget(store: &Store, target: &TargetId) -> Result<Lock, Error> {
     let lock = lock(store, Some(target))?;
     store.remove(&file(Some(target)))?;
     store.remove(&history_file(Some(target)))?;
+    store.remove(&averages_file(Some(target)))?;
     Ok(lock)
 }
 

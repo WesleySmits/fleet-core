@@ -301,7 +301,12 @@ impl Two {
         all.extend(self.laptop.untouched());
         all.extend(self.desk.untouched());
         all.extend(self.settings());
-        let names = ["/fleet/status", "/fleet/history", ".lock-status"];
+        let names = [
+            "/fleet/status",
+            "/fleet/history",
+            "/fleet/averages",
+            ".lock-status",
+        ];
         let status = |line: &String| names.iter().any(|name| line.contains(name));
         let root = format!("{:?} ", self.desk.root());
         let own = self.desk.state().into_iter();

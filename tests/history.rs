@@ -1,5 +1,5 @@
-//! The history of a day, stored next to the last values. What a history does with
-//! attempts and time is tested in `src/model/history.rs`.
+//! The history of a day and its averages, stored next to the last values. What they do
+//! with attempts and time is tested in `src/model`.
 
 #[allow(dead_code)]
 mod support;
@@ -12,14 +12,17 @@ use std::process::{Command, Output};
 use fleet::contract::{decode, encode};
 use fleet::error::{Error, ErrorCode};
 use fleet::measure::clock;
-use fleet::model::{Attempt, BasisPoints, DayHistory, Millis, Observation, TargetId, Usage};
+use fleet::model::{
+    Attempt, Averages, BasisPoints, DayHistory, Millis, Observation, TargetId, Usage,
+};
 use fleet::overview::{Computer, Overview};
-use fleet::status::{self, Refreshed, Status};
+use fleet::status::{self, Refreshed, Status, StatusHistory};
 use fleet::store::Store;
 use serde_json::Value;
 use support::{code, empty_store, job, process};
 
 const FILE: &str = "history/this-computer.json";
+const AVERAGES: &str = "averages/this-computer.json";
 const STEP: Millis = 15 * 60 * 1000;
 const NOW: Millis = 2_000_000 * STEP + 1000;
 
@@ -56,6 +59,29 @@ fn cpu(history: &DayHistory) -> Vec<u64> {
     let json = serde_json::to_value(history).unwrap();
     let values = json["cpu"].as_array().unwrap().iter();
     values.filter_map(Value::as_u64).collect()
+}
+
+fn detailed(store: &Store) -> StatusHistory {
+    status::detailed(store, None, || NOW).unwrap()
+}
+
+/// The average of the processor over the whole day, and of how many.
+fn average(detailed: &StatusHistory) -> Option<(u16, u64)> {
+    let (average, count) = detailed.day.cpu.average()?;
+    Some((average.into(), count))
+}
+
+/// The highest value of the processor in the whole day, and its moment.
+fn highest(detailed: &StatusHistory) -> Option<(u16, Option<Millis>)> {
+    let (highest, at) = detailed.day.cpu.highest()?;
+    Some((highest.into(), at))
+}
+
+/// What a Fleet does that only knows the day.
+fn refresh_by_older(store: &Store, attempt: Attempt) {
+    let mut day = status::history(store, None).unwrap();
+    day.record(&attempt, NOW);
+    store.replace(FILE, &encode(&day).unwrap()).unwrap();
 }
 
 /// The real program, in the state folder of a test.
@@ -194,6 +220,127 @@ fn values_and_history_that_were_both_damaged_are_told_apart() {
     for line in lines {
         assert_eq!(text.matches(line).count(), 1, "{text}");
     }
+}
+
+#[test]
+fn averages_and_moments_of_one_computer_are_shown() {
+    let (_scratch, root, store) = empty_store();
+    let now = clock();
+    let other = id(1);
+    for (ago, value) in [(3 * STEP, 9000), (2, 1000), (1, 2000)] {
+        let attempt = works(now - ago, value);
+        status::refresh(&store, None, || attempt, || now).unwrap();
+    }
+    status::refresh(&store, Some(&other), || works(now, 7), || now).unwrap();
+    let before = support::snapshot(&root);
+    let out = fleet(&root, &["--history", "--json"]);
+    assert_eq!(out.status.code(), Some(0));
+    let all: StatusHistory = decode(&out.stdout).unwrap();
+    assert_eq!(average(&all), Some((4000, 3)));
+    assert_eq!(highest(&all), Some((9000, Some(now - 3 * STEP))));
+    assert_eq!(all.since_ms, Some(now - 3 * STEP));
+    let (hour, count) = all.hour.cpu.average().unwrap();
+    assert_eq!((u16::from(hour), count), (4000, 3));
+    let one = status::detailed(&store, Some(&other), || now).unwrap();
+    assert_eq!(average(&one), Some((7, 1)));
+
+    let shown = text(&fleet(&root, &["--history"]));
+    let line = "  CPU     average 40.0% of 3, highest 90.0% 45 min ago\n";
+    assert_eq!(shown.matches(line).count(), 2, "{shown}");
+    assert_eq!(support::snapshot(&root), before);
+
+    // Nothing is there yet, and it stays so.
+    let nowhere = root.join("nowhere");
+    let shown = text(&fleet(&nowhere, &["--history"]));
+    assert_eq!(shown.matches("no value").count(), 6, "{shown}");
+    assert!(!nowhere.exists());
+    for args in [["--history", "--all"], ["--history", "--refresh"]] {
+        assert_eq!(fleet(&root, &args).status.code(), Some(2));
+    }
+}
+
+/// An older version neither reads nor removes the averages, and refuses a day with one
+/// field more.
+#[test]
+fn an_older_version_can_add_to_the_same_day() {
+    let (_scratch, root, store) = empty_store();
+    refresh_by_older(&store, works(NOW - 4 * STEP, 8000));
+    let shown = detailed(&store);
+    assert_eq!((average(&shown), shown.since_ms), (None, None));
+    assert_eq!(highest(&shown), Some((8000, None)));
+
+    let refreshed = refresh(&store, works(NOW - 1, 1000));
+    assert_eq!(refreshed.history_error, None);
+    assert_eq!(cpu(&refreshed.history.unwrap()), [8000, 1000]);
+    let averages = fs::read(root.join(AVERAGES)).unwrap();
+    refresh_by_older(&store, works(NOW, 9000));
+    assert_eq!(fs::read(root.join(AVERAGES)).unwrap(), averages);
+    refresh(&store, works(NOW, 3000));
+    let shown = detailed(&store);
+    assert_eq!(average(&shown), Some((2000, 2)));
+    assert_eq!(highest(&shown), Some((9000, None)));
+    assert_eq!(shown.since_ms, Some(NOW - 1));
+
+    // This is all that it knows of a day.
+    let day: Value = serde_json::from_slice(&fs::read(root.join(FILE)).unwrap()).unwrap();
+    let version = serde_json::json!({"major": 1, "minor": 0});
+    let fields: Vec<_> = day["data"].as_object().unwrap().keys().collect();
+    assert_eq!(day["version"], version);
+    let known = ["cpu", "disk", "failed", "memory", "start_ms", "step_ms"];
+    assert_eq!(fields, known);
+
+    // It paired with another computer, and forgot only what it knows.
+    fs::remove_file(root.join(FILE)).unwrap();
+    assert_eq!(highest(&detailed(&store)), None);
+    refresh_by_older(&store, works(NOW, 500));
+    assert_eq!(average(&detailed(&store)), None);
+    assert_eq!(refresh(&store, works(NOW, 700)).history_error, None);
+    assert_eq!(average(&detailed(&store)), Some((700, 1)));
+}
+
+#[test]
+fn damaged_averages_start_again_and_newer_ones_are_left_alone() {
+    let (_scratch, root, store) = empty_store();
+    refresh(&store, works(NOW - STEP, 1234));
+    let good = fs::read_to_string(root.join(AVERAGES)).unwrap();
+    let wrong = good.replace("\"sum\":[0,", "\"sum\":[1,");
+    assert_ne!(good, wrong);
+    for contents in ["nonsense", &wrong] {
+        fs::write(root.join(AVERAGES), contents).unwrap();
+        let error = status::detailed(&store, None, || NOW).unwrap_err();
+        assert_eq!(error.code, ErrorCode::InvalidMessage);
+        assert!(error.to_string().contains("fleet status --refresh"));
+        assert_eq!(fleet(&root, &["--history"]).status.code(), Some(3));
+
+        let refreshed = refresh(&store, works(NOW, 50));
+        assert_eq!(refreshed.status.lost, None);
+        let error = refreshed.history_error.expect("a message").to_string();
+        let says = "the file with averages of the last day was damaged and starts again: ";
+        assert!(error.starts_with(says), "{error}");
+        assert_eq!(cpu(&refreshed.history.unwrap()), [1234, 50]);
+        assert_eq!(average(&detailed(&store)), Some((50, 1)));
+        assert_eq!(refresh(&store, works(NOW, 40)).history_error, None);
+    }
+
+    let newer = good.replace(r#""major":1"#, r#""major":2"#);
+    fs::write(root.join(AVERAGES), &newer).unwrap();
+    let refreshed = refresh(&store, works(NOW, 9000));
+    let error = refreshed.history_error.unwrap();
+    assert_eq!(error.code, ErrorCode::UnsupportedVersion);
+    assert_eq!(cpu(&refreshed.history.unwrap()), [1234, 9000]);
+    assert_eq!(fs::read_to_string(root.join(AVERAGES)).unwrap(), newer);
+
+    // Damage of the day leaves nothing to compare the averages with.
+    fs::write(root.join(AVERAGES), &good).unwrap();
+    fs::write(root.join(FILE), "nonsense").unwrap();
+    assert!(status::detailed(&store, None, || NOW).is_err());
+    let error = refresh(&store, works(NOW, 10)).history_error.unwrap();
+    assert!(
+        error
+            .to_string()
+            .contains("history of the last day was damaged")
+    );
+    assert_eq!(average(&detailed(&store)), Some((10, 1)));
 }
 
 const UNKEPT: &str = "The history of the last day did not get this measurement: ";
@@ -552,6 +699,8 @@ fn two_processes_that_refresh_at_the_same_time_both_count() {
         assert!(one.wait().unwrap().success());
     }
     assert_eq!(cpu(&stored(&store)), (0..96).collect::<Vec<_>>());
+    // 0 to 95, each of them once.
+    assert_eq!(average(&detailed(&store)), Some((47, 96)));
 }
 
 /// Otherwise a refresh of a hundred computers takes seconds longer. Two refreshes of
@@ -577,13 +726,15 @@ fn storing_one_computer_does_not_wait_for_another() {
     }
 }
 
-/// The most that the file of one computer can hold.
+/// The most that the two files of one computer can hold.
 const MOST: usize = 2600;
+const MOST_AVERAGES: usize = 20_000;
 
 #[test]
-fn the_file_has_a_fixed_most_size() {
+fn the_files_have_a_fixed_most_size() {
     let mut history = DayHistory::empty(NOW);
-    let mut sizes = BTreeSet::new();
+    let mut averages = Averages::empty(NOW);
+    let (mut sizes, mut others) = (BTreeSet::new(), BTreeSet::new());
     for number in 0..10_000 {
         let now = NOW + number * STEP / 40;
         let mut attempt = works(now, 10_000);
@@ -591,7 +742,13 @@ fn the_file_has_a_fixed_most_size() {
         attempt.disk = Usage::new(1, 1);
         history.record(&attempt, now);
         sizes.insert(encode(&history).unwrap().len());
+        averages.record(&attempt, now);
+        // The last hour has most when every minute has something, as at the end.
+        if number.is_multiple_of(100) || number >= 9_900 {
+            others.insert(encode(&averages).unwrap().len());
+        }
     }
+    assert!(*others.last().unwrap() <= MOST_AVERAGES, "{others:?}");
     assert!(*sizes.last().unwrap() <= MOST, "{:?}", sizes.last());
     assert_eq!(cpu(&history).len(), 96);
 }
@@ -605,10 +762,10 @@ mod crash_test {
         let (old, new) = (vec![1], vec![1, 2]);
         support::interrupt_at_every_point(
             "once",
-            // Two files. Each one is flushed itself, and so are its folder and the
+            // Three files. Each one is flushed itself, and so are its folder and the
             // one above it.
-            10,
-            6,
+            15,
+            9,
             0,
             |store| {
                 refresh(store, works(NOW - STEP, 1));
@@ -621,6 +778,10 @@ mod crash_test {
                 assert!(history == old || history == new, "{history:?}");
                 // The values come first.
                 assert!(u16::from(value) == 2 || history == old, "{history:?}");
+                // And the averages last.
+                let counted = average(&detailed(store));
+                assert!([Some((1, 1)), Some((1, 2))].contains(&counted));
+                assert!(counted == Some((1, 1)) || history == new, "{counted:?}");
                 let next = refresh(store, works(NOW, 3));
                 assert_eq!((next.status.lost, next.history_error), (None, None));
                 assert_eq!(cpu(&next.history.unwrap()), [1, 3]);
@@ -660,7 +821,7 @@ mod crash_test {
     fn ten_thousand_refreshes_keep_the_file_small() {
         fleet::crash::NO_FLUSH.store(true, std::sync::atomic::Ordering::Relaxed);
         let (_scratch, root, store) = empty_store();
-        // `the_file_has_a_fixed_most_size` already runs 10,000 in-memory records;
+        // `the_files_have_a_fixed_most_size` already runs 10,000 in-memory records;
         // 300 on-disk refreshes across >3 full day rollovers prove bounded size and cleanup.
         let (count, stride) = if std::env::var_os("FLEET_TEST_ALL").is_some() {
             (10_000, STEP / 40)
@@ -676,7 +837,9 @@ mod crash_test {
             assert_eq!(refresh(&store, attempt).history_error, None);
         }
         assert!(fs::metadata(root.join(FILE)).unwrap().len() <= MOST as u64);
+        let averages = fs::metadata(root.join(AVERAGES)).unwrap().len();
+        assert!(averages <= MOST_AVERAGES as u64, "{averages}");
         let files = |folder: &str| fs::read_dir(root.join(folder)).unwrap().count();
-        assert_eq!([files("history"), files("status")], [1, 1]);
+        assert_eq!(["history", "status", "averages"].map(files), [1; 3]);
     }
 }

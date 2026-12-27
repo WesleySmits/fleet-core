@@ -179,7 +179,7 @@ fn trouble_with_one_computer_never_holds_up_the_others() {
         assert_eq!(one.is_here, name == "desk");
     }
     // Storing the outcomes of this many takes a little of the time.
-    let late = "within 4.4 s";
+    let late = "within 4.35 s";
     for (name, says) in [
         ("silent", late),
         ("deaf", late),
@@ -287,7 +287,7 @@ fn a_hundred_silent_computers_do_not_wait_for_each_other() {
         let name = one.target.as_ref().unwrap().as_str();
         if name.starts_with("silent-") {
             // Less than for a few, because storing a hundred outcomes takes time.
-            assert!(failure(one).contains("within 3.1 s"), "{one:?}");
+            assert!(failure(one).contains("within 2.4 s"), "{one:?}");
         } else {
             assert!(one.is_measured(), "{one:?}");
         }
@@ -454,6 +454,15 @@ fn clients_can_rely_on_these_documents() {
     let failed = "failed".parse().unwrap();
     let one = status::stored(&world.store(), Some(&failed), || NOW).unwrap();
     is_promised("status", &encode(&one).unwrap());
+
+    let id = "average".parse().unwrap();
+    for (ago, value) in [(20 * 60_000, 9000), (90_000, 500), (0, 1500)] {
+        let one = attempt(NOW - ago, value);
+        status::refresh(&world.store(), Some(&id), || one, || NOW).unwrap();
+    }
+    keep(&world, Some("average"), no_answer(NOW, "it is off"));
+    let one = status::detailed(&world.store(), Some(&id), || NOW).unwrap();
+    is_promised("status-history", &encode(&one).unwrap());
 
     // None of the others is paired, and all that was known here is damaged.
     let world = with_others(&["laptop"]);

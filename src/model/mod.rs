@@ -1,6 +1,7 @@
 //! Types and decisions. Nothing in here reads a file, a socket or a clock;
 //! callers pass the time in.
 
+mod averages;
 mod backup;
 mod desired;
 mod devtool;
@@ -32,6 +33,7 @@ mod task;
 mod unsaved;
 pub mod worktree;
 
+pub use averages::{Averages, Series, Track};
 pub use backup::{ABOUT, BackupRecord, Committed, Form, MAX_SAVED, Manifest, SavedEntry, clash};
 pub use desired::{Desired, DesiredTarget, Platform, Route, Selection, Wanted};
 pub(crate) use desired::{link_clashes, walk};

@@ -12,6 +12,7 @@ For programs that show or use what Fleet knows, such as a desktop app. Start `fl
 | `fleet status --all --refresh --json` | `fleet.overview`, after measuring all of them | At least a second, at most 5 |
 | `fleet status --refresh --json` | [`fleet.status`](status.md#json), after measuring only this computer. Works without a configuration, and `--all` does not | About a second |
 | `fleet status --target ID --refresh --json` | [`fleet.status`](status.md#json), after measuring one | At least a second, at most 5 |
+| `fleet status --history --json`, or with `--target ID` | [`fleet.status-history`](status.md#json): averages, moments and the last hour of one computer, as they are stored | At once, without a connection |
 | `fleet computer --json`, or with `--target ID` | [`fleet.computer`](computer.md) | At once. With `--target` at most a minute |
 | `fleet processes --json`, or with `--target ID` | [`fleet.processes`](processes.md) | At once, on Linux after half a second. With `--target` at most a minute |
 | `fleet services --json`, or with `--target ID` | [`fleet.services`](services.md#services-in-json) | A few seconds. If Docker does not answer, at most half a minute |
@@ -141,11 +142,24 @@ Each computer in `fleet.overview` also has a `history`: [96 steps of 15 minutes]
 | `history` | `history_error` | Meaning |
 |---|---|---|
 | a day | `null` | All is well. Only if there is an `error`, the history can lack this measurement, also when the value is shown |
-| a day | an error | It is shown, but it was damaged and starts again, or it did not get this measurement or can still lose it. The message says which |
+| a day | an error | It is shown, but it was damaged and starts again, or it did not get this measurement or can still lose it. Or that is so for [the averages](#show-averages-peaks-and-the-last-hour) and the day itself is right. The message says which |
 | `null` | an error | It cannot be used |
 | `null` | `null` | Nothing can be told about this computer, and `error` says why |
 
 If a computer is `null` at both, draw nothing. A step starts at `start_ms` plus its number times `step_ms`. Do not count on 96 steps or on 15 minutes: use `step_ms` and the length of the lists.
+
+## Show averages, peaks and the last hour
+
+`fleet status --history --json`, or with `--target ID`, gives a `fleet.status-history` document for one computer. Ask for each computer that you show in detail: for all of them together it would not fit in one document. It measures nothing, so ask again after a `--refresh`. Use the form without `--target` for the computer that has `is_here`.
+
+`day` and `hour` are both a list of steps, of 15 minutes and of a minute. Take `start_ms`, `step_ms` and the length of the lists from the document.
+
+- **Average over a period:** add up `sum` of all steps in it and divide by `count` of all steps in it, added up. If that is 0, the average is unknown. Do not take the average of averages, and do not show `highest` instead. Say that it is of the measurements and not of the time.
+- **Peak over a period:** the largest `highest`, with its `highest_at_ms`. If that is `null` while there is a `highest`, only the step is known. That can also be so for a moment while a `--refresh` stores its result.
+- **Gaps:** `highest` and `failed` together say the same as [in the table above](#show-the-last-day). But an empty minute in `hour` only means that no measurement is known. Before `since_ms`, or everywhere if that is `null`, Fleet kept no minutes yet. After it, an older Fleet can have measured too, or a refresh can have been interrupted. Then only `day` has the value.
+- **A step with a `highest` and a `count` of 0** was measured by an older Fleet or came too late to count, or the clock was set back. A period with such a step has an average of only the other measurements.
+
+If this gives a `fleet.error`, `fleet.overview` can still have the values and the day. With `unsupported-version`, a newer Fleet made the file. For what is damaged, one refresh starts it again.
 
 ## Ask again
 

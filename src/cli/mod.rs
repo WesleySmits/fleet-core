@@ -8,6 +8,7 @@ mod computer;
 mod config;
 mod disk;
 mod explain;
+mod history;
 mod inspect;
 mod inventory;
 mod look;
@@ -122,6 +123,8 @@ Commands:
                                   such as 20GB. It chooses which
   status [--target ID [--config PATH]] [--refresh]
                                   Show processor, memory and disk use; --refresh measures first
+  status --history [--target ID [--config PATH]]
+                                  Show the average and the highest of the last hour and day
   status --all [--config PATH] [--refresh]
                                   The same for this computer and all targets at once
   sync [--target ID] [--config PATH] [--same] [--take-over] [--dry-run]

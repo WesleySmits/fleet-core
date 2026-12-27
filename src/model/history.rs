@@ -3,9 +3,9 @@ use serde::{Deserialize, Serialize};
 use super::{Attempt, BasisPoints, Millis};
 use crate::error::{Error, ErrorCode};
 
-const STEP_MS: Millis = 15 * 60 * 1000;
+pub(super) const STEP_MS: Millis = 15 * 60 * 1000;
 /// One day.
-const STEPS: usize = 96;
+pub(super) const STEPS: usize = 96;
 const STEPS_PER_HOUR: usize = 4;
 
 /// The last day of one computer in steps of 15 minutes, which start at whole
@@ -26,7 +26,7 @@ pub struct DayHistory {
     disk: Vec<Option<BasisPoints>>,
     /// Whether at least one value could not be measured in an attempt. A step
     /// without a value and without a failure is one in which nobody measured.
-    failed: Vec<bool>,
+    pub(super) failed: Vec<bool>,
 }
 
 #[derive(Deserialize)]
@@ -106,14 +106,18 @@ impl DayHistory {
         let Some(step) = self.step(attempt.at_ms).filter(|_| attempt.at_ms <= now) else {
             return;
         };
-        let cpu = attempt.cpu.as_ref().ok().copied();
-        let memory = attempt.memory.as_ref().ok().map(|usage| usage.share());
-        let disk = attempt.disk.as_ref().ok().map(|usage| usage.share());
-        self.failed[step] |= cpu.is_none() || memory.is_none() || disk.is_none();
+        let values = attempt.shares();
+        self.failed[step] |= values.contains(&None);
+        let [cpu, memory, disk] = values;
         // No value is less than any value.
         self.cpu[step] = self.cpu[step].max(cpu);
         self.memory[step] = self.memory[step].max(memory);
         self.disk[step] = self.disk[step].max(disk);
+    }
+
+    /// Processor, memory and disk.
+    pub(super) fn values(&self) -> [&Vec<Option<BasisPoints>>; 3] {
+        [&self.cpu, &self.memory, &self.disk]
     }
 
     /// The step that this moment is in.
@@ -128,7 +132,7 @@ impl DayHistory {
     /// hour with attempts that gave no value, a dot one without an attempt.
     pub fn lines(&self) -> [String; 3] {
         const SCALE: [char; 8] = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
-        [&self.cpu, &self.memory, &self.disk].map(|values| {
+        self.values().map(|values| {
             let hours = values.chunks(STEPS_PER_HOUR);
             let hours = hours.zip(self.failed.chunks(STEPS_PER_HOUR));
             hours

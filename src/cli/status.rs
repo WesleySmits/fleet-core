@@ -11,16 +11,18 @@ use fleet::status::{self, Refreshed, Shown, Status};
 use fleet::store::{Store, state_root};
 use lexopt::{Arg, ValueExt as _};
 
-use super::{Reply, config, once, overview, usage};
+use super::{Reply, config, history, once, overview, usage};
 
 /// `fleet status` only reads what is stored. With `--refresh` it measures and
 /// stores first, and the exit code tells whether every value was measured.
 pub fn run(mut args: lexopt::Parser, json: bool) -> Result<Reply, Error> {
-    let (mut refresh, mut all, mut target, mut option) = (false, false, None, None);
+    let (mut refresh, mut all, mut history) = (false, false, false);
+    let (mut target, mut option) = (None, None);
     while let Some(arg) = args.next().map_err(usage)? {
         match arg {
             Arg::Long("refresh") if !refresh => refresh = true,
             Arg::Long("all") if !all => all = true,
+            Arg::Long("history") if !history => history = true,
             Arg::Long("target") => {
                 let value = args.value().map_err(usage)?;
                 once(&mut target, "--target", value.parse().map_err(usage)?)?;
@@ -31,6 +33,9 @@ pub fn run(mut args: lexopt::Parser, json: bool) -> Result<Reply, Error> {
     }
     if all && target.is_some() {
         return Err(usage("--all and --target cannot be used together"));
+    }
+    if history && (all || refresh) {
+        return Err(usage("--history cannot be used with --all or --refresh"));
     }
     let root = state_root(|name| var_os(name))?;
     if all {
@@ -44,14 +49,24 @@ pub fn run(mut args: lexopt::Parser, json: bool) -> Result<Reply, Error> {
         if option.is_some() {
             return Err(usage("--config is only for --target and --all"));
         }
+        if history {
+            return history::reply(&root, None, None);
+        }
         return reply(here(&root, refresh)?, refresh, None);
     };
     let checked = config::load(option)?;
     let Some(desired) = &checked.desired else {
         return config::reply(&checked);
     };
-    let known = if plan::target(desired, &target)?.route.is_none() {
+    let is_local = plan::target(desired, &target)?.route.is_none();
+    if is_local {
         plan::is_here(&root, desired, &target)?;
+    }
+    if history {
+        let other = (!is_local).then_some(&target);
+        return history::reply(&root, other, Some(&target));
+    }
+    let known = if is_local {
         here(&root, refresh)?
     } else if refresh {
         remote::refresh(&root, desired, &target, STATUS_LIMIT, measure::clock)?.into()
