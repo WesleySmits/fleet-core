@@ -39,7 +39,7 @@ An agent has no terminal, so it cannot type `yes`. It can pass on yours, for exa
 
 ### In one document
 
-`fleet services stop NAME... --review --json` and `fleet tools update NAME... --review --json`, also with `--target ID`, give the list and the code in one `fleet.operation-review` document. Like `--dry-run` they change nothing, and only leave a plan in [the state folder](storage.md) that Fleet removes by itself. They also give a question if the change could be made good again and needs no yes.
+With `--review --json` every command for an operation gives the list and the code in one `fleet.operation-review` document, also with `--target ID`: `services stop`, `tools update`, `worktrees remove`, `worktrees save`, `worktrees restore`, `disk clean`, `snapshots delete` and `snapshots free`. It cannot go together with `--dry-run` or `--yes`. Like `--dry-run` it changes nothing, and only leaves a plan in [the state folder](storage.md) that Fleet removes by itself. It also gives a question if the change can be put back or made good again, and needs no yes.
 
 | Field | Meaning |
 |---|---|
@@ -49,7 +49,7 @@ An agent has no terminal, so it cannot type `yes`. It can pass on yours, for exa
 
 `question` and `approval_code` are both `null` if nothing can be done. The exit code is 0, or that of the first thing in `refused`: look at the document, because the rest can still be possible.
 
-Then give the same command with `--yes CODE` instead of `--review`. The answer is a `fleet.operation-report`. If the connection to Fleet is lost before that answer, look what became of it before you try again.
+Then give the same command with `--yes CODE` instead of `--review`. The answer is a `fleet.operation-report`. Without a code `worktrees save`, `worktrees restore` and `services stop` do what you name at once, so a program that asks a person has to give it. If the connection to Fleet is lost before that answer, look what became of it before you try again.
 
 ## The steps
 

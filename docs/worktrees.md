@@ -69,7 +69,7 @@ fleet worktrees remove 9c2b7a10d4e5 --target laptop
 
 **This cannot be undone.** The folder goes with everything in it, also what Git ignores. A commit does not have everything of a file either: the tags and other extra attributes that macOS keeps with it go too. So does what Git keeps for this worktree alone: its log, its own settings (`config.worktree`), its own references, and a commit message that is not finished. **The branch stays**, with all its commits and its own log. So do stashes, the other worktrees and the main checkout.
 
-You see each one with its whole path, project, branch, commit and size, and then you have to type `yes`. No option leaves that out. An agent can only [pass on your yes](operations.md#pass-on-a-yes) to exactly this list. `--dry-run` shows the same and removes nothing. You name each one: there is no option for all of them. Something that has to stay is refused with all its reasons, before any question, and then nothing is removed at all.
+You see each one with its whole path, project, branch, commit and size, and then you have to type `yes`. No option leaves that out. An agent can only [pass on your yes](operations.md#pass-on-a-yes) to exactly this list. `--dry-run` shows the same and removes nothing. The plan with its question and code in one document comes from [`--review --json`](operations.md#in-one-document). You name each one: there is no option for all of them. Something that has to stay is refused with all its reasons, before any question, and then nothing is removed at all.
 
 It is an [operation](operations.md) with one step for each worktree, at most 200. A [paired computer](pairing.md#what-the-target-allows) looks and removes itself, and only if its owner allowed that. **Only on a disk with APFS on a Mac, and only on one with ext4 on Linux.** Fleet refuses every other kind, for the plan too, and [the limits on Linux](disk.md#on-linux) for a folder with two paths and after a crash are the same as there.
 
@@ -227,7 +227,7 @@ fleet worktrees save 1d2e3f405162 --dry-run
 fleet worktrees save 1d2e3f405162
 ```
 
-This moves everything of `fleet worktrees changes` to a [backup](#the-backups), and the worktree gets the versions of the last commit back. Then `git status` has nothing to say about it. **Nothing gets lost and `restore` puts it back, so Fleet does not ask for a `yes`.** With `--dry-run` you see what would move.
+This moves everything of `fleet worktrees changes` to a [backup](#the-backups), and the worktree gets the versions of the last commit back. Then `git status` has nothing to say about it. **Nothing gets lost and `restore` puts it back, so Fleet does not ask for a `yes`.** With `--dry-run` you see what would move. A program that lets a person decide can ask for [`--review --json`](operations.md#in-one-document). With the code of that, Fleet only goes on if exactly the same files would move. This is the same for `restore`.
 
 It is an [operation](operations.md) with one step. A [paired computer](pairing.md#what-the-target-allows) does it with its own files, and only if its owner allowed it.
 

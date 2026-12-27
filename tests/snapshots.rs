@@ -20,10 +20,11 @@ mod world;
 
 use std::fs;
 use std::path::PathBuf;
+use std::process::Output;
 use std::time::{Duration, Instant};
 
 use fleet::contract::decode;
-use fleet::error::ErrorCode;
+use fleet::error::{Error, ErrorCode};
 use fleet::hands::System;
 use fleet::measure::clock;
 use fleet::model::{
@@ -35,6 +36,7 @@ use fleet::snapshots::{Disks, Snapshots, read};
 use fleet::store::Store;
 use route::{Two, perform};
 use support::{Scratch, empty_store, snapshot};
+use terminal::is_no_question;
 use world::*;
 
 #[test]
@@ -763,9 +765,15 @@ fn what_is_no_snapshot_or_no_size_is_refused() {
         let proposal = proposal.unwrap();
         assert_eq!((proposal.operation, proposal.refused.len()), (None, 1));
         assert!(!out.status.success());
+        let args = ["snapshots", "delete", &one, "--review", "--json"];
+        let is_read = |out: &Output| out.stdout.windows(9).any(|part| part == b"\"refused\"");
+        is_no_question(&again(|| world.fleet(&args), is_read));
     } else {
-        let args = ["snapshots", "delete", &uuid(1), "--dry-run"];
-        assert_eq!(world.error(&args).0, ErrorCode::NotInstalled);
+        for how in ["--dry-run", "--review"] {
+            let args = ["snapshots", "delete", &uuid(1), how, "--json"];
+            let error: Error = decode(&world.fleet(&args).stdout).unwrap();
+            assert_eq!(error.code, ErrorCode::NotInstalled);
+        }
     }
     for args in [
         &["snapshots", "delete", "--dry-run"][..],
@@ -773,6 +781,8 @@ fn what_is_no_snapshot_or_no_size_is_refused() {
         &["snapshots", "free", "20", "--dry-run"],
         &["snapshots", "free", "1GB", "2GB", "--dry-run"],
         &["snapshots", "--dry-run"],
+        &["snapshots", "--review"],
+        &["snapshots", "delete", &uuid(1), "--dry-run", "--review"],
     ] {
         assert_eq!(world.error(args).0, ErrorCode::Usage, "{args:?}");
     }

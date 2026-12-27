@@ -50,6 +50,8 @@ fn change<T: FromStr<Err = Error>>(
     while let Some(arg) = args.next().map_err(usage)? {
         match arg {
             Arg::Long("dry-run") => how.dry_run()?,
+            Arg::Long("review") => how.review(json)?,
+            Arg::Long("yes") => how.yes(&mut args)?,
             Arg::Long("target") => place.target(&mut args)?,
             Arg::Long("config") => place.config(&mut args)?,
             Arg::Value(value) => once(&mut id, "ID", value.parse().map_err(usage)?)?,
@@ -91,6 +93,7 @@ fn remove(mut args: lexopt::Parser, json: bool) -> Result<Reply, Error> {
             Arg::Long("target") => place.target(&mut args)?,
             Arg::Long("config") => place.config(&mut args)?,
             Arg::Long("dry-run") => how.dry_run()?,
+            Arg::Long("review") => how.review(json)?,
             Arg::Long("yes") => how.yes(&mut args)?,
             Arg::Value(id) => worktrees.push(id.parse().map_err(usage)?),
             other => return Err(usage(other.unexpected())),

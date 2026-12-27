@@ -233,7 +233,7 @@ fn what_has_to_stay_is_refused_before_any_question() {
 #[cfg(feature = "crash-test")]
 mod crash_test {
     use std::any::Any;
-    use std::process::{Child, Stdio};
+    use std::process::{Child, Output, Stdio};
     #[cfg(target_os = "linux")]
     use std::sync::mpsc::channel;
 
@@ -243,7 +243,7 @@ mod crash_test {
     use image::Image;
     use repository::ask;
     use route::Two;
-    use terminal::{Done, Terminal, answered, code_in, each, quickly};
+    use terminal::{Done, Terminal, answered, code_in, each, is_no_question, quickly, reviewed};
 
     const DELETING: &str = "before something is deleted";
     const FORGETTING: &str = "before Git forgets a worktree";
@@ -343,6 +343,94 @@ mod crash_test {
         let done: OperationReport = decode(&done.stdout).unwrap();
         assert_eq!(done.outcome, Outcome::Done);
         shop.is_gone(&rest);
+    }
+
+    #[test]
+    fn a_review_asks_for_the_same_yes_and_removes_nothing() {
+        let shop = Shop::seen();
+        let ask = |more: &[&str]| {
+            let out = later(shop.removal(&[&shop.id()], more)).output();
+            out.unwrap()
+        };
+        let all = shop.all();
+        let (question, yes) = reviewed(&ask(&["--review", "--json"]));
+        for part in [text(&shop.side), "THIS CANNOT BE UNDONE"] {
+            assert!(question.contains(part), "{part}: {question}");
+        }
+        assert_eq!(code_in(&ask(&["--json"])), yes);
+        for wrong in [
+            &["--review"][..],
+            &["--review", "--dry-run", "--json"],
+            &["--review", "--yes", &yes, "--json"],
+            &["--yes", &yes, "--review", "--json"],
+        ] {
+            assert_eq!(ask(wrong).status.code(), Some(2), "{wrong:?}");
+        }
+        same(&shop.all(), &all, "a review");
+
+        // What it has now is in no commit, so it has to stay, whatever somebody said before.
+        write(&shop.side.join("mine"), "mine\n");
+        is_no_question(&ask(&["--review", "--json"]));
+        assert_ne!(ask(&["--yes", &yes, "--json"]).status.code(), Some(0));
+        assert!(shop.side.join("mine").exists());
+        fs::remove_file(shop.side.join("mine")).unwrap();
+
+        let rest = shop.rest();
+        let (_, yes) = reviewed(&ask(&["--review", "--json"]));
+        let done = ask(&["--yes", &yes, "--json"]);
+        let done: OperationReport = decode(&done.stdout).unwrap();
+        assert_eq!(done.outcome, Outcome::Done);
+        shop.is_gone(&rest);
+    }
+
+    /// They need no yes, but a program can ask for one. Then it is only for what was shown.
+    #[test]
+    fn a_yes_to_save_or_restore_is_for_the_files_that_were_there_then() {
+        let shop = Shop::seen();
+        shop.look("worktrees");
+        let ask = |args: &[&str], more: &[&str]| {
+            let args = [&["worktrees"], args, more, &["--json"]].concat();
+            later(shop.world.command(&args)).output().unwrap()
+        };
+        let is_old = |out: &Output| {
+            let error: fleet::error::Error = decode(&out.stdout).unwrap();
+            assert_eq!(error.code, ErrorCode::NotApproved);
+        };
+        let run = |out: &Output| {
+            let report: OperationReport = decode(&out.stdout).unwrap();
+            assert_eq!(report.outcome, Outcome::Done, "{report:?}");
+            report.operation.run
+        };
+        let notes = shop.side.join("notes");
+        write(&notes, "one\n");
+        let id = shop.id();
+        let save = ["save", id.as_str()];
+        let (question, yes) = reviewed(&ask(&save, &["--review"]));
+        assert!(question.contains("Fleet can put this back"), "{question}");
+        // As many files and bytes as before.
+        write(&notes, "two\n");
+        is_old(&ask(&save, &["--yes", &yes]));
+        assert_eq!(fs::read_to_string(&notes).unwrap(), "two\n");
+        let (_, yes) = reviewed(&ask(&save, &["--review"]));
+        let backup = run(&ask(&save, &["--yes", &yes]));
+        assert!(!notes.exists());
+        is_no_question(&ask(&save, &["--review"]));
+
+        let restore = ["restore", backup.as_str()];
+        let (question, yes) = reviewed(&ask(&restore, &["--review"]));
+        assert!(question.contains(text(&shop.side)), "{question}");
+        assert!(!notes.exists());
+        // The yes to one thing is not one to another.
+        let wrong = yes.chars().rev().collect::<String>();
+        is_old(&ask(&restore, &["--yes", &wrong]));
+        assert!(!notes.exists());
+        write(&notes, "mine\n");
+        is_no_question(&ask(&restore, &["--review"]));
+        assert_ne!(ask(&restore, &["--yes", &yes]).status.code(), Some(0));
+        assert_eq!(fs::read_to_string(&notes).unwrap(), "mine\n");
+        fs::remove_file(&notes).unwrap();
+        run(&ask(&restore, &["--yes", &yes]));
+        assert_eq!(fs::read_to_string(&notes).unwrap(), "two\n");
     }
 
     /// The backup is in the Git folder that all worktrees share.
