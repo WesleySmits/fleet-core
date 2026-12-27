@@ -122,6 +122,8 @@ The exit code is 1 if a source is `failed`, and the document still has the other
 
 A source that is not in the document at all, such as [`timers`](services.md#services-in-json) of a Mac, says nothing. Do not show it as empty either.
 
+[`state.conflicted_files`](projects.md#json) of a checkout is like that too: if it is not there while `conflicted` is not 0, an older Fleet looked and nobody knows the names. There can be more files with a conflict than names, so show the number as well.
+
 If the whole computer gave no answer, you get a `fleet.error`, such as `not-reachable`, and nothing of an earlier answer.
 
 ## Show the last day

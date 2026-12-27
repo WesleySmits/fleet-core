@@ -184,7 +184,8 @@ fn sort(checkouts: &mut [Checkout]) {
 impl Listing {
     /// Leaves out what does not fit, and counts it. The main checkouts stay longest,
     /// then the ones that need attention, and then the ones with the newest commit.
-    /// The tasks of a checkout go with it.
+    /// The tasks of a checkout go with it. The names of files with a conflict only get
+    /// what is left after all that.
     pub fn fit(&mut self, tasks: &mut Tasks, room: &mut Room) -> Result<(), Error> {
         let mut checkouts = Vec::new();
         for (index, project) in self.projects.iter_mut().enumerate() {
@@ -215,7 +216,18 @@ impl Listing {
                 (index, checkout, tasks)
             })
             .collect();
+        let names = checkouts.iter_mut().map(|(_, checkout, _)| {
+            let files = checkout.conflicted_files();
+            files.map(std::mem::take).unwrap_or_default()
+        });
+        let names: Vec<_> = names.collect();
         room.fit(&mut checkouts)?;
+        for ((_, checkout, _), mut names) in checkouts.iter_mut().zip(names) {
+            if let Some(files) = checkout.conflicted_files() {
+                room.fit(&mut names)?;
+                *files = names;
+            }
+        }
         for (index, checkout, own) in checkouts {
             tasks.checkouts.extend(own);
             all[index] -= 1;
@@ -450,5 +462,42 @@ mod tests {
             (tasks.checkouts.len(), tasks.elsewhere),
             (0, elsewhere(9, 2))
         );
+    }
+
+    #[test]
+    fn names_of_files_with_a_conflict_take_the_place_of_nothing_else() {
+        let mut listing = known(&["/disk/projects/one"]);
+        for number in 0..60 {
+            let mut more = checkout(&format!("/tmp/{number:02}"));
+            let state = more.state.as_mut().unwrap();
+            state.conflicted = 30;
+            // Control characters take six times as much in the document.
+            let name = |file: u32| format!("{file:02}{}", "\u{1}".repeat(400));
+            state.conflicted_files = Some((0..20).map(name).collect());
+            more.attention = vec![Attention::Conflicted];
+            listing.projects[0].checkouts.push(more);
+        }
+        let whole = listing.clone();
+        listing
+            .fit(&mut Tasks::default(), &mut Room::default())
+            .unwrap();
+        assert_eq!(listing.left_out(), (0, 0));
+        let checkouts = |listing: &Listing| listing.projects[0].checkouts.clone();
+        let mut lengths = BTreeSet::new();
+        for (now, before) in checkouts(&listing).iter().zip(checkouts(&whole)) {
+            let (Some(now), Some(before)) = (&now.state, before.state) else {
+                panic!("a state is gone");
+            };
+            assert_eq!(now.conflicted, before.conflicted);
+            let Some(all) = before.conflicted_files else {
+                assert_eq!(now.conflicted_files, None);
+                continue;
+            };
+            // Without room there are no names, which is not the same as not known.
+            let kept = now.conflicted_files.as_ref().unwrap();
+            assert!(all.starts_with(kept));
+            lengths.insert(kept.len());
+        }
+        assert!(lengths.contains(&20) && lengths.contains(&0), "{lengths:?}");
     }
 }

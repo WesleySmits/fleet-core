@@ -1,6 +1,6 @@
 {
   "schema": "fleet.projects",
-  "version": {"major": 1, "minor": 1},
+  "version": {"major": 1, "minor": 2},
   "data": {
     "now_ms": 1767225600000,
     "projects": {
@@ -39,7 +39,8 @@
                   "changed": 2,
                   "staged": 1,
                   "untracked": 0,
-                  "conflicted": 1,
+                  "conflicted": 3,
+                  "conflicted_files": ["src/cart.js", "src/old name.js"],
                   "operation": "cherry-pick"
                 },
                 "attention": ["conflicted", "operation-in-progress", "uncommitted", "unpushed"],

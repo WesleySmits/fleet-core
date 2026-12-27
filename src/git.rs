@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 
 use crate::config::unreadable;
 use crate::error::{Error, ErrorCode};
-use crate::model::{GitOperation, Millis, Upstream, not_understood};
+use crate::model::{GitOperation, Millis, Upstream, is_inside, not_understood};
 use crate::tool::{self, Told, Tool};
 
 pub use changes::{Change, Changes, Version};
@@ -77,6 +77,11 @@ const MAX_OUTPUT: usize = 8 * 1024 * 1024;
 /// The most names of ignored files, all together.
 const MAX_IGNORED: usize = 4 * 1024 * 1024;
 
+/// The most names of files with a conflict that are kept for one checkout, and how long
+/// they are together. A person who has more than this to solve needs the number.
+const MAX_CONFLICTED: usize = 20;
+const MAX_CONFLICTED_BYTES: usize = 8 * 1024;
+
 /// How somebody can let Git forget the worktrees that are gone. This never deletes a
 /// folder with files of a person, which `git worktree remove` does with whatever is at the
 /// path.
@@ -124,6 +129,27 @@ pub struct Status {
     pub staged: u32,
     pub untracked: u32,
     pub conflicted: u32,
+    /// Some of those, below the checkout: what can be shown and fits in the limits.
+    pub conflicted_files: Vec<String>,
+    /// How many of those have a name that nobody can be shown.
+    pub conflicted_unnamed: u32,
+}
+
+impl Status {
+    /// Every one counts, also if its name is not kept.
+    fn conflict(&mut self, name: &[u8]) {
+        self.conflicted += 1;
+        let Some(name) = from_utf8(name).ok().filter(|name| is_inside(name)) else {
+            self.conflicted_unnamed += 1;
+            return;
+        };
+        let length: usize = self.conflicted_files.iter().map(String::len).sum();
+        if self.conflicted_files.len() < MAX_CONFLICTED
+            && length + name.len() <= MAX_CONFLICTED_BYTES
+        {
+            self.conflicted_files.push(name.into());
+        }
+    }
 }
 
 /// What Git says about the checkouts of one repository.
@@ -854,6 +880,11 @@ fn quiet_file(
     Ok(())
 }
 
+/// The path in a line about a conflict, without the `u` at its start.
+fn conflicted(rest: &[u8]) -> Option<&[u8]> {
+    rest.splitn(10, |b| *b == b' ').nth(9)
+}
+
 /// Reads the answer of `git status`, one line after the other.
 #[derive(Default)]
 struct StatusLines {
@@ -880,7 +911,7 @@ impl StatusLines {
                 found.changed += u32::from(*changed != b'.');
                 self.has_old_name = *kind == b'2';
             }
-            [b'u', b' ', ..] => found.conflicted += 1,
+            [b'u', b' ', rest @ ..] => found.conflict(conflicted(rest).ok_or_else(wrong)?),
             [b'?', b' ', ..] => found.untracked += 1,
             [b'!', b' ', path @ ..] => {
                 self.length += path.len();
@@ -1007,9 +1038,41 @@ mod tests {
             ),
             (2, 3, 2, 1)
         );
+        assert_eq!(found.conflicted_files, ["c"]);
         let upstream = found.upstream.unwrap();
         assert_eq!((upstream.ahead, upstream.behind), (Some(2), Some(13)));
         assert_eq!(found.head.as_deref(), Some("12ab"));
+    }
+
+    #[test]
+    fn every_conflict_counts_also_without_a_name_to_show() {
+        let read = |names: &[&[u8]]| {
+            let mut reading = StatusLines::default();
+            reading.add(b"# branch.head main").unwrap();
+            for name in names {
+                let line = [b"u UU N... 1 1 1 1 a a a ", *name].concat();
+                reading.add(&line).unwrap();
+            }
+            reading.end().unwrap().0
+        };
+        let odd = read(&[
+            b"a b\n\x1b",
+            b"c\xff",
+            b"../d",
+            b".git/e",
+            "f/\u{e9}".as_bytes(),
+        ]);
+        assert_eq!((odd.conflicted, odd.conflicted_unnamed), (5, 3));
+        assert_eq!(odd.conflicted_files, ["a b\n\u{1b}", "f/\u{e9}"]);
+
+        let many = read(&[&b"x"[..]; MAX_CONFLICTED + 12]);
+        assert_eq!(many.conflicted as usize, MAX_CONFLICTED + 12);
+        assert_eq!(many.conflicted_files.len(), MAX_CONFLICTED);
+        // One that is too long does not take the place of the others.
+        let long = read(&[b"a", &[b'x'; MAX_CONFLICTED_BYTES], b"b"]);
+        assert_eq!((long.conflicted, long.conflicted_unnamed), (3, 0));
+        assert_eq!(long.conflicted_files, ["a", "b"]);
+        assert!(status("# branch.head main\nu UU N... 1 c\n").is_err());
     }
 
     #[test]

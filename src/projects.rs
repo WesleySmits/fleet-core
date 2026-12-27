@@ -17,7 +17,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
-use crate::contract::{self, Message, Room};
+use crate::contract::{self, Message, Room, Version};
 use crate::error::{Error, ErrorCode};
 use crate::git::{self, Git, Worktree};
 use crate::look::{Here, Progress, each};
@@ -56,6 +56,8 @@ pub struct Projects {
 
 impl Message for Projects {
     const SCHEMA: &'static str = "fleet.projects";
+    /// 1.2: `conflicted_files`. 1.1 is only in what [`prefer::Shown`] adds to this.
+    const VERSION: Version = Version { major: 1, minor: 2 };
 }
 
 /// The stored result, or a new one that is stored. `roots` are absolute folders;
@@ -491,6 +493,15 @@ impl Look {
             };
             match read {
                 Ok((status, state)) => {
+                    if status.conflicted_unnamed > 0 {
+                        let message = format!(
+                            "files with a conflict and a name that is not UTF-8, or that Git \
+                             itself never gives a file: {}",
+                            status.conflicted_unnamed
+                        );
+                        let error = Error::new(ErrorCode::InvalidValue, message);
+                        checkout.problems.push(error);
+                    }
                     checkout.is_detached = status.branch.is_none();
                     checkout.branch = status.branch;
                     checkout.head = status.head;
@@ -517,12 +528,14 @@ impl Look {
             return Err(Error::new(ErrorCode::ContentMismatch, message));
         }
         let mut status = self.git.within(self.limit).status(path)?;
+        let files = std::mem::take(&mut status.conflicted_files);
         let state = CheckoutState {
             upstream: status.upstream.take(),
             changed: status.changed,
             staged: status.staged,
             untracked: status.untracked,
             conflicted: status.conflicted,
+            conflicted_files: (status.conflicted > 0).then_some(files),
             operation: git::operation(&dirs.own),
         };
         Ok((status, state))
