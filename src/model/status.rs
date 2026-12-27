@@ -199,6 +199,16 @@ pub struct Attempt {
     pub disk: Result<Usage, Error>,
 }
 
+impl Attempt {
+    /// The part of the processor, memory and disk that is in use, as far as it was
+    /// measured.
+    pub(super) fn shares(&self) -> [Option<BasisPoints>; 3] {
+        let share = |usage: &Result<Usage, Error>| usage.as_ref().ok().map(|usage| usage.share());
+        let cpu = self.cpu.as_ref().ok().copied();
+        [cpu, share(&self.memory), share(&self.disk)]
+    }
+}
+
 /// Everything known about one computer, as Fleet stores it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

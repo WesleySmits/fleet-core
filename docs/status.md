@@ -2,6 +2,7 @@
 
 ```sh
 fleet status [--target ID [--config PATH]] [--refresh] [--json]
+fleet status --history [--target ID [--config PATH]] [--json]
 fleet status --all [--config PATH] [--refresh] [--json]
 ```
 
@@ -45,7 +46,7 @@ Last 24 hours, the highest of each: ▁ 0%, █ 100%, · nobody measured, x no v
 - Behind each value is [the last day](#the-last-day), one character for each hour with the highest value in it. The last one covers the past 45 to 60 minutes, because it ends in the current quarter of an hour. The scale is always from 0 to 100%, so computers can be compared. Here nobody measured `laptop` for ten hours, and in the last five it gave no answer.
 - `error` is there for a computer that could not be asked, for example because it is not paired. The values from before are still shown if there are any.
 - This computer is always the first, also if the configuration has no target for it. A target with `transport = "local"` that is another computer gets the error `wrong-target` and no numbers. As long as nothing on this computer says which target it is, the first one by name counts.
-- With many computers each gets a little less than 4.5 seconds, because storing all outcomes takes time: 3.1 seconds with a hundred. The message tells the real number.
+- With many computers each gets a little less than 4.5 seconds, because storing all outcomes takes time: 2.4 seconds with a hundred. The message tells the real number.
 - An SSH server refuses some connections if more than ten begin at once, and those computers are then `not-reachable`. If you have that many behind one host, raise `MaxStartups` in the `sshd_config` there, for example to `100`.
 
 Without `--refresh` it shows what is stored for all of them, by name, and makes no connection.
@@ -77,18 +78,49 @@ The history is one day in 96 steps of 15 minutes. They start at whole quarters o
 - the highest value measured in it for processor, memory and disk, as a part of the whole. A short peak stays visible, and a quiet moment after it does not hide it
 - whether an attempt in it failed for at least one value
 
-A measurement counts at the time that it was made, also if it is stored later. What is older than a day is dropped, and so is what lies in the future after the clock was set back. The size does not grow with the number of refreshes, and nothing else is left out.
+A measurement counts at the time that it was made, also if it is stored later. What is older than a day is dropped, and so is what lies in the future after the clock was set back. The size does not grow with the number of refreshes. What this leaves out is in [the averages](#averages-and-the-last-hour).
 
 A new [pairing](pairing.md) under the same name starts an empty history.
 
-`fleet status --all` shows the history. Without `--all` it is not even read. If `--refresh` cannot add to it, the values are stored and shown all the same, and the text says so. If the values themselves could not be stored safely, Fleet tells only that, and the history can lack this measurement.
+`fleet status --all` shows the history. Without `--all` or `--history` it is not even read. If `--refresh` cannot add to it, the values are stored and shown all the same, and the text says so. If the values themselves could not be stored safely, Fleet tells only that, and the history can lack this measurement.
+
+## Averages and the last hour
+
+```
+$ fleet status --history --target laptop
+Target: laptop
+Last hour
+  CPU     average 12.3% of 118, highest 80.1% 3 min ago
+  Memory  average 71.0% of 118, highest 74.9% 41 min ago
+  Disk    average 79.0% of 118, highest 79.0% 59 min ago
+Last 24 hours
+  CPU     average 9.8% of 1204, highest 97.2% 5 h ago
+  Memory  average 69.5% of 1204, highest 88.7% 6 h ago
+  Disk    average 78.8% of 1204, highest 79.0% 59 min ago
+An average is of the measurements that were made, not of all the time.
+```
+
+`fleet status --history` shows one computer in more detail: this one, or another one with `--target`. Like `fleet status` it shows what is stored, measures nothing and makes no connection. So it cannot be used with `--refresh` or `--all`.
+
+Every `--refresh` also keeps, for the same 96 steps of 15 minutes and for the last 60 minutes in steps of one minute:
+
+- **the sum and the number of the values**, which give the average over any number of steps
+- **the first moment of the highest value**
+
+**An average is of the measurements that were made.** Each one weighs the same, however long it was until the next. If somebody measured ten times in one busy minute and once in the quiet hour after it, the average is close to that of the busy minute.
+
+Each measurement counts once, in whatever order they are stored. For that Fleet remembers the last 64. One that is stored after 64 newer ones is in no average, because Fleet can no longer tell whether it was counted before. It can still be the highest.
+
+An average is unknown for a step that was only measured by a Fleet that did not keep this yet. It is never taken from the highest value. If a newer and an older Fleet both add to one computer, the older one adds only to the highest values and the failures of the day. So the average is that of the other measurements, and if the older one measured the highest value, its moment is unknown.
+
+If the clock was set back, the averages of the current step start again, because what was measured at a later time cannot be taken out of a sum.
 
 ## When the stored file cannot be used
 
 - **Damaged:** `fleet status`, with or without `--target`, reports an error with exit code 3 and shows no numbers. `--refresh` replaces the file and says once that the old values are gone.
 - **Written by a newer version of Fleet:** both report `unsupported-version` with exit code 3 and leave the file alone.
 
-The history has a file of its own with the same two rules, but it never keeps the values from being shown. `--refresh` replaces a damaged one and says once that it starts again. It leaves one of a newer version alone. If only the values are damaged, the text shows no history either, but the JSON has it.
+The history has a file of its own with the same two rules, but it never keeps the values from being shown. `--refresh` replaces a damaged one and says once that it starts again. It leaves one of a newer version alone. The averages have a third file with the same rules. If one of these two files cannot be used, `fleet status --history` reports an error. If the averages do not belong to the history, because it was damaged or an older Fleet began a new one after a new pairing, they start again too. If only the values are damaged, the text shows no history either, but the JSON has it.
 
 With `--all` this is the `error` of that one computer, or its `history_error`, and the others are shown as always.
 
@@ -119,5 +151,15 @@ A `history` has:
 - `start_ms`, when the first step starts, and `step_ms`, how long each takes. There are 96, and `now_ms` is in the last one.
 - `cpu`, `memory` and `disk`: the highest share in each step, from 0 to 10000 in steps of 0.01%, or `null` if there is none.
 - `failed`: for each step, `true` if an attempt gave no value for at least one of the three. So `null` with `false` means that nobody measured, and `null` with `true` that somebody tried.
+
+A `fleet.status-history` document, from `--history`, has:
+
+- `now_ms`, and `since_ms`: the first measurement that the averages, moments and minutes know of, or `null` if there is none. What was measured before it is only in the highest values and `failed` of `day`.
+- `day`, 96 steps of 15 minutes, and `hour`, 60 steps of a minute. Both have `start_ms`, `step_ms` and `failed`, like a `history`, and `now_ms` is in the last step.
+- `cpu`, `memory` and `disk` in each of these, with four lists that have one value for each step:
+  - `highest`: the highest share, or `null`. In `day` it is the same as in the `history` of `fleet.overview`.
+  - `highest_at_ms`: the first moment of it, or `null` if there is none or nobody knows.
+  - `sum`: all shares that count for the average, added up.
+  - `count`: how many those are. If it is 0, the average is unknown.
 
 [Build a program on Fleet](client.md) says what each combination means. A document has room for 1 MiB. If a hundred computers have such long errors that they do not fit, every message is cut to 300 characters and ends with `…`.

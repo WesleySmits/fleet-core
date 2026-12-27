@@ -1040,13 +1040,13 @@ mod crash_test {
                 two.hide_stored();
                 two.print(done.text());
                 assert_eq!(ids(two), (None, Some(new.clone())));
-                let old = ["status", "history"].map(|folder| {
+                let old = ["status", "history", "averages"].map(|folder| {
                     let file = format!("{folder}/targets/laptop.json");
                     two.desk.root().join(file).exists()
                 });
                 let known = two.paired().map(|paired| paired.enrolment.pairing);
                 // Never the values of another computer next to a new pairing.
-                assert!(known.as_ref() != Some(&new) || old == [false; 2]);
+                assert!(known.as_ref() != Some(&new) || old == [false; 3]);
                 if done.signal != Some(9) {
                     assert_eq!((done.exit, known), (Some(0), Some(new)), "{done:?}");
                     return false;
