@@ -115,7 +115,7 @@ pub struct CheckoutState {
     /// A new folder counts once.
     pub untracked: u32,
     pub conflicted: u32,
-    /// The first of those, below the checkout. `conflicted` counts all of them, also one
+    /// Some of those, below the checkout. `conflicted` counts all of them, also one
     /// with a name that cannot be shown. `None` if there are none, or if an older Fleet
     /// looked, which did not tell them.
     #[serde(default, skip_serializing_if = "Option::is_none")]

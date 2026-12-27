@@ -495,8 +495,8 @@ impl Look {
                 Ok((status, state)) => {
                     if status.conflicted_unnamed > 0 {
                         let message = format!(
-                            "{} files with a conflict have a name that is not UTF-8, or that \
-                             Git itself never gives a file",
+                            "files with a conflict and a name that is not UTF-8, or that Git \
+                             itself never gives a file: {}",
                             status.conflicted_unnamed
                         );
                         let error = Error::new(ErrorCode::InvalidValue, message);

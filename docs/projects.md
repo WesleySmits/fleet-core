@@ -170,7 +170,7 @@ Nothing is left out for a preference: hidden projects are in `projects` too, so 
 | `state` | `null` if it could not be read, was never read, or the folder is missing |
 | `state.upstream` | `null` if the branch follows none, or only one of this same repository. `ahead` and `behind` are `null` if they are not known |
 | `state.changed`, `staged`, `untracked`, `conflicted` | Numbers of files. One that is staged and then changed again counts in both |
-| `state.conflicted_files` | The names of the first of those with a conflict, below the checkout: at most 20, and fewer if they are very long or do not fit in the document. So there are `conflicted` minus this many more. Nothing is escaped, so a name can hold a line ending or another control character. The field is left out if there is no conflict, and also if a Fleet from before version 1.2 of this document looked: then `conflicted` is not 0 and the names are not known |
+| `state.conflicted_files` | The names of some of those with a conflict, below the checkout: at most 20, and fewer if they are very long, cannot be shown or do not fit in the document. So there are `conflicted` minus this many more. Nothing is escaped, so a name can hold a line ending or another control character. The field is left out if there is no conflict, and also if a Fleet from before version 1.2 of this document looked: then `conflicted` is not 0 and the names are not known |
 | `state.operation` | `merge`, `rebase`, `apply-mailbox`, `cherry-pick`, `revert`, `bisect` or `null` |
 | `attention` | [The reasons](#what-needs-attention), and empty if there is nothing |
 | `problems` | Why something is not known |

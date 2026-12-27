@@ -129,7 +129,7 @@ pub struct Status {
     pub staged: u32,
     pub untracked: u32,
     pub conflicted: u32,
-    /// The first of those, below the checkout.
+    /// Some of those, below the checkout: what can be shown and fits in the limits.
     pub conflicted_files: Vec<String>,
     /// How many of those have a name that nobody can be shown.
     pub conflicted_unnamed: u32,
