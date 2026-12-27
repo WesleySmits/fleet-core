@@ -41,6 +41,7 @@ pub fn here(root: &Path) -> Here<'_> {
         root,
         home: None,
         clock,
+        places: None,
     }
 }
 

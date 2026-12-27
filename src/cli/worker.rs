@@ -23,6 +23,7 @@ pub fn run(args: lexopt::Parser, json: bool) -> Result<(), Error> {
         root: &root,
         home: home.as_deref().map(Path::new),
         clock,
+        places: None,
     };
     let measure = || this_computer(here.home);
     serve(stdin().lock(), stdout().lock(), &here, measure)

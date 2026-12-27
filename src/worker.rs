@@ -24,7 +24,8 @@ use crate::model::{
 };
 use crate::operate;
 use crate::pair;
-use crate::plan::{Answer, Ask, random};
+use crate::placed::Places;
+use crate::plan::{Answer, Ask, random, read_identity};
 use crate::status::{Status, measured};
 use crate::store::Store;
 use crate::version::{PROTOCOL, ProgramVersion};
@@ -143,8 +144,8 @@ impl Message for Request {
     const SCHEMA: &'static str = "fleet.request";
     /// 1.1: `look`, and four about operations. 1.2: the question `tools`, and `take_over`
     /// and `remove` in a question, which can be about instructions too. 1.3: `same` in a
-    /// question.
-    const VERSION: Version = Version { major: 1, minor: 3 };
+    /// question. 1.4: the question `placed`.
+    const VERSION: Version = Version { major: 1, minor: 4 };
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -183,8 +184,8 @@ impl Message for Reply {
     /// 1.1: `progress`, `seen`, `proposed` and `operation`, and two error codes. 1.2:
     /// the answer `tools`, and `foreign`, the action `remove` and instructions in a plan
     /// and a report. 1.3: `kept` and `still_kept` in those. 1.4: `timers` in the answer
-    /// `services`.
-    const VERSION: Version = Version { major: 1, minor: 4 };
+    /// `services`. 1.5: the answer `placed`.
+    const VERSION: Version = Version { major: 1, minor: 5 };
 }
 
 /// The texts come from the other side. Quote them before you show them.
@@ -328,7 +329,15 @@ fn answer(
             match request {
                 Request::Look { question } => while_paired(root, pairing, || {
                     let mut tell = telling(root, pairing, output);
-                    let seen = look::answer(&question, here, &mut tell)?;
+                    let places = match &question {
+                        Question::Placed { .. } => Some(places(root, pairing)?),
+                        _ => None,
+                    };
+                    let here = Here {
+                        places: places.as_ref(),
+                        ..*here
+                    };
+                    let seen = look::answer(&question, &here, &mut tell)?;
                     Ok(Reply::Seen(Box::new(seen)))
                 }),
                 Request::Inspect { run } => while_paired(root, pairing, || report(root, &run)),
@@ -378,6 +387,14 @@ fn while_paired(
     // And it can have been taken back during the work.
     is_paired()?;
     reply
+}
+
+/// Where the owner of this computer let the controller of this pairing place something.
+fn places(root: &Path, pairing: &PairingId) -> Result<Places, Error> {
+    let (known, _) = pair::find(root, pairing)?.ok_or_else(not_paired)?;
+    let identity = Store::open_existing(root)?.map(|store| read_identity(&store));
+    let identity = identity.transpose()?.flatten().ok_or_else(not_paired)?;
+    Ok(Places::agreed(known, identity))
 }
 
 /// Passes on how far a reader is, and gives an error if it has to stop: nobody

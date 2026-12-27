@@ -1,0 +1,144 @@
+{
+  "schema": "fleet.inventory",
+  "version": {
+    "major": 1,
+    "minor": 0
+  },
+  "data": {
+    "target": "desk",
+    "now_ms": 1766700000000,
+    "unsettled": null,
+    "unpinned": [
+      {
+        "name": "example/other",
+        "change": "changed"
+      }
+    ],
+    "folders": [
+      {
+        "product": "codex",
+        "path": "/home/example/.codex/skills",
+        "is_instructions": false,
+        "error": null
+      },
+      {
+        "product": "codex",
+        "path": "/home/example/.codex/AGENTS.md",
+        "is_instructions": true,
+        "error": null
+      },
+      {
+        "product": "claude",
+        "path": "/home/example/.claude/skills",
+        "is_instructions": false,
+        "error": {
+          "code": "unreadable",
+          "message": "/home/example/.claude/skills: there is no such folder"
+        }
+      }
+    ],
+    "items": [
+      {
+        "product": "codex",
+        "kind": "skill",
+        "name": "drawings",
+        "path": "/home/example/.codex/skills/drawings",
+        "state": "external",
+        "skill": null,
+        "profiles": [],
+        "required_by": [],
+        "desired": null,
+        "installed": null,
+        "reason": null
+      },
+      {
+        "product": "codex",
+        "kind": "instructions",
+        "name": "AGENTS.md",
+        "path": "/home/example/.codex/AGENTS.md",
+        "state": "edited",
+        "skill": "example/instructions",
+        "profiles": [],
+        "required_by": [],
+        "desired": {
+          "version": "1",
+          "tree": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+        },
+        "installed": {
+          "skill": "example/instructions",
+          "version": "1",
+          "tree": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+          "run": "0123456789abcdef0123456789abcdef"
+        },
+        "reason": {
+          "code": "modified-release",
+          "message": "AGENTS.md was changed after Fleet placed it"
+        }
+      },
+      {
+        "product": "codex",
+        "kind": "skill",
+        "name": "format-note",
+        "path": "/home/example/.codex/skills/format-note",
+        "state": "current",
+        "skill": "example/format-note",
+        "profiles": [
+          "work"
+        ],
+        "required_by": [],
+        "desired": {
+          "version": "1.0.0",
+          "tree": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        "installed": {
+          "skill": "example/format-note",
+          "version": "1.0.0",
+          "tree": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "run": "0123456789abcdef0123456789abcdef"
+        },
+        "reason": null
+      },
+      {
+        "product": "codex",
+        "kind": "skill",
+        "name": "other",
+        "path": "/home/example/.codex/skills/other",
+        "state": "different",
+        "skill": "example/other",
+        "profiles": [],
+        "required_by": [
+          "example/format-note"
+        ],
+        "desired": {
+          "version": "2",
+          "tree": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        },
+        "installed": {
+          "skill": "example/other",
+          "version": "1",
+          "tree": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+          "run": "0123456789abcdef0123456789abcdef"
+        },
+        "reason": null
+      },
+      {
+        "product": "codex",
+        "kind": "skill",
+        "name": "spelling",
+        "path": "/home/example/.codex/skills/spelling",
+        "state": "missing",
+        "skill": "example/spelling",
+        "profiles": [
+          "work"
+        ],
+        "required_by": [],
+        "desired": {
+          "version": "1",
+          "tree": "sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+        },
+        "installed": null,
+        "reason": null
+      }
+    ]
+  }
+}

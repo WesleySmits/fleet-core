@@ -9,7 +9,9 @@ mod config;
 mod disk;
 mod explain;
 mod inspect;
+mod inventory;
 mod look;
+mod only;
 mod operate;
 mod overview;
 mod pair;
@@ -25,6 +27,7 @@ mod share;
 mod snapshots;
 mod status;
 mod sync;
+mod syncs;
 mod terminal;
 mod text;
 mod tools;
@@ -70,6 +73,11 @@ Commands:
   explain TARGET skill:NAME [--product ID] [--config PATH]
                                   Say why a skill is or is not there
   inspect RUN                     Say what a run or operation did and what is there now
+  inventory --target ID [--config PATH]
+                                  Show for each skill and instruction file whether it is on
+                                  that computer as the configuration says. It changes nothing
+  inventory diff PRODUCT PUBLISHER/NAME --target ID [--config PATH]
+                                  Show what the next sync changes in the files of this one
   pair offer --target ID --owner ID [--product NAME=FOLDER]... [--instructions NAME=FILE]...
              [--allow-changes]
                                   Let another computer manage this one, and show the code for it
@@ -97,9 +105,9 @@ Commands:
   rollback RUN                    Put back what a run or a whole sync changed
   services [--all] [--target ID [--config PATH]]
                                   Show which services and Docker containers run
-  services stop NAME... [--target ID [--config PATH]] [--dry-run|--yes CODE]
+  services stop NAME... [--target ID [--config PATH]] [--dry-run|--review --json|--yes CODE]
                                   Stop these Docker containers, and no others
-  share [--without NAME]... [--yes CODE] [--config PATH]
+  share [--without NAME]... [--review --json|--yes CODE] [--config PATH]
                                   Begin here. Share the skills and general instructions that
                                   your AI tools have already: it writes the configuration and
                                   gives every tool all skills. It shows them and asks first. The
@@ -122,10 +130,14 @@ Commands:
                                   --same also replaces what Fleet did not make, if it is
                                   exactly the same, --take-over does that and replaces every
                                   link, --dry-run only shows what would change
+  sync --only TARGET/PRODUCT/PUBLISHER/NAME... [--config PATH] [--review --json|--yes CODE]
+                                  Place only these, after it showed what changes and asked.
+                                  Give --only once for each
+  syncs                           Show earlier syncs, with the ID that 'rollback' needs
   tools [--target ID] [--config PATH]
                                   Show which tools of your configuration Homebrew has, which
                                   are missing or outdated, and what else has the same command
-  tools update [NAME...] [--target ID] [--config PATH] [--dry-run|--yes CODE]
+  tools update [NAME...] [--target ID] [--config PATH] [--dry-run|--review --json|--yes CODE]
                                   Let Homebrew install and update these tools, or all that
                                   are missing or outdated. It cannot be undone
   version                         Show the program version, protocol version and platform
@@ -261,6 +273,7 @@ fn run(mut args: Vec<OsString>, json: bool) -> Result<Reply, Error> {
         Some("disk") => disk::run(args, json),
         Some("explain") => explain::run(args),
         Some("inspect") => inspect::run(args),
+        Some("inventory") => inventory::run(args, json),
         Some("pair") => pair::run(args),
         Some("plan") => plan::run(args),
         Some("processes") => processes::run(args, json),
@@ -269,10 +282,11 @@ fn run(mut args: Vec<OsString>, json: bool) -> Result<Reply, Error> {
         Some("remove") => remove::run(args),
         Some("rollback") => rollback::run(args),
         Some("services") => services::run(args, json),
-        Some("share") => share::run(args),
+        Some("share") => share::run(args, json),
         Some("snapshots") => snapshots::run(args, json),
         Some("status") => status::run(args, json),
-        Some("sync") => sync::run(args),
+        Some("sync") => sync::run(args, json),
+        Some("syncs") => syncs::run(args),
         Some("tools") => tools::run(args, json),
         Some("version") => version::run(args),
         Some("worktrees") => worktrees::run(args, json),

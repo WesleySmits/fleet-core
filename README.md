@@ -40,6 +40,7 @@ Fleet takes a yes from an agent only for exactly the list that it showed. It can
 |---|---|
 | Share a new skill | `fleet share` |
 | Change a skill or the instructions | Edit it in `~/.config/fleet`, then [`fleet sync`](docs/sync.md) |
+| Do that in only some places | [`fleet sync --only COMPUTER/TOOL/OWNER/NAME`](docs/sync.md#only-some-of-it) |
 | Take a skill away everywhere | Take it out of the profile in `~/.config/fleet/fleet.toml`, then [`fleet remove OWNER/NAME`](docs/sync.md#remove-a-skill) |
 | Undo any of these | `fleet rollback ID`, with the ID from the answer. Put your file in `~/.config/fleet` back too, or the next `fleet sync` does it again |
 
@@ -63,6 +64,7 @@ These only look, here or on another computer with `--target laptop`:
 | [`fleet projects --refresh`](docs/projects.md) | Your Git projects, and which have work that is not pushed |
 | [`fleet processes`](docs/processes.md), [`fleet services`](docs/services.md) | What runs |
 | [`fleet tools`](docs/tools.md) | Which development tools of your list are missing or outdated |
+| [`fleet inventory --target ID`](docs/inventory.md) | Whether the skills and instructions of a computer are as you want them |
 | [`fleet snapshots`](docs/snapshots.md) | The snapshots of Time Machine that take space |
 
 Fleet looks for projects and their worktrees in `~/Projects`. [Name other folders](docs/configuration.md#projects) in `fleet.toml`.

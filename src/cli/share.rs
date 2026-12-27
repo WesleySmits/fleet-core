@@ -1,17 +1,21 @@
 use std::env::var_os;
 use std::fmt::Write as _;
+use std::path::Path;
 
 use fleet::apply::reconcile;
 use fleet::error::{Error, ErrorCode, quoted};
 use fleet::measure::clock;
 use fleet::model::TakeOver;
 use fleet::remote::this_computer;
-use fleet::share::{Common, Edit, Found, Here, Look, NewText, Skill, Tool, known, look, write};
+use fleet::share::{
+    Common, Edit, Found, Here, Look, NewText, ShareReview, Skill, Tool, known, look, write,
+};
 use fleet::store::{Store, state_root};
 use fleet::sync::{Synced, Wish, sync};
 use lexopt::{Arg, ValueExt as _};
 
 use super::look::size;
+use super::only::How;
 use super::sync::{Did, alone, started};
 use super::terminal::approve;
 use super::text::Text;
@@ -22,8 +26,9 @@ const WHAT: &str = "share this";
 
 /// `fleet share`. It looks what the AI tools here have, asks once, writes that in the
 /// configuration, and then does what `fleet sync --same` does.
-pub fn run(mut args: lexopt::Parser) -> Result<Reply, Error> {
+pub fn run(mut args: lexopt::Parser, json: bool) -> Result<Reply, Error> {
     let (mut option, mut yes, mut without) = (None, None, Vec::new());
+    let mut review = false;
     while let Some(arg) = args.next().map_err(usage)? {
         match arg {
             Arg::Long("config") => once(&mut option, "--config", args.value().map_err(usage)?)?,
@@ -31,6 +36,7 @@ pub fn run(mut args: lexopt::Parser) -> Result<Reply, Error> {
                 let code = args.value().map_err(usage)?;
                 once(&mut yes, "--yes", code.parse().map_err(usage)?)?;
             }
+            Arg::Long("review") => review = true,
             Arg::Long("without") => {
                 let name = args.value().map_err(usage)?;
                 without.push(name.string().map_err(usage)?);
@@ -38,6 +44,7 @@ pub fn run(mut args: lexopt::Parser) -> Result<Reply, Error> {
             other => return Err(usage(other.unexpected())),
         }
     }
+    let how = How::new(review, yes, json)?;
     let root = state_root(|name| var_os(name))?;
     let here = Here {
         root: &root,
@@ -53,22 +60,44 @@ pub fn run(mut args: lexopt::Parser) -> Result<Reply, Error> {
         }
         Look::Found(found) => *found,
     };
+    let has_question = found.has_news() && !matches!(found.edit, Edit::ByHand(_));
+    let yes = match how {
+        How::Do(yes) => yes,
+        How::Review => {
+            let question = has_question.then(|| question(&root, &found)).transpose()?;
+            let is_by_hand = matches!(found.edit, Edit::ByHand(_));
+            let review = ShareReview {
+                question: question.as_ref().map(|text| text.shown().to_owned()),
+                approval_code: question.map(|text| text.yes(WHAT).to_string()),
+                share: found.answer(None),
+            };
+            let mut reply = Reply::new(&review, String::new())?;
+            if is_by_hand {
+                reply.exit = ErrorCode::InvalidValue.exit_code();
+            }
+            return Ok(reply);
+        }
+    };
     if let Edit::ByHand(lines) = &found.edit {
         let text = by_hand(&found, lines);
         let mut reply = Reply::new(&found.answer(None), text)?;
         reply.exit = ErrorCode::InvalidValue.exit_code();
         return Ok(reply);
     }
-    if !found.has_news() {
+    if !has_question {
         let text = nothing(&here, &found)?;
         return Reply::new(&found.answer(None), text);
     }
-    let mut text = list(&found);
-    // The list leaves out the files of each skill, and what is in them.
-    text.bind(&(this_computer(&root)?, &found))?;
-    approve(&text, WHAT, yes.as_ref())?;
+    approve(&question(&root, &found)?, WHAT, yes.as_ref())?;
     let (found, synced) = carry_out(&here, found)?;
     reply(found, synced)
+}
+
+fn question(root: &Path, found: &Found) -> Result<Text, Error> {
+    let mut text = list(found);
+    // The list leaves out the files of each skill, and what is in them.
+    text.bind(&(this_computer(root)?, found))?;
+    Ok(text)
 }
 
 /// The caller asked. Looks again first, because a yes is only for what was shown.

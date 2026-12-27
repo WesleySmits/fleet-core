@@ -93,11 +93,7 @@ impl Shop {
     }
 
     fn with<T>(&self, clock: fn() -> Millis, read: impl FnOnce(&Here<'_>) -> T) -> T {
-        read(&Here {
-            root: &self.world.root(),
-            home: Some(&self.world.path("private")),
-            clock,
-        })
+        self.world.here(clock, read)
     }
 
     fn try_examine(&self, path: &Path) -> Result<Worktree, Error> {
@@ -660,6 +656,7 @@ fn a_task_that_is_at_work_or_unknown_keeps_a_worktree() {
             root,
             home,
             clock: later,
+            places: None,
         };
         reasons(&examine(&here, &side, &mut |_| Ok(())).unwrap())
     };

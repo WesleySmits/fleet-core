@@ -168,6 +168,7 @@ impl Stand {
             root: &self.world.root(),
             home: Some(&home),
             clock,
+            places: None,
         };
         read(&brew, tools, &here, &mut |_| go_on())
     }

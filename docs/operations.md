@@ -37,6 +37,20 @@ An agent has no terminal, so it cannot type `yes`. It can pass on yours, for exa
 - **It is not a secret, and proves nothing.** Whoever can give the command gets the code too. It keeps an honest agent from passing on a yes to something else than you saw. It does not hold back a program that does not ask you.
 - **All other checks stay the same,** also those on another computer.
 
+### In one document
+
+`fleet services stop NAME... --review --json` and `fleet tools update NAME... --review --json`, also with `--target ID`, give the list and the code in one `fleet.operation-review` document. Like `--dry-run` they change nothing, and only leave a plan in [the state folder](storage.md) that Fleet removes by itself. They also give a question if the change could be made good again and needs no yes.
+
+| Field | Meaning |
+|---|---|
+| `proposal` | The same as in `fleet.proposal`: `operation` and `refused` |
+| `question` | The list for the person who decides, with the computer and what cannot be done |
+| `approval_code` | For `--yes`, only after that person said yes to exactly this `question` |
+
+`question` and `approval_code` are both `null` if nothing can be done. The exit code is 0, or that of the first thing in `refused`: look at the document, because the rest can still be possible.
+
+Then give the same command with `--yes CODE` instead of `--review`. The answer is a `fleet.operation-report`. If the connection to Fleet is lost before that answer, look what became of it before you try again.
+
 ## The steps
 
 Each step stands alone. If one is blocked or fails, the others go on.

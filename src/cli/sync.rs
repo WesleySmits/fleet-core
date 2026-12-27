@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::env::var_os;
 use std::fmt::Write as _;
 use std::io::{self, Write as _};
@@ -10,18 +11,27 @@ use fleet::store::{Lock, Store, state_root};
 use fleet::sync::{Computer, LOCK, News, Outcome, Skill, Synced, TakenOver, Wish, sync};
 use lexopt::{Arg, ValueExt as _};
 
-use super::{Lost, Reply, config, once, usage};
+use super::{Lost, Reply, config, once, only, usage};
 
 /// `fleet sync`. It brings the lock file in line with the folders of the skills, and
 /// places what the configuration asks for without a question.
-pub fn run(mut args: lexopt::Parser) -> Result<Reply, Error> {
-    let (mut target, mut option) = (None, None);
+pub fn run(mut args: lexopt::Parser, json: bool) -> Result<Reply, Error> {
+    let (mut target, mut option, mut yes) = (None, None, None);
+    let (mut only, mut review) = (BTreeSet::new(), false);
     let (mut take_over, mut is_dry_run) = (TakeOver::Nothing, false);
     while let Some(arg) = args.next().map_err(usage)? {
         match arg {
             Arg::Long("target") => {
                 let value = args.value().map_err(usage)?;
                 once(&mut target, "--target", value.parse().map_err(usage)?)?;
+            }
+            Arg::Long("only") => {
+                only.insert(only::goal(&args.value().map_err(usage)?)?);
+            }
+            Arg::Long("review") => review = true,
+            Arg::Long("yes") => {
+                let code = args.value().map_err(usage)?;
+                once(&mut yes, "--yes", code.parse().map_err(usage)?)?;
             }
             Arg::Long("take-over") => take_over = TakeOver::Links,
             // The other one includes this.
@@ -31,6 +41,18 @@ pub fn run(mut args: lexopt::Parser) -> Result<Reply, Error> {
             Arg::Long("config") => once(&mut option, "--config", args.value().map_err(usage)?)?,
             other => return Err(usage(other.unexpected())),
         }
+    }
+    if !only.is_empty() {
+        if target.is_some() || is_dry_run || take_over != TakeOver::Nothing {
+            return Err(usage(
+                "--only cannot have --target, --dry-run, --same or --take-over",
+            ));
+        }
+        let how = only::How::new(review, yes, json)?;
+        return only::run(&config::locate(option)?, &only, &how);
+    }
+    if review || yes.is_some() {
+        return Err(usage("--review and --yes are only for 'fleet sync --only'"));
     }
     let wish = Wish {
         only: target.as_ref(),
