@@ -208,6 +208,25 @@ pub fn code_in(out: &Output) -> String {
     rest.split_once('\'').unwrap().0.to_owned()
 }
 
+/// The question and the code of a `--review`.
+pub fn reviewed(out: &Output) -> (String, String) {
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    let review: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(review["schema"], "fleet.operation-review");
+    let text = |name: &str| review["data"][name].as_str().unwrap().to_owned();
+    (text("question"), text("approval_code"))
+}
+
+/// Checks that a `--review` says why it is not possible, and that nobody can say yes to it.
+pub fn is_no_question(out: &Output) {
+    let review: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(review["schema"], "fleet.operation-review");
+    let data = &review["data"];
+    assert_eq!(data["proposal"]["refused"].as_array().unwrap().len(), 1);
+    assert!(data["question"].is_null() && data["approval_code"].is_null());
+    assert_ne!(out.status.code(), Some(0));
+}
+
 pub fn contains(text: &[u8], part: &str) -> bool {
     text.windows(part.len()).any(|w| w == part.as_bytes())
 }

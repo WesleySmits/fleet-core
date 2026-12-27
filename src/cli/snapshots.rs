@@ -22,6 +22,7 @@ pub fn run(mut args: lexopt::Parser, json: bool) -> Result<Reply, Error> {
             Arg::Long("target") => place.target(&mut args)?,
             Arg::Long("config") => place.config(&mut args)?,
             Arg::Long("dry-run") => how.dry_run()?,
+            Arg::Long("review") => how.review(json)?,
             Arg::Long("yes") => how.yes(&mut args)?,
             Arg::Value(word) => words.push(word.string().map_err(usage)?),
             other => return Err(usage(other.unexpected())),

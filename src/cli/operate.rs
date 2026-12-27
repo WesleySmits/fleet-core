@@ -26,7 +26,7 @@ use super::look::{Line, Place, Spot, since, size};
 use super::text::{Text, Yes};
 use super::{Reply, once, plan, terminal, usage};
 
-/// The options `--dry-run` and `--yes`.
+/// The options `--dry-run`, `--review` and `--yes`.
 #[derive(Default)]
 pub struct How {
     is_dry_run: bool,

@@ -67,7 +67,7 @@ Commands:
   disk [--refresh] [--path PATH]... [--target ID [--config PATH]]
                                   Show what takes space on the disks, as it was at the last
                                   scan; --refresh scans first, which can take minutes
-  disk clean PATH... [--target ID [--config PATH]] [--dry-run|--yes CODE]
+  disk clean PATH... [--target ID [--config PATH]] [--dry-run|--review --json|--yes CODE]
                                   Delete these build folders and caches, which cannot be
                                   undone. It shows them and asks first
   explain TARGET skill:NAME [--product ID] [--config PATH]
@@ -115,9 +115,9 @@ Commands:
                                   this time
   snapshots [--target ID [--config PATH]]
                                   Show the snapshots of each volume of a Mac
-  snapshots delete UUID... [--target ID [--config PATH]] [--dry-run|--yes CODE]
+  snapshots delete UUID... [--target ID [--config PATH]] [--dry-run|--review --json|--yes CODE]
                                   Remove these local snapshots of Time Machine, for good
-  snapshots free SIZE [--target ID [--config PATH]] [--dry-run|--yes CODE]
+  snapshots free SIZE [--target ID [--config PATH]] [--dry-run|--review --json|--yes CODE]
                                   Let macOS remove as many of them as it needs to free this,
                                   such as 20GB. It chooses which
   status [--target ID [--config PATH]] [--refresh]
@@ -149,15 +149,15 @@ Commands:
   worktrees changes ID [--target ID [--config PATH]]
                                   Show what is in this worktree that no commit has, and never
                                   what is in the files
-  worktrees remove ID... [--target ID [--config PATH]] [--dry-run|--yes CODE]
+  worktrees remove ID... [--target ID [--config PATH]] [--dry-run|--review --json|--yes CODE]
                                   Remove these worktrees, which cannot be undone; the branches
                                   stay. It looks at them again, shows them and asks first
   worktrees saved [--target ID [--config PATH]]
                                   Show the backups of such changes, and where they are
-  worktrees save ID [--target ID [--config PATH]] [--dry-run]
+  worktrees save ID [--target ID [--config PATH]] [--dry-run|--review --json|--yes CODE]
                                   Move such changes to a backup. The worktree is
                                   then as its last commit
-  worktrees restore BACKUP [--target ID [--config PATH]] [--dry-run]
+  worktrees restore BACKUP [--target ID [--config PATH]] [--dry-run|--review --json|--yes CODE]
                                   Put such a backup back. It never overwrites anything
 
 --yes CODE is for an agent that has no terminal. Without it, a command that needs a yes shows

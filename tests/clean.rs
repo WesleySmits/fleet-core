@@ -42,7 +42,7 @@ use image::Image;
 use repository::{commit, git};
 use route::{Two, perform, run};
 use rustix::fs::{AtFlags, CWD, FlockOperation, Timespec, Timestamps, flock, utimensat};
-use terminal::{Done, QUESTION, Terminal, answered, code_in};
+use terminal::{Done, QUESTION, Terminal, answered, code_in, is_no_question, reviewed};
 use world::*;
 
 const HOUR: i64 = 3600;
@@ -1041,6 +1041,35 @@ fn a_yes_that_is_passed_on_is_for_what_was_there_then() {
 
     let both = clean(&[&here], &["--dry-run", "--yes", &yes]);
     assert_eq!(two.desk.error(&both).0, ErrorCode::Usage);
+}
+
+#[test]
+fn a_review_of_a_folder_deletes_nothing_and_a_yes_is_for_what_it_showed() {
+    let two = two();
+    two.pair();
+    let there = built(&two.laptop.path("private/code/app"));
+    let ask = |path: &Path, more: &[&str]| {
+        let more = [&["--target", "laptop", "--json"], more].concat();
+        two.fleet(&two.desk, &clean(&[path], &more))
+    };
+    let (question, yes) = reviewed(&ask(&there, &["--review"]));
+    for part in ["laptop", text(&there), "THIS CANNOT BE UNDONE"] {
+        assert!(question.contains(part), "{part}: {question}");
+    }
+    assert_eq!(code_in(&ask(&there, &[])), yes);
+    is_no_question(&ask(&two.laptop.path("private/code"), &["--review"]));
+
+    write(&there.join("debug/deps/new"), 10);
+    age(&there);
+    let late = ask(&there, &["--yes", &yes]);
+    let error: fleet::error::Error = decode(&late.stdout).unwrap();
+    assert_eq!(error.code, ErrorCode::NotApproved);
+    assert!(there.exists());
+    let (_, yes) = reviewed(&ask(&there, &["--review"]));
+    let done = ask(&there, &["--yes", &yes]);
+    let done: OperationReport = decode(&done.stdout).unwrap();
+    assert_eq!(done.outcome, Outcome::Done);
+    assert!(!there.exists());
 }
 
 /// The other computer decides whether this may be asked for, and does all of the work.

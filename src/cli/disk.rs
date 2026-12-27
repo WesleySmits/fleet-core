@@ -20,6 +20,7 @@ fn clean(mut args: lexopt::Parser, json: bool) -> Result<Reply, Error> {
             Arg::Long("target") => place.target(&mut args)?,
             Arg::Long("config") => place.config(&mut args)?,
             Arg::Long("dry-run") => how.dry_run()?,
+            Arg::Long("review") => how.review(json)?,
             Arg::Long("yes") => how.yes(&mut args)?,
             Arg::Value(path) => paths.push(path),
             other => return Err(usage(other.unexpected())),

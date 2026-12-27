@@ -7,7 +7,7 @@ use std::path::Path;
 use rustix::io::Errno;
 
 use super::backup::{self, Backup, TWICE, is_committed};
-use super::changes::Stamp;
+use super::changes::{Stamp, below};
 use super::stop::{self, nobody_works_in};
 use super::tree::{Rights, Tree, failed};
 use crate::crash;
@@ -143,7 +143,11 @@ fn look(
             Ok(Some((how, seen))) => {
                 moves.push((at, how));
                 moved.add(&entry.path, entry.kind, entry.disk_bytes);
-                stamps.push((&entry.path, how, seen));
+                let inside = match entry.is_folder {
+                    true => Some(below(&backup.files.at(&entry.path), tell)?),
+                    false => None,
+                };
+                stamps.push((&entry.path, how, seen, inside));
             }
             Err(e) => {
                 count += 1;

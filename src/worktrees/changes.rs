@@ -4,6 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::ops::Bound;
+use std::os::unix::ffi::OsStrExt as _;
 use std::os::unix::fs::{DirEntryExt as _, MetadataExt as _};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -11,6 +12,7 @@ use std::sync::atomic::AtomicBool;
 
 use rustix::fs::Stat;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest as _, Sha256};
 
 use super::look::{LIMIT, Made, at, cannot_read, is_in_made, local_files, quiet};
 use super::{FILE, Worktrees};
@@ -20,7 +22,9 @@ use crate::error::{Error, ErrorCode, quoted};
 use crate::git::{Change, Git};
 use crate::look::{Here, Progress, each};
 use crate::model::worktree::Paths;
-use crate::model::{CheckoutId, Millis, Problems, Source, Staged, Unsaved, UnsavedKind, is_inside};
+use crate::model::{
+    CheckoutId, Digest, Millis, Problems, Source, Staged, Unsaved, UnsavedKind, is_inside,
+};
 use crate::projects;
 use crate::status::load;
 use crate::store::Store;
@@ -383,6 +387,53 @@ pub fn in_its_place(folder: &Path, path: &Path) -> Result<InPlace, Error> {
         }
     }
     Ok(other.map_or(InPlace::Nothing, InPlace::Other))
+}
+
+/// Of everything below a folder, and when it changed. Git calls a new folder one change, and its
+/// own stamp stays the same if a file deeper in it changes. What cannot be read counts as that.
+pub fn below(
+    folder: &Path,
+    tell: &mut dyn FnMut(Progress) -> Result<(), Error>,
+) -> Result<Digest, Error> {
+    let mut hash = Sha256::new();
+    let mut add = |path: &Path, what: String| {
+        let path = path.as_os_str().as_bytes();
+        for part in [path, what.as_bytes()] {
+            hash.update((part.len() as u64).to_be_bytes());
+            hash.update(part);
+        }
+    };
+    let (mut left, mut items) = (vec![folder.to_owned()], 0);
+    while let Some(next) = left.pop() {
+        tell(Progress {
+            items,
+            ..Progress::default()
+        })?;
+        let read = fs::read_dir(&next).and_then(Iterator::collect::<Result<Vec<_>, _>>);
+        let mut entries = match read {
+            Ok(entries) => entries,
+            Err(e) => {
+                add(&next, format!("{:?}", e.kind()));
+                continue;
+            }
+        };
+        // A disk can give them in another order each time.
+        entries.sort_by_key(fs::DirEntry::file_name);
+        for entry in entries {
+            let path = entry.path();
+            items += 1;
+            match entry.metadata() {
+                Ok(stat) => {
+                    add(&path, format!("{:?}", Stamp::of(&stat)));
+                    if stat.is_dir() {
+                        left.push(path);
+                    }
+                }
+                Err(e) => add(&path, format!("{:?}", e.kind())),
+            }
+        }
+    }
+    Ok(Digest::finish(hash))
 }
 
 type Named = Result<Piece, ()>;
