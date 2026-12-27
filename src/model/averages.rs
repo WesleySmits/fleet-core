@@ -115,7 +115,8 @@ impl Averages {
     /// The same as part of the day and the hour until `now`, like
     /// [`DayHistory::moved_to`]. If the clock was set back, the current steps can hold
     /// measurements of a later time, which cannot be taken out of a sum. So their
-    /// averages start again.
+    /// averages start again. If nothing from before `now` is remembered any more, all of
+    /// the current minute counts again, or an attempt that was just made would not.
     pub fn moved_to(&self, now: Millis) -> Self {
         let (mut day, mut hour) = (self.day.moved_to(now), self.hour.moved_to(now));
         let newest = self.latest.last().map(|(at, _)| *at).max(self.settled_ms);
@@ -123,13 +124,17 @@ impl Averages {
             day.forget_after(now);
             hour.forget_after(now);
         }
+        let settled_ms = match self.settled_ms {
+            Some(settled) if settled > now => (now / MINUTE_MS * MINUTE_MS).checked_sub(1),
+            settled => settled,
+        };
         let latest = self.latest.iter().filter(|(at, _)| *at <= now);
         Self {
             since_ms: self.since_ms.filter(|since| *since <= now),
             day,
             hour,
             latest: latest.copied().collect(),
-            settled_ms: self.settled_ms.min(Some(now)),
+            settled_ms,
         }
     }
 

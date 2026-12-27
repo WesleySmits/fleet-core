@@ -155,9 +155,9 @@ If a computer is `null` at both, draw nothing. A step starts at `start_ms` plus 
 `day` and `hour` are both a list of steps, of 15 minutes and of a minute. Take `start_ms`, `step_ms` and the length of the lists from the document.
 
 - **Average over a period:** add up `sum` of all steps in it and divide by `count` of all steps in it, added up. If that is 0, the average is unknown. Do not take the average of averages, and do not show `highest` instead. Say that it is of the measurements and not of the time.
-- **Peak over a period:** the largest `highest`, with its `highest_at_ms`. If that is `null` while there is a `highest`, only the step is known.
-- **Gaps:** `highest` and `failed` together say the same as [in the table above](#show-the-last-day). Only before `since_ms` do steps of `hour` say nothing: a Fleet that did not keep minutes can have measured then. If `since_ms` is `null`, that is true for all of them.
-- **A step with a `highest` and a `count` of 0** was measured by such a Fleet, or came too late to count. A period with such a step has an average of only the other measurements.
+- **Peak over a period:** the largest `highest`, with its `highest_at_ms`. If that is `null` while there is a `highest`, only the step is known. That can also be so for a moment while a `--refresh` stores its result.
+- **Gaps:** `highest` and `failed` together say the same as [in the table above](#show-the-last-day). But an empty minute in `hour` only means that no measurement is known. Before `since_ms`, or everywhere if that is `null`, Fleet kept no minutes yet. After it, an older Fleet can have measured too, or a refresh can have been interrupted. Then only `day` has the value.
+- **A step with a `highest` and a `count` of 0** was measured by an older Fleet or came too late to count, or the clock was set back. A period with such a step has an average of only the other measurements.
 
 If this gives a `fleet.error`, `fleet.overview` can still have the values and the day. With `unsupported-version`, a newer Fleet made the file. For what is damaged, one refresh starts it again.
 

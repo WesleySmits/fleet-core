@@ -56,8 +56,8 @@ pub struct Computer {
     /// says why.
     pub history: Option<DayHistory>,
     /// Why the history cannot be used. If there is one, why it started again, or why
-    /// it lacks this measurement or can still lose it. It says nothing about the
-    /// values.
+    /// it lacks this measurement or can still lose it. If nothing is wrong with it, the
+    /// same about its averages. It says nothing about the values.
     pub history_error: Option<Error>,
 }
 

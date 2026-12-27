@@ -281,6 +281,8 @@ fn a_clock_that_goes_back_and_forward_again_counts_nothing_twice() {
     // The highest value stays, as in the day, but not a moment that is still to come.
     let expected = [(12, 10, Some(NOW - 3 * HOUR), 10, 1), (0, 40, None, 0, 0)];
     assert_eq!(cpu(&moved.day), expected);
+    let expected = [(7, 20, Some(EDGE), 20, 1), (0, 40, None, 0, 0)];
+    assert_eq!(cpu(&moved.hour), expected);
     assert_eq!(moved.moved_to(back), moved);
     assert!(moved.belongs_to(&day.moved_to(back), back));
     // The clock is back first, and then it goes on.
@@ -296,6 +298,26 @@ fn a_clock_that_goes_back_and_forward_again_counts_nothing_twice() {
     assert_eq!(last, Some((0, 50, Some(back + 1), 90, 2)));
     let long_ago = NOW - 72 * HOUR;
     assert_eq!(averages.moved_to(long_ago), Averages::empty(long_ago));
+}
+
+/// Then none of the remembered measurements is from before the time that it is now.
+#[test]
+fn what_is_measured_after_a_clock_went_far_back_counts() {
+    let made: Vec<Made> = (0..70)
+        .map(|number| (NOW - (69 - number) * MINUTE_MS / 2, all(500)))
+        .collect();
+    let (_, mut averages) = recorded(&made, NOW);
+    let back = NOW - 2 * HOUR;
+    for number in 0..3 {
+        // Made just before it is stored, and stored twice.
+        let (at, now) = (back + number * 1000, back + number * 1000 + 500);
+        averages.record(&attempt((at, all(100))), now);
+        averages.record(&attempt((at, all(100))), now);
+        let count = number as u32 + 1;
+        let expected = [(0, 100, Some(back), u64::from(count) * 100, count)];
+        assert_eq!(cpu(&averages.day), expected);
+        assert_eq!(cpu(&averages.hour), expected);
+    }
 }
 
 #[test]

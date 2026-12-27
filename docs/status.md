@@ -111,7 +111,7 @@ Every `--refresh` also keeps, for the same 96 steps of 15 minutes and for the la
 
 Each measurement counts once, in whatever order they are stored. For that Fleet remembers the last 64. One that is stored after 64 newer ones is in no average, because Fleet can no longer tell whether it was counted before. It can still be the highest.
 
-An average is unknown for a step that was only measured by a Fleet that did not keep this yet. It is never taken from the highest value. If a newer and an older Fleet both add to one computer, the older one adds only to the highest values and the failures of the day. So the average is that of the other measurements, and if the older one measured the highest value, its moment is unknown.
+An average is unknown for a step that was only measured by a Fleet that did not keep this yet. It is never taken from the highest value. If a newer and an older Fleet both add to one computer, the older one adds only to the highest values and the failures of the day. So the average is that of the other measurements, and if the older one measured the highest value, its moment is unknown. The last hour lacks what it measured. The same is true for one measurement if a refresh is interrupted between storing the day and the averages, and for a moment during each refresh.
 
 If the clock was set back, the averages of the current step start again, because what was measured at a later time cannot be taken out of a sum.
 
