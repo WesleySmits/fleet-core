@@ -98,6 +98,12 @@ pub struct Checkout {
     pub problems: Vec<Error>,
 }
 
+impl Checkout {
+    pub(super) fn conflicted_files(&mut self) -> Option<&mut Vec<String>> {
+        self.state.as_mut()?.conflicted_files.as_mut()
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CheckoutState {
@@ -109,6 +115,11 @@ pub struct CheckoutState {
     /// A new folder counts once.
     pub untracked: u32,
     pub conflicted: u32,
+    /// Some of those, below the checkout. `conflicted` counts all of them, also one
+    /// with a name that cannot be shown. `None` if there are none, or if an older Fleet
+    /// looked, which did not tell them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conflicted_files: Option<Vec<String>>,
     pub operation: Option<GitOperation>,
 }
 
@@ -268,6 +279,7 @@ pub(crate) mod tests {
                 staged: 0,
                 untracked: 0,
                 conflicted: 0,
+                conflicted_files: None,
                 operation: None,
             }),
             attention: Vec::new(),

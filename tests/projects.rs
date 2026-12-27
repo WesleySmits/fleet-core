@@ -22,22 +22,24 @@ mod terminal;
 mod world;
 
 use std::fs;
+use std::io::Write as _;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
+use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use app::App;
 use fleet::contract::{decode, encode};
 use fleet::error::{Error, ErrorCode};
-use fleet::look::Here;
+use fleet::look::{Here, Seen};
 use fleet::measure::clock;
 use fleet::model::{
     Attention, Checkout, CheckoutId, Listing, Problems, Project, Source, SourceState, Tasks,
 };
 use fleet::projects::prefer::Shown;
 use fleet::projects::{Projects, refresh};
-use repository::{commit, git, large, let_go, make_slow, printed, repository};
+use fleet::worker::Reply;
+use repository::{ask, commit, git, large, let_go, make_slow, printed, real_git, repository};
 use route::{Two, perform};
 use world::*;
 
@@ -183,6 +185,108 @@ fn it_shows_every_checkout_with_its_state_and_changes_nothing() {
         at("shop") < at("Nothing to do") && at("Nothing to do") < at("notes"),
         "{text}"
     );
+}
+
+/// Makes the index say that nobody chose between two versions of these files.
+fn conflict(folder: &Path, names: &[&[u8]]) {
+    let blob = git(folder, &["rev-parse", "HEAD:a"]);
+    let mut lines = Vec::new();
+    for name in names {
+        for stage in [2, 3] {
+            lines.extend(format!("100644 {blob} {stage}\t").bytes());
+            lines.extend([name, &b"\0"[..]].concat());
+        }
+    }
+    let mut child = Command::new(real_git())
+        .arg("-C")
+        .arg(folder)
+        .args(["update-index", "-z", "--index-info"])
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(&lines).unwrap();
+    assert!(child.wait().unwrap().success());
+}
+
+#[test]
+fn files_with_a_conflict_have_a_name_in_every_checkout() {
+    let world = world();
+    let (shop, side) = (home(&world).join("shop"), world.path("side"));
+    repository(&shop);
+    git(&shop, &["branch", "other"]);
+    let add = ["worktree", "add", "--quiet", "-b", "side"];
+    git(&shop, &[&add[..], &[side.to_str().unwrap()]].concat());
+    let files = |seen: &Projects, path: &Path| {
+        let checkout = checkout(project(seen, "shop"), path);
+        let state = checkout.state.as_ref().unwrap();
+        (state.conflicted, state.conflicted_files.clone())
+    };
+    let out = world.fleet(&[&REFRESH[..], &["--json"]].concat());
+    assert_eq!(files(&printed(&out), &shop), (0, None));
+    // So an older Fleet can still read what is stored if there is no conflict.
+    let stored = String::from_utf8(world.store().read(RESULT).unwrap().unwrap()).unwrap();
+    assert!(!stored.contains("conflicted_files"), "{stored}");
+
+    // One that Git made itself, with a name that is as odd as a name can be.
+    let odd = "b c\n\u{1b}[2J\u{e9}";
+    for (path, text) in [(&shop, "ours\n"), (&side, "theirs\n")] {
+        fs::create_dir(path.join("in")).unwrap();
+        fs::write(path.join("in").join(odd), text).unwrap();
+        commit(path);
+    }
+    assert!(!ask(&shop, &["merge", "side"]).status.success());
+    let many: Vec<_> = (0..32).map(|n| format!("many/{n:02}")).collect();
+    conflict(
+        &side,
+        &many.iter().map(|n| n.as_bytes()).collect::<Vec<_>>(),
+    );
+    let seen = look(&world);
+    assert_eq!(state(&seen), SourceState::Complete, "{seen:?}");
+    assert_eq!(files(&seen, &shop), (1, Some(vec![format!("in/{odd}")])));
+    assert_eq!(files(&seen, &side), (32, Some(many[..20].to_vec())));
+
+    // Nobody can be shown the second name. That there is a conflict stays.
+    git(&shop, &["merge", "--abort"]);
+    conflict(&shop, &[b"plain", b"odd\xff"]);
+    let seen = look(&world);
+    assert_eq!(state(&seen), SourceState::Partial);
+    assert_eq!(files(&seen, &shop), (2, Some(vec!["plain".into()])));
+    let checkout = checkout(project(&seen, "shop"), &shop);
+    assert_eq!(checkout.attention[0], Attention::Conflicted);
+    assert_eq!(checkout.problems[0].code, ErrorCode::InvalidValue);
+}
+
+/// What Fleet 0.3.0 stored, or says on another computer, has a number and no names.
+#[test]
+fn names_that_an_older_fleet_did_not_tell_are_not_known() {
+    let mut old: serde_json::Value =
+        serde_json::from_slice(include_bytes!("client/projects.json")).unwrap();
+    let data = old["data"].as_object_mut().unwrap();
+    data.remove("preferences");
+    data.remove("preferences_error");
+    let checkout = &mut data["projects"]["data"]["projects"][0]["checkouts"][0];
+    let state = checkout["state"].as_object_mut().unwrap();
+    state.remove("conflicted_files").unwrap();
+    old["version"]["minor"] = 0.into();
+    let world = world();
+    let bytes = old.to_string().into_bytes();
+    world.store().replace(RESULT, &bytes).unwrap();
+    let out = world.fleet(&["projects", "--json"]);
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    let seen = printed(&out);
+    let state = project(&seen, "shop").checkouts[0].state.as_ref().unwrap();
+    assert_eq!((state.conflicted, &state.conflicted_files), (3, &None));
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert!(!text.contains("conflicted_files"), "{text}");
+
+    let reply = serde_json::json!({
+        "schema": "fleet.reply",
+        "version": {"major": 1, "minor": 5},
+        "data": {"seen": {"projects": old["data"]}},
+    });
+    let reply: Reply = decode(reply.to_string().as_bytes()).unwrap();
+    let old: Projects = decode(&bytes).unwrap();
+    assert_eq!(reply, Reply::Seen(Box::new(Seen::Projects(old))));
 }
 
 #[test]

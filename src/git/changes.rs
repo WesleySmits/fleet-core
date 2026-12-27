@@ -9,7 +9,7 @@ use std::os::unix::ffi::OsStrExt as _;
 use std::path::{Path, PathBuf};
 use std::str::from_utf8;
 
-use super::{Git, MAX_OUTPUT, STRICT, StatusLines, commit, is_whole, success};
+use super::{Git, MAX_OUTPUT, STRICT, StatusLines, commit, conflicted, is_whole, success};
 use crate::error::{Error, ErrorCode};
 use crate::model::not_understood;
 
@@ -214,8 +214,7 @@ impl Lines {
                 one.is_gone = there == b"000000";
             }
             [b'u', b' ', rest @ ..] => {
-                let name = rest.splitn(10, |b| *b == b' ').nth(9)?;
-                self.at(name).is_conflicted = true;
+                self.at(conflicted(rest)?).is_conflicted = true;
             }
             [b'?', b' ', name @ ..] => {
                 // This comes after what Git follows.

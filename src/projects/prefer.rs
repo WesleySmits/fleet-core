@@ -34,8 +34,8 @@ pub struct Shown {
 impl Message for Shown {
     const SCHEMA: &'static str = Projects::SCHEMA;
     /// 1.1 added the preferences. They are never sent and are stored elsewhere, so
-    /// [`Projects`] stays 1.0.
-    const VERSION: Version = Version { major: 1, minor: 1 };
+    /// [`Projects`] does not have them. The rest is the same.
+    const VERSION: Version = Projects::VERSION;
 }
 
 impl Shown {
