@@ -78,3 +78,34 @@ fn line(track: &Track, now: Millis) -> String {
     };
     format!("{average}, highest {} {when}", percentage(highest))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fleet::error::ErrorCode;
+
+    fn told(read_ms: Option<Millis>, since_ms: Option<Millis>, error: Option<Error>) -> String {
+        let there = FromThere {
+            read_ms,
+            since_ms,
+            error,
+        };
+        from_there(&"laptop".parse().unwrap(), &there, 200_000)
+    }
+
+    #[test]
+    fn it_says_what_the_other_one_told_and_what_is_unknown() {
+        let error = || Some(Error::new(ErrorCode::NotReachable, "no answer"));
+        let includes = "This includes what laptop measured itself, as it told 2 min ago.\n";
+        let nothing = "laptop has no averages of its own, as it told 2 min ago.\n";
+        let unknown = "What else laptop measured itself is unknown: no answer";
+
+        assert_eq!(told(Some(80_000), Some(1_000), None), includes);
+        assert_eq!(told(Some(80_000), None, None), nothing);
+        let both = told(Some(80_000), Some(1_000), error());
+        assert!(both.starts_with(&format!("{includes}{unknown}")), "{both}");
+        // It never told anything, so there is no moment to name.
+        let never = told(None, None, error());
+        assert!(never.starts_with(unknown), "{never}");
+    }
+}
