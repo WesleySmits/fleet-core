@@ -1,0 +1,5 @@
+{
+  "schema": "fleet.monitor-run",
+  "version": {"major": 1, "minor": 0},
+  "data": {"outcome": "measured", "history_error": null}
+}

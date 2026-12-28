@@ -54,6 +54,7 @@ These are the programs:
 |---|---|
 | `/bin/ps`, only on macOS | [Processes](processes.md), [which programs use a worktree](worktrees.md#programs) and [which tools cannot be updated](tools.md#what-is-refused) |
 | `/bin/launchctl`, or `systemctl` on Linux | [Services](services.md), and timers on Linux |
+| `/bin/launchctl`, or `systemctl` and `loginctl` on Linux | [Measuring by itself](monitor.md) |
 | `docker` | [Containers](services.md#if-docker-does-not-answer) |
 | `/usr/bin/git` | [Projects](projects.md#how-it-asks-git) and [whether work is merged](worktrees.md#is-the-work-merged) |
 | `/usr/bin/sqlite3` | [Tasks of the T3 Code app](projects.md#tasks-of-t3-code) |

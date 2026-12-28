@@ -587,6 +587,32 @@ services() {
   says "the system is still there" '[.data.system, .data.timers.system] | all(.state == "complete")'
 }
 
+# The real systemd: that the timer comes back is something that no script can stand for.
+monitored() {
+  section "Measure by itself"
+  local units=.config/systemd/user
+  fleet $desk 0 monitor
+  says "it is off until somebody asks for it" '.data.state == "off" and .data.problem == null'
+  fleet $desk 0 monitor start
+  says "it is on, and stays on without a login" '.data.state == "on" and .data.needs_login == false'
+  local end=$((SECONDS + 100)) first=0 last=0
+  until [ "$last" -gt "$first" ] && [ "$first" -gt 0 ] || [ $SECONDS -gt $end ]; do
+    sleep 1
+    first=$last
+    fleet $desk 0 monitor
+    last=$(jq -r '.data.last_ms // 0' "$said")
+  done
+  check "the timer measures again and again" [ "$last" -gt "$first" ]
+  fleet $desk 0 services
+  says "the service ended well" '[.data.user.data.services[] | select(.name | startswith("fleet-monitor"))] | all(.state != "failed")'
+  fleet $desk 0 monitor stop
+  says "it is off again" '.data.state == "off"'
+  check "nothing of it stays behind" [ -z "$(as $desk find $units -name 'fleet-monitor*')" ]
+  fleet $guest 5 monitor start
+  says "without a session it says why it cannot" '.data.code == "not-reachable"'
+  check "and leaves nothing" [ -z "$(as $guest find . -name 'fleet-monitor*')" ]
+}
+
 # --- Permission ---
 
 # Types what a person types: yes on the target, and the code on the controller. The code is
@@ -772,6 +798,7 @@ refuse
 interrupt
 looking
 services
+monitored
 # After the services, because the agents need a session.
 deleting
 permission

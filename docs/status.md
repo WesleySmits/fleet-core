@@ -71,7 +71,7 @@ The old value stays, with its own time. Fleet says that it is old, and when and 
 
 ## The last day
 
-Every `--refresh` that stores a measurement also adds it to the history of that computer, whichever command or program asked for it. Fleet starts nothing by itself. **So there are only values from moments at which somebody or something ran a refresh**, and a day without one is an empty day.
+Every `--refresh` that stores a measurement also adds it to the history of that computer, whichever command or program asked for it. Fleet starts nothing by itself, unless you ask for that with [`fleet monitor start`](monitor.md). **So there are only values from moments at which somebody or something ran a refresh**, and a day without one is an empty day.
 
 The history is one day in 96 steps of 15 minutes. They start at whole quarters of an hour in UTC, and the last one is the current one. Each step keeps:
 

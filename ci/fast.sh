@@ -139,6 +139,9 @@ for path in $changed_files; do
         src/status.rs|src/measure|src/measure/*|src/overview.rs)
             add_bins fleet status overview history limits
             ;;
+        src/monitor.rs|src/monitor|src/monitor/*)
+            add_bins fleet monitor
+            ;;
         src/sync.rs|src/apply|src/apply.rs|src/apply/*|src/plan.rs|src/rollback.rs|src/kept.rs|src/link.rs|src/inspect.rs|src/merged.rs)
             add_bins fleet sync apply recovery plan rollback target kept link merged
             ;;

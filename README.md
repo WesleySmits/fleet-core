@@ -4,7 +4,7 @@ Fleet keeps the skills and general instructions of your AI tools the same, in Cl
 
 You write a skill once, and every tool on every computer has it. Whatever Fleet replaced, it can put back.
 
-It is one program, used from a terminal or by your agent. There is no account, server or database, no open port, and nothing that keeps running.
+It is one program, used from a terminal or by your agent. There is no account, server or database, no open port, and nothing that keeps running. Only if you ask for it, the system [measures your computer every minute](docs/monitor.md).
 
 ## Begin
 
@@ -59,6 +59,7 @@ These only look, here or on another computer with `--target laptop`:
 | Command | Shows |
 |---|---|
 | [`fleet status --all --refresh`](docs/status.md) | How busy and full all your computers are |
+| [`fleet monitor start`](docs/monitor.md) | Measure this computer every minute, also while nothing of Fleet is open |
 | [`fleet worktrees --refresh`](docs/worktrees.md) | Which old Git worktrees can go, and why the others have to stay |
 | [`fleet disk --refresh`](docs/disk.md) | What takes the space, and what can be made again |
 | [`fleet projects --refresh`](docs/projects.md) | Your Git projects, and which have work that is not pushed |
