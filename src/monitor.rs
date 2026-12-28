@@ -630,8 +630,11 @@ mod tests {
             assert!(stored.history_error.is_none());
             stored.is_done
         };
+        // The clock was set back after the measurement. The values take it because there are
+        // none yet, but the history does not.
+        assert!(!is_done(61_000, 60_999));
         assert!(is_done(1000, 1000));
-        // The clock was set back after the measurement, so nothing of it is stored.
+        // Now there are values, and nothing of it is stored.
         assert!(!is_done(61_000, 11_000));
         let known = status::known(&store, None).unwrap();
         assert_eq!(status::last_attempt(&known), Some(1000));

@@ -343,7 +343,9 @@ pub(crate) fn refresh_if(
         );
         history_error = history_error.or(error);
     }
-    let is_done = history_error.is_none() && last_attempt(&known) == Some(attempt.at_ms);
+    // The values can hold an attempt from the future, but the history leaves it out.
+    let is_last = last_attempt(&known) == Some(attempt.at_ms) && is_recent(&known, now);
+    let is_done = history_error.is_none() && is_last;
     Ok(Refreshed {
         is_done,
         status: Status::new(known, lost, now),
