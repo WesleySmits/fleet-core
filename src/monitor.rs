@@ -2,7 +2,6 @@
 //! running and only if somebody asked for it. `launchd` or `systemd` starts
 //! `fleet monitor once`, which measures, stores and ends. `docs/monitor.md` has the rest.
 
-use std::cell::Cell;
 use std::fs;
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
@@ -16,7 +15,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::contract::Message;
 use crate::error::{Error, ErrorCode};
-use crate::model::{Attempt, Digest, Millis, Observation, Reading};
+use crate::model::{Attempt, Digest, Millis};
 use crate::status;
 use crate::store::{Store, dir};
 
@@ -280,7 +279,7 @@ pub fn state(
     // A damaged file is a problem of `fleet status`, which says what to do about it.
     let known = store.and_then(|store| status::known(store, None).ok());
     Ok(Monitor {
-        last_ms: known.as_ref().and_then(last_attempt),
+        last_ms: known.as_ref().and_then(status::last_attempt),
         now_ms: clock(),
         state: found.state,
         every_ms: EVERY_S * 1000,
@@ -378,7 +377,11 @@ fn write(home: &Path, bodies: &[String]) -> Result<(), Error> {
             text.as_bytes(),
             dir::PRIVATE_FILE,
             flags,
-            || Ok(()),
+            // Somebody could have changed it in the meantime.
+            || match place(path) {
+                Ok(Place::Foreign) => Err(ErrorKind::AlreadyExists.into()),
+                _ => Ok(()),
+            },
         )
         .map_err(failed)?;
     }
@@ -432,17 +435,6 @@ fn split(path: &Path) -> Result<(&Path, &str), Error> {
     })
 }
 
-/// The newest attempt, whether it worked or not.
-fn last_attempt(known: &Observation) -> Option<Millis> {
-    fn last<T>(reading: &Reading<T>) -> Option<Millis> {
-        let good = reading.last_good.as_ref().map(|good| good.measured_at_ms);
-        good.max(reading.failure.as_ref().map(|failure| failure.failed_at_ms))
-    }
-    last(&known.cpu)
-        .max(last(&known.memory))
-        .max(last(&known.disk))
-}
-
 /// Tells how long the computer slept since this call. The clock that people set has no part
 /// in it.
 pub fn asleep() -> impl Fn() -> Duration {
@@ -464,7 +456,7 @@ pub fn asleep() -> impl Fn() -> Duration {
 fn is_recent(store: &Store, now: Millis) -> bool {
     // A damaged file is replaced by the measurement.
     let known = status::known(store, None).ok();
-    let last = known.as_ref().and_then(last_attempt);
+    let last = known.as_ref().and_then(status::last_attempt);
     // One from the future comes from before the clock was set back, and is no reason.
     let age = last.and_then(|last| now.checked_sub(last));
     age.is_some_and(|age| age < RECENT_MS)
@@ -484,6 +476,8 @@ pub fn once(
             history_error: None,
         })
     };
+    // One that an app is busy with counts too.
+    let _measuring = status::measuring(store)?;
     if is_recent(store, clock()) {
         return left_out(MonitorOutcome::Recent);
     }
@@ -491,19 +485,7 @@ pub fn once(
     if asleep() > SLEPT {
         return left_out(MonitorOutcome::Slept);
     }
-    // Again, under the lock: something else could measure at the same moment.
-    let is_repeated = Cell::new(false);
-    let still_right = || match is_recent(store, clock()) {
-        true => {
-            is_repeated.set(true);
-            Err(Error::new(ErrorCode::Busy, "something else measured it"))
-        }
-        false => Ok(()),
-    };
-    let stored = match status::refresh_if(store, None, || attempt, still_right, &clock) {
-        Err(_) if is_repeated.get() => return left_out(MonitorOutcome::Recent),
-        stored => stored?,
-    };
+    let stored = status::refresh(store, None, || attempt, clock)?;
     Ok(MonitorRun {
         outcome: MonitorOutcome::Measured,
         history_error: stored.history_error,
@@ -513,9 +495,10 @@ pub fn once(
 #[cfg(test)]
 mod tests {
     use std::cell::Cell;
+    use std::sync::atomic::{AtomicU64, Ordering::SeqCst};
 
     use super::*;
-    use crate::model::{BasisPoints, Usage};
+    use crate::model::{BasisPoints, Observation, Usage};
 
     fn attempt(at_ms: Millis) -> Attempt {
         Attempt {
@@ -539,7 +522,7 @@ mod tests {
             let asleep = || Duration::from_millis(slept.get());
             once(&store, measure, || now.get(), asleep).unwrap().outcome
         };
-        let last = || last_attempt(&status::known(&store, None).unwrap());
+        let last = || status::last_attempt(&status::known(&store, None).unwrap());
 
         assert_eq!(run(1000), MonitorOutcome::Measured);
         assert_eq!(last(), Some(1_001_000));
@@ -557,19 +540,51 @@ mod tests {
         assert_eq!(run(1000), MonitorOutcome::Measured);
     }
 
+    /// Whichever comes first, the other one waits and uses what that one measured.
     #[test]
-    fn of_two_at_the_same_moment_only_one_is_stored() {
+    fn two_at_the_same_moment_measure_only_once() {
+        for app_is_first in [true, false] {
+            let scratch = tempfile::tempdir().unwrap();
+            let store = &Store::open(&scratch.path().join("fleet")).unwrap();
+            let (runs, clock) = (&AtomicU64::new(0), &AtomicU64::new(1000));
+            let now = || clock.fetch_add(1, SeqCst);
+            let measure = || {
+                runs.fetch_add(1, SeqCst);
+                std::thread::sleep(Duration::from_millis(300));
+                attempt(now())
+            };
+            let app = || {
+                let shown = status::refresh_here(store, measure, now).unwrap();
+                assert!(shown.history.is_some() && !shown.status.has_failure());
+            };
+            let timer = || {
+                once(store, measure, now, || Duration::ZERO).unwrap();
+            };
+            std::thread::scope(|scope| {
+                let (first, second): (&(dyn Fn() + Sync), &(dyn Fn() + Sync)) = if app_is_first {
+                    (&app, &timer)
+                } else {
+                    (&timer, &app)
+                };
+                scope.spawn(first);
+                while runs.load(SeqCst) == 0 {
+                    std::thread::yield_now();
+                }
+                scope.spawn(second);
+            });
+            assert_eq!(runs.load(SeqCst), 1, "{app_is_first}");
+        }
+    }
+
+    #[test]
+    fn a_refresh_after_another_one_measures_again() {
         let scratch = tempfile::tempdir().unwrap();
         let store = Store::open(&scratch.path().join("fleet")).unwrap();
-        let measure = || {
-            // An app was busy with its own measurement when this one started.
-            status::refresh(&store, None, || attempt(1000), || 1000).unwrap();
-            attempt(1500)
-        };
-        let run = once(&store, measure, || 1500, || Duration::ZERO).unwrap();
-        assert_eq!(run.outcome, MonitorOutcome::Recent);
-        let known = status::known(&store, None).unwrap();
-        assert_eq!(last_attempt(&known), Some(1000));
+        for at in [1000, 1001, 500] {
+            status::refresh_here(&store, || attempt(at), || at).unwrap();
+            let known = status::known(&store, None).unwrap();
+            assert_eq!(status::last_attempt(&known), Some(at));
+        }
     }
 
     #[test]
@@ -582,7 +597,7 @@ mod tests {
     #[test]
     fn a_failed_attempt_counts_as_the_last_one_too() {
         let mut known = Observation::NEVER;
-        assert_eq!(last_attempt(&known), None);
+        assert_eq!(status::last_attempt(&known), None);
         known.record(attempt(1000), 1000);
         let failed = || Error::new(ErrorCode::Internal, "no answer");
         let later = Attempt {
@@ -592,7 +607,7 @@ mod tests {
             at_ms: 2000,
         };
         known.record(later, 2000);
-        assert_eq!(last_attempt(&known), Some(2000));
+        assert_eq!(status::last_attempt(&known), Some(2000));
     }
 
     #[test]

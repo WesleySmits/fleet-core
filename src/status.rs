@@ -212,6 +212,54 @@ pub fn measured(measure: impl FnOnce() -> Attempt, clock: impl FnOnce() -> Milli
     Status::new(known, None, now)
 }
 
+/// The newest attempt, whether it worked or not.
+pub(crate) fn last_attempt(known: &Observation) -> Option<Millis> {
+    fn last<T>(reading: &Reading<T>) -> Option<Millis> {
+        let good = reading.last_good.as_ref().map(|good| good.measured_at_ms);
+        good.max(reading.failure.as_ref().map(|failure| failure.failed_at_ms))
+    }
+    last(&known.cpu)
+        .max(last(&known.memory))
+        .max(last(&known.disk))
+}
+
+/// Waits until nothing else measures this computer.
+pub(crate) fn measuring(store: &Store) -> Result<Lock, Error> {
+    store.lock("measure")
+}
+
+/// Measures this computer, unless something else did so since this call. That one is just
+/// as new.
+pub fn refresh_here(
+    store: &Store,
+    measure: impl FnOnce() -> Attempt,
+    clock: impl Fn() -> Millis,
+) -> Result<Refreshed, Error> {
+    let asked = clock();
+    let measuring = store.try_lock("measure");
+    let had_to_wait = matches!(&measuring, Err(e) if e.code == ErrorCode::Busy);
+    let _measuring = match had_to_wait {
+        true => self::measuring(store)?,
+        false => measuring?,
+    };
+    let now = clock();
+    let known = known(store, None).ok().filter(|_| had_to_wait);
+    let known =
+        known.filter(|known| last_attempt(known).is_some_and(|last| (asked..=now).contains(&last)));
+    let Some(known) = known else {
+        return refresh(store, None, measure, clock);
+    };
+    let (history, history_error) = match history(store, None) {
+        Ok(history) => (Some(history), None),
+        Err(e) => (None, Some(e)),
+    };
+    Ok(Refreshed {
+        status: Status::new(known, None, now),
+        history,
+        history_error,
+    })
+}
+
 /// What a refresh stored.
 #[derive(Debug)]
 pub struct Refreshed {

@@ -24,7 +24,7 @@ It works for your user:
 
 ## Other programs that measure
 
-An app that shows live values can go on with `fleet status --refresh`. If anything measured this computer less than 40 seconds ago, `fleet monitor once` leaves that measurement out. It looks again just before it stores, so two at the same moment do not both count. A refresh that you or an app asks for is always stored.
+An app that shows live values can go on with `fleet status --refresh`. If anything measured this computer less than 40 seconds ago, `fleet monitor once` leaves that measurement out. If both start at the same moment, one waits and uses what the other measured, so nothing is measured twice.
 
 ## What it puts on the computer
 

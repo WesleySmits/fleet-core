@@ -23,8 +23,7 @@ pub fn places(home: &Path) -> Vec<PathBuf> {
     vec![folder.join(SERVICE), folder.join(TIMER)]
 }
 
-/// `systemctl enable` makes it. Only `systemctl disable` removes it, and that needs a
-/// session. With each comes the file that it has to point to.
+/// `systemctl enable` makes it. `systemctl disable` would remove whatever has its name. With each comes the file that it has to point to.
 pub fn links(home: &Path) -> Vec<(PathBuf, PathBuf)> {
     let folder = home.join(FOLDER);
     let link = folder.join("timers.target.wants").join(TIMER);
@@ -158,11 +157,8 @@ pub fn schedule(_home: &Path) -> Result<(), Error> {
 pub fn unschedule(home: &Path) -> Result<(), Error> {
     // Until then it goes by files that can be gone, and refuses to forget those.
     ask(&["daemon-reload"])?;
-    let (is_waiting, is_enabled) = timer(home)?;
+    let (is_waiting, _) = timer(home)?;
     crash::point("before systemd stops the timer");
-    if is_enabled {
-        ask(&["disable", TIMER])?;
-    }
     if is_waiting {
         ask(&["stop", TIMER])?;
     }

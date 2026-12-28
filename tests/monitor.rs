@@ -47,7 +47,7 @@ show) case $3 in *FragmentPath)
         if [ -e elsewhere ]; then echo "FragmentPath=$(cat elsewhere)"
         elif [ -f "$units/$4" ]; then echo "FragmentPath=$units/$4"
         else echo FragmentPath=; fi; exit ;; esac
-    case $3 in *UnitFileState) if [ -L "$link" ] || [ -e enabled ]; then echo UnitFileState=enabled
+    case $3 in *UnitFileState) if [ -f "$units/fleet-monitor.timer" ] && [ -L "$link" ] || [ -e enabled ]; then echo UnitFileState=enabled
         else echo UnitFileState=; fi; exit ;; esac
     if [ -e loaded ] && [ "${4##*.}" = timer ]; then echo ActiveState=active
     else echo ActiveState=inactive; fi ;;
@@ -57,7 +57,6 @@ enable) [ "$3 $4" = "--now fleet-monitor.timer" ] || exit 9
     mkdir -p "${link%/*}"; ln -sf "$units/fleet-monitor.timer" "$link"
     [ ! -e refuses ] || { echo "Job failed" >&2; exit 1; }
     : >loaded ;;
-disable) [ -L "$link" ] || { echo "does not exist" >&2; exit 1; }; rm "$link" ;;
 stop) rm -f loaded ;;
 *) exit 9 ;;
 esac
@@ -333,6 +332,20 @@ fn a_link_without_files_is_something_to_remove() {
     assert_eq!(home.monitor(&[]).state, MonitorState::Incomplete);
     assert_eq!(home.monitor(&["stop"]).state, MonitorState::Off);
     assert!(home.is_clean());
+}
+
+/// Such as a mask that somebody made.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_link_of_somebody_else_stays() {
+    let home = Home::new();
+    home.monitor(&["start"]);
+    let link = home.path(".config/systemd/user/timers.target.wants/fleet-monitor.timer");
+    fs::remove_file(&link).unwrap();
+    symlink("/dev/null", &link).unwrap();
+    assert_eq!(home.monitor(&["stop"]).state, MonitorState::Off);
+    assert_eq!(fs::read_link(&link).unwrap(), Path::new("/dev/null"));
+    assert!(home.files().iter().all(|file| !file.exists()));
 }
 
 /// systemd keeps what it knew about files until it reads them again.

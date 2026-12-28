@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use fleet::error::{Error, ErrorCode};
 use fleet::measure::clock;
-use fleet::monitor::{self, Job, Monitor, MonitorOutcome, MonitorRun, MonitorState};
+use fleet::monitor::{self, Job, Monitor, MonitorOutcome, MonitorState};
 use fleet::store::{Store, state_root};
 use lexopt::Arg;
 
@@ -62,15 +62,15 @@ fn job(root: &std::path::Path) -> Result<Job, Error> {
 
 fn once(store: &Store) -> Result<Reply, Error> {
     let run = monitor::once(store, measure, clock, monitor::asleep())?;
-    let mut text = match run.outcome {
+    let text = match run.outcome {
         MonitorOutcome::Measured => "This computer was measured.\n",
         MonitorOutcome::Recent => "This computer was measured just before, so not again.\n",
         MonitorOutcome::Slept => "This computer slept in the meantime, so nothing was stored.\n",
     }
     .to_owned();
-    let MonitorRun { history_error, .. } = &run;
-    if let Some(error) = history_error {
-        let _ = writeln!(text, "{}", sentence(error));
+    if let Some(error) = &run.history_error {
+        // The system keeps this one, and not what is normal.
+        eprintln!("{}", sentence(error));
     }
     let mut reply = Reply::new(&run, text)?;
     reply.exit = u8::from(run.history_error.is_some());
