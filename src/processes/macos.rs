@@ -1,5 +1,6 @@
-//! `ps`. It may see the processes of all users, which Fleet itself may not.
+//! `ps` and `top` can see processes of other users that Fleet cannot query directly.
 
+use std::collections::HashMap;
 use std::time::Duration;
 
 use super::Process;
@@ -17,7 +18,46 @@ pub fn processes(at: Millis, problems: &mut Problems) -> Result<Vec<Process>, Er
     let mut processes = parse(&String::from_utf8_lossy(&output), at, problems)?;
     let own = std::process::id();
     processes.retain(|process| process.parent != own || process.name != "ps");
+    let top = Tool::new("/usr/bin/top").args(["-l", "1", "-stats", "pid,uid,mem"]);
+    match top
+        .limit(Duration::from_secs(8))
+        .run()
+        .and_then(|out| out.success())
+    {
+        Ok(output) => apply_footprints(&mut processes, &String::from_utf8_lossy(&output), problems),
+        Err(error) => problems.add(error),
+    }
     Ok(processes)
+}
+
+fn apply_footprints(processes: &mut [Process], text: &str, problems: &mut Problems) {
+    let footprints: HashMap<_, _> = text.lines().filter_map(footprint).collect();
+    if footprints.is_empty() {
+        problems.add(strange("top gave no memory figures, using resident memory"));
+    }
+    // A process may have exited between samples. Keep its last known RSS.
+    for process in processes {
+        if let Some(&bytes) = footprints.get(&(process.pid, process.uid)) {
+            process.memory_bytes = bytes;
+        }
+    }
+}
+
+fn footprint(line: &str) -> Option<((u32, u32), u64)> {
+    let mut fields = line.split_whitespace();
+    let pid = fields.next()?.parse().ok()?;
+    let uid = user_id(fields.next()?)?;
+    let memory = fields.next()?;
+    let unit = match memory.as_bytes().last()? {
+        b'B' => 1,
+        b'K' => 1 << 10,
+        b'M' => 1 << 20,
+        b'G' => 1 << 30,
+        b'T' => 1 << 40,
+        _ => return None,
+    };
+    let amount = memory[..memory.len() - 1].parse::<u64>().ok()?;
+    Some(((pid, uid), amount.checked_mul(unit)?))
 }
 
 /// Anybody can start a program with a line break in its name. That may not hide all
@@ -111,6 +151,28 @@ fn seconds(text: &str) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn footprint_replaces_rss_only_for_the_same_process_and_user() {
+        let mut problems = Problems::default();
+        let mut rows = parse(
+            "42 1 501 343040 0.1 00:01 alice bun\n43 1 0 16 0.0 00:01 root other",
+            5000,
+            &mut problems,
+        )
+        .unwrap();
+        apply_footprints(
+            &mut rows,
+            "PID UID MEM\n43 501 128K\n42 501 4899M",
+            &mut problems,
+        );
+        assert_eq!(rows[0].memory_bytes, 4899_u64 << 20);
+        assert_eq!(rows[1].memory_bytes, 16 << 10);
+        assert_eq!(problems, Problems::default());
+        apply_footprints(&mut rows, "PID UID MEM\n42 501 ?", &mut problems);
+        assert_ne!(problems, Problems::default());
+        assert_eq!(rows[0].memory_bytes, 4899_u64 << 20);
+    }
 
     #[test]
     fn it_reads_one_process_from_each_line() {

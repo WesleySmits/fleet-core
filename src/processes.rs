@@ -55,7 +55,7 @@ pub struct Process {
     pub name: String,
     /// Lately, in thousandths of one core. So it can be more than 1000.
     pub cpu_permille: Option<u32>,
-    /// What it has in memory at this moment. What it shares counts for each one.
+    /// Physical footprint on macOS, resident size on Linux or if unavailable.
     pub memory_bytes: u64,
     pub started_at_ms: Option<Millis>,
 }

@@ -28,7 +28,9 @@ This shows the 20 processes that use most of the processor, or with `--by memory
 | `uid`, `user` | The user that it runs for. `user` is `null` if the computer has no name for that number |
 | `name` | See above |
 | `cpu_permille` | How much of the processor it used lately, in thousandths of one core. So 2000 is two whole cores. On macOS this is an average of the last minute, on Linux of the half second in which Fleet looked. `null` for one that just began |
-| `memory_bytes` | What it has in memory. What programs share counts for each of them, so the sum is more than what is in use |
+| `memory_bytes` | On macOS, the physical footprint shown by `top` under MEM, including compressed memory, rounded to the displayed unit. On Linux, resident memory, including shared pages. The sum need not equal system memory in use |
 | `started_at_ms` | On macOS in whole seconds. It is `null` if it is not known |
+
+On macOS, Fleet keeps the resident size from `ps` for processes missing from the `top` sample. If the entire sample is unavailable, the source is `partial`.
 
 The exit code is 1 if the processes cannot be read at all. If Fleet sees only a part of them, such as on a Linux computer that hides those of other users, or if a name has a line break in it on macOS, the source is `partial`.
