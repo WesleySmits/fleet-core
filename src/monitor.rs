@@ -464,10 +464,12 @@ pub fn once(
         })
     };
     // One that an app is busy with counts too.
-    let (turn, _) = status::turn(store)?;
+    let (turn, is_done) = status::turn(store)?;
     // A damaged file is replaced by the measurement.
     let known = status::known(store, None).ok();
     if known.is_some_and(|known| status::is_recent(&known, clock())) {
+        // For whoever waited for that one too, and comes after this.
+        turn.set_done(is_done)?;
         return left_out(MonitorOutcome::Recent);
     }
     let attempt = measure();
@@ -475,7 +477,7 @@ pub fn once(
         return left_out(MonitorOutcome::Slept);
     }
     let stored = status::refresh(store, None, || attempt, clock)?;
-    turn.set_done(stored.history_error.is_none())?;
+    turn.set_done(stored.is_done)?;
     Ok(MonitorRun {
         outcome: MonitorOutcome::Measured,
         history_error: stored.history_error,
@@ -593,6 +595,46 @@ mod tests {
         assert_eq!(waits(false, 1500), Some(1500));
         // This one slept while it waited.
         assert_eq!(waits(true, 3_600_000), Some(3_600_000));
+    }
+
+    /// The one in the middle leaves its measurement out, and passes on why.
+    #[test]
+    fn a_third_one_that_waits_uses_the_same_measurement() {
+        let scratch = tempfile::tempdir().unwrap();
+        let store = &Store::open(&scratch.path().join("fleet")).unwrap();
+        let (turn, _) = status::turn(store).unwrap();
+        std::thread::scope(|scope| {
+            let wait = || std::thread::sleep(Duration::from_millis(200));
+            let again = || attempt(1500);
+            let timer = scope.spawn(move || once(store, again, || 1500, || Duration::ZERO));
+            wait();
+            let app = scope.spawn(move || status::refresh_here(store, again, || 1500));
+            wait();
+            status::refresh(store, None, || attempt(1000), || 1000).unwrap();
+            turn.set_done(true).unwrap();
+            drop(turn);
+            let outcome = timer.join().unwrap().unwrap().outcome;
+            assert_eq!(outcome, MonitorOutcome::Recent);
+            app.join().unwrap().unwrap();
+        });
+        let known = status::known(store, None).unwrap();
+        assert_eq!(status::last_attempt(&known), Some(1000));
+    }
+
+    #[test]
+    fn a_measurement_that_the_clock_left_behind_is_not_one_to_share() {
+        let scratch = tempfile::tempdir().unwrap();
+        let store = Store::open(&scratch.path().join("fleet")).unwrap();
+        let is_done = |at, now| {
+            let stored = status::refresh_here(&store, || attempt(at), || now).unwrap();
+            assert!(stored.history_error.is_none());
+            stored.is_done
+        };
+        assert!(is_done(1000, 1000));
+        // The clock was set back after the measurement, so nothing of it is stored.
+        assert!(!is_done(61_000, 11_000));
+        let known = status::known(&store, None).unwrap();
+        assert_eq!(status::last_attempt(&known), Some(1000));
     }
 
     #[test]
