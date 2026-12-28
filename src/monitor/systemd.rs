@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-use super::{Command, EVERY_S};
+use super::{Command, EVERY_S, Scheduled, is_same, not_ours};
 use crate::crash;
 use crate::error::{Error, ErrorCode};
 use crate::services::session_folder;
@@ -24,14 +24,15 @@ pub fn places(home: &Path) -> Vec<PathBuf> {
 }
 
 /// `systemctl enable` makes it. Only `systemctl disable` removes it, and that needs a
-/// session.
-pub fn links(home: &Path) -> Vec<PathBuf> {
-    let folder = home.join(FOLDER).join("timers.target.wants");
-    vec![folder.join(TIMER)]
+/// session. With each comes the file that it has to point to.
+pub fn links(home: &Path) -> Vec<(PathBuf, PathBuf)> {
+    let folder = home.join(FOLDER);
+    let link = folder.join("timers.target.wants").join(TIMER);
+    vec![(link, folder.join(TIMER))]
 }
 
 /// A line in the journal for each start would be more than 4000 a day, so only
-/// what goes wrong is there.
+/// what goes wrong is there, with what Fleet says about it.
 pub fn bodies(command: &Command<'_>) -> Vec<String> {
     let program = command.program;
     let root = command.root.map_or(String::new(), |root| {
@@ -46,6 +47,8 @@ pub fn bodies(command: &Command<'_>) -> Vec<String> {
          ExecStart=\"{program}\" monitor once\n\
          {root}\
          StandardOutput=null\n\
+         StandardError=journal\n\
+         SyslogLevel=err\n\
          LogLevelMax=notice\n\
          Nice=10\n\
          TimeoutStartSec=30\n"
@@ -104,26 +107,43 @@ fn ask(args: &[&str]) -> Result<String, Error> {
 }
 
 /// Whether the timer waits now and will do so after the next start of the computer.
-/// One without the other is not on, and [`is_scheduled`] says so for both.
-fn timer() -> Result<(bool, bool), Error> {
-    let shown = ask(&["show", "--property=ActiveState,UnitFileState", TIMER])?;
-    let value = |name: &str| {
-        let mut lines = shown.lines().filter_map(|line| line.split_once('='));
-        lines.find(|(key, _)| *key == name).map(|(_, value)| value)
-    };
-    let active = value("ActiveState").ok_or_else(|| {
-        let message = "systemctl gave an answer that Fleet does not understand";
-        Error::new(ErrorCode::Internal, message)
-    })?;
-    Ok((
-        active == "active",
-        value("UnitFileState") == Some("enabled"),
-    ))
+/// An error if
+/// systemd has one of the two units from another file.
+fn timer(home: &Path) -> Result<(bool, bool), Error> {
+    for ours in places(home) {
+        let name = ours.file_name().unwrap_or_default().to_string_lossy();
+        let from = property("FragmentPath", &name)?;
+        if !from.is_empty() && !is_same(&ours, Path::new(&from)) {
+            return Err(not_ours(&from));
+        }
+    }
+    let state = property("UnitFileState", TIMER)?;
+    Ok((is_active(TIMER)?, state == "enabled"))
 }
 
-pub fn is_scheduled() -> Result<bool, Error> {
-    let (is_active, is_enabled) = timer()?;
-    Ok(is_active && is_enabled)
+/// Empty for a unit that systemd does not know.
+fn property(name: &str, unit: &str) -> Result<String, Error> {
+    let shown = ask(&["show", &format!("--property={name}"), unit])?;
+    let value = shown.trim().strip_prefix(name);
+    let value = value.and_then(|value| value.strip_prefix('='));
+    value.map(str::to_owned).ok_or_else(|| {
+        let message = "systemctl gave an answer that Fleet does not understand";
+        Error::new(ErrorCode::Internal, message)
+    })
+}
+
+/// A service that runs now is still starting for systemd, because it ends by itself.
+fn is_active(unit: &str) -> Result<bool, Error> {
+    let state = property("ActiveState", unit)?;
+    Ok(!matches!(state.as_str(), "inactive" | "failed"))
+}
+
+pub fn scheduled(home: &Path) -> Result<Scheduled, Error> {
+    Ok(match timer(home)? {
+        (true, true) => Scheduled::Yes,
+        (false, false) => Scheduled::No,
+        _ => Scheduled::Partly,
+    })
 }
 
 pub fn schedule(_home: &Path) -> Result<(), Error> {
@@ -135,14 +155,19 @@ pub fn schedule(_home: &Path) -> Result<(), Error> {
 }
 
 /// One that is not there is fine.
-pub fn unschedule() -> Result<(), Error> {
-    let (is_active, is_enabled) = timer()?;
+pub fn unschedule(home: &Path) -> Result<(), Error> {
+    // Until then it goes by files that can be gone, and refuses to forget those.
+    ask(&["daemon-reload"])?;
+    let (is_waiting, is_enabled) = timer(home)?;
     crash::point("before systemd stops the timer");
     if is_enabled {
         ask(&["disable", TIMER])?;
     }
-    if is_active {
-        ask(&["stop", TIMER, SERVICE])?;
+    if is_waiting {
+        ask(&["stop", TIMER])?;
+    }
+    if is_active(SERVICE)? {
+        ask(&["stop", SERVICE])?;
     }
     crash::point("after systemd stopped the timer");
     Ok(())

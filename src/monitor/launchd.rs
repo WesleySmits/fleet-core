@@ -1,5 +1,5 @@
-//! A LaunchAgent of this user. `launchd` starts nothing while the Mac sleeps, does not
-//! wake it, and makes up for missed moments with one start afterwards.
+//! A LaunchAgent of this user. `launchd` starts nothing while the Mac sleeps and does not
+//! wake it. What it missed is not made up for: it goes on with the next interval.
 
 use std::path::{Path, PathBuf};
 use std::thread;
@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use serde::Deserialize;
 
-use super::{Command, EVERY_S};
+use super::{Command, EVERY_S, Scheduled, is_same, not_ours};
 use crate::crash;
 use crate::error::{Error, ErrorCode};
 use crate::plist;
@@ -26,7 +26,7 @@ pub fn places(home: &Path) -> Vec<PathBuf> {
     vec![home.join(name)]
 }
 
-pub fn links(_home: &Path) -> Vec<PathBuf> {
+pub fn links(_home: &Path) -> Vec<(PathBuf, PathBuf)> {
     Vec::new()
 }
 
@@ -109,12 +109,35 @@ fn ask(args: &[&str]) -> Result<Told, Error> {
     Ok(told)
 }
 
-pub fn is_scheduled() -> Result<bool, Error> {
+/// An error if it has a job with this name that comes from another file.
+fn is_scheduled(home: &Path) -> Result<bool, Error> {
     let told = ask(&["print", &job()])?;
     if told.code != Some(0) && told.errors.contains("Could not find service") {
         return Ok(false);
     }
-    told.success().map(|_| true)
+    let output = told.success()?;
+    let output = String::from_utf8_lossy(&output);
+    let from = output
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("path = "));
+    let from = from.ok_or_else(|| {
+        let message = "launchctl gave an answer that Fleet does not understand";
+        Error::new(ErrorCode::Internal, message)
+    })?;
+    match places(home)
+        .iter()
+        .any(|ours| is_same(ours, Path::new(from)))
+    {
+        true => Ok(true),
+        false => Err(not_ours(from)),
+    }
+}
+
+pub fn scheduled(home: &Path) -> Result<Scheduled, Error> {
+    Ok(match is_scheduled(home)? {
+        true => Scheduled::Yes,
+        false => Scheduled::No,
+    })
 }
 
 pub fn schedule(home: &Path) -> Result<(), Error> {
@@ -130,8 +153,8 @@ pub fn schedule(home: &Path) -> Result<(), Error> {
 }
 
 /// One that is not there is fine.
-pub fn unschedule() -> Result<(), Error> {
-    if !is_scheduled()? {
+pub fn unschedule(home: &Path) -> Result<(), Error> {
+    if !is_scheduled(home)? {
         return Ok(());
     }
     crash::point("before launchd forgets the job");
@@ -139,7 +162,7 @@ pub fn unschedule() -> Result<(), Error> {
     crash::point("after launchd forgot the job");
     // It can answer before the job has ended, also with an error that says so.
     let end = Instant::now() + END;
-    while is_scheduled()? {
+    while is_scheduled(home)? {
         if Instant::now() > end {
             told.success()?;
             let message = "launchd does not end the measurement";

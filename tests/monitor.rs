@@ -14,15 +14,19 @@ use fleet::monitor::{Monitor, MonitorOutcome, MonitorRun, MonitorState};
 use tempfile::TempDir;
 
 /// Remembers in its own folder what it was given. `nobody` is a user without a session,
-/// and `refuses` makes the start fail.
+/// and `refuses` makes the start fail. After `leaves` it fails because the user logs out in
+/// the middle. `elsewhere` has the file of a job that something else made.
 const LAUNCHCTL: &str = r#"#!/bin/sh
 cd "$(dirname "$0")" || exit 9
 echo "$*" >>calls
 [ ! -e nobody ] || { echo "Could not find domain for user gui" >&2; exit 112; }
 case $1 in
-print) [ -e loaded ] || { echo "Could not find service in domain" >&2; exit 113; } ;;
+print) [ -e loaded ] || { echo "Could not find service in domain" >&2; exit 113; }
+    echo "gui/501/fleet-core.monitor = {"; printf '\tpath = '
+    cat elsewhere 2>/dev/null || echo "$HOME/Library/LaunchAgents/fleet-core.monitor.plist" ;;
 enable) ;;
-bootstrap) [ ! -e refuses ] || { echo "Bootstrap failed: 5" >&2; exit 5; }
+bootstrap) [ ! -e leaves ] || { : >nobody; echo "Could not find domain for" >&2; exit 112; }
+    [ ! -e refuses ] || { echo "Bootstrap failed: 5" >&2; exit 5; }
     [ ! -e loaded ] || exit 5
     [ -f "$3" ] && : >loaded ;;
 bootout) rm loaded; echo "Operation now in progress" >&2; exit 36 ;;
@@ -39,15 +43,21 @@ echo "$*" >>calls
 units=$HOME/.config/systemd/user
 link=$units/timers.target.wants/fleet-monitor.timer
 case $2 in
-show) if [ -e loaded ]; then echo ActiveState=active; else echo ActiveState=inactive; fi
-    if [ -L "$link" ]; then echo UnitFileState=enabled; else echo UnitFileState=; fi ;;
-daemon-reload) ;;
+show) case $3 in *FragmentPath)
+        if [ -e elsewhere ]; then echo "FragmentPath=$(cat elsewhere)"
+        elif [ -f "$units/$4" ]; then echo "FragmentPath=$units/$4"
+        else echo FragmentPath=; fi; exit ;; esac
+    case $3 in *UnitFileState) if [ -L "$link" ] || [ -e enabled ]; then echo UnitFileState=enabled
+        else echo UnitFileState=; fi; exit ;; esac
+    if [ -e loaded ] && [ "${4##*.}" = timer ]; then echo ActiveState=active
+    else echo ActiveState=inactive; fi ;;
+daemon-reload) rm -f enabled ;;
 enable) [ "$3 $4" = "--now fleet-monitor.timer" ] || exit 9
     [ -f "$units/fleet-monitor.service" ] && [ -f "$units/fleet-monitor.timer" ] || exit 1
     mkdir -p "${link%/*}"; ln -sf "$units/fleet-monitor.timer" "$link"
     [ ! -e refuses ] || { echo "Job failed" >&2; exit 1; }
     : >loaded ;;
-disable) rm "$link" ;;
+disable) [ -L "$link" ] || { echo "does not exist" >&2; exit 1; }; rm "$link" ;;
 stop) rm -f loaded ;;
 *) exit 9 ;;
 esac
@@ -251,6 +261,37 @@ fn a_file_that_fleet_did_not_make_stays_as_it_is() {
 }
 
 #[test]
+fn a_job_with_this_name_from_elsewhere_is_left_alone() {
+    let home = Home::new();
+    let elsewhere = home.path("system/elsewhere");
+    fs::write(&elsewhere, "/Library/Example/other").unwrap();
+    home.system("loaded");
+    assert_eq!(home.monitor(&[]).state, MonitorState::Foreign);
+    assert_eq!(home.fails(&["start"]), ErrorCode::NotManaged);
+    assert_eq!(home.fails(&["stop"]), ErrorCode::NotManaged);
+    assert!(home.is_loaded());
+    assert!(home.files().iter().all(|file| !file.exists()));
+}
+
+/// Two that use other state folders still have the same job.
+#[test]
+fn a_start_waits_for_another_one_of_this_user() {
+    use rustix::fs::{FlockOperation, flock};
+    let home = Home::new();
+    let folder = fs::File::open(home.path("")).unwrap();
+    flock(&folder, FlockOperation::LockExclusive).unwrap();
+    let program = Path::new(env!("CARGO_BIN_EXE_fleet"));
+    let mut start = home.command(program, &["start"]);
+    let mut start = start.env("FLEET_HOME", home.path("other")).spawn().unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    assert!(start.try_wait().unwrap().is_none());
+    assert!(home.is_clean());
+    drop(folder);
+    assert!(start.wait().unwrap().success());
+    assert!(home.is_loaded());
+}
+
+#[test]
 fn a_start_that_fails_leaves_nothing_behind() {
     let home = Home::new();
     home.system("refuses");
@@ -280,6 +321,29 @@ fn a_missing_part_is_repaired_or_removed() {
     }
 }
 
+/// systemd keeps what it knew about files until it reads them again.
+#[cfg(target_os = "linux")]
+#[test]
+fn files_that_somebody_deleted_do_not_block_a_start_or_a_stop() {
+    let link = ".config/systemd/user/timers.target.wants/fleet-monitor.timer";
+    for (action, knows) in [("start", true), ("stop", true), ("stop", false)] {
+        let home = Home::new();
+        home.monitor(&["start"]);
+        for file in home.files().into_iter().chain([home.path(link)]) {
+            fs::remove_file(file).unwrap();
+        }
+        if knows {
+            home.system("enabled");
+        }
+        assert_eq!(home.monitor(&[]).state, MonitorState::Incomplete);
+        let after = home.monitor(&[action]).state;
+        match action {
+            "start" => assert_eq!(after, MonitorState::On),
+            _ => assert!(after == MonitorState::Off && home.is_clean()),
+        }
+    }
+}
+
 /// `systemctl` has no other word for this than an error, so there the session itself
 /// has to be missing, and that is not something a script can stand for.
 #[cfg(target_os = "macos")]
@@ -290,6 +354,11 @@ fn without_a_login_it_does_not_start_but_can_be_removed() {
     assert_eq!(home.monitor(&[]).state, MonitorState::Off);
     assert_eq!(home.fails(&["start"]), ErrorCode::NotReachable);
     assert!(home.is_clean());
+
+    let home = Home::new();
+    home.system("leaves");
+    assert_eq!(home.fails(&["start"]), ErrorCode::NotReachable);
+    assert!(home.is_clean(), "the next login would start it");
 
     let home = Home::new();
     home.monitor(&["start"]);

@@ -2,19 +2,23 @@
 //! running and only if somebody asked for it. `launchd` or `systemd` starts
 //! `fleet monitor once`, which measures, stores and ends. `docs/monitor.md` has the rest.
 
+use std::cell::Cell;
 use std::fs;
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use rustix::fs::{AtFlags, RenameFlags, unlinkat};
+use rustix::fd::OwnedFd;
+use rustix::fs::{AtFlags, FlockOperation, RenameFlags, flock, unlinkat};
+use rustix::io::retry_on_intr;
+use rustix::time::{ClockId, clock_gettime};
 use serde::{Deserialize, Serialize};
 
 use crate::contract::Message;
 use crate::error::{Error, ErrorCode};
 use crate::model::{Attempt, Digest, Millis, Observation, Reading};
 use crate::status;
-use crate::store::{Lock, Store, dir};
+use crate::store::{Store, dir};
 
 #[cfg(any(target_os = "macos", test))]
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -35,8 +39,8 @@ const EVERY_S: u64 = 60;
 /// measurement adds nothing. Less than [`EVERY_S`], or every other one would be skipped.
 const RECENT_MS: Millis = 40_000;
 
-/// The clock went on for this long while the computer did not.
-const SLEPT_MS: Millis = 5_000;
+/// Shorter is only the time between reading two clocks.
+const SLEPT: Duration = Duration::from_secs(1);
 
 /// The answer to `fleet monitor`, `fleet monitor start` and `fleet monitor stop`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -173,6 +177,35 @@ fn place(path: &Path) -> Result<Place, Error> {
     })
 }
 
+/// Whether both paths are the same place, also if nothing is there any more.
+fn is_same(one: &Path, other: &Path) -> bool {
+    let real = |path: &Path| {
+        Some((
+            path.parent()?.canonicalize().ok()?,
+            path.file_name()?.to_owned(),
+        ))
+    };
+    one == other || real(one).is_some_and(|one| Some(one) == real(other))
+}
+
+/// The system knows a job with the name of Fleet, but from another file.
+fn not_ours(from: &str) -> Error {
+    let message = format!(
+        "the system already has something with this name from {from}, so Fleet leaves it alone"
+    );
+    Error::new(ErrorCode::NotManaged, message)
+}
+
+/// Whether the system starts it, now and after the next login.
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+enum Scheduled {
+    No,
+    /// Only one of the two.
+    Partly,
+    Yes,
+}
+
 /// What is there now.
 struct Found {
     state: MonitorState,
@@ -200,9 +233,9 @@ fn look(home: &Path) -> Result<Found, Error> {
             }
         }
     }
-    let (state, problem) = match scheduler::is_scheduled() {
-        Ok(true) if bodies.len() == paths.len() => (MonitorState::On, None),
-        Ok(false) if bodies.is_empty() => (MonitorState::Off, None),
+    let (state, problem) = match scheduler::scheduled(home) {
+        Ok(Scheduled::Yes) if bodies.len() == paths.len() => (MonitorState::On, None),
+        Ok(Scheduled::No) if bodies.is_empty() => (MonitorState::Off, None),
         Ok(_) => {
             let message = "a part of it is missing; 'fleet monitor start' repairs it, and \
                            'fleet monitor stop' removes the rest";
@@ -211,6 +244,7 @@ fn look(home: &Path) -> Result<Found, Error> {
         }
         // Without files the system has nothing to start at the next login either.
         Err(e) if bodies.is_empty() && is_absent(&e) => (MonitorState::Off, None),
+        Err(e) if e.code == ErrorCode::NotManaged => (MonitorState::Foreign, Some(e)),
         Err(e) => (MonitorState::Unknown, Some(e)),
     };
     Ok(Found {
@@ -257,9 +291,9 @@ pub fn state(
 
 /// Has the system measure this computer from now on. Again, it changes nothing, or
 /// repairs what is missing. If it fails, nothing of it stays behind.
-pub fn start(store: &Store, home: &Path, job: &Job) -> Result<(), Error> {
+pub fn start(home: &Path, job: &Job) -> Result<(), Error> {
     let bodies = scheduler::bodies(&job.command()?);
-    let _lock = lock(store)?;
+    let _lock = lock(home)?;
     let found = look(home)?;
     match (found.state, found.problem) {
         (MonitorState::On, _) if found.bodies == bodies => return Ok(()),
@@ -267,19 +301,18 @@ pub fn start(store: &Store, home: &Path, job: &Job) -> Result<(), Error> {
         _ => {}
     }
     // Before anything changes, because it also tells whether the system can do it at all.
-    scheduler::unschedule()?;
+    scheduler::unschedule(home)?;
     let started = write(home, &bodies)
         .and_then(|()| scheduler::schedule(home))
-        .and_then(|()| match scheduler::is_scheduled()? {
-            true => Ok(()),
-            false => {
+        .and_then(|()| match scheduler::scheduled(home)? {
+            Scheduled::Yes => Ok(()),
+            _ => {
                 let message = "the system accepted it, but does not start it";
                 Err(Error::new(ErrorCode::Internal, message))
             }
         });
     started.map_err(|e| {
-        let undone = scheduler::unschedule().and_then(|()| clear(home));
-        let rest = match undone {
+        let rest = match end(home) {
             Ok(()) => "this computer is not measured by itself now".to_owned(),
             Err(e) => format!("removing it again failed too: {e}"),
         };
@@ -288,22 +321,35 @@ pub fn start(store: &Store, home: &Path, job: &Job) -> Result<(), Error> {
 }
 
 /// Ends that, and removes what [`start`] made. What was measured stays.
-pub fn stop(store: &Store, home: &Path) -> Result<(), Error> {
-    let _lock = lock(store)?;
+pub fn stop(home: &Path) -> Result<(), Error> {
+    let _lock = lock(home)?;
     let found = look(home)?;
     match (found.state, found.problem) {
-        (MonitorState::Off, _) => return Ok(()),
-        (MonitorState::Foreign, Some(e)) => return Err(e),
-        // Nothing runs now, and without the files nothing starts later.
-        (MonitorState::Unknown, Some(e)) if is_absent(&e) => {}
-        (MonitorState::Unknown, Some(e)) => return Err(e),
-        _ => scheduler::unschedule()?,
+        (MonitorState::Off, _) => Ok(()),
+        (MonitorState::Foreign, Some(e)) => Err(e),
+        (MonitorState::Unknown, Some(e)) if !is_absent(&e) => Err(e),
+        _ => end(home),
     }
-    clear(home)
 }
 
-fn lock(store: &Store) -> Result<Lock, Error> {
-    store.lock("monitor")
+fn end(home: &Path) -> Result<(), Error> {
+    match scheduler::unschedule(home) {
+        // Nothing runs now, and without the files nothing starts later.
+        Err(e) if !is_absent(&e) => Err(e),
+        _ => clear(home),
+    }
+}
+
+/// Of the home folder, because each user has one such job, whatever the state folder is.
+fn lock(home: &Path) -> Result<OwnedFd, Error> {
+    let locked = dir::open_path(home).and_then(|folder| {
+        retry_on_intr(|| flock(&folder, FlockOperation::LockExclusive))?;
+        Ok(folder)
+    });
+    locked.map_err(|e| {
+        let message = format!("cannot lock {}: {e}", home.display());
+        Error::new(ErrorCode::Internal, message)
+    })
 }
 
 fn write(home: &Path, bodies: &[String]) -> Result<(), Error> {
@@ -341,8 +387,10 @@ fn clear(home: &Path) -> Result<(), Error> {
             remove(&path)?;
         }
     }
-    for link in scheduler::links(home) {
-        if link.is_symlink() {
+    for (link, file) in scheduler::links(home) {
+        let target = fs::read_link(&link).ok();
+        let target = target.and_then(|target| Some(link.parent()?.join(target)));
+        if target.is_some_and(|target| is_same(&target, &file)) {
             remove(&link)?;
         }
     }
@@ -382,12 +430,40 @@ fn last_attempt(known: &Observation) -> Option<Millis> {
         .max(last(&known.disk))
 }
 
+/// Tells how long the computer slept since this call. The clock that people set has no part
+/// in it.
+pub fn asleep() -> impl Fn() -> Duration {
+    // Both go on during sleep, and `Instant` does not.
+    #[cfg(target_os = "macos")]
+    const ALWAYS: ClockId = ClockId::Monotonic;
+    #[cfg(target_os = "linux")]
+    const ALWAYS: ClockId = ClockId::Boottime;
+    let always = || Duration::try_from(clock_gettime(ALWAYS)).unwrap_or_default();
+    let (awake, start) = (Instant::now(), always());
+    move || {
+        always()
+            .saturating_sub(start)
+            .saturating_sub(awake.elapsed())
+    }
+}
+
+/// Whether something measured this computer shortly before.
+fn is_recent(store: &Store, now: Millis) -> bool {
+    // A damaged file is replaced by the measurement.
+    let known = status::known(store, None).ok();
+    let last = known.as_ref().and_then(last_attempt);
+    // One from the future comes from before the clock was set back, and is no reason.
+    let age = last.and_then(|last| now.checked_sub(last));
+    age.is_some_and(|age| age < RECENT_MS)
+}
+
 /// One measurement of this computer, for the system to start. It leaves out what would
 /// only repeat another one, and what the computer slept through.
 pub fn once(
     store: &Store,
     measure: impl FnOnce() -> Attempt,
     clock: impl Fn() -> Millis,
+    asleep: impl Fn() -> Duration,
 ) -> Result<MonitorRun, Error> {
     let left_out = |outcome| {
         Ok(MonitorRun {
@@ -395,23 +471,26 @@ pub fn once(
             history_error: None,
         })
     };
-    // A damaged file is replaced by the measurement.
-    let last = status::known(store, None).ok();
-    let last = last.as_ref().and_then(last_attempt);
-    let before = clock();
-    // One from the future comes from before the clock was set back, and is no reason.
-    let age = last.and_then(|last| before.checked_sub(last));
-    if age.is_some_and(|age| age < RECENT_MS) {
+    if is_recent(store, clock()) {
         return left_out(MonitorOutcome::Recent);
     }
-    // On both systems this one stands still while the computer sleeps.
-    let awake = Instant::now();
     let attempt = measure();
-    let passed = Duration::from_millis(clock().saturating_sub(before));
-    if passed.saturating_sub(awake.elapsed()) > Duration::from_millis(SLEPT_MS) {
+    if asleep() > SLEPT {
         return left_out(MonitorOutcome::Slept);
     }
-    let stored = status::refresh(store, None, || attempt, clock)?;
+    // Again, under the lock: something else could measure at the same moment.
+    let is_repeated = Cell::new(false);
+    let still_right = || match is_recent(store, clock()) {
+        true => {
+            is_repeated.set(true);
+            Err(Error::new(ErrorCode::Busy, "something else measured it"))
+        }
+        false => Ok(()),
+    };
+    let stored = match status::refresh_if(store, None, || attempt, still_right, &clock) {
+        Err(_) if is_repeated.get() => return left_out(MonitorOutcome::Recent),
+        stored => stored?,
+    };
     Ok(MonitorRun {
         outcome: MonitorOutcome::Measured,
         history_error: stored.history_error,
@@ -438,13 +517,14 @@ mod tests {
     fn it_leaves_out_what_repeats_and_what_was_slept_through() {
         let scratch = tempfile::tempdir().unwrap();
         let store = Store::open(&scratch.path().join("fleet")).unwrap();
-        let now = Cell::new(1_000_000);
+        let (now, slept) = (Cell::new(1_000_000), Cell::new(0));
         let run = |takes: Millis| {
             let measure = || {
                 now.set(now.get() + takes);
                 attempt(now.get())
             };
-            once(&store, measure, || now.get()).unwrap().outcome
+            let asleep = || Duration::from_millis(slept.get());
+            once(&store, measure, || now.get(), asleep).unwrap().outcome
         };
         let last = || last_attempt(&status::known(&store, None).unwrap());
 
@@ -453,12 +533,37 @@ mod tests {
         now.set(1_001_000 + RECENT_MS - 1);
         assert_eq!(run(1000), MonitorOutcome::Recent);
         now.set(1_001_000 + RECENT_MS);
-        assert_eq!(run(3_600_000), MonitorOutcome::Slept);
+        slept.set(3_600_000);
+        assert_eq!(run(3_601_000), MonitorOutcome::Slept);
         assert_eq!(last(), Some(1_001_000), "nothing is stored about the sleep");
-        assert_eq!(run(1000), MonitorOutcome::Measured);
+        slept.set(0);
+        // Somebody set the clock ahead in the middle, and that is no sleep.
+        assert_eq!(run(3_600_000), MonitorOutcome::Measured);
         // The clock was set back.
         now.set(5000);
         assert_eq!(run(1000), MonitorOutcome::Measured);
+    }
+
+    #[test]
+    fn of_two_at_the_same_moment_only_one_is_stored() {
+        let scratch = tempfile::tempdir().unwrap();
+        let store = Store::open(&scratch.path().join("fleet")).unwrap();
+        let measure = || {
+            // An app was busy with its own measurement when this one started.
+            status::refresh(&store, None, || attempt(1000), || 1000).unwrap();
+            attempt(1500)
+        };
+        let run = once(&store, measure, || 1500, || Duration::ZERO).unwrap();
+        assert_eq!(run.outcome, MonitorOutcome::Recent);
+        let known = status::known(&store, None).unwrap();
+        assert_eq!(last_attempt(&known), Some(1000));
+    }
+
+    #[test]
+    fn a_computer_that_is_awake_did_not_sleep() {
+        let asleep = asleep();
+        std::thread::sleep(Duration::from_millis(20));
+        assert!(asleep() < SLEPT);
     }
 
     #[test]

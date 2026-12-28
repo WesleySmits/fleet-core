@@ -59,7 +59,6 @@ These only look, here or on another computer with `--target laptop`:
 | Command | Shows |
 |---|---|
 | [`fleet status --all --refresh`](docs/status.md) | How busy and full all your computers are |
-| [`fleet monitor start`](docs/monitor.md) | Measure this computer every minute, also while nothing of Fleet is open |
 | [`fleet worktrees --refresh`](docs/worktrees.md) | Which old Git worktrees can go, and why the others have to stay |
 | [`fleet disk --refresh`](docs/disk.md) | What takes the space, and what can be made again |
 | [`fleet projects --refresh`](docs/projects.md) | Your Git projects, and which have work that is not pushed |
@@ -67,6 +66,8 @@ These only look, here or on another computer with `--target laptop`:
 | [`fleet tools`](docs/tools.md) | Which development tools of your list are missing or outdated |
 | [`fleet inventory --target ID`](docs/inventory.md) | Whether the skills and instructions of a computer are as you want them |
 | [`fleet snapshots`](docs/snapshots.md) | The snapshots of Time Machine that take space |
+
+[`fleet monitor start`](docs/monitor.md) has the system measure this computer every minute, also while nothing of Fleet is open. `fleet monitor` shows whether it does, and `fleet monitor stop` ends it.
 
 Fleet looks for projects and their worktrees in `~/Projects`. [Name other folders](docs/configuration.md#projects) in `fleet.toml`.
 

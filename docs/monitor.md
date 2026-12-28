@@ -15,7 +15,7 @@ fleet monitor once [--json]
 
 ## Sleep, and when you are logged out
 
-It does not wake the computer or keep it awake. While the computer sleeps there are no measurements, so the history has a gap there, and Fleet never fills one with values that nobody measured. If the computer falls asleep during a measurement, nothing of that one is stored.
+It does not wake the computer or keep it awake. While the computer sleeps there are no measurements, so the history has a gap there, and Fleet never fills one with values that nobody measured. If the computer falls asleep during a measurement, nothing of that one is stored. Awake, two measurements can be a few seconds more than a minute apart, so now and then a minute of [the last hour](status.md) has none.
 
 It works for your user:
 
@@ -24,7 +24,7 @@ It works for your user:
 
 ## Other programs that measure
 
-An app that shows live values can go on with `fleet status --refresh`. If anything measured this computer less than 40 seconds ago, `fleet monitor once` leaves that measurement out, so nothing is measured twice.
+An app that shows live values can go on with `fleet status --refresh`. If anything measured this computer less than 40 seconds ago, `fleet monitor once` leaves that measurement out. It looks again just before it stores, so two at the same moment do not both count. A refresh that you or an app asks for is always stored.
 
 ## What it puts on the computer
 
@@ -35,11 +35,11 @@ An app that shows live values can go on with `fleet status --refresh`. If anythi
 
 macOS can show a message that a background item was added, and lists it in System Settings under Login Items. If you turn it off there, macOS does not start it, and Fleet cannot see that. The age of the last measurement shows it.
 
-The last line of each file has the digest of what is above it. `start` and `stop` only touch files for which that is right. If another program made one of them, or somebody changed it, they say `not-managed` and leave everything as it is.
+The last line of each file has the digest of what is above it. `start` and `stop` only touch files for which that is right. If another program made one of them, or somebody changed it, they say `not-managed` and leave everything as it is. The same goes for a job with one of these names that the system has from another file.
 
 The files have the full path of the program that you ran `start` with. An update by [the installer](verify.md) keeps that path. If you move the program, `fleet monitor` says that it is gone, and another `start` with the new one solves it. `FLEET_HOME` and `XDG_STATE_HOME` go along: what the system starts uses the same state folder.
 
-If a start fails, Fleet removes what it had made. If one was interrupted, the state is `incomplete`: `start` finishes it, and `stop` removes the rest. **Run `fleet monitor stop` before you delete the program.** What was measured stays.
+If a start fails, Fleet removes what it had made. If one was interrupted, the state is `incomplete`: `start` finishes it, and `stop` removes the rest. A temporary file whose name starts with `.tmp-` can stay in that folder, and nothing starts it. **Run `fleet monitor stop` before you delete the program.** What was measured stays.
 
 ## JSON
 

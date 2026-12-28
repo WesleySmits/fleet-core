@@ -24,9 +24,11 @@ pub fn run(mut args: lexopt::Parser) -> Result<Reply, Error> {
     match action.as_ref().map(|action| action.to_str()) {
         None => {}
         Some(Some("start")) => {
-            monitor::start(&Store::open(&root)?, &home()?, &job(&root)?)?;
+            // What the system starts has to be able to use it.
+            Store::open(&root)?;
+            monitor::start(&home()?, &job(&root)?)?;
         }
-        Some(Some("stop")) => monitor::stop(&Store::open(&root)?, &home()?)?,
+        Some(Some("stop")) => monitor::stop(&home()?)?,
         Some(Some("once")) => return once(&Store::open(&root)?),
         Some(_) => return Err(usage("expected 'fleet monitor [start|stop|once]'")),
     }
@@ -59,7 +61,7 @@ fn job(root: &std::path::Path) -> Result<Job, Error> {
 }
 
 fn once(store: &Store) -> Result<Reply, Error> {
-    let run = monitor::once(store, measure, clock)?;
+    let run = monitor::once(store, measure, clock, monitor::asleep())?;
     let mut text = match run.outcome {
         MonitorOutcome::Measured => "This computer was measured.\n",
         MonitorOutcome::Recent => "This computer was measured just before, so not again.\n",
