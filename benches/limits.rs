@@ -798,9 +798,11 @@ fn stored_day() -> Measured {
             };
             let own = serde_json::json!({"now_ms": now, "day": data(encode(&history).unwrap()),
                 "averages": data(encode(&Averages::empty(now)).unwrap())});
+            // All count, because the others have no pairing here that says something else.
+            let pairing = two.pairing().unwrap().id;
             let theirs = serde_json::json!({"schema": "fleet.their-history",
                 "version": {"major": 1, "minor": 0},
-                "data": {"instance": "a".repeat(32), "asked_ms": now, "read_ms": now, "own": own,
+                "data": {"pairing": pairing, "asked_ms": now, "read_ms": now, "own": own,
                     "error": null}});
             let path = format!("theirs/{file}.json");
             store.replace(&path, theirs.to_string().as_bytes()).unwrap();
