@@ -4,7 +4,7 @@ use std::path::Path;
 use fleet::error::Error;
 use fleet::measure::clock;
 use fleet::model::{Averages, DayHistory, Millis, Series, TargetId, Track};
-use fleet::status::{self, StatusHistory};
+use fleet::status::{self, FromThere, StatusHistory};
 use fleet::store::Store;
 
 use super::Reply;
@@ -28,7 +28,31 @@ pub fn reply(
     text += &block("Last hour", &known.hour, known.now_ms);
     text += &block("Last 24 hours", &known.day, known.now_ms);
     text += "An average is of the measurements that were made, not of all the time.\n";
+    if let (Some(name), Some(there)) = (name, &known.from_there) {
+        text += &from_there(name, there, known.now_ms);
+    }
     Reply::new(&known, text)
+}
+
+fn from_there(name: &TargetId, there: &FromThere, now: Millis) -> String {
+    let mut text = match (there.read_ms, there.since_ms) {
+        (Some(read), Some(_)) => {
+            let when = ago(now.checked_sub(read));
+            format!("This includes what {name} measured itself, as it told {when}.\n")
+        }
+        (Some(read), None) => {
+            let when = ago(now.checked_sub(read));
+            format!("{name} has no averages of its own, as it told {when}.\n")
+        }
+        (None, _) => String::new(),
+    };
+    if let Some(error) = &there.error {
+        let _ = writeln!(
+            text,
+            "What {name} measured itself since is unknown: {error}"
+        );
+    }
+    text
 }
 
 fn block(title: &str, series: &Series, now: Millis) -> String {

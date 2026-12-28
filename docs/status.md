@@ -115,6 +115,25 @@ An average is unknown for a step that was only measured by a Fleet that did not 
 
 If the clock was set back, the averages of the current step start again, because what was measured at a later time cannot be taken out of a sum.
 
+## What another computer measured itself
+
+A computer that is [measured by itself](monitor.md), or on which somebody runs `--refresh`, has a last day of its own. This computer asks for it along with a measurement, over the same connection, so what it missed while it could not reach the other one is filled in at the next `--refresh` that succeeds. There is nothing to turn on.
+
+`--all` and `--history --target` show both together. `--history` says so in a line of its own:
+
+```
+This includes what laptop measured itself, as it told 2 min ago.
+```
+
+- **It is asked at most once in 5 minutes.** The answer is always the whole last day with its averages, so nothing is lost in between, but what it measured since is not shown yet. Older than a day never comes.
+- **Nothing counts twice.** The answer is kept apart from what was measured from here, and the next one replaces it as a whole. When the other computer answers a `--refresh`, it does not add that measurement to its own history.
+- **A gap stays a gap.** If neither measured, such as while the other one slept, that part is empty.
+- **An average is of the measurements of both.** A quarter of an hour in which both measured has the measurements of both.
+- **The time is that of the clock there.** If the two clocks are more than a minute apart, the answer is refused, because it would end up at the wrong time.
+- **It belongs to one installation of Fleet.** After a new [pairing](pairing.md) with another one under the same name, nothing of the old one is shown.
+
+If the question fails, the measurement itself is stored and shown all the same. What was told before stays, and `--history` says since when nothing newer is known and why. A Fleet before 0.5.0 on the other computer does not know the question. `--all` does not mention any of this: it just has less in its history.
+
 ## When the stored file cannot be used
 
 - **Damaged:** `fleet status`, with or without `--target`, reports an error with exit code 3 and shows no numbers. `--refresh` replaces the file and says once that the old values are gone.
@@ -161,5 +180,9 @@ A `fleet.status-history` document, from `--history`, has:
   - `highest_at_ms`: the first moment of it, or `null` if there is none or nobody knows.
   - `sum`: all shares that count for the average, added up.
   - `count`: how many those are. If it is 0, the average is unknown.
+- `from_there`: what of all this [the other computer measured itself](#what-another-computer-measured-itself), or `null` for this computer and one that was not asked yet. Added in version 1.1 of the document, in Fleet 0.5.0.
+  - `read_ms`: when it told that last, on the clock of this computer, or `null` if it never did.
+  - `since_ms`: the first of its measurements that the averages know of, or `null` if there is none.
+  - `error`: why the last question gave nothing newer, or `null`.
 
 [Build a program on Fleet](client.md) says what each combination means. A document has room for 1 MiB. If a hundred computers have such long errors that they do not fit, every message is cut to 300 characters and ends with `…`.

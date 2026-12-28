@@ -161,6 +161,8 @@ If a computer is `null` at both, draw nothing. A step starts at `start_ms` plus 
 - **Gaps:** `highest` and `failed` together say the same as [in the table above](#show-the-last-day). But an empty minute in `hour` only means that no measurement is known. Before `since_ms`, or everywhere if that is `null`, Fleet kept no minutes yet. After it, an older Fleet can have measured too, or a refresh can have been interrupted. Then only `day` has the value.
 - **A step with a `highest` and a `count` of 0** was measured by an older Fleet or came too late to count, or the clock was set back. A period with such a step has an average of only the other measurements.
 
+**What the other computer measured itself** is already in `day` and `hour`, and in the `history` of `fleet.overview`. [`from_there`](status.md#what-another-computer-measured-itself) says how recent that part is. A Fleet before 0.5.0 leaves the field out: then only what was measured from here is there. If it has an `error`, a gap after `read_ms` can still be filled later, so do not say that nothing was measured then.
+
 If this gives a `fleet.error`, `fleet.overview` can still have the values and the day. With `unsupported-version`, a newer Fleet made the file. For what is damaged, one refresh starts it again.
 
 ## Ask again

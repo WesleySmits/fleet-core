@@ -15,8 +15,8 @@ use crate::error::{Error, ErrorCode};
 use crate::look::{Progress, Question, Seen};
 use crate::measure::about::boot;
 use crate::model::{
-    Attempt, Code, Desired, Enrolment, Millis, Observation, Paired, Reading, Route, TargetId,
-    fitting,
+    Attempt, Code, Desired, Enrolment, InstanceId, Millis, Observation, Paired, Reading, Route,
+    TargetId, fitting,
 };
 use crate::plan::{read_identity, target};
 use crate::ssh::{PATIENCE, talk};
@@ -194,15 +194,34 @@ pub fn refresh(
     let store = Store::open_existing(root)?.ok_or_else(|| unknown(id))?;
     let (paired, bytes) = known(&store, desired, id)?;
 
+    let mut theirs = None;
     let ask = || {
         // The moment before the question, on the clock of this computer. So a
         // value is never older than it seems, whatever the clock there says.
         let at = clock();
-        let answer = talk(route, limit, LEAVE, |connection| {
+        let (mut status, mut moments) = (None, None);
+        let told = talk(route, limit, LEAVE, |connection| {
             let (mut client, _) = Client::open(connection, connection, &paired)?;
-            client.observe()
+            status = Some(client.observe()?);
+            // It can have measured itself while nobody here asked.
+            let asked = clock();
+            if !status::wants_theirs(&store, id, asked) {
+                return Ok(None);
+            }
+            let answer = client.look(&Question::History, |_| ());
+            moments = Some((asked, clock()));
+            answer.map(Some)
         });
-        attempt(answer.map_err(|e| advise(id, e)), at)
+        let told = told.map_err(|e| advise(id, e));
+        let answer = match status {
+            // Whatever went wrong after it, there is a measurement.
+            Some(status) => {
+                theirs = moments.map(|moments| (told, moments));
+                Ok(status)
+            }
+            None => told.and(Err(Error::new(ErrorCode::InvalidMessage, "no measurement"))),
+        };
+        attempt(answer, at)
     };
     let still_paired = || {
         if store.read(&path(id))?.as_ref() == Some(&bytes) {
@@ -214,7 +233,28 @@ pub fn refresh(
         );
         Err(Error::new(ErrorCode::Busy, message))
     };
-    status::refresh_if(&store, Some(id), ask, still_paired, &clock)
+    let mut refreshed = status::refresh_if(&store, Some(id), ask, still_paired, &clock)?;
+    if let Some((answer, moments)) = theirs {
+        let answer = answer.and_then(|seen| match seen {
+            Some(Seen::History(own)) => Ok(*own),
+            _ => Err(Error::new(ErrorCode::InvalidMessage, "this is no history")),
+        });
+        let target = &paired.enrolment.target;
+        if let Err(e) = status::keep_theirs(&store, target, answer, moments, still_paired) {
+            let message = format!("what {id} measured itself could not be stored: {e}");
+            let error = Error::new(e.code, message);
+            refreshed.history_error = refreshed.history_error.or(Some(error));
+        }
+    }
+    Ok(refreshed)
+}
+
+/// The installation of Fleet that this computer is paired with under this name, if any.
+pub(crate) fn instance(store: &Store, id: &TargetId) -> Result<Option<InstanceId>, Error> {
+    let Some(bytes) = store.read(&path(id))? else {
+        return Ok(None);
+    };
+    Ok(Some(decode::<Paired>(&bytes)?.enrolment.target.instance))
 }
 
 /// Lets this target look at something, and stores nothing here. For a question that

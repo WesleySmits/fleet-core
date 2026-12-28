@@ -144,8 +144,8 @@ impl Message for Request {
     const SCHEMA: &'static str = "fleet.request";
     /// 1.1: `look`, and four about operations. 1.2: the question `tools`, and `take_over`
     /// and `remove` in a question, which can be about instructions too. 1.3: `same` in a
-    /// question. 1.4: the question `placed`.
-    const VERSION: Version = Version { major: 1, minor: 4 };
+    /// question. 1.4: the question `placed`. 1.5: the question `history`.
+    const VERSION: Version = Version { major: 1, minor: 5 };
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -185,8 +185,8 @@ impl Message for Reply {
     /// the answer `tools`, and `foreign`, the action `remove` and instructions in a plan
     /// and a report. 1.3: `kept` and `still_kept` in those. 1.4: `timers` in the answer
     /// `services`. 1.5: the answer `placed`. 1.6: `conflicted_files` in the answer
-    /// `projects`.
-    const VERSION: Version = Version { major: 1, minor: 6 };
+    /// `projects`. 1.7: the answer `history`.
+    const VERSION: Version = Version { major: 1, minor: 7 };
 }
 
 /// The texts come from the other side. Quote them before you show them.

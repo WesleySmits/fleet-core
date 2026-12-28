@@ -14,7 +14,7 @@ These are all the requests. None of them holds a command or an option, or says w
 | `pair` | `paired`: what this computer says about itself. Only if the other side knows the code of an open offer |
 | `authenticate` | `authenticated`: the other side proved that it is the paired controller |
 | `observe` | `status`: measures processor, memory and disk use, [like `fleet status --refresh`](status.md), but stores nothing. This takes about a second |
-| `look` | `seen`: the answer to one [question about this computer](readers.md), like the command with the same name gives. Before it any number of `progress` can come |
+| `look` | `seen`: the answer to one [question about this computer](readers.md), like the command with the same name gives. `history` has no such command: it gives [what this computer measured itself](status.md#what-another-computer-measured-itself). Before it any number of `progress` can come |
 | `inspect` | `run-report`: what [`fleet inspect`](apply.md) says about one run. It needs the whole ID |
 | `propose` | `plan-answer`: the answer of [`fleet plan`](plan.md) for one skill. The request holds what a configuration and lock file would say about it. The plan is stored here |
 | `propose-rollback` | `plan-answer`: the same for a plan that puts back what one run changed. Also stored here |
@@ -58,16 +58,16 @@ Only `objects` is followed by something else: the contents of the files in its `
 The documents follow [the contracts](contracts.md#json-documents). Requests are `fleet.request` and answers `fleet.reply`. This is a whole conversation, without the first five bytes of each message:
 
 ```json
-{"data":{"hello":{"program":"0.4.0","protocol":{"major":1,"minor":0},"session":{"nonce":"<64 digits>","pairing":"<32 digits>"}}},"schema":"fleet.request","version":{"major":1,"minor":4}}
-{"data":{"welcome":{"now_ms":1767225600000,"nonce":"<64 digits>","paired":{"proof":"<64 digits>","target":{"id":"laptop","instance":"<32 digits>"}},"platform":"macos-arm64","program":"0.4.0","protocol":{"major":1,"minor":0}}},"schema":"fleet.reply","version":{"major":1,"minor":6}}
-{"data":{"authenticate":{"proof":"<64 digits>"}},"schema":"fleet.request","version":{"major":1,"minor":4}}
-{"data":"authenticated","schema":"fleet.reply","version":{"major":1,"minor":6}}
-{"data":"observe","schema":"fleet.request","version":{"major":1,"minor":4}}
-{"data":{"status":{...}},"schema":"fleet.reply","version":{"major":1,"minor":6}}
-{"data":{"look":{"question":"computer"}},"schema":"fleet.request","version":{"major":1,"minor":4}}
-{"data":{"seen":{"computer":{...}}},"schema":"fleet.reply","version":{"major":1,"minor":6}}
-{"data":{"inspect":{"run":"65e814b7c0de4a5f9b1d2e3f40516273"}},"schema":"fleet.request","version":{"major":1,"minor":4}}
-{"data":{"run-report":{...}},"schema":"fleet.reply","version":{"major":1,"minor":6}}
+{"data":{"hello":{"program":"0.4.0","protocol":{"major":1,"minor":0},"session":{"nonce":"<64 digits>","pairing":"<32 digits>"}}},"schema":"fleet.request","version":{"major":1,"minor":5}}
+{"data":{"welcome":{"now_ms":1767225600000,"nonce":"<64 digits>","paired":{"proof":"<64 digits>","target":{"id":"laptop","instance":"<32 digits>"}},"platform":"macos-arm64","program":"0.4.0","protocol":{"major":1,"minor":0}}},"schema":"fleet.reply","version":{"major":1,"minor":7}}
+{"data":{"authenticate":{"proof":"<64 digits>"}},"schema":"fleet.request","version":{"major":1,"minor":5}}
+{"data":"authenticated","schema":"fleet.reply","version":{"major":1,"minor":7}}
+{"data":"observe","schema":"fleet.request","version":{"major":1,"minor":5}}
+{"data":{"status":{...}},"schema":"fleet.reply","version":{"major":1,"minor":7}}
+{"data":{"look":{"question":"computer"}},"schema":"fleet.request","version":{"major":1,"minor":5}}
+{"data":{"seen":{"computer":{...}}},"schema":"fleet.reply","version":{"major":1,"minor":7}}
+{"data":{"inspect":{"run":"65e814b7c0de4a5f9b1d2e3f40516273"}},"schema":"fleet.request","version":{"major":1,"minor":5}}
+{"data":{"run-report":{...}},"schema":"fleet.reply","version":{"major":1,"minor":7}}
 ```
 
 - All these digits are lowercase hexadecimal. [How the proofs are made](pairing.md#the-conversation).

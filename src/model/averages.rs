@@ -1,4 +1,4 @@
-use std::cmp::Reverse;
+use std::cmp::{Ordering, Reverse};
 
 use serde::{Deserialize, Serialize};
 
@@ -197,6 +197,17 @@ impl Averages {
 }
 
 impl Series {
+    /// Adds what is in `other`, which has the same steps and holds other measurements.
+    pub(crate) fn add_all(&mut self, other: &Self) {
+        debug_assert_eq!(self.start_ms, other.start_ms);
+        for (step, failed) in self.failed.iter_mut().enumerate() {
+            *failed |= other.failed[step];
+        }
+        for (track, other) in self.tracks_mut().into_iter().zip(other.tracks()) {
+            track.add_all(other);
+        }
+    }
+
     fn empty(step_ms: Millis, steps: usize, now: Millis) -> Self {
         let track = Track {
             highest: vec![None; steps],
@@ -290,6 +301,27 @@ impl Series {
 }
 
 impl Track {
+    fn add_all(&mut self, other: &Self) {
+        for step in 0..self.highest.len() {
+            let at = other.highest_at_ms[step];
+            match self.highest[step].cmp(&other.highest[step]) {
+                Ordering::Greater => {}
+                Ordering::Less => {
+                    self.highest[step] = other.highest[step];
+                    self.highest_at_ms[step] = at;
+                }
+                Ordering::Equal => {
+                    let known = [self.highest_at_ms[step], at];
+                    self.highest_at_ms[step] = known.into_iter().flatten().min();
+                }
+            }
+            if let Some(count) = self.count[step].checked_add(other.count[step]) {
+                self.count[step] = count;
+                self.sum[step] += other.sum[step];
+            }
+        }
+    }
+
     fn add(&mut self, step: usize, at: Millis, value: BasisPoints, is_new: bool) {
         let highest = self.highest[step];
         let is_earlier = self.highest_at_ms[step].is_none_or(|known| at < known);
