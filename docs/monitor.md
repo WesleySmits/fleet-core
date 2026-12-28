@@ -28,7 +28,7 @@ An app that shows live values can go on with `fleet status --refresh`. If anythi
 
 ## On your other computers
 
-A paired computer that asks this one for a measurement also gets [the last day that this one measured itself](status.md#what-another-computer-measured-itself). So its history has no gap for the time that it was off or could not reach this one.
+A paired computer that asks this one for a measurement also gets [the last day that this one measured itself](status.md#what-another-computer-measured-itself). So its history also gets what this one measured while the other was off or could not reach it.
 
 ## What it puts on the computer
 

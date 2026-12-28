@@ -239,12 +239,20 @@ fn look(root: &Path, who: Who) -> Found {
         return Found::refused(who, e);
     }
     let id = who.target.as_ref().filter(|_| !who.is_here);
-    let (values, history) = match Store::open_existing(root) {
-        Ok(Some(store)) => (status::known(&store, id), status::history(&store, id)),
-        Ok(None) => (Ok(Observation::NEVER), Ok(DayHistory::empty(0))),
+    let ((values, history), theirs) = match Store::open_existing(root) {
+        Ok(Some(store)) => {
+            let known = || (status::known(&store, id), status::history(&store, id));
+            match id {
+                Some(id) => {
+                    let (known, theirs) = status::beside_theirs(&store, id, known);
+                    (known, status::day_of(theirs))
+                }
+                None => (known(), None),
+            }
+        }
+        Ok(None) => ((Ok(Observation::NEVER), Ok(DayHistory::empty(0))), None),
         Err(e) => return Found::refused(who, e),
     };
-    let theirs = theirs(root, id);
     // Each is shown if it can be, whatever is wrong with the other.
     let (values, error) = apart(values);
     let (history, history_error) = apart(history);
@@ -257,10 +265,6 @@ fn look(root: &Path, who: Who) -> Found {
         theirs,
         history_error,
     }
-}
-
-fn theirs(root: &Path, id: Option<&TargetId>) -> Option<DayHistory> {
-    status::their_day(&Store::open_existing(root).ok()??, id?)
 }
 
 fn apart<T>(result: Result<T, Error>) -> (Option<T>, Option<Error>) {
@@ -328,14 +332,13 @@ fn ask(
     match asked {
         Ok(refreshed) => {
             let (values, lost) = refreshed.status.into_known();
-            let theirs = theirs(root, who.target.as_ref().filter(|_| !who.is_here));
             Found {
                 who,
                 error: None,
                 lost,
                 values,
                 history: refreshed.history,
-                theirs,
+                theirs: refreshed.theirs,
                 history_error: refreshed.history_error,
             }
         }

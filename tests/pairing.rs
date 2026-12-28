@@ -726,7 +726,18 @@ fn a_computer_that_stays_silent_is_left_alone_after_a_while() {
     let started = Instant::now();
     // Measuring takes a second.
     let limit = Duration::from_secs(3);
-    assert!(!two.refresh_within(limit).unwrap().has_failure());
+    let measured = || status::stored(&two.desk.store(), Some(&id()), clock).unwrap();
+    let before = measured_at(&measured());
+    thread::scope(|scope| {
+        let refresh = scope.spawn(|| two.refresh_within(limit).unwrap());
+        // And nobody has to wait for the rest to see it.
+        while measured_at(&measured()) == before {
+            assert!(!refresh.is_finished());
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(!refresh.is_finished());
+        assert!(!refresh.join().unwrap().has_failure());
+    });
     let now = shown().from_there.unwrap();
     assert_eq!(now.read_ms, there.read_ms);
     within(Ok(now.error.unwrap()), started);

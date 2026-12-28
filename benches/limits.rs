@@ -40,7 +40,8 @@ use fleet::error::{Error, ErrorCode};
 use fleet::inspect::{Now, RunReport};
 use fleet::measure::clock;
 use fleet::model::{
-    Attempt, BasisPoints, DayHistory, Digest, Millis, Observation, Plan, RunId, RunState, Usage,
+    Attempt, Averages, BasisPoints, DayHistory, Digest, Millis, Observation, Plan, RunId, RunState,
+    Usage,
 };
 use fleet::overview::{Computer, Overview};
 use fleet::plan::{Answer, Outcome};
@@ -789,6 +790,21 @@ fn stored_day() -> Measured {
             }
         };
         let (known, history) = invented(number, now);
+        if name.is_some() {
+            // The same day again, so the answer does not change.
+            let data = |bytes: Vec<u8>| {
+                let document: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+                document["data"].clone()
+            };
+            let own = serde_json::json!({"now_ms": now, "day": data(encode(&history).unwrap()),
+                "averages": data(encode(&Averages::empty(now)).unwrap())});
+            let theirs = serde_json::json!({"schema": "fleet.their-history",
+                "version": {"major": 1, "minor": 0},
+                "data": {"instance": "a".repeat(32), "asked_ms": now, "read_ms": now, "own": own,
+                    "error": null}});
+            let path = format!("theirs/{file}.json");
+            store.replace(&path, theirs.to_string().as_bytes()).unwrap();
+        }
         for (folder, bytes) in [("status", encode(&known)), ("history", encode(&history))] {
             let path = format!("{folder}/{file}.json");
             store.replace(&path, &bytes.unwrap()).unwrap();

@@ -117,7 +117,7 @@ If the clock was set back, the averages of the current step start again, because
 
 ## What another computer measured itself
 
-A computer that is [measured by itself](monitor.md), or on which somebody runs `--refresh`, has a last day of its own. This computer asks for it along with a measurement, over the same connection, so what it missed while it could not reach the other one is filled in at the next `--refresh` that succeeds. There is nothing to turn on.
+A computer that is [measured by itself](monitor.md), or on which somebody runs `--refresh`, has a last day of its own. This computer asks for it along with a measurement, over the same connection, so it can fill in what it missed while it could not reach the other one. There is nothing to turn on.
 
 `--all` and `--history --target` show both together. `--history` says so in a line of its own:
 
@@ -125,14 +125,14 @@ A computer that is [measured by itself](monitor.md), or on which somebody runs `
 This includes what laptop measured itself, as it told 2 min ago.
 ```
 
-- **It is asked at most once in 5 minutes.** The answer is always the whole last day with its averages, so nothing is lost in between, but what it measured since is not shown yet. Older than a day never comes.
+- **It is asked at most once in 5 minutes.** The answer is always the whole last day with its averages, so nothing is lost in between, but what it measured since is not shown yet. If the two find each other again within those 5 minutes, the gap stays until a `--refresh` after them. Nothing older than a day comes.
 - **Nothing counts twice.** The answer is kept apart from what was measured from here, and the next one replaces it as a whole. When the other computer answers a `--refresh`, it does not add that measurement to its own history.
 - **A gap stays a gap.** If neither measured, such as while the other one slept, that part is empty.
 - **An average is of the measurements of both.** A quarter of an hour in which both measured has the measurements of both.
-- **The time is that of the clock there.** If the two clocks are more than a minute apart, the answer is refused, because it would end up at the wrong time.
+- **The time is that of the clock there.** If the two clocks are more than a minute apart, the answer is refused, because it would end up at the wrong time. With less, a moment can be up to a minute later than the clock here.
 - **It belongs to one installation of Fleet.** After a new [pairing](pairing.md) with another one under the same name, nothing of the old one is shown.
 
-If the question fails, the measurement itself is stored and shown all the same. What was told before stays, and `--history` says since when nothing newer is known and why. A Fleet before 0.5.0 on the other computer does not know the question. `--all` does not mention any of this: it just has less in its history.
+The measurement itself is stored before this question, so whatever goes wrong with it changes nothing about that. What was told before stays, and `--history` says why there is nothing newer. A Fleet before 0.5.0 on the other computer does not know the question. `--all` does not mention that: it just has less in its history. Only if the answer came and could not be stored safely, that is its `history_error`.
 
 ## When the stored file cannot be used
 

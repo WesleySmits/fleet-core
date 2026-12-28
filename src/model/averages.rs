@@ -118,9 +118,15 @@ impl Averages {
     /// averages start again. If nothing from before `now` is remembered any more, all of
     /// the current minute counts again, or an attempt that was just made would not.
     pub fn moved_to(&self, now: Millis) -> Self {
+        self.moved(now, now)
+    }
+
+    /// The same if the clock that these come from can be ahead: what was measured until
+    /// `until` is not from the future.
+    fn moved(&self, now: Millis, until: Millis) -> Self {
         let (mut day, mut hour) = (self.day.moved_to(now), self.hour.moved_to(now));
         let newest = self.latest.last().map(|(at, _)| *at).max(self.settled_ms);
-        if newest > Some(now) {
+        if newest > Some(until) {
             day.forget_after(now);
             hour.forget_after(now);
         }
@@ -136,6 +142,16 @@ impl Averages {
             latest: latest.copied().collect(),
             settled_ms,
         }
+    }
+
+    /// Only what is of the day until `now`, for another computer.
+    pub(crate) fn of_the_day(&self, now: Millis) -> Self {
+        let mut moved = self.moved_to(now);
+        let start = moved.day.start_ms;
+        moved.latest.retain(|(at, _)| *at >= start);
+        moved.settled_ms = moved.settled_ms.filter(|settled| *settled >= start);
+        moved.since_ms = moved.since_ms.map(|since| since.max(start));
+        moved
     }
 
     /// Moves to `now` and adds an attempt to the steps of its own time. Like a
@@ -178,8 +194,18 @@ impl Averages {
     /// highest value that `day` knows. If an older Fleet measured it, its moment is
     /// unknown.
     pub fn shown(&self, day: &DayHistory, now: Millis) -> (Option<Millis>, Series, Series) {
+        self.shown_until(day, now, now)
+    }
+
+    /// The same for what comes from a clock that can be ahead, until `until`.
+    pub(crate) fn shown_until(
+        &self,
+        day: &DayHistory,
+        now: Millis,
+        until: Millis,
+    ) -> (Option<Millis>, Series, Series) {
         let mut shown = match self.belongs_to(day, now) {
-            true => self.moved_to(now),
+            true => self.moved(now, until),
             false => Self::empty(now),
         };
         let day = day.moved_to(now);
@@ -197,6 +223,12 @@ impl Averages {
 }
 
 impl Series {
+    /// Whether nobody even tried to measure in it.
+    pub(crate) fn is_empty(&self) -> bool {
+        let mut highest = self.tracks().into_iter().flat_map(|track| &track.highest);
+        highest.all(Option::is_none) && !self.failed.contains(&true)
+    }
+
     /// Adds what is in `other`, which has the same steps and holds other measurements.
     pub(crate) fn add_all(&mut self, other: &Self) {
         debug_assert_eq!(self.start_ms, other.start_ms);

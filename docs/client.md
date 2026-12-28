@@ -144,7 +144,7 @@ Each computer in `fleet.overview` also has a `history`: [96 steps of 15 minutes]
 | `history` | `history_error` | Meaning |
 |---|---|---|
 | a day | `null` | All is well. Only if there is an `error`, the history can lack this measurement, also when the value is shown |
-| a day | an error | It is shown, but it was damaged and starts again, or it did not get this measurement or can still lose it. Or that is so for [the averages](#show-averages-peaks-and-the-last-hour) and the day itself is right. The message says which |
+| a day | an error | It is shown, but it was damaged and starts again, or it did not get this measurement or can still lose it. Or [what the computer measured itself](status.md#what-another-computer-measured-itself) could not be stored safely. Or that is so for [the averages](#show-averages-peaks-and-the-last-hour) and the day itself is right. The message says which |
 | `null` | an error | It cannot be used |
 | `null` | `null` | Nothing can be told about this computer, and `error` says why |
 
@@ -161,7 +161,7 @@ If a computer is `null` at both, draw nothing. A step starts at `start_ms` plus 
 - **Gaps:** `highest` and `failed` together say the same as [in the table above](#show-the-last-day). But an empty minute in `hour` only means that no measurement is known. Before `since_ms`, or everywhere if that is `null`, Fleet kept no minutes yet. After it, an older Fleet can have measured too, or a refresh can have been interrupted. Then only `day` has the value.
 - **A step with a `highest` and a `count` of 0** was measured by an older Fleet or came too late to count, or the clock was set back. A period with such a step has an average of only the other measurements.
 
-**What the other computer measured itself** is already in `day` and `hour`, and in the `history` of `fleet.overview`. [`from_there`](status.md#what-another-computer-measured-itself) says how recent that part is. A Fleet before 0.5.0 leaves the field out: then only what was measured from here is there. If it has an `error`, a gap after `read_ms` can still be filled later, so do not say that nothing was measured then.
+**What the other computer measured itself** is already in `day` and `hour`, and in the `history` of `fleet.overview`. [`from_there`](status.md#what-another-computer-measured-itself) says how recent that part is. A Fleet before 0.5.0 leaves the field out: then only what was measured from here is there. **A gap after `read_ms` can still be filled later**, with or without an `error`, so do not say that nobody measured then. That is also so while the computer cannot be reached: the reason is then with the measurement, and `error` can be `null`.
 
 If this gives a `fleet.error`, `fleet.overview` can still have the values and the day. With `unsupported-version`, a newer Fleet made the file. For what is damaged, one refresh starts it again.
 

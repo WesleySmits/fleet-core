@@ -47,10 +47,7 @@ fn from_there(name: &TargetId, there: &FromThere, now: Millis) -> String {
         (None, _) => String::new(),
     };
     if let Some(error) = &there.error {
-        let _ = writeln!(
-            text,
-            "What {name} measured itself since is unknown: {error}"
-        );
+        let _ = writeln!(text, "What else {name} measured itself is unknown: {error}");
     }
     text
 }

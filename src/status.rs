@@ -13,8 +13,8 @@ use crate::model::{
 use crate::store::{Lock, Store};
 
 pub use theirs::{FromThere, OwnHistory};
-use theirs::{Theirs, theirs, theirs_file};
-pub(crate) use theirs::{keep_theirs, own, their_day, wants_theirs};
+use theirs::{Theirs, theirs_file};
+pub(crate) use theirs::{beside_theirs, day_from, day_of, keep_theirs, own, wants_theirs};
 
 /// Where the values of this computer are, or those of another one. That has a
 /// folder of its own, because a target can have any name.
@@ -103,9 +103,11 @@ impl StatusHistory {
     fn add(&mut self, theirs: Theirs) {
         let mut since_ms = None;
         if let Some(own) = &theirs.own {
-            let (since, day, hour) = own.averages.shown(&own.day, self.now_ms);
+            let (since, day, hour) = own.shown(self.now_ms);
             self.day.add_all(&day);
             self.hour.add_all(&hour);
+            // By now all of it can be too old.
+            let since = since.filter(|_| !day.is_empty());
             self.since_ms = self.since_ms.into_iter().chain(since).min();
             since_ms = since;
         }
@@ -213,21 +215,24 @@ pub fn detailed(
     target: Option<&TargetId>,
     clock: impl FnOnce() -> Millis,
 ) -> Result<StatusHistory, Error> {
-    let (averages, day) = both(store, target)?;
-    let theirs = target.map(|id| theirs(store, id));
+    let (known, theirs) = match target {
+        Some(id) => beside_theirs(store, id, || both(store, target)),
+        None => (both(store, target), Ok(None)),
+    };
+    let (averages, day) = known?;
     let now_ms = clock();
     let averages = averages.unwrap_or_else(|| Averages::empty(now_ms));
     let mut history = StatusHistory::new(&averages, &day, now_ms);
     match theirs {
-        Some(Ok(Some(theirs))) => history.add(theirs),
-        Some(Err(e)) => {
+        Ok(Some(theirs)) => history.add(theirs),
+        Err(e) => {
             history.from_there = Some(FromThere {
                 read_ms: None,
                 since_ms: None,
                 error: Some(e),
             });
         }
-        Some(Ok(None)) | None => {}
+        Ok(None) => {}
     }
     Ok(history)
 }
@@ -317,6 +322,7 @@ fn shared(store: &Store, now: Millis) -> Option<Refreshed> {
     is_recent(&known, now).then(|| Refreshed {
         status: Status::new(known, None, now),
         history: Some(history),
+        theirs: None,
         history_error: None,
         is_done: true,
     })
@@ -328,6 +334,8 @@ pub struct Refreshed {
     pub status: Status,
     /// The history as it is stored now. `None` if it cannot be used.
     pub history: Option<DayHistory>,
+    /// What another computer measured itself, as it told last.
+    pub(crate) theirs: Option<DayHistory>,
     /// Why there is no history, why it lacks this attempt or can still lose it, or
     /// why it started again. If nothing is wrong with it, the same about its averages.
     /// The values are stored and right all the same.
@@ -396,6 +404,7 @@ pub(crate) fn refresh_if(
         is_done,
         status: Status::new(known, lost, now),
         history,
+        theirs: None,
         history_error,
     })
 }
