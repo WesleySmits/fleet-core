@@ -125,12 +125,12 @@ A computer that is [measured by itself](monitor.md), or on which somebody runs `
 This includes what laptop measured itself, as it told 2 min ago.
 ```
 
-- **It is asked at most once in 5 minutes.** The answer is always the whole last day with its averages, so nothing is lost in between, but what it measured since is not shown yet. If the two find each other again within those 5 minutes, the gap stays until a `--refresh` after them. Nothing older than a day comes.
+- **It is asked at most once in 5 minutes,** also if several refreshes run at the same time or the answer did not come. The answer is always the whole last day with its averages, so nothing is lost in between, but what it measured since is not shown yet. If the two find each other again within those 5 minutes, the gap stays until a `--refresh` after them. Nothing older than a day comes.
 - **Nothing counts twice.** The answer is kept apart from what was measured from here, and the next one replaces it as a whole. When the other computer answers a `--refresh`, it does not add that measurement to its own history.
 - **A gap stays a gap.** If neither measured, such as while the other one slept, that part is empty.
 - **An average is of the measurements of both.** A quarter of an hour in which both measured has the measurements of both.
 - **The time is that of the clock there.** If the two clocks are more than a minute apart, the answer is refused, because it would end up at the wrong time. With less, a moment can be up to a minute later than the clock here.
-- **It belongs to one installation of Fleet.** After a new [pairing](pairing.md) with another one under the same name, nothing of the old one is shown.
+- **It belongs to one [pairing](pairing.md).** After a new one under the same name, nothing of the old one is shown.
 
 The measurement itself is stored before this question, so whatever goes wrong with it changes nothing about that. What was told before stays, and `--history` says why there is nothing newer. A Fleet before 0.5.0 on the other computer does not know the question. `--all` does not mention that: it just has less in its history. Only if the answer came and could not be stored safely, that is its `history_error`.
 
@@ -182,7 +182,7 @@ A `fleet.status-history` document, from `--history`, has:
   - `count`: how many those are. If it is 0, the average is unknown.
 - `from_there`: what of all this [the other computer measured itself](#what-another-computer-measured-itself), or `null` for this computer and one that was not asked yet. Added in version 1.1 of the document, in Fleet 0.5.0.
   - `read_ms`: when it told that last, on the clock of this computer, or `null` if it never did.
-  - `since_ms`: the first of its measurements that the averages know of, or `null` if there is none.
-  - `error`: why the last question gave nothing newer, or `null`.
+  - `since_ms`: the first of its measurements that the averages know of, or the start of the last day if that one was earlier. `null` if there is none.
+  - `error`: why the last question gave nothing newer, or `null`. While the first question is still under way, or if it was interrupted, `read_ms` is `null` too.
 
 [Build a program on Fleet](client.md) says what each combination means. A document has room for 1 MiB. If a hundred computers have such long errors that they do not fit, every message is cut to 300 characters and ends with `…`.

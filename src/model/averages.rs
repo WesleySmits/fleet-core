@@ -135,8 +135,9 @@ impl Averages {
             settled => settled,
         };
         let latest = self.latest.iter().filter(|(at, _)| *at <= now);
+        let since_ms = self.since_ms.filter(|since| *since <= until);
         Self {
-            since_ms: self.since_ms.filter(|since| *since <= now),
+            since_ms: since_ms.map(|since| since.min(now)),
             day,
             hour,
             latest: latest.copied().collect(),

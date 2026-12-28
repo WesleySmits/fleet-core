@@ -9,7 +9,7 @@ use super::{both, is_damage, load, lock, usable};
 use crate::contract::{self, Message};
 use crate::error::{Error, ErrorCode};
 use crate::look::Here;
-use crate::model::{Averages, DayHistory, InstanceId, Millis, Series, Target, TargetId};
+use crate::model::{Averages, DayHistory, Millis, PairingId, Series, TargetId};
 use crate::store::Store;
 
 /// What another computer measured itself, as it told the last time. It stays apart from
@@ -61,10 +61,10 @@ impl OwnHistory {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Theirs {
-    /// The installation of Fleet that it came from. An older Fleet that pairs again under
-    /// the same name does not know that there is something to forget.
-    instance: InstanceId,
-    /// The last time that it was asked.
+    /// The pairing that it came over. An older Fleet that pairs again under the same name
+    /// does not know that there is something to forget.
+    pairing: PairingId,
+    /// The last time that it was asked, also if there is no answer yet.
     asked_ms: Millis,
     /// When it told `own`.
     pub(super) read_ms: Option<Millis>,
@@ -85,15 +85,15 @@ const ASK_AGAIN_MS: Millis = 5 * 60 * 1000;
 /// was measured there would end up at the wrong time here.
 const CLOCKS_APART_MS: Millis = 60 * 1000;
 
-/// What `known` reads about this computer from here, and what it told itself. Both are of the
-/// same installation, also if somebody pairs with another one under this name in between.
+/// What `known` reads about this computer from here, and what it told itself. Both came
+/// over the same pairing, also if somebody pairs again under this name in between.
 pub(crate) fn beside_theirs<T>(
     store: &Store,
     target: &TargetId,
     known: impl FnOnce() -> T,
 ) -> (T, Result<Option<Theirs>, Error>) {
     beside(store, target, known, || {
-        crate::remote::instance(store, target)
+        crate::remote::pairing(store, target)
     })
 }
 
@@ -101,11 +101,11 @@ fn beside<T>(
     store: &Store,
     target: &TargetId,
     known: impl FnOnce() -> T,
-    paired: impl FnOnce() -> Result<Option<InstanceId>, Error>,
+    paired: impl FnOnce() -> Result<Option<PairingId>, Error>,
 ) -> (T, Result<Option<Theirs>, Error>) {
-    // In this order. Whatever this one told was stored after all of an earlier installation
-    // was forgotten. So `known` can only be of this one or of a later one, and then the
-    // pairing is no longer that of this one.
+    // In this order. Whatever this one told was stored after all of an earlier pairing was
+    // forgotten. So `known` can only be of this pairing or of a later one, and then this one
+    // is no longer there. Each has an ID of its own, also with the same computer.
     let theirs = load::<Theirs>(store, &theirs_file(target));
     let known = known();
     let theirs = theirs.and_then(|theirs| {
@@ -114,7 +114,7 @@ fn beside<T>(
         };
         // After the pairing has ended, what is known of that computer can still be shown.
         let paired = paired()?;
-        let is_same = paired.is_none_or(|paired| paired == theirs.instance);
+        let is_same = paired.is_none_or(|paired| paired == theirs.pairing);
         Ok(is_same.then_some(theirs))
     });
     (known, theirs)
@@ -124,31 +124,55 @@ fn theirs(store: &Store, target: &TargetId) -> Result<Option<Theirs>, Error> {
     beside_theirs(store, target, || ()).1
 }
 
-/// Whether it is time to ask this computer for what it measured itself.
-pub(crate) fn wants_theirs(store: &Store, target: &TargetId, now: Millis) -> bool {
-    match theirs(store, target) {
-        // One from the future comes from before the clock was set back.
-        Ok(Some(theirs)) => now
-            .checked_sub(theirs.asked_ms)
-            .is_none_or(|age| age >= ASK_AGAIN_MS),
-        Ok(None) => true,
-        Err(e) => is_damage(e.code),
+/// Whether it is time to ask this computer for what it measured itself, and if so since when
+/// it is being asked. That is stored first, so nobody else asks as well.
+pub(crate) fn ask_theirs(
+    store: &Store,
+    (id, pairing): (&TargetId, &PairingId),
+    still_right: impl FnOnce() -> Result<(), Error>,
+    clock: impl FnOnce() -> Millis,
+) -> Result<Option<Millis>, Error> {
+    let _lock = lock(store, Some(id))?;
+    still_right()?;
+    let before = match theirs(store, id) {
+        // It is of a newer Fleet, or cannot be read now.
+        Err(e) if !is_damage(e.code) => return Ok(None),
+        before => before.ok().flatten(),
+    };
+    let now = clock();
+    // One from the future comes from before the clock was set back.
+    let age = before.as_ref().map(|it| now.checked_sub(it.asked_ms));
+    if age.flatten().is_some_and(|age| age < ASK_AGAIN_MS) {
+        return Ok(None);
     }
+    let mut asked = before.unwrap_or_else(|| Theirs {
+        pairing: pairing.clone(),
+        asked_ms: now,
+        read_ms: None,
+        own: None,
+        error: None,
+    });
+    asked.asked_ms = now;
+    store.replace(&theirs_file(id), &contract::encode(&asked)?)?;
+    Ok(Some(now))
 }
 
-/// Stores what this computer answered between two moments on the clock here. What it told
-/// before stays if there is no answer now, or an older one.
+/// Stores what this computer answered to the question of `asked_ms`. What it told before
+/// stays if there is no answer.
 pub(crate) fn keep_theirs(
     store: &Store,
-    target: &Target,
+    id: &TargetId,
     answer: Result<OwnHistory, Error>,
     (asked_ms, answered_ms): (Millis, Millis),
     still_right: impl FnOnce() -> Result<(), Error>,
-    clock: impl FnOnce() -> Millis,
 ) -> Result<(), Error> {
-    let _lock = lock(store, Some(&target.id))?;
+    let _lock = lock(store, Some(id))?;
     still_right()?;
-    let (before, _) = usable(theirs(store, &target.id))?;
+    let (asked, _) = usable(theirs(store, id))?;
+    // Somebody asked again since, because the clock was set back or this took so long.
+    let Some(mut theirs) = asked.filter(|asked| asked.asked_ms == asked_ms) else {
+        return Ok(());
+    };
     let answer = answer.and_then(|own| {
         let earliest = asked_ms.saturating_sub(CLOCKS_APART_MS);
         let latest = answered_ms.saturating_add(CLOCKS_APART_MS);
@@ -156,45 +180,19 @@ pub(crate) fn keep_theirs(
             return Ok(own);
         }
         let message = format!(
-            "the clock of {} differs too much from the one of this computer, so what it measured \
-             itself has no place in the history here",
-            target.id
+            "the clock of {id} differs too much from the one of this computer, so what it \
+             measured itself has no place in the history here"
         );
         Err(Error::new(ErrorCode::InvalidValue, message))
     });
-    // Somebody else asked at the same time and was done first. The clock there tells which
-    // answer is newer. A moment from the future is one from before the clock was set back.
-    let meanwhile = asked_ms..=clock();
-    let at_the_same_time = before.as_ref().filter(|before| {
-        meanwhile.contains(&before.asked_ms)
-            || before.read_ms.is_some_and(|read| meanwhile.contains(&read))
-    });
-    if let Some(before) = at_the_same_time {
-        let is_newer = |own: &OwnHistory| {
-            let known = before.own.as_ref();
-            known.is_none_or(|known| known.now_ms < own.now_ms)
-        };
-        if !answer.as_ref().is_ok_and(is_newer) {
-            return Ok(());
-        }
-    }
-    let mut theirs = Theirs {
-        instance: target.instance.clone(),
-        asked_ms,
-        read_ms: None,
-        own: None,
-        error: None,
-    };
     match answer {
-        Ok(own) => (theirs.read_ms, theirs.own) = (Some(answered_ms), Some(own)),
-        Err(e) => {
-            theirs.error = Some(e);
-            if let Some(before) = before {
-                (theirs.read_ms, theirs.own) = (before.read_ms, before.own);
-            }
+        Ok(own) => {
+            (theirs.read_ms, theirs.own) = (Some(answered_ms), Some(own));
+            theirs.error = None;
         }
+        Err(e) => theirs.error = Some(e),
     }
-    store.replace(&theirs_file(&target.id), &contract::encode(&theirs)?)
+    store.replace(&theirs_file(id), &contract::encode(&theirs)?)
 }
 
 /// The day that this computer told about itself. It can only add something to the one here,
@@ -203,12 +201,10 @@ pub(crate) fn day_of(theirs: Result<Option<Theirs>, Error>) -> Option<DayHistory
     Some(theirs.ok()??.own?.day)
 }
 
-/// The same as it is stored, if it is of this installation.
-pub(crate) fn day_from(store: &Store, target: &Target) -> Option<DayHistory> {
-    let theirs = load::<Theirs>(store, &theirs_file(&target.id)).ok()?;
-    day_of(Ok(
-        theirs.filter(|theirs| theirs.instance == target.instance)
-    ))
+/// The same as it is stored, if it came over this pairing.
+pub(crate) fn day_from(store: &Store, id: &TargetId, pairing: &PairingId) -> Option<DayHistory> {
+    let theirs = load::<Theirs>(store, &theirs_file(id)).ok()?;
+    day_of(Ok(theirs.filter(|theirs| theirs.pairing == *pairing)))
 }
 
 /// What the answer to `fleet status --history` has from another computer itself.
@@ -244,11 +240,16 @@ mod tests {
         }
     }
 
-    fn laptop(instance: char) -> Target {
-        Target {
-            id: "laptop".parse().unwrap(),
-            instance: instance.to_string().repeat(32).parse().unwrap(),
-        }
+    fn laptop() -> TargetId {
+        "laptop".parse().unwrap()
+    }
+
+    fn pairing(which: char) -> PairingId {
+        which.to_string().repeat(32).parse().unwrap()
+    }
+
+    fn day_there(store: &Store) -> Option<DayHistory> {
+        day_from(store, &laptop(), &pairing('a'))
     }
 
     /// Two state folders: that of the controller and that of `laptop`.
@@ -275,7 +276,7 @@ mod tests {
         }
 
         fn measure_here(&self, attempt: Attempt) {
-            let id = laptop('a').id;
+            let id = laptop();
             let at = attempt.at_ms;
             refresh(&self.here, Some(&id), || attempt, || at).unwrap();
         }
@@ -286,19 +287,27 @@ mod tests {
         }
 
         fn keep(&self, answer: Result<OwnHistory, Error>, now: Millis) {
-            keep_theirs(
-                &self.here,
-                &laptop('a'),
-                answer,
-                (now, now),
-                || Ok(()),
-                || now,
-            )
-            .unwrap();
+            // Without waiting until it may be asked again.
+            let file = theirs_file(&laptop());
+            if let Some(mut before) = theirs(&self.here, &laptop()).ok().flatten() {
+                before.asked_ms = 0;
+                let bytes = contract::encode(&before).unwrap();
+                self.here.replace(&file, &bytes).unwrap();
+            }
+            assert_eq!(self.ask(now), Some(now));
+            self.answer(answer, (now, now));
+        }
+
+        fn ask(&self, now: Millis) -> Option<Millis> {
+            ask_theirs(&self.here, (&laptop(), &pairing('a')), || Ok(()), || now).unwrap()
+        }
+
+        fn answer(&self, answer: Result<OwnHistory, Error>, moments: (Millis, Millis)) {
+            keep_theirs(&self.here, &laptop(), answer, moments, || Ok(())).unwrap();
         }
 
         fn shown(&self, now: Millis) -> StatusHistory {
-            detailed(&self.here, Some(&laptop('a').id), || now).unwrap()
+            detailed(&self.here, Some(&laptop()), || now).unwrap()
         }
     }
 
@@ -341,9 +350,9 @@ mod tests {
         assert_eq!(there.since_ms, Some(NOW - 2 * HOUR));
         assert_eq!(there.error, None);
 
-        let id = laptop('a').id;
+        let id = laptop();
         let known = crate::status::history(&both.here, Some(&id)).unwrap();
-        let known = known.with(&day_from(&both.here, &laptop('a')).unwrap(), NOW);
+        let known = known.with(&day_there(&both.here).unwrap(), NOW);
         let known = serde_json::to_value(&known).unwrap();
         let shown = serde_json::to_value(&both.shown(NOW).day).unwrap();
         assert_eq!(known["cpu"], shown["cpu"]["highest"]);
@@ -440,53 +449,51 @@ mod tests {
     }
 
     #[test]
-    fn of_two_answers_at_the_same_time_the_newer_one_stays() {
+    fn only_one_asks_at_a_time_and_only_its_answer_is_kept() {
         let both = Both::new();
         both.measure_there(attempt(NOW - 3000, Some(1000)));
         let old = both.told(NOW - 2000);
+        assert_eq!(both.ask(NOW - 2500), Some(NOW - 2500));
+        // Before there is an answer.
+        assert_eq!(both.ask(NOW - 2400), None);
+        let asked = both.shown(NOW).from_there.unwrap();
+        assert_eq!((asked.read_ms, asked.error), (None, None));
+
+        // The clock was set back, so somebody else asks and is done first.
+        assert_eq!(both.ask(NOW - 2600), Some(NOW - 2600));
         both.measure_there(attempt(NOW - 1000, Some(2000)));
-        let new = both.told(NOW - 500);
-        let keep = |answer, moments| {
-            keep_theirs(&both.here, &laptop('a'), answer, moments, || Ok(()), || NOW).unwrap();
-            day(&both.shown(NOW)).1
-        };
-        // Whoever asked first, and whichever is stored last.
-        for (first, second) in [
-            ((NOW - 2500, NOW - 400), (NOW - 2400, NOW - 1900)),
-            ((NOW - 2400, NOW - 400), (NOW - 2500, NOW - 1900)),
-        ] {
-            assert_eq!(keep(Ok(new.clone()), first), 2);
-            assert_eq!(keep(Ok(old.clone()), second), 2);
-            let error = Error::new(ErrorCode::NotReachable, "it went to sleep");
-            assert_eq!(keep(Err(error), second), 2);
+        both.answer(Ok(both.told(NOW - 500)), (NOW - 2600, NOW - 400));
+        let error = Error::new(ErrorCode::NotReachable, "it went to sleep");
+        for late in [Ok(old), Err(error)] {
+            both.answer(late, (NOW - 2500, NOW));
+            assert_eq!(day(&both.shown(NOW)).1, 2);
             assert_eq!(both.shown(NOW).from_there.unwrap().error, None);
-            both.here.remove(&theirs_file(&laptop('a').id)).unwrap();
-            assert_eq!(keep(Ok(old.clone()), second), 1);
-            assert_eq!(keep(Ok(new.clone()), first), 2);
-            both.here.remove(&theirs_file(&laptop('a').id)).unwrap();
         }
     }
 
     #[test]
     fn it_is_asked_again_after_a_while_and_after_the_clock_was_set_back() {
+        let file = theirs_file(&laptop());
         let both = Both::new();
-        let id = laptop('a').id;
-        assert!(wants_theirs(&both.here, &id, NOW));
         // Also if there was no answer, or one that is of no use.
-        let error = Error::new(ErrorCode::UnsupportedVersion, "too old");
-        both.keep(Err(error), NOW);
-        for (now, wants) in [
+        both.keep(
+            Err(Error::new(ErrorCode::UnsupportedVersion, "too old")),
+            NOW,
+        );
+        let before = both.here.read(&file).unwrap().unwrap();
+        for (now, asks) in [
             (NOW - 1, true),
             (NOW, false),
             (NOW + ASK_AGAIN_MS - 1, false),
             (NOW + ASK_AGAIN_MS, true),
         ] {
-            assert_eq!(wants_theirs(&both.here, &id, now), wants, "{now}");
+            both.here.replace(&file, &before).unwrap();
+            assert_eq!(both.ask(now), asks.then_some(now), "{now}");
         }
-        both.here.replace(&theirs_file(&id), b"{").unwrap();
-        assert!(wants_theirs(&both.here, &id, NOW));
+        both.here.replace(&file, b"{").unwrap();
         let shown = both.shown(NOW).from_there.unwrap();
         assert_eq!(shown.error.unwrap().code, ErrorCode::InvalidMessage);
+        assert_eq!(both.ask(NOW), Some(NOW));
     }
 
     #[test]
@@ -512,15 +519,17 @@ mod tests {
     }
 
     #[test]
-    fn another_installation_in_between_is_never_mixed_with_the_one_before() {
+    fn another_pairing_in_between_is_never_mixed_with_the_one_before() {
         let both = Both::new();
-        let id = laptop('a').id;
+        let id = laptop();
         both.keep(Ok(both.told(NOW)), NOW);
-        let now_paired = |instance| move || Ok(Some(laptop(instance).instance));
+        let now_paired = |which| move || Ok(Some(pairing(which)));
         let pair_again = || {
             drop(crate::status::forget(&both.here, &id).unwrap());
-            let (target, answer) = (laptop('b'), Ok(both.told(NOW)));
-            keep_theirs(&both.here, &target, answer, (NOW, NOW), || Ok(()), || NOW).unwrap();
+            let ours = (&id, &pairing('b'));
+            let asked = ask_theirs(&both.here, ours, || Ok(()), || NOW).unwrap();
+            assert_eq!(asked, Some(NOW));
+            both.answer(Ok(both.told(NOW)), (NOW, NOW));
         };
         let (_, theirs) = beside(&both.here, &id, || (), now_paired('a'));
         assert!(theirs.unwrap().is_some());
@@ -534,22 +543,25 @@ mod tests {
     #[test]
     fn a_newer_fleet_keeps_its_file() {
         let both = Both::new();
-        let file = theirs_file(&laptop('a').id);
+        let file = theirs_file(&laptop());
         both.keep(Ok(both.told(NOW)), NOW);
         let text = String::from_utf8(both.here.read(&file).unwrap().unwrap()).unwrap();
         let newer = text.replace("\"major\":1", "\"major\":2");
         both.here.replace(&file, newer.as_bytes()).unwrap();
-        assert!(!wants_theirs(&both.here, &laptop('a').id, NOW + HOUR));
+        assert_eq!(both.ask(NOW + HOUR), None);
         let answer = Ok(both.told(NOW));
-        let kept = keep_theirs(
-            &both.here,
-            &laptop('a'),
-            answer,
-            (NOW, NOW),
-            || Ok(()),
-            || NOW,
-        );
+        let kept = keep_theirs(&both.here, &laptop(), answer, (NOW, NOW), || Ok(()));
         assert_eq!(kept.unwrap_err().code, ErrorCode::UnsupportedVersion);
         assert_eq!(both.here.read(&file).unwrap().unwrap(), newer.as_bytes());
+    }
+
+    #[test]
+    fn its_first_measurement_counts_also_if_its_clock_is_ahead() {
+        let both = Both::new();
+        both.measure_there(attempt(NOW + 1000, Some(5000)));
+        both.keep(Ok(both.told(NOW + 2000)), NOW);
+        let shown = both.shown(NOW);
+        assert_eq!(day(&shown).1, 1);
+        assert_eq!(shown.from_there.unwrap().since_ms, Some(NOW));
     }
 }

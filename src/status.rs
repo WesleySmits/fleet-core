@@ -14,7 +14,7 @@ use crate::store::{Lock, Store};
 
 pub use theirs::{FromThere, OwnHistory};
 use theirs::{Theirs, theirs_file};
-pub(crate) use theirs::{beside_theirs, day_from, day_of, keep_theirs, own, wants_theirs};
+pub(crate) use theirs::{ask_theirs, beside_theirs, day_from, day_of, keep_theirs, own};
 
 /// Where the values of this computer are, or those of another one. That has a
 /// folder of its own, because a target can have any name.
