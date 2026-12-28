@@ -135,6 +135,8 @@ struct Found {
     values: Observation,
     /// As it was stored last.
     history: Option<DayHistory>,
+    /// What this computer told that it measured itself.
+    theirs: Option<DayHistory>,
     history_error: Option<Error>,
 }
 
@@ -147,6 +149,7 @@ impl Found {
             lost: None,
             values: Observation::NEVER,
             history: None,
+            theirs: None,
             history_error: None,
         }
     }
@@ -169,7 +172,10 @@ impl Found {
             cpu: known(self.values.cpu, now),
             memory: known(self.values.memory, now),
             disk: known(self.values.disk, now),
-            history: self.history.map(|history| history.moved_to(now)),
+            history: self.history.map(|history| match &self.theirs {
+                Some(theirs) => history.with(theirs, now),
+                None => history.moved_to(now),
+            }),
             history_error: self.history_error,
         }
     }
@@ -233,9 +239,18 @@ fn look(root: &Path, who: Who) -> Found {
         return Found::refused(who, e);
     }
     let id = who.target.as_ref().filter(|_| !who.is_here);
-    let (values, history) = match Store::open_existing(root) {
-        Ok(Some(store)) => (status::known(&store, id), status::history(&store, id)),
-        Ok(None) => (Ok(Observation::NEVER), Ok(DayHistory::empty(0))),
+    let ((values, history), theirs) = match Store::open_existing(root) {
+        Ok(Some(store)) => {
+            let known = || (status::known(&store, id), status::history(&store, id));
+            match id {
+                Some(id) => {
+                    let (known, theirs) = status::beside_theirs(&store, id, known);
+                    (known, status::day_of(theirs))
+                }
+                None => (known(), None),
+            }
+        }
+        Ok(None) => ((Ok(Observation::NEVER), Ok(DayHistory::empty(0))), None),
         Err(e) => return Found::refused(who, e),
     };
     // Each is shown if it can be, whatever is wrong with the other.
@@ -247,6 +262,7 @@ fn look(root: &Path, who: Who) -> Found {
         lost: None,
         values: values.unwrap_or(Observation::NEVER),
         history,
+        theirs,
         history_error,
     }
 }
@@ -322,6 +338,7 @@ fn ask(
                 lost,
                 values,
                 history: refreshed.history,
+                theirs: refreshed.theirs,
                 history_error: refreshed.history_error,
             }
         }
@@ -337,7 +354,8 @@ fn ask(
 /// What storing takes if all give up at the same moment. Each waits for the disk
 /// several times, for its values, its history and its averages. On a Mac that is about
 /// 16 ms for each computer, although they wait at the same time. A few fit in what is left
-/// anyway.
+/// anyway. What a computer measured itself is not among them, because one that is silent
+/// from the start did not tell it.
 fn time_to_store(computers: usize) -> Duration {
     Duration::from_millis(150) * (computers / 7) as u32
 }

@@ -30,7 +30,7 @@ use fleet::contract::{MAX_MESSAGE_BYTES, decode, encode};
 use fleet::error::{Error, ErrorCode};
 use fleet::model::*;
 use fleet::overview::{self, Computer, Overview};
-use fleet::status::{self, Status};
+use fleet::status::{self, FromThere, Status};
 use fleet::version::platform;
 use many::*;
 use route::*;
@@ -461,7 +461,13 @@ fn clients_can_rely_on_these_documents() {
         status::refresh(&world.store(), Some(&id), || one, || NOW).unwrap();
     }
     keep(&world, Some("average"), no_answer(NOW, "it is off"));
-    let one = status::detailed(&world.store(), Some(&id), || NOW).unwrap();
+    let mut one = status::detailed(&world.store(), Some(&id), || NOW).unwrap();
+    assert_eq!(one.from_there, None);
+    one.from_there = Some(FromThere {
+        read_ms: Some(NOW - 60_000),
+        since_ms: Some(NOW - 5 * HOUR),
+        error: Some(Error::new(ErrorCode::NotReachable, "it is off")),
+    });
     is_promised("status-history", &encode(&one).unwrap());
 
     // None of the others is paired, and all that was known here is damaged.

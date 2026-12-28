@@ -15,8 +15,8 @@ use crate::error::{Error, ErrorCode};
 use crate::look::{Progress, Question, Seen};
 use crate::measure::about::boot;
 use crate::model::{
-    Attempt, Code, Desired, Enrolment, Millis, Observation, Paired, Reading, Route, TargetId,
-    fitting,
+    Attempt, Code, Desired, Enrolment, Millis, Observation, Paired, PairingId, Reading, Route,
+    TargetId, fitting,
 };
 use crate::plan::{read_identity, target};
 use crate::ssh::{PATIENCE, talk};
@@ -194,16 +194,6 @@ pub fn refresh(
     let store = Store::open_existing(root)?.ok_or_else(|| unknown(id))?;
     let (paired, bytes) = known(&store, desired, id)?;
 
-    let ask = || {
-        // The moment before the question, on the clock of this computer. So a
-        // value is never older than it seems, whatever the clock there says.
-        let at = clock();
-        let answer = talk(route, limit, LEAVE, |connection| {
-            let (mut client, _) = Client::open(connection, connection, &paired)?;
-            client.observe()
-        });
-        attempt(answer.map_err(|e| advise(id, e)), at)
-    };
     let still_paired = || {
         if store.read(&path(id))?.as_ref() == Some(&bytes) {
             return Ok(());
@@ -214,7 +204,79 @@ pub fn refresh(
         );
         Err(Error::new(ErrorCode::Busy, message))
     };
-    status::refresh_if(&store, Some(id), ask, still_paired, &clock)
+    // The moment before the question, on the clock of this computer. So a value is
+    // never older than it seems, whatever the clock there says.
+    let at = clock();
+    let keep = |answer| {
+        status::refresh_if(
+            &store,
+            Some(id),
+            || attempt(answer, at),
+            still_paired,
+            &clock,
+        )
+    };
+    let (id, pairing) = (&paired.enrolment.target.id, &paired.enrolment.pairing);
+    let (mut kept, mut asked, mut answered_ms) = (None, None, 0);
+    let told = talk(route, limit, LEAVE, |connection| {
+        let (mut client, _) = Client::open(connection, connection, &paired)?;
+        let status = client.observe()?;
+        // At once, so nobody waits for the rest and nothing that goes wrong there matters.
+        let is_kept = kept.insert(keep(Ok(status))).is_ok();
+        if !is_kept {
+            return Ok(None);
+        }
+        // It can have measured itself while nobody here asked.
+        asked = status::ask_theirs(&store, (id, pairing), still_paired, &clock).transpose();
+        let Some(Ok(_)) = &asked else {
+            return Ok(None);
+        };
+        let answer = client.look(&Question::History, |_| ());
+        answered_ms = clock();
+        answer.map(Some)
+    });
+    let told = told.map_err(|e| advise(id, e));
+    match (kept, told) {
+        (Some(kept), told) => {
+            let mut kept = kept?;
+            let stored = match asked {
+                Some(Ok(asked)) => {
+                    let answer = told.and_then(|seen| match seen {
+                        Some(Seen::History(own)) => Ok(*own),
+                        _ => Err(Error::new(ErrorCode::InvalidMessage, "this is no history")),
+                    });
+                    status::keep_theirs(&store, id, answer, (&asked, answered_ms), still_paired)
+                }
+                Some(Err(e)) => Err(e),
+                None => Ok(()),
+            };
+            if let Err(e) = stored {
+                let what = match e.code {
+                    ErrorCode::NotDurable => "may not survive a loss of power",
+                    _ => "could not be stored",
+                };
+                let message = format!("what {id} measured itself {what}: {e}");
+                let error = Error::new(e.code, message);
+                kept.history_error = kept.history_error.or(Some(error));
+            }
+            kept.theirs = status::day_from(&store, id, pairing);
+            Ok(kept)
+        }
+        (None, told) => {
+            let nothing = Error::new(ErrorCode::InvalidMessage, "no measurement");
+            let mut kept = keep(told.and(Err(nothing)))?;
+            kept.theirs = status::day_from(&store, id, pairing);
+            Ok(kept)
+        }
+    }
+}
+
+/// The pairing that this computer has under this name, if any.
+pub(crate) fn pairing(store: &Store, id: &TargetId) -> Result<Option<PairingId>, Error> {
+    let Some(bytes) = store.read(&path(id))? else {
+        return Ok(None);
+    };
+    Ok(Some(decode::<Paired>(&bytes)?.enrolment.pairing))
 }
 
 /// Lets this target look at something, and stores nothing here. For a question that

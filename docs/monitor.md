@@ -26,6 +26,10 @@ It works for your user:
 
 An app that shows live values can go on with `fleet status --refresh`. If anything measured this computer less than 40 seconds ago, `fleet monitor once` leaves that measurement out. If one starts while the other is busy, it waits and uses what that one measured, so nothing is measured twice.
 
+## On your other computers
+
+A paired computer that asks this one for a measurement also asks, at most once in 5 minutes, for [the last day that this one measured itself](status.md#what-another-computer-measured-itself). If that answer comes, it fills what this one measured in that day while the other was off or could not reach it.
+
 ## What it puts on the computer
 
 | System | Files |

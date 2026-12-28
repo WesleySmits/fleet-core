@@ -1,14 +1,20 @@
 //! What is known about a computer: reading it, and adding a measurement.
 
+mod theirs;
+
 use serde::{Deserialize, Serialize};
 
-use crate::contract::{self, Message};
+use crate::contract::{self, Message, Version};
 use crate::error::{Error, ErrorCode};
 use crate::model::{
     Attempt, Averages, BasisPoints, DayHistory, Millis, Observation, Reading, Series, TargetId,
     Usage,
 };
 use crate::store::{Lock, Store};
+
+pub use theirs::{FromThere, OwnHistory};
+use theirs::{Theirs, theirs_file};
+pub(crate) use theirs::{ask_theirs, beside_theirs, day_from, day_of, keep_theirs, own};
 
 /// Where the values of this computer are, or those of another one. That has a
 /// folder of its own, because a target can have any name.
@@ -71,10 +77,15 @@ pub struct StatusHistory {
     pub day: Series,
     /// 60 steps of a minute.
     pub hour: Series,
+    /// What of this the other computer measured itself. `None` for this computer, and for
+    /// one that was not asked yet.
+    pub from_there: Option<FromThere>,
 }
 
 impl Message for StatusHistory {
     const SCHEMA: &'static str = "fleet.status-history";
+    /// 1.1 added `from_there`.
+    const VERSION: Version = Version { major: 1, minor: 1 };
 }
 
 impl StatusHistory {
@@ -85,7 +96,26 @@ impl StatusHistory {
             since_ms,
             day,
             hour,
+            from_there: None,
         }
+    }
+
+    fn add(&mut self, theirs: Theirs) {
+        let mut since_ms = None;
+        if let Some(own) = &theirs.own {
+            let (since, day, hour) = own.shown(self.now_ms);
+            self.day.add_all(&day);
+            self.hour.add_all(&hour);
+            // By now all of it can be too old.
+            let since = since.filter(|_| !day.is_empty());
+            self.since_ms = self.since_ms.into_iter().chain(since).min();
+            since_ms = since;
+        }
+        self.from_there = Some(FromThere {
+            read_ms: theirs.read_ms,
+            since_ms,
+            error: theirs.error,
+        });
     }
 }
 
@@ -185,13 +215,34 @@ pub fn detailed(
     target: Option<&TargetId>,
     clock: impl FnOnce() -> Millis,
 ) -> Result<StatusHistory, Error> {
+    let (known, theirs) = match target {
+        Some(id) => beside_theirs(store, id, || both(store, target)),
+        None => (both(store, target), Ok(None)),
+    };
+    let (averages, day) = known?;
+    let now_ms = clock();
+    let averages = averages.unwrap_or_else(|| Averages::empty(now_ms));
+    let mut history = StatusHistory::new(&averages, &day, now_ms);
+    match theirs {
+        Ok(Some(theirs)) => history.add(theirs),
+        Err(e) => {
+            history.from_there = Some(FromThere {
+                read_ms: None,
+                since_ms: None,
+                error: Some(e),
+            });
+        }
+        Ok(None) => {}
+    }
+    Ok(history)
+}
+
+/// The averages and the day as they are stored.
+fn both(store: &Store, target: Option<&TargetId>) -> Result<(Option<Averages>, DayHistory), Error> {
     // In the other order a refresh in between could make the day seem to lack
     // something, because it stores the day first.
     let averages = load(store, &averages_file(target)).map_err(|e| advise(target, e))?;
-    let day = history(store, target)?;
-    let now_ms = clock();
-    let averages = averages.unwrap_or_else(|| Averages::empty(now_ms));
-    Ok(StatusHistory::new(&averages, &day, now_ms))
+    Ok((averages, history(store, target)?))
 }
 
 /// Says how to get rid of a damaged file.
@@ -271,6 +322,7 @@ fn shared(store: &Store, now: Millis) -> Option<Refreshed> {
     is_recent(&known, now).then(|| Refreshed {
         status: Status::new(known, None, now),
         history: Some(history),
+        theirs: None,
         history_error: None,
         is_done: true,
     })
@@ -282,6 +334,8 @@ pub struct Refreshed {
     pub status: Status,
     /// The history as it is stored now. `None` if it cannot be used.
     pub history: Option<DayHistory>,
+    /// What another computer measured itself, as it told last.
+    pub(crate) theirs: Option<DayHistory>,
     /// Why there is no history, why it lacks this attempt or can still lose it, or
     /// why it started again. If nothing is wrong with it, the same about its averages.
     /// The values are stored and right all the same.
@@ -350,6 +404,7 @@ pub(crate) fn refresh_if(
         is_done,
         status: Status::new(known, lost, now),
         history,
+        theirs: None,
         history_error,
     })
 }
@@ -422,6 +477,7 @@ pub(crate) fn forget(store: &Store, target: &TargetId) -> Result<Lock, Error> {
     store.remove(&file(Some(target)))?;
     store.remove(&history_file(Some(target)))?;
     store.remove(&averages_file(Some(target)))?;
+    store.remove(&theirs_file(target))?;
     Ok(lock)
 }
 

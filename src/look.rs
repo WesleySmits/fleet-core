@@ -19,6 +19,7 @@ use crate::processes::{self, Processes};
 use crate::projects::{self, Projects};
 use crate::services::{self, Services};
 use crate::snapshots::{self, Disks, Snapshots};
+use crate::status::{self, OwnHistory};
 use crate::tools::{self, Brew, Tools};
 use crate::worktrees::backup::{self, Backups};
 use crate::worktrees::changes::{self, WorktreeChanges};
@@ -31,6 +32,8 @@ use crate::worktrees::{self, Worktrees};
 pub enum Question {
     /// Which computer this is.
     Computer,
+    /// What it measured itself in the last day, for whatever asked for it there.
+    History,
     /// What runs now, without arguments.
     Processes,
     /// What works in the background: services, timers and containers.
@@ -63,6 +66,7 @@ pub enum Question {
 #[allow(clippy::large_enum_variant)]
 pub enum Seen {
     Computer(Computer),
+    History(Box<OwnHistory>),
     Processes(Processes),
     Services(Services),
     Projects(Projects),
@@ -80,6 +84,7 @@ impl Seen {
         matches!(
             (question, self),
             (Question::Computer, Self::Computer(_))
+                | (Question::History, Self::History(_))
                 | (Question::Processes, Self::Processes(_))
                 | (Question::Services, Self::Services(_))
                 | (Question::Projects { .. }, Self::Projects(_))
@@ -101,6 +106,7 @@ impl Question {
     pub fn is_slow(&self) -> bool {
         match self {
             Self::Computer
+            | Self::History
             | Self::Processes
             | Self::Services
             | Self::Snapshots
@@ -153,6 +159,7 @@ pub fn answer(
 ) -> Result<Seen, Error> {
     match question {
         Question::Computer => Ok(Seen::Computer(computer::read(here.clock))),
+        Question::History => status::own(here).map(|own| Seen::History(Box::new(own))),
         Question::Processes => processes::read(here, tell).map(Seen::Processes),
         Question::Services => services::read(here, tell).map(Seen::Services),
         Question::Projects { refresh, roots } => {

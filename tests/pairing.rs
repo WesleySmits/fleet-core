@@ -21,7 +21,7 @@ use std::fs;
 use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -29,10 +29,11 @@ use fleet::contract::{decode, encode};
 use fleet::error::{Error, ErrorCode};
 use fleet::measure::clock;
 use fleet::model::*;
+use fleet::overview::Overview;
 use fleet::pair::Revoked;
 use fleet::plan::{Ask, Outcome};
 use fleet::remote;
-use fleet::status::Status;
+use fleet::status::{self, Status};
 use route::*;
 use talk::*;
 use terminal::{Done, Terminal, contains};
@@ -464,7 +465,8 @@ fn a_value_has_the_time_from_before_the_question() {
     let status = refreshed.status;
     assert!(!status.has_failure(), "{status:?}");
     assert_eq!(measured_at(&status), Some(1000));
-    assert_eq!((status.now_ms, status.cpu.age_ms), (2000, Some(1000)));
+    assert!(status.now_ms > 1000);
+    assert_eq!(status.cpu.age_ms, Some(status.now_ms - 1000));
 }
 
 #[test]
@@ -485,6 +487,95 @@ fn an_answer_from_before_a_new_pairing_is_not_stored() {
     let status = remote::stored(&root, &desired, &id(), clock).unwrap();
     assert!(status.is_empty(), "{status:?}");
     assert!(!two.refresh().unwrap().has_failure());
+}
+
+/// The highest of the processor in each quarter of an hour in which something was measured.
+fn peaks(day: &DayHistory) -> Vec<u64> {
+    let day = serde_json::to_value(day).unwrap();
+    let steps = day["cpu"].as_array().unwrap().iter();
+    steps.filter_map(serde_json::Value::as_u64).collect()
+}
+
+/// Makes the last question about what `laptop` measured itself an hour older.
+fn forget_when_it_was_asked(two: &Two) -> PathBuf {
+    let file = two.desk.root().join("theirs/targets/laptop.json");
+    let text = fs::read_to_string(&file).unwrap();
+    let asked = text.split("\"asked_ms\":").nth(1).unwrap();
+    let asked = asked.split(',').next().unwrap();
+    let before = asked.parse::<Millis>().unwrap() - 60 * 60 * 1000;
+    let text = text.replace(
+        &format!("\"asked_ms\":{asked}"),
+        &format!("\"asked_ms\":{before}"),
+    );
+    fs::write(&file, text).unwrap();
+    file
+}
+
+#[test]
+fn what_it_measured_while_nobody_asked_comes_with_the_next_answer() {
+    const HOUR: Millis = 60 * 60 * 1000;
+    let two = Two::new();
+    let on_laptop = |ago: Millis, cpu: u16| {
+        let at_ms = clock() - ago;
+        let one = Attempt {
+            at_ms,
+            cpu: BasisPoints::try_from(cpu),
+            memory: Usage::new(1, 4),
+            disk: Usage::new(1, 2),
+        };
+        status::refresh(&two.laptop.store(), None, || one, || at_ms).unwrap();
+        at_ms
+    };
+    let shown = || status::detailed(&two.desk.store(), Some(&id()), clock).unwrap();
+    let since = on_laptop(5 * HOUR, 9999);
+    // It sleeps for two hours.
+    on_laptop(3 * HOUR, 9998);
+    two.pair();
+    assert_eq!(shown().from_there, None);
+
+    assert!(!two.refresh().unwrap().has_failure());
+    let first = shown();
+    let there = first.from_there.clone().unwrap();
+    assert_eq!((there.since_ms, there.error), (Some(since), None));
+    assert_eq!(first.day.cpu.average().unwrap().1, 3);
+    assert_eq!(first.day.cpu.highest().unwrap().1, Some(since));
+    let args = ["status", "--all", "--json"];
+    let all: Overview = decode(&two.fleet(&two.desk, &args).stdout).unwrap();
+    let peaks_of = |all: &Overview| peaks(all.computers[1].history.as_ref().unwrap());
+    let before = peaks_of(&all);
+    assert_eq!((before.len(), &before[..2]), (3, &[9999, 9998][..]));
+    // What was measured from here stays apart.
+    let known = status::history(&two.desk.store(), Some(&id())).unwrap();
+    assert_eq!(peaks(&known).len(), 1);
+    let text = stdout(&two.fleet(&two.desk, &["status", "--history", "--target", "laptop"]));
+    assert!(
+        text.contains("includes what laptop measured itself"),
+        "{text}"
+    );
+    // The other computer tells it to nobody but the one that asked it, and keeps no copy.
+    assert!(!two.laptop.root().join("theirs").exists());
+
+    // It is not asked again at once.
+    on_laptop(2 * HOUR, 9997);
+    two.refresh().unwrap();
+    assert_eq!(shown().from_there.unwrap().read_ms, there.read_ms);
+    let file = forget_when_it_was_asked(&two);
+    let all: Overview = decode(
+        &two.fleet(&two.desk, &[&args[..], &["--refresh"]].concat())
+            .stdout,
+    )
+    .unwrap();
+    assert_eq!(peaks_of(&all)[..3], [9999, 9998, 9997]);
+    assert_eq!(shown().day.cpu.average().unwrap().1, 3 + 1 + 2);
+
+    // Another computer under the same name, also if an older Fleet left the file there.
+    let old = fs::read(&file).unwrap();
+    fs::remove_file(two.laptop.root().join("identity.json")).unwrap();
+    two.pair();
+    assert!(!file.exists());
+    fs::write(&file, old).unwrap();
+    assert_eq!(shown().from_there, None);
+    assert_eq!(shown().day.cpu.highest(), None);
 }
 
 /// The options that Fleet gives to `ssh` do not reach a jump host.
@@ -625,6 +716,31 @@ fn a_computer_that_stays_silent_is_left_alone_after_a_while() {
     within(Ok(failure(status)), started);
     fs::write(two.ssh("proxy"), proxy).unwrap();
     assert!(!two.refresh().unwrap().has_failure());
+
+    // If it is only silent about what it measured itself, the measurement stays.
+    let shown = || status::detailed(&two.desk.store(), Some(&id()), clock).unwrap();
+    let there = shown().from_there.unwrap();
+    assert_eq!(there.error, None);
+    forget_when_it_was_asked(&two);
+    silent_after(&two, 3);
+    let started = Instant::now();
+    // Measuring takes a second.
+    let limit = Duration::from_secs(3);
+    let measured = || status::stored(&two.desk.store(), Some(&id()), clock).unwrap();
+    let before = measured_at(&measured());
+    thread::scope(|scope| {
+        let refresh = scope.spawn(|| two.refresh_within(limit).unwrap());
+        // And nobody has to wait for the rest to see it.
+        while measured_at(&measured()) == before {
+            assert!(!refresh.is_finished());
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(!refresh.is_finished());
+        assert!(!refresh.join().unwrap().has_failure());
+    });
+    let now = shown().from_there.unwrap();
+    assert_eq!(now.read_ms, there.read_ms);
+    within(Ok(now.error.unwrap()), started);
 }
 
 /// After the proof was sent, nobody here knows what became of it.

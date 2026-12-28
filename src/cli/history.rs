@@ -4,7 +4,7 @@ use std::path::Path;
 use fleet::error::Error;
 use fleet::measure::clock;
 use fleet::model::{Averages, DayHistory, Millis, Series, TargetId, Track};
-use fleet::status::{self, StatusHistory};
+use fleet::status::{self, FromThere, StatusHistory};
 use fleet::store::Store;
 
 use super::Reply;
@@ -28,7 +28,28 @@ pub fn reply(
     text += &block("Last hour", &known.hour, known.now_ms);
     text += &block("Last 24 hours", &known.day, known.now_ms);
     text += "An average is of the measurements that were made, not of all the time.\n";
+    if let (Some(name), Some(there)) = (name, &known.from_there) {
+        text += &from_there(name, there, known.now_ms);
+    }
     Reply::new(&known, text)
+}
+
+fn from_there(name: &TargetId, there: &FromThere, now: Millis) -> String {
+    let mut text = match (there.read_ms, there.since_ms) {
+        (Some(read), Some(_)) => {
+            let when = ago(now.checked_sub(read));
+            format!("This includes what {name} measured itself, as it told {when}.\n")
+        }
+        (Some(read), None) => {
+            let when = ago(now.checked_sub(read));
+            format!("{name} has no averages of its own, as it told {when}.\n")
+        }
+        (None, _) => String::new(),
+    };
+    if let Some(error) = &there.error {
+        let _ = writeln!(text, "What else {name} measured itself is unknown: {error}");
+    }
+    text
 }
 
 fn block(title: &str, series: &Series, now: Millis) -> String {
@@ -56,4 +77,35 @@ fn line(track: &Track, now: Millis) -> String {
         None => "at an unknown moment".into(),
     };
     format!("{average}, highest {} {when}", percentage(highest))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fleet::error::ErrorCode;
+
+    fn told(read_ms: Option<Millis>, since_ms: Option<Millis>, error: Option<Error>) -> String {
+        let there = FromThere {
+            read_ms,
+            since_ms,
+            error,
+        };
+        from_there(&"laptop".parse().unwrap(), &there, 200_000)
+    }
+
+    #[test]
+    fn it_says_what_the_other_one_told_and_what_is_unknown() {
+        let error = || Some(Error::new(ErrorCode::NotReachable, "no answer"));
+        let includes = "This includes what laptop measured itself, as it told 2 min ago.\n";
+        let nothing = "laptop has no averages of its own, as it told 2 min ago.\n";
+        let unknown = "What else laptop measured itself is unknown: no answer";
+
+        assert_eq!(told(Some(80_000), Some(1_000), None), includes);
+        assert_eq!(told(Some(80_000), None, None), nothing);
+        let both = told(Some(80_000), Some(1_000), error());
+        assert!(both.starts_with(&format!("{includes}{unknown}")), "{both}");
+        // It never told anything, so there is no moment to name.
+        let never = told(None, None, error());
+        assert!(never.starts_with(unknown), "{never}");
+    }
 }

@@ -115,6 +115,19 @@ impl DayHistory {
         self.disk[step] = self.disk[step].max(disk);
     }
 
+    /// This and another history of the same computer, which hold different measurements:
+    /// the day until `now` with both. It fills only steps in which one of them measured.
+    pub fn with(&self, other: &Self, now: Millis) -> Self {
+        let (mut both, other) = (self.moved_to(now), other.moved_to(now));
+        for step in 0..STEPS {
+            both.cpu[step] = both.cpu[step].max(other.cpu[step]);
+            both.memory[step] = both.memory[step].max(other.memory[step]);
+            both.disk[step] = both.disk[step].max(other.disk[step]);
+            both.failed[step] |= other.failed[step];
+        }
+        both
+    }
+
     /// Processor, memory and disk.
     pub(super) fn values(&self) -> [&Vec<Option<BasisPoints>>; 3] {
         [&self.cpu, &self.memory, &self.disk]
