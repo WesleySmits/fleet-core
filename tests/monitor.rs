@@ -321,6 +321,20 @@ fn a_missing_part_is_repaired_or_removed() {
     }
 }
 
+/// Such as after a stop without a session that was interrupted.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_link_without_files_is_something_to_remove() {
+    let home = Home::new();
+    home.monitor(&["start"]);
+    for file in home.files().into_iter().chain([home.path("system/loaded")]) {
+        fs::remove_file(file).unwrap();
+    }
+    assert_eq!(home.monitor(&[]).state, MonitorState::Incomplete);
+    assert_eq!(home.monitor(&["stop"]).state, MonitorState::Off);
+    assert!(home.is_clean());
+}
+
 /// systemd keeps what it knew about files until it reads them again.
 #[cfg(target_os = "linux")]
 #[test]

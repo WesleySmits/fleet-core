@@ -233,9 +233,10 @@ fn look(home: &Path) -> Result<Found, Error> {
             }
         }
     }
+    let is_empty = bodies.is_empty() && links(home).is_empty();
     let (state, problem) = match scheduler::scheduled(home) {
         Ok(Scheduled::Yes) if bodies.len() == paths.len() => (MonitorState::On, None),
-        Ok(Scheduled::No) if bodies.is_empty() => (MonitorState::Off, None),
+        Ok(Scheduled::No) if is_empty => (MonitorState::Off, None),
         Ok(_) => {
             let message = "a part of it is missing; 'fleet monitor start' repairs it, and \
                            'fleet monitor stop' removes the rest";
@@ -243,7 +244,7 @@ fn look(home: &Path) -> Result<Found, Error> {
             (MonitorState::Incomplete, Some(problem))
         }
         // Without files the system has nothing to start at the next login either.
-        Err(e) if bodies.is_empty() && is_absent(&e) => (MonitorState::Off, None),
+        Err(e) if is_empty && is_absent(&e) => (MonitorState::Off, None),
         Err(e) if e.code == ErrorCode::NotManaged => (MonitorState::Foreign, Some(e)),
         Err(e) => (MonitorState::Unknown, Some(e)),
     };
@@ -356,7 +357,11 @@ fn write(home: &Path, bodies: &[String]) -> Result<(), Error> {
     for (path, body) in scheduler::places(home).iter().zip(bodies) {
         let failed = |e: io::Error| {
             let message = format!("cannot write {}: {e}", path.display());
-            Error::new(ErrorCode::Internal, message)
+            let code = match e.kind() {
+                ErrorKind::AlreadyExists => ErrorCode::NotManaged,
+                _ => ErrorCode::Internal,
+            };
+            Error::new(code, message)
         };
         let (folder, name) = split(path)?;
         let flags = match place(path)? {
@@ -380,18 +385,26 @@ fn write(home: &Path, bodies: &[String]) -> Result<(), Error> {
     Ok(())
 }
 
+/// The links that are there and point to a file of Fleet, also if that is gone.
+fn links(home: &Path) -> Vec<PathBuf> {
+    let links = scheduler::links(home).into_iter();
+    let ours = links.filter(|(link, file)| {
+        let target = fs::read_link(link).ok();
+        let target = target.and_then(|target| Some(link.parent()?.join(target)));
+        target.is_some_and(|target| is_same(&target, file))
+    });
+    ours.map(|(link, _)| link).collect()
+}
+
 /// Removes only files that are as Fleet wrote them.
 fn clear(home: &Path) -> Result<(), Error> {
+    // The files last, because they tell that there is still something to remove.
+    for link in links(home) {
+        remove(&link)?;
+    }
     for path in scheduler::places(home) {
         if matches!(place(&path)?, Place::Ours(_)) {
             remove(&path)?;
-        }
-    }
-    for (link, file) in scheduler::links(home) {
-        let target = fs::read_link(&link).ok();
-        let target = target.and_then(|target| Some(link.parent()?.join(target)));
-        if target.is_some_and(|target| is_same(&target, &file)) {
-            remove(&link)?;
         }
     }
     scheduler::cleared()

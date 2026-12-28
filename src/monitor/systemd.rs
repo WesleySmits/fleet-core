@@ -169,6 +169,10 @@ pub fn unschedule(home: &Path) -> Result<(), Error> {
     if is_active(SERVICE)? {
         ask(&["stop", SERVICE])?;
     }
+    // Or systemd goes on to show a service that is gone.
+    if property("ActiveState", SERVICE)? == "failed" {
+        ask(&["reset-failed", SERVICE])?;
+    }
     crash::point("after systemd stopped the timer");
     Ok(())
 }
