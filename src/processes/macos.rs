@@ -1,7 +1,7 @@
 //! `ps` and `top` can see processes of other users that Fleet cannot query directly.
 
 use std::collections::HashMap;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use super::Process;
 use crate::error::{Error, ErrorCode};
@@ -13,14 +13,19 @@ use crate::tool::Tool;
 const FIELDS: &str = "pid=,ppid=,uid=,rss=,%cpu=,etime=,user=,ucomm=";
 
 pub fn processes(at: Millis, problems: &mut Problems) -> Result<Vec<Process>, Error> {
+    // Both samples share the time budget between pairing checks.
+    let deadline = Instant::now() + Duration::from_secs(8);
     let tool = Tool::new("/bin/ps").args(["-A", "-ww", "-o", FIELDS]);
-    let output = tool.limit(Duration::from_secs(8)).run()?.success()?;
+    let output = tool
+        .limit(deadline.saturating_duration_since(Instant::now()))
+        .run()?
+        .success()?;
     let mut processes = parse(&String::from_utf8_lossy(&output), at, problems)?;
     let own = std::process::id();
     processes.retain(|process| process.parent != own || process.name != "ps");
     let top = Tool::new("/usr/bin/top").args(["-l", "1", "-stats", "pid,uid,mem"]);
     match top
-        .limit(Duration::from_secs(8))
+        .limit(deadline.saturating_duration_since(Instant::now()))
         .run()
         .and_then(|out| out.success())
     {
