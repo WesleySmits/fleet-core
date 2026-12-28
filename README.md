@@ -4,7 +4,7 @@ Fleet keeps the skills and general instructions of your AI tools the same, in Cl
 
 You write a skill once, and every tool on every computer has it. Whatever Fleet replaced, it can put back.
 
-It is one program, used from a terminal or by your agent. There is no account, server or database, no open port, and nothing that keeps running.
+It is one program, used from a terminal or by your agent. There is no account, server or database, no open port, and nothing that keeps running. Only if you ask for it, the system [measures your computer every minute](docs/monitor.md).
 
 ## Begin
 
@@ -66,6 +66,8 @@ These only look, here or on another computer with `--target laptop`:
 | [`fleet tools`](docs/tools.md) | Which development tools of your list are missing or outdated |
 | [`fleet inventory --target ID`](docs/inventory.md) | Whether the skills and instructions of a computer are as you want them |
 | [`fleet snapshots`](docs/snapshots.md) | The snapshots of Time Machine that take space |
+
+[`fleet monitor start`](docs/monitor.md) has the system measure this computer every minute, also while nothing of Fleet is open. `fleet monitor` shows whether it does, and `fleet monitor stop` ends it.
 
 Fleet looks for projects and their worktrees in `~/Projects`. [Name other folders](docs/configuration.md#projects) in `fleet.toml`.
 

@@ -86,6 +86,7 @@ These change nothing. `--target NAME` asks another computer; the names are in `f
 | Question | Command |
 |---|---|
 | How are all computers? | `fleet status --all --refresh` |
+| Is this computer measured by itself? | `fleet monitor`. Only if the user asks for it: `fleet monitor start` or `stop`, on that computer |
 | Which worktrees can go, and why not the others? | `fleet projects --refresh`, then `fleet worktrees --refresh`, and `fleet worktrees changes ID` for one |
 | What takes the space? | `fleet disk --refresh`, `fleet snapshots` |
 | Which projects need attention? | `fleet projects --refresh` |

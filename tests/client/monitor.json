@@ -1,0 +1,13 @@
+{
+  "schema": "fleet.monitor",
+  "version": {"major": 1, "minor": 0},
+  "data": {
+    "now_ms": 1,
+    "state": "on",
+    "every_ms": 60000,
+    "program": "/home/example/.local/bin/fleet",
+    "needs_login": true,
+    "last_ms": 1,
+    "problem": null
+  }
+}

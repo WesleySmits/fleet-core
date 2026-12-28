@@ -579,12 +579,49 @@ services() {
   has_timers
   [ $docker = 0 ] || says "Docker that does not answer is no empty list" '.data.docker | .state == "failed" and .data == null'
 
+  # The folders too, or they belong to root and Fleet cannot make its state folder.
+  sudo install -d -o $guest -g $guest "$(home $guest)/.local" "$(home $guest)/.local/bin"
   sudo install -D -o $guest -g $guest -m 755 "$scratch/fleet" "$(home $guest)/.local/bin/fleet"
   check "the guest has no session" [ ! -e "/run/user/$(id -u $guest)" ]
   fleet $guest $docker services
   says "without a session there is no empty list, but a reason" \
     '[.data.user, .data.timers.user] | all(.state == "absent" and .data == null and .problems[0].error.code == "not-reachable")'
   says "the system is still there" '[.data.system, .data.timers.system] | all(.state == "complete")'
+}
+
+# The real systemd: that the timer comes back is something that no script can stand for.
+monitored() {
+  section "Measure by itself"
+  local units=.config/systemd/user
+  fleet $desk 0 monitor
+  says "it is off until somebody asks for it" '.data.state == "off" and .data.problem == null'
+  fleet $desk 0 monitor start
+  says "it is on, and stays on without a login" '.data.state == "on" and .data.needs_login == false'
+  # Something else measured it before, so only what comes after that is of the timer.
+  local end=$((SECONDS + 200)) last times=0 now
+  last=$(jq -r '.data.last_ms // 0' "$said")
+  until [ $times = 2 ] || [ $SECONDS -gt $end ]; do
+    sleep 1
+    fleet $desk 0 monitor
+    now=$(jq -r '.data.last_ms // 0' "$said")
+    [ "$now" -le "$last" ] || times=$((times + 1))
+    last=$now
+  done
+  check "the timer measures again and again" [ $times = 2 ]
+  fleet $desk 0 services
+  says "the service ended well" '[.data.user.data.services[] | select(.name | startswith("fleet-monitor"))] | all(.state != "failed")'
+  as $desk rm $units/fleet-monitor.service $units/fleet-monitor.timer $units/timers.target.wants/fleet-monitor.timer
+  fleet $desk 1 monitor
+  says "without its files it is not certain" '.data.state == "incomplete"'
+  fleet $desk 0 monitor start
+  says "and a start repairs that" '.data.state == "on"'
+  as $desk rm $units/fleet-monitor.service $units/fleet-monitor.timer $units/timers.target.wants/fleet-monitor.timer
+  fleet $desk 0 monitor stop
+  says "it is off again" '.data.state == "off"'
+  check "nothing of it stays behind" [ -z "$(as $desk find $units -name 'fleet-monitor*')" ]
+  fleet $guest 5 monitor start
+  says "without a session it says why it cannot" '.data.code == "not-reachable"'
+  check "and leaves nothing" [ -z "$(as $guest find . -name 'fleet-monitor*')" ]
 }
 
 # --- Permission ---
@@ -772,6 +809,7 @@ refuse
 interrupt
 looking
 services
+monitored
 # After the services, because the agents need a session.
 deleting
 permission

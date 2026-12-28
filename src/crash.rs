@@ -10,6 +10,7 @@
 #[cfg(all(feature = "crash-test", not(debug_assertions)))]
 compile_error!("the feature crash-test is for tests and must not be in a release");
 
+use std::path::PathBuf;
 #[cfg(feature = "crash-test")]
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
@@ -44,6 +45,26 @@ pub fn later_ms() -> u64 {
 #[inline(always)]
 pub fn fast_measure() -> bool {
     false
+}
+
+/// Never in the program that users get.
+#[cfg(not(feature = "crash-test"))]
+#[inline(always)]
+pub fn stand_ins() -> Option<PathBuf> {
+    None
+}
+
+/// `FLEET_STAND_INS=<folder>` has scripts with the names of the programs that change what
+/// the system starts. A test must never change that on the computer that it runs on.
+#[cfg(feature = "crash-test")]
+pub fn stand_ins() -> Option<PathBuf> {
+    std::env::var_os("FLEET_STAND_INS").map(PathBuf::from)
+}
+
+/// This program of the system, or what stands for it in a test.
+pub fn stand_in(program: &str) -> PathBuf {
+    let name = program.rsplit('/').next().unwrap_or(program);
+    stand_ins().map_or_else(|| program.into(), |folder| folder.join(name))
 }
 
 /// `FLEET_DAYS_LATER=<n>` sets the clock ahead. Everything that a test made happened

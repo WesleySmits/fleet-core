@@ -94,7 +94,7 @@ impl From<Refreshed> for Known {
 fn here(root: &Path, refresh: bool) -> Result<Known, Error> {
     if refresh {
         let store = Store::open(root)?;
-        return Ok(status::refresh(&store, None, measure, measure::clock)?.into());
+        return Ok(status::refresh_here(&store, measure, measure::clock)?.into());
     }
     let stored = match Store::open_existing(root)? {
         Some(store) => status::stored(&store, None, measure::clock)?,

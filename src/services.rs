@@ -293,7 +293,7 @@ fn cut(mut problems: Problems, left_out: u32) -> Problems {
 
 /// The folder in which the session of this user has what it needs, if there is one.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
-fn session_folder(uid: u32) -> Option<std::path::PathBuf> {
+pub(crate) fn session_folder(uid: u32) -> Option<std::path::PathBuf> {
     let folder = Path::new("/run/user").join(uid.to_string());
     folder.join("bus").exists().then_some(folder)
 }

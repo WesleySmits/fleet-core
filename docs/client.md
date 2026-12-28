@@ -13,6 +13,8 @@ For programs that show or use what Fleet knows, such as a desktop app. Start `fl
 | `fleet status --refresh --json` | [`fleet.status`](status.md#json), after measuring only this computer. Works without a configuration, and `--all` does not | About a second |
 | `fleet status --target ID --refresh --json` | [`fleet.status`](status.md#json), after measuring one | At least a second, at most 5 |
 | `fleet status --history --json`, or with `--target ID` | [`fleet.status-history`](status.md#json): averages, moments and the last hour of one computer, as they are stored | At once, without a connection |
+| `fleet monitor --json` | [`fleet.monitor`](monitor.md#json): whether this computer is measured by itself. A Fleet before 0.5.0 does not know this command and answers with the error `usage` | At once |
+| `fleet monitor start --json`, `fleet monitor stop --json` | [`fleet.monitor`](monitor.md#json) after the change | Mostly within a second. Each question to the system ends after 10 seconds, and there are several. It also waits for another start or stop |
 | `fleet computer --json`, or with `--target ID` | [`fleet.computer`](computer.md) | At once. With `--target` at most a minute |
 | `fleet processes --json`, or with `--target ID` | [`fleet.processes`](processes.md) | At once, on Linux after half a second. With `--target` at most a minute |
 | `fleet services --json`, or with `--target ID` | [`fleet.services`](services.md#services-in-json) | A few seconds. If Docker does not answer, at most half a minute |
@@ -163,7 +165,7 @@ If this gives a `fleet.error`, `fleet.overview` can still have the values and th
 
 ## Ask again
 
-- **Fleet sends no notifications and measures nothing by itself.** Ask as often as you want to know.
+- **Fleet sends no notifications.** Ask as often as you want to know. It measures this computer by itself only after [`fleet monitor start`](monitor.md), so an app does not have to stay open for the history.
 - **Calls may overlap**, also with those of other programs and of a person. The newest measurement wins.
 - **Show what works before the rest.** Every answer is stored as soon as it is there. While `--refresh` still waits for a computer that is off, `fleet status --all --json` in another process already has the new values of the others.
 - If you stop a `--refresh` halfway, what was stored stays. `ssh` can then stay for about a minute with a computer that is silent.

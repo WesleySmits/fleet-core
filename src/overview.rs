@@ -308,7 +308,7 @@ fn ask(
     let asked: Result<Refreshed, Error> = match (&who.refused, measure, &who.target) {
         (Some(_), ..) => return look(root, who),
         (None, Some(measure), _) => {
-            Store::open(root).and_then(|store| status::refresh(&store, None, measure, clock))
+            Store::open(root).and_then(|store| status::refresh_here(&store, measure, clock))
         }
         (None, None, Some(id)) => remote::refresh(root, desired, id, limit, clock),
         (None, None, None) => return look(root, who),

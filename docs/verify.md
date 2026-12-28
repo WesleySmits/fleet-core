@@ -113,12 +113,13 @@ Apple does not know this program: it is not signed with a developer account and 
 
 ## Remove Fleet
 
-Do the first two while you still have the program:
+Do the first three while you still have the program:
 
-1. Skills that Fleet placed are links into its own folder. Take away the ones that you do not want to keep with [`fleet remove`](sync.md#remove-a-skill), and [general instructions](sync.md#general-instructions) with `fleet rollback`. Links that you leave lead to nothing after step 4.
-2. If another computer controls this one, run [`fleet pair revoke`](pairing.md#take-it-back).
-3. Delete the program: `rm ~/.local/bin/fleet`. Then delete the line that ends with `# added by Fleet Core` from your startup file. Leave it if you have other programs in `~/.local/bin`.
-4. Delete [the state folder](storage.md#where), on a Mac `~/Library/Application Support/fleet`. After that nothing can be undone any more.
+1. If the system measures this computer, end that with [`fleet monitor stop`](monitor.md).
+2. Skills that Fleet placed are links into its own folder. Take away the ones that you do not want to keep with [`fleet remove`](sync.md#remove-a-skill), and [general instructions](sync.md#general-instructions) with `fleet rollback`. Links that you leave lead to nothing after step 5.
+3. If another computer controls this one, run [`fleet pair revoke`](pairing.md#take-it-back).
+4. Delete the program: `rm ~/.local/bin/fleet`. Then delete the line that ends with `# added by Fleet Core` from your startup file. Leave it if you have other programs in `~/.local/bin`.
+5. Delete [the state folder](storage.md#where), on a Mac `~/Library/Application Support/fleet`. After that nothing can be undone any more.
 
 Your own texts in `~/.config/fleet` are not in there. Keep them, or delete them too.
 
