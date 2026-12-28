@@ -132,7 +132,7 @@ This includes what laptop measured itself, as it told 2 min ago.
 - **The time is that of the clock there.** If the two clocks are more than a minute apart, the answer is refused, because it would end up at the wrong time. With less, a moment can be up to a minute later than the clock here.
 - **It belongs to one [pairing](pairing.md).** After a new one under the same name, nothing of the old one is shown.
 
-The measurement itself is stored before this question, so whatever goes wrong with it changes nothing about that. What was told before stays, and `--history` says why there is nothing newer. A Fleet before 0.5.0 on the other computer does not know the question. `--all` does not mention that: it just has less in its history. Only if the answer came and could not be stored safely, that is its `history_error`.
+The measurement itself is stored before this question, so whatever goes wrong with it changes nothing about that. What was told before stays, and `--history` says why there is nothing newer. A Fleet before 0.5.0 on the other computer does not know the question. `--all` does not mention that: it just has less in its history. Only if the question or the answer could not be stored safely, that is its `history_error`.
 
 ## When the stored file cannot be used
 

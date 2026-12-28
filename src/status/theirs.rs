@@ -9,7 +9,8 @@ use super::{both, is_damage, load, lock, usable};
 use crate::contract::{self, Message};
 use crate::error::{Error, ErrorCode};
 use crate::look::Here;
-use crate::model::{Averages, DayHistory, Millis, PairingId, Series, TargetId};
+use crate::model::{Averages, DayHistory, Millis, Nonce, PairingId, Series, TargetId};
+use crate::plan::random;
 use crate::store::Store;
 
 /// What another computer measured itself, as it told the last time. It stays apart from
@@ -57,6 +58,15 @@ impl OwnHistory {
     }
 }
 
+/// One time that another computer was asked for what it measured itself.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Asked {
+    asked_ms: Millis,
+    /// Tells it from any other time, whatever the clock does.
+    question: Nonce,
+}
+
 /// What another computer told about its own measurements.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -65,7 +75,7 @@ pub(crate) struct Theirs {
     /// does not know that there is something to forget.
     pairing: PairingId,
     /// The last time that it was asked, also if there is no answer yet.
-    asked_ms: Millis,
+    asked: Asked,
     /// When it told `own`.
     pub(super) read_ms: Option<Millis>,
     pub(super) own: Option<OwnHistory>,
@@ -124,14 +134,14 @@ fn theirs(store: &Store, target: &TargetId) -> Result<Option<Theirs>, Error> {
     beside_theirs(store, target, || ()).1
 }
 
-/// Whether it is time to ask this computer for what it measured itself, and if so since when
-/// it is being asked. That is stored first, so nobody else asks as well.
+/// Whether it is time to ask this computer for what it measured itself, and if so the
+/// question. That is stored first, so nobody else asks as well.
 pub(crate) fn ask_theirs(
     store: &Store,
     (id, pairing): (&TargetId, &PairingId),
     still_right: impl FnOnce() -> Result<(), Error>,
     clock: impl FnOnce() -> Millis,
-) -> Result<Option<Millis>, Error> {
+) -> Result<Option<Asked>, Error> {
     let _lock = lock(store, Some(id))?;
     still_right()?;
     let before = match theirs(store, id) {
@@ -141,40 +151,52 @@ pub(crate) fn ask_theirs(
     };
     let now = clock();
     // One from the future comes from before the clock was set back.
-    let age = before.as_ref().map(|it| now.checked_sub(it.asked_ms));
+    let age = before.as_ref().map(|it| now.checked_sub(it.asked.asked_ms));
     if age.flatten().is_some_and(|age| age < ASK_AGAIN_MS) {
         return Ok(None);
     }
-    let mut asked = before.unwrap_or_else(|| Theirs {
-        pairing: pairing.clone(),
+    let asked = Asked {
         asked_ms: now,
-        read_ms: None,
-        own: None,
-        error: None,
-    });
-    asked.asked_ms = now;
-    store.replace(&theirs_file(id), &contract::encode(&asked)?)?;
-    Ok(Some(now))
+        question: Nonce::from_random(random()?),
+    };
+    let theirs = match before {
+        Some(before) => Theirs {
+            asked: asked.clone(),
+            ..before
+        },
+        None => Theirs {
+            pairing: pairing.clone(),
+            asked: asked.clone(),
+            read_ms: None,
+            own: None,
+            error: None,
+        },
+    };
+    match store.replace(&theirs_file(id), &contract::encode(&theirs)?) {
+        // Without power there is no answer either, so then it can be asked again.
+        Err(e) if e.code != ErrorCode::NotDurable => Err(e),
+        _ => Ok(Some(asked)),
+    }
 }
 
-/// Stores what this computer answered to the question of `asked_ms`. What it told before
-/// stays if there is no answer.
+/// Stores what this computer answered to this question. What it told before stays if there
+/// is no answer.
 pub(crate) fn keep_theirs(
     store: &Store,
     id: &TargetId,
     answer: Result<OwnHistory, Error>,
-    (asked_ms, answered_ms): (Millis, Millis),
+    (asked, answered_ms): (&Asked, Millis),
     still_right: impl FnOnce() -> Result<(), Error>,
 ) -> Result<(), Error> {
     let _lock = lock(store, Some(id))?;
     still_right()?;
-    let (asked, _) = usable(theirs(store, id))?;
+    let (theirs, _) = usable(theirs(store, id))?;
     // Somebody asked again since, because the clock was set back or this took so long.
-    let Some(mut theirs) = asked.filter(|asked| asked.asked_ms == asked_ms) else {
+    let Some(mut theirs) = theirs.filter(|theirs| theirs.asked == *asked) else {
         return Ok(());
     };
     let answer = answer.and_then(|own| {
-        let earliest = asked_ms.saturating_sub(CLOCKS_APART_MS);
+        let earliest = asked.asked_ms.saturating_sub(CLOCKS_APART_MS);
         let latest = answered_ms.saturating_add(CLOCKS_APART_MS);
         if (earliest..=latest).contains(&own.now_ms) {
             return Ok(own);
@@ -290,19 +312,19 @@ mod tests {
             // Without waiting until it may be asked again.
             let file = theirs_file(&laptop());
             if let Some(mut before) = theirs(&self.here, &laptop()).ok().flatten() {
-                before.asked_ms = 0;
+                before.asked.asked_ms = 0;
                 let bytes = contract::encode(&before).unwrap();
                 self.here.replace(&file, &bytes).unwrap();
             }
-            assert_eq!(self.ask(now), Some(now));
-            self.answer(answer, (now, now));
+            let asked = self.ask(now).unwrap();
+            self.answer(answer, (&asked, now));
         }
 
-        fn ask(&self, now: Millis) -> Option<Millis> {
+        fn ask(&self, now: Millis) -> Option<Asked> {
             ask_theirs(&self.here, (&laptop(), &pairing('a')), || Ok(()), || now).unwrap()
         }
 
-        fn answer(&self, answer: Result<OwnHistory, Error>, moments: (Millis, Millis)) {
+        fn answer(&self, answer: Result<OwnHistory, Error>, moments: (&Asked, Millis)) {
             keep_theirs(&self.here, &laptop(), answer, moments, || Ok(())).unwrap();
         }
 
@@ -453,19 +475,28 @@ mod tests {
         let both = Both::new();
         both.measure_there(attempt(NOW - 3000, Some(1000)));
         let old = both.told(NOW - 2000);
-        assert_eq!(both.ask(NOW - 2500), Some(NOW - 2500));
-        // Before there is an answer.
-        assert_eq!(both.ask(NOW - 2400), None);
-        let asked = both.shown(NOW).from_there.unwrap();
-        assert_eq!((asked.read_ms, asked.error), (None, None));
+        // At the same moment.
+        let asked: Vec<_> = std::thread::scope(|scope| {
+            let all = [(); 8].map(|()| scope.spawn(|| both.ask(NOW - 2500)));
+            all.into_iter()
+                .filter_map(|one| one.join().unwrap())
+                .collect()
+        });
+        let [first] = asked.as_slice() else {
+            panic!("{asked:?}");
+        };
+        let shown = both.shown(NOW).from_there.unwrap();
+        assert_eq!((shown.read_ms, shown.error), (None, None));
 
-        // The clock was set back, so somebody else asks and is done first.
-        assert_eq!(both.ask(NOW - 2600), Some(NOW - 2600));
+        // The clock went ahead and back to the same moment, and others asked meanwhile.
+        assert!(both.ask(NOW + ASK_AGAIN_MS).is_some());
+        let last = both.ask(NOW - 2500).unwrap();
+        assert_eq!(last.asked_ms, first.asked_ms);
         both.measure_there(attempt(NOW - 1000, Some(2000)));
-        both.answer(Ok(both.told(NOW - 500)), (NOW - 2600, NOW - 400));
+        both.answer(Ok(both.told(NOW - 500)), (&last, NOW - 400));
         let error = Error::new(ErrorCode::NotReachable, "it went to sleep");
         for late in [Ok(old), Err(error)] {
-            both.answer(late, (NOW - 2500, NOW));
+            both.answer(late, (first, NOW));
             assert_eq!(day(&both.shown(NOW)).1, 2);
             assert_eq!(both.shown(NOW).from_there.unwrap().error, None);
         }
@@ -488,12 +519,12 @@ mod tests {
             (NOW + ASK_AGAIN_MS, true),
         ] {
             both.here.replace(&file, &before).unwrap();
-            assert_eq!(both.ask(now), asks.then_some(now), "{now}");
+            assert_eq!(both.ask(now).is_some(), asks, "{now}");
         }
         both.here.replace(&file, b"{").unwrap();
         let shown = both.shown(NOW).from_there.unwrap();
         assert_eq!(shown.error.unwrap().code, ErrorCode::InvalidMessage);
-        assert_eq!(both.ask(NOW), Some(NOW));
+        assert!(both.ask(NOW).is_some());
     }
 
     #[test]
@@ -528,8 +559,7 @@ mod tests {
             drop(crate::status::forget(&both.here, &id).unwrap());
             let ours = (&id, &pairing('b'));
             let asked = ask_theirs(&both.here, ours, || Ok(()), || NOW).unwrap();
-            assert_eq!(asked, Some(NOW));
-            both.answer(Ok(both.told(NOW)), (NOW, NOW));
+            both.answer(Ok(both.told(NOW)), (&asked.unwrap(), NOW));
         };
         let (_, theirs) = beside(&both.here, &id, || (), now_paired('a'));
         assert!(theirs.unwrap().is_some());
@@ -544,13 +574,13 @@ mod tests {
     fn a_newer_fleet_keeps_its_file() {
         let both = Both::new();
         let file = theirs_file(&laptop());
-        both.keep(Ok(both.told(NOW)), NOW);
+        let asked = both.ask(NOW).unwrap();
         let text = String::from_utf8(both.here.read(&file).unwrap().unwrap()).unwrap();
         let newer = text.replace("\"major\":1", "\"major\":2");
         both.here.replace(&file, newer.as_bytes()).unwrap();
         assert_eq!(both.ask(NOW + HOUR), None);
         let answer = Ok(both.told(NOW));
-        let kept = keep_theirs(&both.here, &laptop(), answer, (NOW, NOW), || Ok(()));
+        let kept = keep_theirs(&both.here, &laptop(), answer, (&asked, NOW), || Ok(()));
         assert_eq!(kept.unwrap_err().code, ErrorCode::UnsupportedVersion);
         assert_eq!(both.here.read(&file).unwrap().unwrap(), newer.as_bytes());
     }

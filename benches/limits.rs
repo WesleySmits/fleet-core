@@ -802,7 +802,7 @@ fn stored_day() -> Measured {
             let pairing = two.pairing().unwrap().id;
             let theirs = serde_json::json!({"schema": "fleet.their-history",
                 "version": {"major": 1, "minor": 0},
-                "data": {"pairing": pairing, "asked_ms": now, "read_ms": now, "own": own,
+                "data": {"pairing": pairing, "asked": {"asked_ms": now, "question": "a".repeat(64)}, "read_ms": now, "own": own,
                     "error": null}});
             let path = format!("theirs/{file}.json");
             store.replace(&path, theirs.to_string().as_bytes()).unwrap();

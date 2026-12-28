@@ -228,7 +228,7 @@ pub fn refresh(
         }
         // It can have measured itself while nobody here asked.
         asked = status::ask_theirs(&store, (id, pairing), still_paired, &clock).transpose();
-        let Some(Ok(_)) = asked else {
+        let Some(Ok(_)) = &asked else {
             return Ok(None);
         };
         let answer = client.look(&Question::History, |_| ());
@@ -240,12 +240,12 @@ pub fn refresh(
         (Some(kept), told) => {
             let mut kept = kept?;
             let stored = match asked {
-                Some(Ok(asked_ms)) => {
+                Some(Ok(asked)) => {
                     let answer = told.and_then(|seen| match seen {
                         Some(Seen::History(own)) => Ok(*own),
                         _ => Err(Error::new(ErrorCode::InvalidMessage, "this is no history")),
                     });
-                    status::keep_theirs(&store, id, answer, (asked_ms, answered_ms), still_paired)
+                    status::keep_theirs(&store, id, answer, (&asked, answered_ms), still_paired)
                 }
                 Some(Err(e)) => Err(e),
                 None => Ok(()),
