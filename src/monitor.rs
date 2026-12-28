@@ -34,10 +34,6 @@ use systemd as scheduler;
 /// How often the system starts a measurement.
 const EVERY_S: u64 = 60;
 
-/// Somebody else, such as an app that is open, measured so shortly before that another
-/// measurement adds nothing. Less than [`EVERY_S`], or every other one would be skipped.
-const RECENT_MS: Millis = 40_000;
-
 /// Shorter is only the time between reading two clocks.
 const SLEPT: Duration = Duration::from_secs(1);
 
@@ -103,21 +99,21 @@ impl Message for MonitorRun {
 #[derive(Debug)]
 pub struct Job {
     pub program: PathBuf,
-    /// The state folder, if it is not where the program would look by itself.
-    pub root: Option<PathBuf>,
+    /// The state folder. The system can have other variables than who starts this.
+    pub root: PathBuf,
 }
 
 /// The same as text that both systems can keep.
 struct Command<'a> {
     program: &'a str,
-    root: Option<&'a str>,
+    root: &'a str,
 }
 
 impl Job {
     fn command(&self) -> Result<Command<'_>, Error> {
         Ok(Command {
             program: plain(&self.program)?,
-            root: self.root.as_deref().map(plain).transpose()?,
+            root: plain(&self.root)?,
         })
     }
 }
@@ -379,8 +375,9 @@ fn write(home: &Path, bodies: &[String]) -> Result<(), Error> {
             flags,
             // Somebody could have changed it in the meantime.
             || match place(path) {
+                Ok(Place::Free | Place::Ours(_)) => Ok(()),
                 Ok(Place::Foreign) => Err(ErrorKind::AlreadyExists.into()),
-                _ => Ok(()),
+                Err(e) => Err(io::Error::other(e)),
             },
         )
         .map_err(failed)?;
@@ -452,16 +449,6 @@ pub fn asleep() -> impl Fn() -> Duration {
     }
 }
 
-/// Whether something measured this computer shortly before.
-fn is_recent(store: &Store, now: Millis) -> bool {
-    // A damaged file is replaced by the measurement.
-    let known = status::known(store, None).ok();
-    let last = known.as_ref().and_then(status::last_attempt);
-    // One from the future comes from before the clock was set back, and is no reason.
-    let age = last.and_then(|last| now.checked_sub(last));
-    age.is_some_and(|age| age < RECENT_MS)
-}
-
 /// One measurement of this computer, for the system to start. It leaves out what would
 /// only repeat another one, and what the computer slept through.
 pub fn once(
@@ -477,8 +464,10 @@ pub fn once(
         })
     };
     // One that an app is busy with counts too.
-    let _measuring = status::measuring(store)?;
-    if is_recent(store, clock()) {
+    let (turn, _) = status::turn(store)?;
+    // A damaged file is replaced by the measurement.
+    let known = status::known(store, None).ok();
+    if known.is_some_and(|known| status::is_recent(&known, clock())) {
         return left_out(MonitorOutcome::Recent);
     }
     let attempt = measure();
@@ -486,6 +475,7 @@ pub fn once(
         return left_out(MonitorOutcome::Slept);
     }
     let stored = status::refresh(store, None, || attempt, clock)?;
+    turn.set_done(stored.history_error.is_none())?;
     Ok(MonitorRun {
         outcome: MonitorOutcome::Measured,
         history_error: stored.history_error,
@@ -526,9 +516,9 @@ mod tests {
 
         assert_eq!(run(1000), MonitorOutcome::Measured);
         assert_eq!(last(), Some(1_001_000));
-        now.set(1_001_000 + RECENT_MS - 1);
+        now.set(1_001_000 + 39_999);
         assert_eq!(run(1000), MonitorOutcome::Recent);
-        now.set(1_001_000 + RECENT_MS);
+        now.set(1_001_000 + 40_000);
         slept.set(3_600_000);
         assert_eq!(run(3_601_000), MonitorOutcome::Slept);
         assert_eq!(last(), Some(1_001_000), "nothing is stored about the sleep");
@@ -576,6 +566,35 @@ mod tests {
         }
     }
 
+    /// What a refresh shows that began when another measurement was already made, but not
+    /// yet stored.
+    fn waits(is_done: bool, at: Millis) -> Option<Millis> {
+        let scratch = tempfile::tempdir().unwrap();
+        let store = &Store::open(&scratch.path().join("fleet")).unwrap();
+        status::refresh(store, None, || attempt(900), || 900).unwrap();
+        let (turn, _) = status::turn(store).unwrap();
+        std::thread::scope(|scope| {
+            let app = scope.spawn(|| status::refresh_here(store, || attempt(at), || at).unwrap());
+            std::thread::sleep(Duration::from_millis(200));
+            if is_done {
+                status::refresh(store, None, || attempt(1000), || 1000).unwrap();
+                turn.set_done(true).unwrap();
+            }
+            drop(turn);
+            app.join().unwrap();
+        });
+        status::last_attempt(&status::known(store, None).unwrap())
+    }
+
+    #[test]
+    fn who_waits_uses_only_what_was_stored_just_then() {
+        assert_eq!(waits(true, 1500), Some(1000));
+        // The other one ended without a result, such as after sleep.
+        assert_eq!(waits(false, 1500), Some(1500));
+        // This one slept while it waited.
+        assert_eq!(waits(true, 3_600_000), Some(3_600_000));
+    }
+
     #[test]
     fn a_refresh_after_another_one_measures_again() {
         let scratch = tempfile::tempdir().unwrap();
@@ -606,8 +625,15 @@ mod tests {
             disk: Err(failed()),
             at_ms: 2000,
         };
+        known.record(later.clone(), 2000);
+        assert_eq!(status::last_attempt(&known), Some(2000));
+
+        // The value before it comes from before the clock was set back.
+        let mut known = Observation::NEVER;
+        known.record(attempt(100_000), 100_000);
         known.record(later, 2000);
         assert_eq!(status::last_attempt(&known), Some(2000));
+        assert!(status::is_recent(&known, 2100));
     }
 
     #[test]

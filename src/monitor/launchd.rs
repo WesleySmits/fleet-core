@@ -32,17 +32,7 @@ pub fn links(_home: &Path) -> Vec<(PathBuf, PathBuf)> {
 
 /// Without a path for its output, that goes nowhere.
 pub fn bodies(command: &Command<'_>) -> Vec<String> {
-    let root = command.root.map_or(String::new(), |root| {
-        format!(
-            "\t<key>EnvironmentVariables</key>\n\
-             \t<dict>\n\
-             \t\t<key>FLEET_HOME</key>\n\
-             \t\t<string>{}</string>\n\
-             \t</dict>\n",
-            escaped(root)
-        )
-    });
-    let program = escaped(command.program);
+    let (program, root) = (escaped(command.program), escaped(command.root));
     vec![format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
          <!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \
@@ -57,7 +47,11 @@ pub fn bodies(command: &Command<'_>) -> Vec<String> {
          \t\t<string>monitor</string>\n\
          \t\t<string>once</string>\n\
          \t</array>\n\
-         {root}\
+         \t<key>EnvironmentVariables</key>\n\
+         \t<dict>\n\
+         \t\t<key>FLEET_HOME</key>\n\
+         \t\t<string>{root}</string>\n\
+         \t</dict>\n\
          \t<key>ProcessType</key>\n\
          \t<string>Background</string>\n\
          \t<key>RunAtLoad</key>\n\
@@ -185,7 +179,7 @@ mod tests {
     fn a_path_comes_back_from_the_file_as_it_was() {
         let command = Command {
             program: "/Users/example/a <&> b/fleet",
-            root: Some("/Volumes/Example/x & y"),
+            root: "/Volumes/Example/x & y",
         };
         let bodies = bodies(&command);
         assert_eq!(program(&bodies[0]).as_deref(), Some(command.program));

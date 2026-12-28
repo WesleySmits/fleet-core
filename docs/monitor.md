@@ -24,20 +24,20 @@ It works for your user:
 
 ## Other programs that measure
 
-An app that shows live values can go on with `fleet status --refresh`. If anything measured this computer less than 40 seconds ago, `fleet monitor once` leaves that measurement out. If both start at the same moment, one waits and uses what the other measured, so nothing is measured twice.
+An app that shows live values can go on with `fleet status --refresh`. If anything measured this computer less than 40 seconds ago, `fleet monitor once` leaves that measurement out. If one starts while the other is busy, it waits and uses what that one measured, so nothing is measured twice.
 
 ## What it puts on the computer
 
 | System | Files |
 |---|---|
 | macOS | `~/Library/LaunchAgents/fleet-core.monitor.plist` |
-| Linux | `fleet-monitor.service` and `fleet-monitor.timer` in `~/.config/systemd/user`, and the link that `systemctl enable` makes for the timer |
+| Linux | `fleet-monitor.service` and `fleet-monitor.timer` in `~/.config/systemd/user`, and the link that `systemctl enable` makes for the timer. If your session of `systemd` has another `XDG_CONFIG_HOME`, it does not look there, so a start fails and leaves nothing |
 
 macOS can show a message that a background item was added, and lists it in System Settings under Login Items. If you turn it off there, macOS does not start it, and Fleet cannot see that. The age of the last measurement shows it.
 
 The last line of each file has the digest of what is above it. `start` and `stop` only touch files for which that is right. If another program made one of them, or somebody changed it, they say `not-managed` and leave everything as it is. The same goes for a job with one of these names that the system has from another file.
 
-The files have the full path of the program that you ran `start` with. An update by [the installer](verify.md) keeps that path. If you move the program, `fleet monitor` says that it is gone, and another `start` with the new one solves it. `FLEET_HOME` and `XDG_STATE_HOME` go along: what the system starts uses the same state folder.
+The files have the full path of the program that you ran `start` with. An update by [the installer](verify.md) keeps that path. If you move the program, `fleet monitor` says that it is gone, and another `start` with the new one solves it. What the system starts uses the same state folder as that `start`, whatever `FLEET_HOME` or `XDG_STATE_HOME` it has itself.
 
 If a start fails, Fleet removes what it had made. If one was interrupted, the state is `incomplete`: `start` finishes it, and `stop` removes the rest. A temporary file whose name starts with `.tmp-` can stay in that folder, and nothing starts it. **Run `fleet monitor stop` before you delete the program.** What was measured stays.
 

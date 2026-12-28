@@ -68,6 +68,20 @@ pub struct Lock {
     file: OwnedFd,
 }
 
+impl Lock {
+    /// Leaves word for whoever waits for this lock. It is not made durable, because after
+    /// a restart of the computer nobody waits.
+    pub(crate) fn set_done(&self, is_done: bool) -> Result<(), Error> {
+        fs::ftruncate(&self.file, u64::from(is_done)).map_err(|e| failed("a lock", e))
+    }
+
+    /// What the last one left that did so.
+    pub(crate) fn is_done(&self) -> Result<bool, Error> {
+        let stat = fs::fstat(&self.file).map_err(|e| failed("a lock", e))?;
+        Ok(stat.st_size > 0)
+    }
+}
+
 impl Store {
     /// Opens the state folder and makes it if it is missing. An existing
     /// folder that others can use is refused, not repaired: they may already

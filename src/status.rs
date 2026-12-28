@@ -212,51 +212,66 @@ pub fn measured(measure: impl FnOnce() -> Attempt, clock: impl FnOnce() -> Milli
     Status::new(known, None, now)
 }
 
-/// The newest attempt, whether it worked or not.
+/// Something measured this computer so shortly before that another measurement adds
+/// nothing. Less than the time between two of `fleet monitor`.
+const RECENT_MS: Millis = 40_000;
+
+/// The last attempt, whether it worked or not.
 pub(crate) fn last_attempt(known: &Observation) -> Option<Millis> {
     fn last<T>(reading: &Reading<T>) -> Option<Millis> {
-        let good = reading.last_good.as_ref().map(|good| good.measured_at_ms);
-        good.max(reading.failure.as_ref().map(|failure| failure.failed_at_ms))
+        // A failure that is still there came after the value.
+        let failed = reading.failure.as_ref().map(|failure| failure.failed_at_ms);
+        failed.or(reading.last_good.as_ref().map(|good| good.measured_at_ms))
     }
     last(&known.cpu)
         .max(last(&known.memory))
         .max(last(&known.disk))
 }
 
-/// Waits until nothing else measures this computer.
-pub(crate) fn measuring(store: &Store) -> Result<Lock, Error> {
-    store.lock("measure")
+/// Whether something measured this computer shortly before.
+pub(crate) fn is_recent(known: &Observation, now: Millis) -> bool {
+    // One from the future comes from before the clock was set back, and is no reason.
+    let age = last_attempt(known).and_then(|last| now.checked_sub(last));
+    age.is_some_and(|age| age < RECENT_MS)
 }
 
-/// Measures this computer, unless something else did so since this call. That one is just
-/// as new.
+/// Waits until nothing else measures this computer. Also tells whether this had to wait
+/// for one that then stored everything. Whoever stores everything has to say so with
+/// [`Lock::set_done`].
+pub(crate) fn turn(store: &Store) -> Result<(Lock, bool), Error> {
+    const NAME: &str = "measure";
+    let (lock, had_to_wait) = match store.try_lock(NAME) {
+        Err(e) if e.code == ErrorCode::Busy => (store.lock(NAME)?, true),
+        lock => (lock?, false),
+    };
+    let is_done = lock.is_done()?;
+    lock.set_done(false)?;
+    Ok((lock, had_to_wait && is_done))
+}
+
+/// Measures this computer, or uses what something else just did while this waited for it.
 pub fn refresh_here(
     store: &Store,
     measure: impl FnOnce() -> Attempt,
     clock: impl Fn() -> Millis,
 ) -> Result<Refreshed, Error> {
-    let asked = clock();
-    let measuring = store.try_lock("measure");
-    let had_to_wait = matches!(&measuring, Err(e) if e.code == ErrorCode::Busy);
-    let _measuring = match had_to_wait {
-        true => self::measuring(store)?,
-        false => measuring?,
+    let (turn, is_done) = turn(store)?;
+    let refreshed = match is_done.then(|| shared(store, clock())).flatten() {
+        Some(shared) => shared,
+        None => refresh(store, None, measure, clock)?,
     };
-    let now = clock();
-    let known = known(store, None).ok().filter(|_| had_to_wait);
-    let known =
-        known.filter(|known| last_attempt(known).is_some_and(|last| (asked..=now).contains(&last)));
-    let Some(known) = known else {
-        return refresh(store, None, measure, clock);
-    };
-    let (history, history_error) = match history(store, None) {
-        Ok(history) => (Some(history), None),
-        Err(e) => (None, Some(e)),
-    };
-    Ok(Refreshed {
+    turn.set_done(refreshed.history_error.is_none())?;
+    Ok(refreshed)
+}
+
+/// Nothing if the computer slept since, or if a file cannot be used.
+fn shared(store: &Store, now: Millis) -> Option<Refreshed> {
+    let known = known(store, None).ok()?;
+    let history = history(store, None).ok()?;
+    is_recent(&known, now).then(|| Refreshed {
         status: Status::new(known, None, now),
-        history,
-        history_error,
+        history: Some(history),
+        history_error: None,
     })
 }
 

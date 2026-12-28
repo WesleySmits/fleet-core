@@ -52,11 +52,9 @@ fn job(root: &std::path::Path) -> Result<Job, Error> {
         let message = format!("cannot tell where this program is: {e}");
         Error::new(ErrorCode::Internal, message)
     })?;
-    let by_itself = state_root(|name| if name == "HOME" { var_os(name) } else { None }).ok();
-    let is_elsewhere = by_itself.as_deref() != Some(root);
     Ok(Job {
         program,
-        root: is_elsewhere.then(|| root.to_owned()),
+        root: root.to_owned(),
     })
 }
 
@@ -70,7 +68,10 @@ fn once(store: &Store) -> Result<Reply, Error> {
     .to_owned();
     if let Some(error) = &run.history_error {
         // The system keeps this one, and not what is normal.
-        eprintln!("{}", sentence(error));
+        let _ = std::io::Write::write_fmt(
+            &mut std::io::stderr(),
+            format_args!("{}\n", sentence(error)),
+        );
     }
     let mut reply = Reply::new(&run, text)?;
     reply.exit = u8::from(run.history_error.is_some());

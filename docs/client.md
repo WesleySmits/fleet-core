@@ -14,7 +14,7 @@ For programs that show or use what Fleet knows, such as a desktop app. Start `fl
 | `fleet status --target ID --refresh --json` | [`fleet.status`](status.md#json), after measuring one | At least a second, at most 5 |
 | `fleet status --history --json`, or with `--target ID` | [`fleet.status-history`](status.md#json): averages, moments and the last hour of one computer, as they are stored | At once, without a connection |
 | `fleet monitor --json` | [`fleet.monitor`](monitor.md#json): whether this computer is measured by itself. A Fleet before 0.5.0 does not know this command and answers with the error `usage` | At once |
-| `fleet monitor start --json`, `fleet monitor stop --json` | [`fleet.monitor`](monitor.md#json) after the change | Mostly within a second. If the system does not answer, at most half a minute |
+| `fleet monitor start --json`, `fleet monitor stop --json` | [`fleet.monitor`](monitor.md#json) after the change | Mostly within a second. Each question to the system ends after 10 seconds, and there are several. It also waits for another start or stop |
 | `fleet computer --json`, or with `--target ID` | [`fleet.computer`](computer.md) | At once. With `--target` at most a minute |
 | `fleet processes --json`, or with `--target ID` | [`fleet.processes`](processes.md) | At once, on Linux after half a second. With `--target` at most a minute |
 | `fleet services --json`, or with `--target ID` | [`fleet.services`](services.md#services-in-json) | A few seconds. If Docker does not answer, at most half a minute |

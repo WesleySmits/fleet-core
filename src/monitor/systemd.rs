@@ -33,10 +33,7 @@ pub fn links(home: &Path) -> Vec<(PathBuf, PathBuf)> {
 /// A line in the journal for each start would be more than 4000 a day, so only
 /// what goes wrong is there, with what Fleet says about it.
 pub fn bodies(command: &Command<'_>) -> Vec<String> {
-    let program = command.program;
-    let root = command.root.map_or(String::new(), |root| {
-        format!("Environment=\"FLEET_HOME={root}\"\n")
-    });
+    let Command { program, root } = command;
     let service = format!(
         "[Unit]\n\
          Description=Measure this computer once for Fleet\n\
@@ -44,7 +41,7 @@ pub fn bodies(command: &Command<'_>) -> Vec<String> {
          [Service]\n\
          Type=oneshot\n\
          ExecStart=\"{program}\" monitor once\n\
-         {root}\
+         Environment=\"FLEET_HOME={root}\"\n\
          StandardOutput=null\n\
          StandardError=journal\n\
          SyslogLevel=err\n\
@@ -190,7 +187,7 @@ mod tests {
     fn a_path_comes_back_from_the_file_as_it_was() {
         let command = Command {
             program: "/home/example/a b/fleet",
-            root: Some("/srv/x y"),
+            root: "/srv/x y",
         };
         let bodies = bodies(&command);
         assert_eq!(program(&bodies[0]).as_deref(), Some(command.program));
