@@ -2,6 +2,7 @@
 //! running and only if somebody asked for it. `launchd` or `systemd` starts
 //! `fleet monitor once`, which measures, stores and ends. `docs/monitor.md` has the rest.
 
+use std::cell::Cell;
 use std::fs;
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
@@ -472,11 +473,20 @@ pub fn once(
         turn.set_done(is_done)?;
         return left_out(MonitorOutcome::Recent);
     }
-    let attempt = measure();
-    if asleep() > SLEPT {
+    // In here, so that it sees a sleep around the measurement.
+    let has_slept = Cell::new(false);
+    let is_awake = || {
+        has_slept.set(asleep() > SLEPT);
+        match has_slept.get() {
+            true => Err(Error::new(ErrorCode::Busy, "the computer slept meanwhile")),
+            false => Ok(()),
+        }
+    };
+    let stored = status::refresh_if(store, None, measure, is_awake, clock);
+    if has_slept.get() {
         return left_out(MonitorOutcome::Slept);
     }
-    let stored = status::refresh(store, None, || attempt, clock)?;
+    let stored = stored?;
     turn.set_done(stored.is_done)?;
     Ok(MonitorRun {
         outcome: MonitorOutcome::Measured,
@@ -486,7 +496,6 @@ pub fn once(
 
 #[cfg(test)]
 mod tests {
-    use std::cell::Cell;
     use std::sync::atomic::{AtomicU64, Ordering::SeqCst};
 
     use super::*;

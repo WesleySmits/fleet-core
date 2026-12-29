@@ -1,14 +1,35 @@
 {
   "schema": "fleet.status-history",
-  "version": {"major": 1, "minor": 1},
+  "version": {"major": 1, "minor": 2},
   "data": {
     "now_ms": 1790000000000,
     "since_ms": 1789998800000,
     "from_there": {
       "read_ms": 1789999940000,
       "since_ms": 1789982000000,
-      "error": {"code": "not-reachable", "message": "for people"}
+      "error": {"code": "not-reachable", "message": "for people"},
+      "failures": [
+        {
+          "first_ms": 1789982000000,
+          "last_ms": 1789982000000,
+          "cpu": true,
+          "memory": false,
+          "disk": false,
+          "error": {"code": "internal", "message": "for people"}
+        }
+      ]
     },
+    "failures": [
+      {
+        "first_ms": 1790000000000,
+        "last_ms": 1790000000000,
+        "cpu": true,
+        "memory": true,
+        "disk": true,
+        "error": {"code": "not-reachable", "message": "for people"}
+      }
+    ],
+    "slept": [{"from_ms": 1789985600000, "until_ms": 1789996400000, "slept_ms": 7200000}],
     "day": {
       "start_ms": 1789913700000,
       "step_ms": 900000,

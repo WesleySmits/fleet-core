@@ -511,6 +511,50 @@ fn forget_when_it_was_asked(two: &Two) -> PathBuf {
     file
 }
 
+/// Fleet 0.3.0 leaves the averages and the reasons when somebody pairs again, and 0.4.0 the reasons.
+#[test]
+fn a_reason_stays_with_its_pairing() {
+    let two = Two::new();
+    let fails = |message: &str| {
+        let error = Error::new(ErrorCode::NotReachable, message);
+        let at_ms = clock();
+        let one = Attempt {
+            at_ms,
+            cpu: Err(error.clone()),
+            memory: Err(error.clone()),
+            disk: Err(error),
+        };
+        status::refresh(&two.desk.store(), Some(&id()), || one, || at_ms).unwrap();
+    };
+    let shown = || {
+        let shown = status::detailed(&two.desk.store(), Some(&id()), clock).unwrap();
+        let all = shown.failures.iter().map(|one| one.error.to_string());
+        all.collect::<Vec<_>>()
+    };
+    two.pair();
+    fails("the old one");
+    assert_eq!(shown(), ["the old one"]);
+    let files = ["averages", "gaps"].map(|folder| {
+        let file = two
+            .desk
+            .root()
+            .join(format!("{folder}/targets/laptop.json"));
+        let bytes = fs::read(&file).unwrap();
+        (file, bytes)
+    });
+    two.pair();
+    fails("the new one");
+    for (file, bytes) in &files {
+        fs::write(file, bytes).unwrap();
+    }
+    assert_eq!(shown(), [""; 0]);
+    fails("the new one");
+    assert_eq!(shown(), ["the new one"]);
+    // After the pairing has ended, nobody knows of which one they are.
+    fs::remove_file(two.desk.root().join("paired/laptop.json")).unwrap();
+    assert_eq!(shown(), [""; 0]);
+}
+
 #[test]
 fn what_it_measured_while_nobody_asked_comes_with_the_next_answer() {
     const HOUR: Millis = 60 * 60 * 1000;
@@ -1156,13 +1200,13 @@ mod crash_test {
                 two.hide_stored();
                 two.print(done.text());
                 assert_eq!(ids(two), (None, Some(new.clone())));
-                let old = ["status", "history", "averages"].map(|folder| {
+                let old = ["status", "history", "averages", "gaps"].map(|folder| {
                     let file = format!("{folder}/targets/laptop.json");
                     two.desk.root().join(file).exists()
                 });
                 let known = two.paired().map(|paired| paired.enrolment.pairing);
                 // Never the values of another computer next to a new pairing.
-                assert!(known.as_ref() != Some(&new) || old == [false; 3]);
+                assert!(known.as_ref() != Some(&new) || old == [false; 4]);
                 if done.signal != Some(9) {
                     assert_eq!((done.exit, known), (Some(0), Some(new)), "{done:?}");
                     return false;

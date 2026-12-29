@@ -200,6 +200,11 @@ pub struct Attempt {
 }
 
 impl Attempt {
+    /// Whether at least one of the three could not be measured.
+    pub fn has_failure(&self) -> bool {
+        self.cpu.is_err() || self.memory.is_err() || self.disk.is_err()
+    }
+
     /// The part of the processor, memory and disk that is in use, as far as it was
     /// measured.
     pub(super) fn shares(&self) -> [Option<BasisPoints>; 3] {

@@ -179,7 +179,7 @@ fn trouble_with_one_computer_never_holds_up_the_others() {
         assert_eq!(one.is_here, name == "desk");
     }
     // Storing the outcomes of this many takes a little of the time.
-    let late = "within 4.35 s";
+    let late = "within 4.3 s";
     for (name, says) in [
         ("silent", late),
         ("deaf", late),
@@ -287,7 +287,7 @@ fn a_hundred_silent_computers_do_not_wait_for_each_other() {
         let name = one.target.as_ref().unwrap().as_str();
         if name.starts_with("silent-") {
             // Less than for a few, because storing a hundred outcomes takes time.
-            assert!(failure(one).contains("within 2.4 s"), "{one:?}");
+            assert!(failure(one).contains("within 2.1 s"), "{one:?}");
         } else {
             assert!(one.is_measured(), "{one:?}");
         }
@@ -467,7 +467,20 @@ fn clients_can_rely_on_these_documents() {
         read_ms: Some(NOW - 60_000),
         since_ms: Some(NOW - 5 * HOUR),
         error: Some(Error::new(ErrorCode::NotReachable, "it is off")),
+        failures: vec![Failed {
+            first_ms: NOW - 5 * HOUR,
+            last_ms: NOW - 5 * HOUR,
+            cpu: true,
+            memory: false,
+            disk: false,
+            error: Error::new(ErrorCode::Internal, "the sensor is broken"),
+        }],
     });
+    one.slept = vec![Slept {
+        from_ms: NOW - 4 * HOUR,
+        until_ms: NOW - HOUR,
+        slept_ms: 2 * HOUR,
+    }];
     is_promised("status-history", &encode(&one).unwrap());
 
     // None of the others is paired, and all that was known here is damaged.

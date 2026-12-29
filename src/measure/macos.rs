@@ -6,6 +6,7 @@
 
 use std::ffi::CStr;
 use std::ptr::null_mut;
+use std::time::Duration;
 
 use super::failed;
 use crate::error::Error;
@@ -16,6 +17,8 @@ unsafe extern "C" {
         task: libc::mach_port_t,
         name: libc::mach_port_t,
     ) -> libc::kern_return_t;
+
+    fn clock_gettime_nsec_np(clock: libc::clockid_t) -> u64;
 }
 
 pub fn cpu_ticks() -> Result<Ticks, Error> {
@@ -47,6 +50,22 @@ fn used_pages(pages: &libc::vm_statistics64) -> u64 {
         .internal_page_count
         .saturating_sub(pages.purgeable_count);
     u64::from(apps) + u64::from(pages.wire_count) + u64::from(pages.compressor_page_count)
+}
+
+/// One clock goes on during sleep and the other does not. Both begin when the computer starts,
+/// and nobody can set them.
+pub fn slept() -> Result<Duration, Error> {
+    let read = |clock| {
+        // SAFETY: it only takes a number and gives one, which is 0 if it fails.
+        match unsafe { clock_gettime_nsec_np(clock) } {
+            0 => Err(failed("macOS does not say how long this computer slept")),
+            time => Ok(Duration::from_nanos(time)),
+        }
+    };
+    super::difference(
+        || read(libc::CLOCK_MONOTONIC_RAW),
+        || read(libc::CLOCK_UPTIME_RAW),
+    )
 }
 
 fn total_memory() -> Result<u64, Error> {

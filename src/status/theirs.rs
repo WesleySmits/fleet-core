@@ -5,11 +5,13 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-use super::{both, is_damage, load, lock, usable};
-use crate::contract::{self, Message};
+use super::{all_of, is_damage, load, lock, usable};
+use crate::contract::{self, Message, Version};
 use crate::error::{Error, ErrorCode};
 use crate::look::Here;
-use crate::model::{Averages, DayHistory, Millis, Nonce, PairingId, Series, TargetId};
+use crate::model::{
+    Averages, DayHistory, Failed, Gaps, Millis, Nonce, PairingId, Series, Slept, TargetId,
+};
 use crate::plan::random;
 use crate::store::Store;
 
@@ -27,6 +29,9 @@ pub struct OwnHistory {
     pub now_ms: Millis,
     pub(super) day: DayHistory,
     pub(super) averages: Averages,
+    /// Left out if there are none, so that a Fleet from before there were any can be read.
+    #[serde(default, skip_serializing_if = "Gaps::is_empty")]
+    pub(super) gaps: Gaps,
 }
 
 /// What this computer measured itself in the last day. Only reads.
@@ -35,14 +40,15 @@ pub(crate) fn own(here: &Here<'_>) -> Result<OwnHistory, Error> {
 }
 
 fn own_of(root: &Path, clock: impl FnOnce() -> Millis) -> Result<OwnHistory, Error> {
-    let (averages, day) = match Store::open_existing(root)? {
-        Some(store) => both(&store, None)?,
-        None => (None, DayHistory::empty(0)),
+    let (averages, day, gaps) = match Store::open_existing(root)? {
+        Some(store) => all_of(&store, None)?,
+        None => (None, DayHistory::empty(0), Gaps::default()),
     };
     let now_ms = clock();
     let averages = averages.unwrap_or_else(|| Averages::empty(now_ms));
     Ok(OwnHistory {
         now_ms,
+        gaps: gaps.of(&day).for_another(now_ms),
         day: day.moved_to(now_ms),
         averages: averages.of_the_day(now_ms),
     })
@@ -52,9 +58,18 @@ impl OwnHistory {
     /// As [`Averages::shown`], at this moment on the clock here. The clock there can have
     /// been ahead when it answered, and that takes nothing out of an average.
     pub(super) fn shown(&self, now: Millis) -> (Option<Millis>, Series, Series) {
+        self.averages.shown_until(&self.day, now, self.until(now))
+    }
+
+    /// As [`Gaps::shown`], in the same way.
+    pub(super) fn gaps_shown(&self, now: Millis) -> (Vec<Failed>, Vec<Slept>) {
+        let gaps = self.gaps.clone().of(&self.day);
+        gaps.shown(now, self.until(now))
+    }
+
+    fn until(&self, now: Millis) -> Millis {
         let is_ahead = self.now_ms <= now.saturating_add(CLOCKS_APART_MS);
-        let until = if is_ahead { self.now_ms.max(now) } else { now };
-        self.averages.shown_until(&self.day, now, until)
+        if is_ahead { self.now_ms.max(now) } else { now }
     }
 }
 
@@ -85,6 +100,8 @@ pub(crate) struct Theirs {
 
 impl Message for Theirs {
     const SCHEMA: &'static str = "fleet.their-history";
+    /// 1.1 added `gaps`.
+    const VERSION: Version = Version { major: 1, minor: 1 };
 }
 
 /// How often another computer is asked for what it measured itself. It answers with the
@@ -122,9 +139,9 @@ fn beside<T>(
         let Some(theirs) = theirs else {
             return Ok(None);
         };
-        // After the pairing has ended, what is known of that computer can still be shown.
-        let paired = paired()?;
-        let is_same = paired.is_none_or(|paired| paired == theirs.pairing);
+        // An older Fleet that pairs again leaves this file. So after a pairing has ended, nobody
+        // knows whether this was the last one.
+        let is_same = paired()?.as_ref() == Some(&theirs.pairing);
         Ok(is_same.then_some(theirs))
     });
     (known, theirs)
@@ -239,13 +256,15 @@ pub struct FromThere {
     pub since_ms: Option<Millis>,
     /// Why there is nothing newer, or nothing at all.
     pub error: Option<Error>,
+    /// Why its own attempts gave no value in the last day, from old to new.
+    pub failures: Vec<Failed>,
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{Attempt, BasisPoints, Usage};
-    use crate::status::{StatusHistory, detailed, refresh};
+    use crate::model::{Attempt, BasisPoints, Sleep, Usage};
+    use crate::status::{StatusHistory, detailed, gaps_file, refresh};
 
     const MINUTE: Millis = 60 * 1000;
     const HOUR: Millis = 60 * MINUTE;
@@ -285,11 +304,34 @@ mod tests {
         fn new() -> Self {
             let folder = tempfile::tempdir().unwrap();
             let path = folder.path().canonicalize().unwrap();
-            Self {
+            let both = Self {
                 here: Store::open(&path.join("here")).unwrap(),
                 there: path.join("there"),
                 _folder: folder,
-            }
+            };
+            both.pair('a');
+            both
+        }
+
+        fn pair(&self, which: char) {
+            let paired = serde_json::json!({
+                "schema": "fleet.paired",
+                "version": {"major": 1, "minor": 2},
+                "data": {
+                    "enrolment": {
+                        "pairing": pairing(which),
+                        "owner": "alice",
+                        "target": {"id": "laptop", "instance": "2".repeat(32)},
+                        "platform": "macos-arm64",
+                        "products": {},
+                    },
+                    "secret": "3".repeat(64),
+                },
+            });
+            let paired = paired.to_string();
+            self.here
+                .replace("paired/laptop.json", paired.as_bytes())
+                .unwrap();
         }
 
         fn measure_there(&self, attempt: Attempt) {
@@ -382,6 +424,70 @@ mod tests {
     }
 
     #[test]
+    fn why_it_has_gaps_itself_comes_along() {
+        let both = Both::new();
+        both.measure_there(attempt(NOW - 2 * HOUR, None));
+        both.measure_there(attempt(NOW - HOUR, Some(3000)));
+        // As if it slept since. The tests keep the computer awake.
+        let there = Store::open(&both.there).unwrap();
+        let mut gaps: Gaps = load(&there, &gaps_file(None)).unwrap().unwrap();
+        for (at, slept) in [(NOW - HOUR + 1, 1), (NOW - MINUTE, 50)] {
+            let sleep = Sleep {
+                boot: "invented".into(),
+                slept_ms: slept * MINUTE,
+            };
+            gaps.record(&attempt(at, Some(1)), Some(sleep), at);
+        }
+        let bytes = contract::encode(&gaps).unwrap();
+        there.replace(&gaps_file(None), &bytes).unwrap();
+        both.measure_here(attempt(NOW - 3 * HOUR, None));
+        both.keep(Ok(both.told(NOW)), NOW);
+
+        let shown = both.shown(NOW);
+        let from = |failures: &[Failed]| failures.iter().map(|one| one.last_ms).collect::<Vec<_>>();
+        assert_eq!(from(&shown.failures), [NOW - 3 * HOUR]);
+        let slept = Slept {
+            from_ms: NOW - HOUR + 1,
+            until_ms: NOW - MINUTE,
+            slept_ms: 49 * MINUTE,
+        };
+        assert_eq!(shown.slept, [slept]);
+        assert_eq!(from(&shown.from_there.unwrap().failures), [NOW - 2 * HOUR]);
+        // Which start of the computer it was is nobody else's business.
+        let told = serde_json::to_string(&both.told(NOW)).unwrap();
+        assert!(!told.contains("invented"), "{told}");
+
+        // One from before it kept reasons.
+        let here = &both.here;
+        let mut old: serde_json::Value =
+            serde_json::from_slice(&here.read(&theirs_file(&laptop())).unwrap().unwrap()).unwrap();
+        old["version"]["minor"] = 0.into();
+        old["data"]["own"].as_object_mut().unwrap().remove("gaps");
+        here.replace(&theirs_file(&laptop()), old.to_string().as_bytes())
+            .unwrap();
+        let shown = both.shown(NOW);
+        let there = shown.from_there.unwrap();
+        assert_eq!((there.error, there.failures), (None, Vec::new()));
+        assert_eq!(shown.day.cpu.average().unwrap().1, 1);
+
+        // The same for an answer of an older worker.
+        use crate::look::Seen;
+        use crate::worker::Reply;
+        let reply = Reply::Seen(Box::new(Seen::History(Box::new(both.told(NOW)))));
+        let bytes = contract::encode(&reply).unwrap();
+        let mut old: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        old["version"]["minor"] = 7.into();
+        let gaps = old["data"]["seen"]["history"].as_object_mut().unwrap();
+        gaps.remove("gaps").unwrap();
+        let Reply::Seen(seen) = contract::decode(old.to_string().as_bytes()).unwrap() else {
+            panic!()
+        };
+        let Seen::History(own) = *seen else { panic!() };
+        let new = both.told(NOW);
+        assert_eq!((own.day, own.averages), (new.day, new.averages));
+    }
+
+    #[test]
     fn nothing_counts_twice_however_often_it_tells() {
         let both = Both::new();
         both.measure_here(attempt(NOW - 1000, Some(1000)));
@@ -446,6 +552,7 @@ mod tests {
         both.measure_there(attempt(NOW - 72 * HOUR, Some(9000)));
         let told = both.told(NOW);
         let nothing = OwnHistory {
+            gaps: Gaps::default(),
             now_ms: NOW,
             day: DayHistory::empty(NOW),
             averages: Averages::empty(NOW),
@@ -557,6 +664,7 @@ mod tests {
         let now_paired = |which| move || Ok(Some(pairing(which)));
         let pair_again = || {
             drop(crate::status::forget(&both.here, &id).unwrap());
+            both.pair('b');
             let ours = (&id, &pairing('b'));
             let asked = ask_theirs(&both.here, ours, || Ok(()), || NOW).unwrap();
             both.answer(Ok(both.told(NOW)), (&asked.unwrap(), NOW));
@@ -568,6 +676,9 @@ mod tests {
         assert!(theirs.unwrap().is_none());
         let (_, theirs) = beside(&both.here, &id, || (), now_paired('b'));
         assert!(theirs.unwrap().is_some());
+        // This one ended, and an older Fleet can have paired again after it.
+        let (_, theirs) = beside(&both.here, &id, || (), || Ok(None));
+        assert!(theirs.unwrap().is_none());
     }
 
     #[test]

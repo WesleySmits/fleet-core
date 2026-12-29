@@ -46,7 +46,7 @@ Last 24 hours, the highest of each: ▁ 0%, █ 100%, · nobody measured, x no v
 - Behind each value is [the last day](#the-last-day), one character for each hour with the highest value in it. The last one covers the past 45 to 60 minutes, because it ends in the current quarter of an hour. The scale is always from 0 to 100%, so computers can be compared. Here nobody measured `laptop` for ten hours, and in the last five it gave no answer.
 - `error` is there for a computer that could not be asked, for example because it is not paired. The values from before are still shown if there are any.
 - This computer is always the first, also if the configuration has no target for it. A target with `transport = "local"` that is another computer gets the error `wrong-target` and no numbers. As long as nothing on this computer says which target it is, the first one by name counts.
-- With many computers each gets a little less than 4.5 seconds, because storing all outcomes takes time: 2.4 seconds with a hundred. The message tells the real number.
+- With many computers each gets a little less than 4.5 seconds, because storing all outcomes takes time: 2.1 seconds with a hundred. The message tells the real number.
 - An SSH server refuses some connections if more than ten begin at once, and those computers are then `not-reachable`. If you have that many behind one host, raise `MaxStartups` in the `sshd_config` there, for example to `100`.
 
 Without `--refresh` it shows what is stored for all of them, by name, and makes no connection.
@@ -65,7 +65,7 @@ Limits on a container are not looked at. macOS sometimes repeats numbers that ar
 
 ## When a measurement fails
 
-The old value stays, with its own time. Fleet says that it is old, and when and why the last attempt failed. The other values are not affected. The next success removes the failure.
+The old value stays, with its own time. Fleet says that it is old, and when and why the last attempt failed. The other values are not affected. The next success removes the failure from the values, and [the last day](#why-values-are-missing) keeps why it was.
 
 `--refresh` ends with exit code 1 if the last attempt failed for at least one value, and prints everything it knows. If the result cannot be stored, for example because the disk is full, it prints only that error. Without `--refresh` the exit code is 0, because showing what is stored worked.
 
@@ -115,6 +115,22 @@ An average is unknown for a step that was only measured by a Fleet that did not 
 
 If the clock was set back, the averages of the current step start again, because what was measured at a later time cannot be taken out of a sum.
 
+## Why values are missing
+
+`fleet status --history` also says why there are gaps in the last day, as far as anything proves it:
+
+```
+Failed measurements
+  CPU, memory, disk, first 5 h ago, last 3 h ago: no connection with laptop
+laptop slept 6 h in all between 11 h ago and 4 h ago.
+```
+
+- **A failure stays known after the next success.** For each quarter of an hour, Fleet keeps every kind of error with the first and the last time, which of the three values it was about, and the last message. Values that failed for different reasons have a failure each. There can have been a success in between. The text puts equal ones together.
+- **An empty step without a failure was not measured.** Fleet does not guess why: nobody asked, the computer was off, or it slept.
+- **It only says that a computer slept if that computer counted it itself.** The system counts how long it slept since it started. At each measurement of its own that is stored, Fleet compares this with the one before. So it knows how long the computer slept between these two, but not exactly when, and it counts from one minute. It says nothing about a time before the first measurement or in which the computer started again. It also leaves out what cannot be right because somebody set the clock, and what the clock here has not reached yet. A virtual machine does not count it when the computer below it sleeps.
+- **What another computer counted and what failed there** comes with [what it measured itself](#what-another-computer-measured-itself). So why `laptop` could not be reached for an hour is known after `laptop` measured itself again and told that. What failed there has a list of its own, because it is something else than a failed attempt from here.
+- **It has a most size.** Fleet keeps the newest 200 failures and 200 times of sleep, with messages of at most 300 characters. If a step has `failed` and there is no reason, an older Fleet measured it, it was one of more than 200, a file of that day was damaged and started again, storing was interrupted, or that computer is no longer paired.
+
 ## What another computer measured itself
 
 A computer that is [measured by itself](monitor.md), or on which somebody runs `--refresh`, has a last day of its own. This computer asks for it along with a measurement, over the same connection, so it can fill in what it missed while it could not reach the other one. There is nothing to turn on.
@@ -139,7 +155,7 @@ The measurement itself is stored before this question, so whatever goes wrong wi
 - **Damaged:** `fleet status`, with or without `--target`, reports an error with exit code 3 and shows no numbers. `--refresh` replaces the file and says once that the old values are gone.
 - **Written by a newer version of Fleet:** both report `unsupported-version` with exit code 3 and leave the file alone.
 
-The history has a file of its own with the same two rules, but it never keeps the values from being shown. `--refresh` replaces a damaged one and says once that it starts again. It leaves one of a newer version alone. The averages have a third file with the same rules. If one of these two files cannot be used, `fleet status --history` reports an error. If the averages do not belong to the history, because it was damaged or an older Fleet began a new one after a new pairing, they start again too. If only the values are damaged, the text shows no history either, but the JSON has it.
+The history has a file of its own with the same two rules, but it never keeps the values from being shown. `--refresh` replaces a damaged one and says once that it starts again. It leaves one of a newer version alone. The averages have a third file with the same rules, and [the reasons for gaps](#why-values-are-missing) a fourth. If one of these three files cannot be used, `fleet status --history` reports an error. If the averages do not belong to the history, because it was damaged or an older Fleet began a new one after a new pairing, they start again too. If only the values are damaged, the text shows no history either, but the JSON has it.
 
 With `--all` this is the `error` of that one computer, or its `history_error`, and the others are shown as always.
 
@@ -184,5 +200,8 @@ A `fleet.status-history` document, from `--history`, has:
   - `read_ms`: when it told that last, on the clock of this computer, or `null` if it never did.
   - `since_ms`: the first of its measurements that the averages know of, or the start of the last day if that one was earlier. `null` if there is none.
   - `error`: why the last question gave nothing newer, or `null`. While the first question is still under way, or if it was interrupted, `read_ms` is `null` too.
+  - `failures`: why its own attempts failed, in the same form as below.
+- `failures`: why attempts from this computer gave no value in [the last day](#why-values-are-missing), from old to new. Each has `first_ms` and `last_ms`, which are in the same step of `day`, `cpu`, `memory` and `disk`, which are `true` if at least one of these attempts did not measure it, and the `error` of the last one. Added in version 1.2 of the document, in Fleet 0.5.0, together with those in `from_there` and with `slept`.
+- `slept`: when the computer slept, from old to new. It slept `slept_ms` in all at some time between `from_ms` and `until_ms`. The first can be from before the last day. An empty list does not prove that it was awake.
 
 [Build a program on Fleet](client.md) says what each combination means. A document has room for 1 MiB. If a hundred computers have such long errors that they do not fit, every message is cut to 300 characters and ends with `…`.

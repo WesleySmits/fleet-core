@@ -7,8 +7,8 @@ use serde::{Deserialize, Serialize};
 use crate::contract::{self, Message, Version};
 use crate::error::{Error, ErrorCode};
 use crate::model::{
-    Attempt, Averages, BasisPoints, DayHistory, Millis, Observation, Reading, Series, TargetId,
-    Usage,
+    Attempt, Averages, BasisPoints, DayHistory, Failed, Gaps, Millis, Observation, Reading, Series,
+    Sleep, Slept, TargetId, Usage,
 };
 use crate::store::{Lock, Store};
 
@@ -43,6 +43,14 @@ fn averages_file(target: Option<&TargetId>) -> String {
     }
 }
 
+/// Why values are missing in the day. Apart from it for the same reason.
+fn gaps_file(target: Option<&TargetId>) -> String {
+    match target {
+        None => "gaps/this-computer.json".into(),
+        Some(id) => format!("gaps/targets/{id}.json"),
+    }
+}
+
 /// Whoever changes one of these files holds this lock. Each computer has its own,
 /// because writing waits for the disk, and a hundred that wait for each other as
 /// well would take seconds.
@@ -65,6 +73,10 @@ impl Message for Averages {
     const SCHEMA: &'static str = "fleet.averages";
 }
 
+impl Message for Gaps {
+    const SCHEMA: &'static str = "fleet.gaps";
+}
+
 /// The answer to `fleet status --history`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -80,12 +92,17 @@ pub struct StatusHistory {
     /// What of this the other computer measured itself. `None` for this computer, and for
     /// one that was not asked yet.
     pub from_there: Option<FromThere>,
+    /// Why attempts from here gave no value in the last day, from old to new.
+    pub failures: Vec<Failed>,
+    /// When the computer slept in the last day, from old to new, as far as it counted that
+    /// itself.
+    pub slept: Vec<Slept>,
 }
 
 impl Message for StatusHistory {
     const SCHEMA: &'static str = "fleet.status-history";
-    /// 1.1 added `from_there`.
-    const VERSION: Version = Version { major: 1, minor: 1 };
+    /// 1.1 added `from_there`. 1.2: `failures`, also in that, and `slept`.
+    const VERSION: Version = Version { major: 1, minor: 2 };
 }
 
 impl StatusHistory {
@@ -97,12 +114,15 @@ impl StatusHistory {
             day,
             hour,
             from_there: None,
+            failures: Vec::new(),
+            slept: Vec::new(),
         }
     }
 
     fn add(&mut self, theirs: Theirs) {
-        let mut since_ms = None;
+        let (mut since_ms, mut failures) = (None, Vec::new());
         if let Some(own) = &theirs.own {
+            (failures, self.slept) = own.gaps_shown(self.now_ms);
             let (since, day, hour) = own.shown(self.now_ms);
             self.day.add_all(&day);
             self.hour.add_all(&hour);
@@ -115,6 +135,7 @@ impl StatusHistory {
             read_ms: theirs.read_ms,
             since_ms,
             error: theirs.error,
+            failures,
         });
     }
 }
@@ -216,13 +237,14 @@ pub fn detailed(
     clock: impl FnOnce() -> Millis,
 ) -> Result<StatusHistory, Error> {
     let (known, theirs) = match target {
-        Some(id) => beside_theirs(store, id, || both(store, target)),
-        None => (both(store, target), Ok(None)),
+        Some(id) => beside_theirs(store, id, || all_of(store, target)),
+        None => (all_of(store, target), Ok(None)),
     };
-    let (averages, day) = known?;
+    let (averages, day, gaps) = known?;
     let now_ms = clock();
     let averages = averages.unwrap_or_else(|| Averages::empty(now_ms));
     let mut history = StatusHistory::new(&averages, &day, now_ms);
+    (history.failures, history.slept) = gaps.of(&day).shown(now_ms, now_ms);
     match theirs {
         Ok(Some(theirs)) => history.add(theirs),
         Err(e) => {
@@ -230,6 +252,7 @@ pub fn detailed(
                 read_ms: None,
                 since_ms: None,
                 error: Some(e),
+                failures: Vec::new(),
             });
         }
         Ok(None) => {}
@@ -237,12 +260,21 @@ pub fn detailed(
     Ok(history)
 }
 
-/// The averages and the day as they are stored.
-fn both(store: &Store, target: Option<&TargetId>) -> Result<(Option<Averages>, DayHistory), Error> {
+/// The averages, the day and the reasons for its gaps, as they are stored.
+fn all_of(
+    store: &Store,
+    target: Option<&TargetId>,
+) -> Result<(Option<Averages>, DayHistory, Gaps), Error> {
     // In the other order a refresh in between could make the day seem to lack
     // something, because it stores the day first.
+    let gaps: Option<Gaps> = load(store, &gaps_file(target)).map_err(|e| advise(target, e))?;
     let averages = load(store, &averages_file(target)).map_err(|e| advise(target, e))?;
-    Ok((averages, history(store, target)?))
+    let day = history(store, target)?;
+    // Last, because somebody can pair again meanwhile. A day of the new pairing is then never put
+    // together with reasons of the one before.
+    let pairing = target.map_or(Ok(None), |id| crate::remote::pairing(store, id));
+    let gaps = gaps.filter(|gaps| pairing.is_ok_and(|pairing| gaps.is_over(pairing.as_ref())));
+    Ok((averages, day, gaps.unwrap_or_default()))
 }
 
 /// Says how to get rid of a damaged file.
@@ -365,7 +397,11 @@ pub(crate) fn refresh_if(
     still_right: impl FnOnce() -> Result<(), Error>,
     clock: impl FnOnce() -> Millis,
 ) -> Result<Refreshed, Error> {
-    let attempt = measure();
+    // Only of this computer. What another one counted comes with its own history.
+    let (attempt, sleep) = match target {
+        None => crate::measure::with_sleep(measure),
+        Some(_) => (measure(), None),
+    };
     let _lock = lock(store, target)?;
     still_right()?;
     let now = clock();
@@ -395,7 +431,10 @@ pub(crate) fn refresh_if(
             || Averages::empty(now),
             |averages| averages.record(&attempt, now),
         );
-        history_error = history_error.or(error);
+        history_error =
+            history_error
+                .or(error)
+                .or(explain(store, target, &attempt, sleep, (day, now)));
     }
     // The values can hold an attempt from the future, but the history leaves it out.
     let is_last = last_attempt(&known) == Some(attempt.at_ms) && is_recent(&known, now);
@@ -407,6 +446,41 @@ pub(crate) fn refresh_if(
         theirs: None,
         history_error,
     })
+}
+
+/// Adds why this attempt lacks something. Most attempts at another computer lack nothing, and
+/// then there is nothing to store. Gives what went wrong.
+fn explain(
+    store: &Store,
+    target: Option<&TargetId>,
+    attempt: &Attempt,
+    sleep: Option<Sleep>,
+    (day, now): (&DayHistory, Millis),
+) -> Option<Error> {
+    let file = gaps_file(target);
+    if sleep.is_none() && !attempt.has_failure() {
+        let stored = load::<Gaps>(store, &file);
+        // A damaged one is replaced below.
+        if !stored.is_err_and(|e| is_damage(e.code)) {
+            return None;
+        }
+    }
+    let pairing = match target.map(|id| crate::remote::pairing(store, id)) {
+        Some(Err(e)) => return Some(e),
+        pairing => pairing.and_then(Result::ok).flatten(),
+    };
+    let (_, error) = add(
+        store,
+        &file,
+        "the file with what failed in the last day",
+        |known: Option<Gaps>| {
+            let known = known.filter(|known| known.is_over(pairing.as_ref()));
+            known.map(|known| known.of(day))
+        },
+        || Gaps::over(pairing.clone()),
+        |gaps| gaps.record(attempt, sleep, now),
+    );
+    error
 }
 
 /// Adds an attempt to a stored history, whose `name` is for people. Gives what is known
@@ -477,6 +551,7 @@ pub(crate) fn forget(store: &Store, target: &TargetId) -> Result<Lock, Error> {
     store.remove(&file(Some(target)))?;
     store.remove(&history_file(Some(target)))?;
     store.remove(&averages_file(Some(target)))?;
+    store.remove(&gaps_file(Some(target)))?;
     store.remove(&theirs_file(target))?;
     Ok(lock)
 }

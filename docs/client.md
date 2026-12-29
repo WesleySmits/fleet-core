@@ -161,7 +161,19 @@ If a computer is `null` at both, draw nothing. A step starts at `start_ms` plus 
 - **Gaps:** `highest` and `failed` together say the same as [in the table above](#show-the-last-day). But an empty minute in `hour` only means that no measurement is known. Before `since_ms`, or everywhere if that is `null`, Fleet kept no minutes yet. After it, an older Fleet can have measured too, or a refresh can have been interrupted. Then only `day` has the value.
 - **A step with a `highest` and a `count` of 0** was measured by an older Fleet or came too late to count, or the clock was set back. A period with such a step has an average of only the other measurements.
 
-**What the other computer measured itself** is already in `day` and `hour`, and in the `history` of `fleet.overview`. [`from_there`](status.md#what-another-computer-measured-itself) says how recent that part is. A Fleet before 0.5.0 leaves the field out: then only what was measured from here is there. **A gap after `read_ms` can still be filled later**, with or without an `error`, so do not say that nobody measured then. That is also so while the computer cannot be reached: the reason is then with the measurement, and `error` can be `null`.
+**What the other computer measured itself** is already in `day` and `hour`, and in the `history` of `fleet.overview`. [`from_there`](status.md#what-another-computer-measured-itself) says how recent that part is. A Fleet before 0.5.0 leaves the field out: then only what was measured from here is there. **A gap after `read_ms` can still be filled later**, with or without an `error`, so do not say that nobody measured then. Neither for one that ended less than two minutes before it: the two clocks can be a minute apart, and an answer takes a few seconds. That is also so while the computer cannot be reached: the reason is then with the measurement, and `error` can be `null`.
+
+**Why there is a gap** is in `failures`, in `from_there.failures` and in `slept`. [Status](status.md#why-values-are-missing) says how Fleet knows. For one of the three values in one step:
+
+| In the document | What to say |
+|---|---|
+| a `highest`, and a failure in this step that lacks this value | Measured, although not every attempt succeeded, and why |
+| a `highest`, and only failures that lack other values | Measured. `failed` is `true` here too, because it is about all three |
+| no `highest`, and a failure that lacks this value | Not measured, and why: from here, or on the computer itself if it is in `from_there` |
+| no `highest`, no failure, and the step is between `from_ms` and `until_ms` of a `slept` | Not measured. The computer slept `slept_ms` of the time between those two. Say that it slept in the whole step only if there is no room for anything else |
+| none of these | As under gaps above. If `failed` is `true`, nobody knows why |
+
+A `failure` at a value in `fleet.overview` is only about the newest attempt, and goes with the next success.
 
 If this gives a `fleet.error`, `fleet.overview` can still have the values and the day. With `unsupported-version`, a newer Fleet made the file. For what is damaged, one refresh starts it again.
 
