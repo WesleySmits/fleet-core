@@ -12,7 +12,7 @@ use super::{LIMIT, advise, known, paired, route, unknown};
 use crate::apply::{Applied, granted};
 use crate::contract::{decode, encode};
 use crate::error::{Error, ErrorCode};
-use crate::inspect::{LinkReport, Now, RunReport, untold};
+use crate::inspect::{LinkReport, Now, RunReport, unreadable, untold};
 use crate::model::{
     Desired, Digest, Enrolment, Grant, Millis, Package, Paired, Plan, PlanAction, PlanBody, Route,
     RunId, RunState, Sent, TargetId, Wanted,
@@ -284,6 +284,7 @@ fn never_began(plan: &Plan, found: &RunReport) -> Result<Answer, Error> {
         );
         return Err(Error::new(ErrorCode::NothingToRollBack, message));
     }
+    unreadable(found).map_or(Ok(()), Err)?;
     let state = Some(RunState::Abandoned);
     Ok(left_nothing(plan, state).expect("such a run left nothing"))
 }

@@ -12,7 +12,7 @@ use super::{decide, left_nothing};
 use crate::apply::stored;
 use crate::contract::Message;
 use crate::error::{Error, ErrorCode};
-use crate::inspect::{Now, inspect};
+use crate::inspect::{Now, inspect, unreadable};
 use crate::model::{
     Decision, Digest, LinkChange, Millis, Package, PackageName, Plan, ProductId, Refusal, RunId,
     TargetId, kept_path,
@@ -243,12 +243,15 @@ fn see(store: &Store, root: &Path, run: &RunId) -> Result<Seen, Error> {
         // Taking it back needs this too.
         settled(store)?;
         let (_, report) = inspect(store, run)?;
+        if let Some(e) = unreadable(&report) {
+            return Err(e);
+        }
         for (change, link) in plan.body.changes.iter().zip(&report.links) {
-            let is_there = matches!(link.now, Some(Now::AsAfter | Now::Modified));
-            let is_placed = change.after.is_some() && is_there;
-            // Without a record nobody can say that another run placed it.
+            // Also if that is nothing: a run that took it away can have lost its journal.
+            let is_done = matches!(link.now, Some(Now::AsAfter | Now::Modified));
+            // Without a record nobody can say that another run did it.
             let record = read_owner(store, &plan.body.folder.at(&change.name))?;
-            if record.map_or(is_placed, |record| record.run == *run) {
+            if record.map_or(is_done, |record| record.run == *run) {
                 let message = format!("the journal of run {run} is gone{ADVICE}");
                 return Err(Error::new(ErrorCode::DamagedJournal, message));
             }

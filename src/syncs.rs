@@ -9,6 +9,7 @@ use crate::apply::stored;
 use crate::contract::{Message, Room, Version};
 use crate::error::{Error, ErrorCode};
 use crate::model::{Millis, PackageName, Plan, PlanAction, ProductId, RunId, RunState, TargetId};
+use crate::plan::{read_identity, read_plan};
 use crate::remote::{self, Done};
 use crate::store::Store;
 use crate::sync::{Made, Outcome, made};
@@ -190,7 +191,15 @@ pub fn syncs(store: &Store, now_ms: Millis) -> Result<Syncs, Error> {
 /// The plan of a run here or on another computer, as it is stored here.
 pub(crate) fn plan_of(store: &Store, run: &RunId) -> Option<Plan> {
     let sent = remote::sent(store, run).ok().flatten();
-    let here = || stored(store, run, Millis::MAX).ok().map(|(plan, _)| plan);
+    let here = || match stored(store, run, Millis::MAX) {
+        Ok((plan, _)) => Some(plan),
+        // The plan still says what the run was for.
+        Err(_) if store.read_run(run).is_err() => {
+            let identity = read_identity(store).ok()??;
+            read_plan(store, run, &identity, Millis::MAX).ok()?
+        }
+        Err(_) => None,
+    };
     sent.map(|sent| sent.plan).or_else(here)
 }
 
@@ -271,8 +280,11 @@ impl Undos {
         for begun in self.0.get(run)? {
             match self.after(&begun.run, passed) {
                 // The run was in place before that undo and is again, so nothing earlier
-                // counts either.
-                Some((_, Outcome::Changed)) => counting.clear(),
+                // counts either. One that worked and still counts came later, whatever a
+                // clock that was set back says.
+                Some((_, Outcome::Changed)) => {
+                    counting.retain(|(_, outcome)| *outcome == Outcome::Changed);
+                }
                 // Then this is the one that somebody has to look at.
                 Some(open @ (_, Outcome::Unknown | Outcome::Conflict)) => counting.push(open),
                 _ => counting.push((&begun.run, begun.outcome)),
@@ -369,6 +381,15 @@ mod tests {
                     ("d", "a", Refused),
                 ],
                 Some(("d", Refused)),
+            ),
+            // The clock was set back before `d`.
+            (
+                &[
+                    ("d", "a", Changed),
+                    ("b", "a", Changed),
+                    ("c", "b", Changed),
+                ],
+                Some(("d", Changed)),
             ),
         ] {
             let undos = undos(begun);

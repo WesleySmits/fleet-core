@@ -475,6 +475,64 @@ fn a_journal_that_is_gone_is_not_taken_for_a_run_that_never_started() {
 }
 
 #[test]
+fn an_undo_without_its_journal_is_not_called_not_started() {
+    let world = one();
+    let (_, done) = sync(&world);
+    let back = undo(&world, &done.id).1;
+    let run = back.computers[0].skills[0].run.as_ref().unwrap();
+    fs::rename(world.root().join(format!("runs/{run}")), world.path("away")).unwrap();
+    let shown = review(&world, &back.id.unwrap());
+    let runs = &shown.computers[0].runs;
+    let lost = runs.iter().find(|one| one.run == *run).unwrap();
+    assert_eq!(lost.outcome, Seen::Refused);
+    assert_eq!(
+        lost.reason.as_ref().unwrap().code,
+        ErrorCode::DamagedJournal
+    );
+}
+
+/// Then nobody can say whether they left something.
+#[test]
+fn runs_without_a_journal_in_a_folder_that_cannot_be_read_are_not_called_not_started() {
+    let two = two();
+    let (_, done) = sync(&two.desk);
+    for world in [&two.desk, &two.laptop] {
+        for name in ["runs", "owners"] {
+            fs::rename(world.root().join(name), world.path(name)).unwrap();
+        }
+        chmod(world.skill("other").parent().unwrap(), 0);
+    }
+    let shown = review(&two.desk, &done.id.unwrap());
+    for world in [&two.desk, &two.laptop] {
+        chmod(world.skill("other").parent().unwrap(), 0o755);
+    }
+    assert_eq!((shown.question, shown.approval_code), (None, None));
+    for computer in &shown.computers {
+        assert_eq!(seen(computer), [Seen::Refused; 2]);
+        for run in &computer.runs {
+            assert_eq!(run.reason.as_ref().unwrap().code, ErrorCode::Unreadable);
+        }
+    }
+}
+
+/// Its plan still says what it was for.
+#[test]
+fn an_undo_with_a_damaged_journal_is_unknown_and_not_left_out() {
+    let world = one();
+    let (_, done) = sync(&world);
+    let back = undo(&world, &done.id).1;
+    for skill in &back.computers[0].skills {
+        let run = skill.run.as_ref().unwrap();
+        let folder = world.root().join(format!("runs/{run}"));
+        for file in fs::read_dir(folder).unwrap() {
+            fs::write(file.unwrap().path(), "{").unwrap();
+        }
+    }
+    let unknown = Some(Outcome::Unknown);
+    assert_eq!(ends(&world, &done.id.unwrap()), [unknown, unknown]);
+}
+
+#[test]
 fn a_later_sync_is_named_and_the_rest_can_be_undone() {
     let world = one();
     let first = sync(&world).1.id.unwrap();
