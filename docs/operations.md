@@ -84,8 +84,45 @@ If the journal of the last operation cannot be read, that does not hold up the n
 
 One operation at a time goes on on each computer. Another one gets `busy`.
 
+### Find those that did not end well
+
+```
+fleet operations [--json]
+```
+
+This shows every operation that began on this computer, or was sent from here to another one, and of which nobody here knows how it ended. Use it if you lost the ID, because Fleet itself or the connection was gone before the answer. It reads what is stored on this computer, asks no other one, changes nothing and does not wait for an operation that goes on. The exit code is 0, also if the list has something.
+
+A plan that was only made and did not begin here is not in it. One that was sent to another computer is, also if it never arrived there: this computer cannot know that.
+
+One of which the end is written down here is not in it either, also if the program that asked for it never got that answer. So a program that lost an answer first makes sure that the `fleet` it started has ended, because until then it can still begin. Then it reads this list. If the operation is not in it, it did not begin or its end is known: look what is there now, as after any change.
+
+Then give `fleet reconcile RUN` with an ID from the list. It does nothing again. Once it knows how the operation ended, that one is no longer in the list. If it answers `busy`, an operation still goes on there, so ask again later.
+
+With `--json` it gives `fleet.operations`: `now_ms`, `operations`, `older`, and `omitted`, how many do not fit in the document. The newest of the `operations` is first. Each has:
+
+| Field | Meaning |
+|---|---|
+| `run` | What `fleet reconcile` needs |
+| `target` | The other computer that it is about, or `null` for this one |
+| `state` | See below |
+| `at_ms` | When it began, or was sent, by the clock of this computer. `null` if nobody can tell |
+| `steps` | What it was going to do: the `task`, as in a plan, and its `state` as in [the steps](#the-steps). That is `null` for another computer, because the journal is there. Empty if the plan cannot be read |
+| `error` | Why what is stored about it cannot be used, or `null` |
+
+| State | Meaning |
+|---|---|
+| `unfinished` | It was stopped halfway, or it still goes on |
+| `unknown` | It ended, and of at least one step nobody could tell what it did |
+| `no-answer` | It was sent to the other computer, and this one did not hear how it ended |
+| `unreadable` | What is stored about it is damaged. See [Recovery](recovery.md#damaged-files) |
+
+`older` has only IDs. A Fleet from before 0.5.0 sent those to another computer and did not write down what it heard, so most of them ended well. `fleet reconcile RUN` asks, and writes it down.
+
+If `fleet reconcile RUN` answers `unknown-run` for an operation on another computer, nothing of it is left there. It cannot begin any more, so it leaves the list too.
+
 ## What you cannot rely on
 
+- **`fleet operations` only knows what is stored here.** What another computer started on this one is in the list too, because its journal is here, but not who asked for it. What another computer started on a third one is only known on those two. After a new pairing with another installation of Fleet, `fleet reconcile` refuses the operations of the old one, and they stay in the list until you move their files in `operations/sent` away.
 - **Between the last look and the step there is a moment.** Each kind of operation says how small it is and what Fleet does against it.
 - **An approval is no wall against programs of the same user.** They can do the same as you without Fleet.
 - **Plans that were not carried out disappear** after half an hour, at the next plan. Journals stay.

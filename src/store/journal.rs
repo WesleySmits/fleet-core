@@ -205,7 +205,13 @@ impl Store {
 
     /// The same for a command that can tell about an [operation](crate::operate) too.
     pub fn find_run_or_operation(&self, prefix: &str) -> Result<RunId, Error> {
-        let folders = ["plans", "sent", "operations/plans", "operations/sent"];
+        let folders = [
+            "plans",
+            "sent",
+            "operations/plans",
+            "operations/courses",
+            "operations/sent",
+        ];
         self.find_in(prefix, MIN_PREFIX, &folders)
     }
 

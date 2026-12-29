@@ -26,6 +26,7 @@ pub mod merged;
 pub mod model;
 pub mod monitor;
 pub mod operate;
+pub mod operations;
 pub mod overview;
 pub mod pair;
 pub mod placed;

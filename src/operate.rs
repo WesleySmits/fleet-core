@@ -386,9 +386,30 @@ fn settle_open(store: &Store, hands: &dyn Hands, clock: &dyn Fn() -> Millis) -> 
 /// What is written down about an operation that was planned here. This needs no
 /// lock, also while it is going on.
 pub fn report(store: &Store, run: &RunId) -> Result<OperationReport, Error> {
-    let operation = find(store, run)?.ok_or_else(|| unknown(run))?;
+    let Some(operation) = find(store, run)? else {
+        return Err(match store.read(&course_path(run))? {
+            None => unknown(run),
+            // It began, so nobody may take it for one that never did.
+            Some(_) => {
+                let message = format!("the plan of the operation {run} is gone");
+                Error::new(ErrorCode::DamagedPlan, message)
+            }
+        });
+    };
     let course = load::<Course>(store, &course_path(run))?;
     OperationReport::new(operation, course).map_err(|e| store.name_file(&course_path(run), e))
+}
+
+/// All operations that began here.
+pub(crate) fn begun(store: &Store) -> Result<Vec<RunId>, Error> {
+    runs(store, COURSES)
+}
+
+/// The operations that have a file in this folder.
+pub(crate) fn runs(store: &Store, folder: &str) -> Result<Vec<RunId>, Error> {
+    let names = store.list(folder)?;
+    let runs = names.iter().filter_map(|name| name.strip_suffix(".json"));
+    Ok(runs.filter_map(|run| run.parse().ok()).collect())
 }
 
 pub(crate) fn unknown(run: &RunId) -> Error {
@@ -420,7 +441,7 @@ fn alone(store: &Store) -> Result<Lock, Error> {
     })
 }
 
-fn load<T: Message>(store: &Store, path: &str) -> Result<Option<T>, Error> {
+pub(crate) fn load<T: Message>(store: &Store, path: &str) -> Result<Option<T>, Error> {
     let bytes = store.read(path)?;
     let value = bytes.map(|bytes| decode(&bytes)).transpose();
     value.map_err(|e| {

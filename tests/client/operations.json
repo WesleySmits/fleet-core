@@ -1,0 +1,99 @@
+{
+  "schema": "fleet.operations",
+  "version": {
+    "major": 1,
+    "minor": 0
+  },
+  "data": {
+    "now_ms": 1782901900000,
+    "operations": [
+      {
+        "run": "01010101010101010101010101010101",
+        "target": "laptop",
+        "state": "no-answer",
+        "at_ms": 1782901800000,
+        "steps": [
+          {
+            "task": {
+              "stop-container": {
+                "id": "abababababababababababababababababababababababababababababababab",
+                "name": "web",
+                "image": "example/web:1",
+                "endpoint": "unix:///run/docker.sock",
+                "engine": "engine-1",
+                "restart": "no",
+                "patience_s": 10,
+                "is_removed": false
+              }
+            },
+            "state": null
+          }
+        ],
+        "error": null
+      },
+      {
+        "run": "02020202020202020202020202020202",
+        "target": null,
+        "state": "unfinished",
+        "at_ms": 1782901700000,
+        "steps": [
+          {
+            "task": {
+              "stop-container": {
+                "id": "abababababababababababababababababababababababababababababababab",
+                "name": "web",
+                "image": "example/web:1",
+                "endpoint": "unix:///run/docker.sock",
+                "engine": "engine-1",
+                "restart": "no",
+                "patience_s": 10,
+                "is_removed": false
+              }
+            },
+            "state": "started"
+          }
+        ],
+        "error": null
+      },
+      {
+        "run": "03030303030303030303030303030303",
+        "target": null,
+        "state": "unknown",
+        "at_ms": 1782901600000,
+        "steps": [
+          {
+            "task": {
+              "stop-container": {
+                "id": "abababababababababababababababababababababababababababababababab",
+                "name": "web",
+                "image": "example/web:1",
+                "endpoint": "unix:///run/docker.sock",
+                "engine": "engine-1",
+                "restart": "no",
+                "patience_s": 10,
+                "is_removed": false
+              }
+            },
+            "state": "unknown"
+          }
+        ],
+        "error": null
+      },
+      {
+        "run": "04040404040404040404040404040404",
+        "target": null,
+        "state": "unreadable",
+        "at_ms": null,
+        "steps": [],
+        "error": {
+          "code": "damaged-journal",
+          "message": "cannot use it"
+        }
+      }
+    ],
+    "older": [
+      "05050505050505050505050505050505"
+    ],
+    "omitted": 0
+  }
+}

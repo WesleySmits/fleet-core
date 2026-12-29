@@ -63,8 +63,8 @@ pub use listing::{Found, Listing, Root};
 pub use merge::{Merge, MergeState};
 pub use operation::{
     Approval, Change, ContainerTask, Course, MAX_STEPS, OPERATION_MS, Operation, OperationBody,
-    OperationReport, Outcome, Proposal, Recovery, Refused, SNAPSHOT_MS, SentOperation, StepRecord,
-    StepState, Task, UPDATE_MS, Unsettled, Wish, is_id_of, judge,
+    OperationReport, Outcome, Proposal, Recovery, Refused, SNAPSHOT_MS, SentAnswer, SentOperation,
+    StepRecord, StepState, Task, UPDATE_MS, Unsettled, Wish, is_id_of, judge,
 };
 pub use package::{MAX_PACKAGE_BYTES, Package, PackageFile, RelativePath, tree_digest};
 pub(crate) use package::{SKILL_FILE, is_label, path_clashes};

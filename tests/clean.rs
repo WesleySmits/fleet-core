@@ -37,8 +37,9 @@ use fleet::disk::Category;
 use fleet::error::ErrorCode;
 use fleet::failure::Failure;
 use fleet::model::{
-    Identity, InstanceId, OperationReport, Outcome, Proposal, Recovery, StepState, Task,
+    Identity, InstanceId, OperationReport, Outcome, Proposal, Recovery, RunId, StepState, Task,
 };
+use fleet::operations::Operations;
 use image::Image;
 use repository::{commit, git};
 use route::{Two, perform, run};
@@ -1111,6 +1112,14 @@ fn another_computer_deletes_its_own_folder_if_its_owner_allows_that() {
     assert_eq!(again, report(&done));
 }
 
+/// The operations of which the controller does not know how they ended.
+fn open_runs(two: &Two) -> Vec<RunId> {
+    let out = two.fleet(&two.desk, &["operations", "--json"]);
+    let all: Operations = decode(&out.stdout).unwrap();
+    assert!(all.older.is_empty(), "{all:?}");
+    all.operations.into_iter().map(|open| open.run).collect()
+}
+
 /// What was approved goes on there. Who asked for it finds out later how it ended.
 #[test]
 fn a_lost_connection_does_not_leave_half_of_it() {
@@ -1139,12 +1148,13 @@ fn a_lost_connection_does_not_leave_half_of_it() {
     assert!(!there.exists());
     assert_eq!(kept(&home, &[]), before);
 
-    let sent = fs::read_dir(two.desk.root().join("operations/sent")).unwrap();
-    let names: Vec<_> = sent.map(|one| one.unwrap().file_name()).collect();
-    let run = names[0].to_str().unwrap().trim_end_matches(".json");
-    let out = two.fleet(&two.desk, &["reconcile", run, "--json"]);
+    // Fleet itself is gone too, so nobody was told any ID.
+    let runs = open_runs(&two);
+    assert_eq!(runs.len(), 1);
+    let out = two.fleet(&two.desk, &["reconcile", runs[0].as_str(), "--json"]);
     let report: OperationReport = decode(&out.stdout).unwrap();
     assert_eq!(report.outcome, Outcome::Done);
+    assert_eq!(open_runs(&two), []);
 }
 
 /// Somebody else is at work in the folder while Fleet deletes it, or Fleet is killed.
@@ -1675,10 +1685,11 @@ mod crash_test {
         assert!(left() > 0);
         two.serve(&[]);
         let sent = two.desk.store().list("operations/sent").unwrap();
+        let open = open_runs(&two);
+        assert_eq!(open.len(), sent.len());
         let mut states = Vec::new();
-        for name in &sent {
-            let run = name.strip_suffix(".json").unwrap();
-            let out = two.fleet(&two.desk, &["reconcile", run, "--json"]);
+        for run in &open {
+            let out = two.fleet(&two.desk, &["reconcile", run.as_str(), "--json"]);
             let report: OperationReport = decode(&out.stdout).unwrap();
             // The computer there does not send this. It is worked out here.
             let is_partial = report.can_be_partial.map(|all| all[0]);
@@ -1688,6 +1699,7 @@ mod crash_test {
         }
         assert!(states.contains(&StepState::Failed), "{states:?}");
         assert!(!states.contains(&StepState::Done), "{states:?}");
+        assert_eq!(open_runs(&two), []);
         let done = two.typed(&two.desk, &args, "yes\n");
         assert_eq!(report(&done).outcome, Outcome::Done, "{}", done.text());
         assert_eq!(kept(&home, &[]), before);

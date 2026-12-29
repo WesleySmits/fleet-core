@@ -398,7 +398,7 @@ fn describe_task(task: &Task, now: Millis) -> Text {
     text
 }
 
-fn name(task: &Task) -> String {
+pub fn name(task: &Task) -> String {
     match task {
         Task::StopContainer(task) => format!("Stop the container {}", quoted(&task.name)),
         Task::DeleteSnapshot(task) => match &task.moment {
@@ -785,7 +785,7 @@ fn is_only_told(task: &Task, step: &StepRecord) -> bool {
     matches!(task, Task::ThinSnapshots(_)) && step.said.is_some()
 }
 
-fn told(state: StepState) -> &'static str {
+pub fn told(state: StepState) -> &'static str {
     match state {
         StepState::Waiting => "not begun",
         StepState::Started => "going on, or stopped halfway",

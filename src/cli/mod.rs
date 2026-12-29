@@ -15,6 +15,7 @@ mod look;
 mod monitor;
 mod only;
 mod operate;
+mod operations;
 mod overview;
 mod pair;
 mod plan;
@@ -85,6 +86,8 @@ Commands:
   monitor start|stop              Have the system measure it every minute, also while nothing of
                                   Fleet is open, or end that. Nothing keeps running
   monitor once                    One such measurement. The system starts this
+  operations                      Show what was started here, also on another computer, and of which
+                                  nobody knows how it ended. 'reconcile' finds that out
   pair offer --target ID --owner ID [--product NAME=FOLDER]... [--instructions NAME=FILE]...
              [--allow-changes]
                                   Let another computer manage this one, and show the code for it
@@ -284,6 +287,7 @@ fn run(mut args: Vec<OsString>, json: bool) -> Result<Reply, Failure> {
         Some("inspect") => inspect::run(args).map_err(Failure::told),
         Some("inventory") => inventory::run(args, json).map_err(Failure::told),
         Some("monitor") => monitor::run(args),
+        Some("operations") => operations::run(args).map_err(Failure::told),
         Some("pair") => pair::run(args),
         Some("plan") => plan::run(args).map_err(Failure::told),
         Some("processes") => processes::run(args, json).map_err(Failure::told),
