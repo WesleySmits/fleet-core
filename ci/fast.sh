@@ -134,7 +134,7 @@ for path in $changed_files; do
             add_bins fleet pairing offer add remote
             ;;
         src/remote|src/remote.rs|src/remote/*|src/ssh.rs|src/worker|src/worker.rs|src/worker/*)
-            add_bins fleet remote worker add pairing overview target attention
+            add_bins fleet remote worker add pairing overview target attention sync
             ;;
         src/status.rs|src/measure|src/measure/*|src/overview.rs)
             add_bins fleet status overview history limits attention
@@ -142,7 +142,7 @@ for path in $changed_files; do
         src/monitor.rs|src/monitor|src/monitor/*)
             add_bins fleet monitor
             ;;
-        src/sync.rs|src/apply|src/apply.rs|src/apply/*|src/plan.rs|src/rollback.rs|src/kept.rs|src/link.rs|src/inspect.rs|src/merged.rs)
+        src/sync.rs|src/apply|src/apply.rs|src/apply/*|src/plan.rs|src/rollback.rs|src/rollback/*|src/kept.rs|src/link.rs|src/inspect.rs|src/merged.rs)
             add_bins fleet sync apply recovery plan rollback target kept link merged
             ;;
         src/config|src/config/*)

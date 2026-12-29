@@ -45,6 +45,8 @@ fleet rollback 65e814b7
 
 This makes a new plan that puts back every link as it was before that run, and carries it out at once. It asks nothing and needs no terminal, and it says what it did. The rollback is a run of its own: `inspect` and `reconcile` work for it, and it can be rolled back too.
 
+With `--review` it only shows what it would do. An agent or a program can [pass on a yes](operations.md#pass-on-a-yes) to that with `--yes CODE`. [A review of an undo](sync.md#a-review-of-an-undo) says how.
+
 Fleet refuses all of it, with every reason, if one thing is not as the run left it:
 
 | Code | Meaning |
@@ -80,6 +82,7 @@ Without a backup:
 | `plans/<run>.json` | Also if it is gone. For a run that is not finished, follow the steps below. For a finished run, `inspect` and `rollback` are not possible any more |
 | `sent/<run>.json` | The run is on the other computer, with its plan and journal. Use `fleet inspect`, `reconcile` and `rollback` there, and move this file away |
 | `syncs/<id>.json` | The runs themselves are fine. Move it away, and undo each run by itself with its own ID. The names in `runs/` and `sent/` are those IDs |
+| `ended/<run>.json` | How an undo on another computer ended. Only `fleet syncs` uses it, and says that it does not know. `fleet reconcile RUN` asks that computer and writes it again |
 | `owners/<digest>.json` | Move it away. Fleet then no longer knows that it made that link, and leaves it alone. To let Fleet manage it again, look at the link, remove it and install the skill again. A run that commits writes the records of its links anew, also over a damaged one |
 | `operations/plans/<run>.json`, `operations/courses/<run>.json`, `operations/open.json` | They hold up nothing, so leave them, or move the plan and the journal of that operation away together. With only a plan left, Fleet takes it for one that never began. Look yourself what became of [the operation](operations.md): Fleet cannot tell any more. A plan that was not carried out yet is made again by giving the command again |
 | `operations/answers/<run>.json` | Run `fleet reconcile RUN`. It asks the other computer how [the operation](operations.md#find-those-that-did-not-end-well) ended, and writes the file again, unless nothing of it is left there |

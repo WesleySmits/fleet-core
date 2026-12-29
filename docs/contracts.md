@@ -72,13 +72,13 @@ Every command that shows what is on a computer keeps to [the same rules](readers
 
 A grant names the run, plan digest, owner, target, actor and actions. If any of them differs from the request, Fleet refuses it.
 
-The owner gives permission in one of three ways: by what is in `fleet.toml` and the folders of the skills and the parts of the instructions next to it, for [`fleet sync`](sync.md#the-configuration-is-the-permission); by typing `yes`, for `fleet apply`, or letting an agent [pass that on](operations.md#pass-on-a-yes); or by asking to undo something, for `fleet rollback`. So whoever can write there decides what is placed. Fleet reads it from a fixed place or from where you say, and never from the current folder.
+The owner gives permission in one of three ways: by what is in `fleet.toml` and the folders of the skills and the parts of the instructions next to it, for [`fleet sync`](sync.md#the-configuration-is-the-permission); by typing `yes`, for `fleet apply`, or letting an agent [pass that on](operations.md#pass-on-a-yes); or by asking to undo something, for `fleet rollback`, or passing on a yes to its [review](sync.md#a-review-of-an-undo). So whoever can write there decides what is placed. Fleet reads it from a fixed place or from where you say, and never from the current folder.
 
 Fleet accepts no grant in the name of an agent or of anyone but the owner. That is a rule inside Fleet, not a wall: a program that runs under your account can give the same commands and change the same files as you.
 
 One run ID covers the plan, its execution, the evidence and what is needed to finish it. A rollback is a new run, and its plan names the run that it undoes. Asking again for the same run cannot cause a second change.
 
-`apply`, `inspect`, `reconcile` and a rollback that was carried out all print a `fleet.run-report`. A rollback of one run that is refused or has nothing to do prints a `fleet.plan-answer`, like `plan`. `sync` and the rollback of a whole sync print a [`fleet.sync`](sync.md#for-programs). `share` prints a [`fleet.share`](share.md#for-programs).
+`apply`, `inspect`, `reconcile` and a rollback that was carried out all print a `fleet.run-report`. A rollback of one run that is refused or has nothing to do prints a `fleet.plan-answer`, like `plan`. `sync` and the rollback of a whole sync print a [`fleet.sync`](sync.md#for-programs), and `fleet rollback --review` a [`fleet.rollback-review`](sync.md#a-review-of-an-undo). `share` prints a [`fleet.share`](share.md#for-programs).
 
 Something else than a skill is changed by [an operation](operations.md), which has its own plan, approval and journal. Naming exactly what to change is the permission if that can be made good again. For what is gone for good, the owner has to say yes to exactly that.
 

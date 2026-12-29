@@ -121,6 +121,7 @@ impl Synced {
         let codes = self.computers.iter().flat_map(|computer| {
             let error = computer.error.as_ref();
             let error = error.map(|e| e.code.exit_code().max(5));
+            let not_tried = (computer.not_tried > 0).then_some(5);
             let skills = computer
                 .skills
                 .iter()
@@ -129,7 +130,7 @@ impl Synced {
                     Outcome::Refused | Outcome::Conflict => 5,
                     Outcome::Unknown => unknown,
                 });
-            skills.chain(error)
+            skills.chain(error).chain(not_tried)
         });
         codes.max().unwrap_or(0)
     }
@@ -158,6 +159,45 @@ impl Made {
     /// The oldest run of each computer first.
     pub fn runs(&self) -> &[(Ask, RunId)] {
         &self.runs
+    }
+
+    /// As if a sync had made this one run.
+    pub(crate) fn one(plan: &Plan, is_remote: bool) -> Self {
+        let body = &plan.body;
+        let ask = Ask {
+            target: body.target.id.clone(),
+            product: Some(body.product.clone()),
+            skill: body.skill.clone(),
+            take_over: false,
+            same: false,
+            remove: false,
+        };
+        let remote = is_remote.then(|| ask.target.clone());
+        Self {
+            at_ms: None,
+            runs: vec![(ask, plan.run.clone())],
+            remote: remote.into_iter().collect(),
+        }
+    }
+
+    /// Only these runs.
+    pub fn only(mut self, these: &BTreeSet<RunId>) -> Self {
+        self.runs.retain(|(_, run)| these.contains(run));
+        self
+    }
+
+    pub(crate) fn is_remote(&self, id: &TargetId) -> bool {
+        self.remote.contains(id)
+    }
+
+    /// The runs of each computer in the order in which they are undone: the newest first.
+    pub(crate) fn newest_first(&self) -> Vec<(TargetId, Vec<(Ask, RunId)>)> {
+        let mut jobs = BTreeMap::<_, Vec<_>>::new();
+        for (ask, run) in self.runs.iter().rev() {
+            let job = jobs.entry(ask.target.clone()).or_default();
+            job.push((ask.clone(), run.clone()));
+        }
+        jobs.into_iter().collect()
     }
 }
 
@@ -334,27 +374,24 @@ fn apart(root: &Path, target: &DesiredTarget) -> Result<(), Error> {
 }
 
 /// Undoes every run of the sync with this ID, the newest first. The caller has
-/// [`LOCK`] since before it read `made`.
+/// [`LOCK`] since before it read `made`. Those in `not_started` are only kept from starting,
+/// so they are refused if they were carried out after all.
 pub fn undo(
     root: &Path,
     store: &Store,
     id: &RunId,
     made: Made,
+    not_started: &BTreeSet<RunId>,
     tell: Tell,
 ) -> Result<Synced, Error> {
-    let mut jobs = BTreeMap::<TargetId, Vec<(Ask, RunId)>>::new();
-    for (ask, run) in made.runs.into_iter().rev() {
-        jobs.entry(ask.target.clone()).or_default().push((ask, run));
-    }
-    let jobs = jobs.into_iter().collect();
-    let mut answer = at_once(store, jobs, tell, |id, runs, log, skills| {
-        if made.remote.contains(id) {
+    let mut answer = at_once(store, made.newest_first(), tell, |id, runs, log, skills| {
+        if made.is_remote(id) {
             let start = |ask: &Ask, run: &RunId| log.add(ask, run, true);
             let told = |ask: &Ask, ended| {
                 skills.push(Skill::new(ask, ended));
                 log.is_done();
             };
-            return remote::rollback_all(store, id, runs, start, told);
+            return remote::rollback_all(store, id, runs, not_started, Some(start), told);
         }
         let propose = |(_, run): &(Ask, RunId)| {
             if store.read_run(run)?.is_none() {
@@ -365,7 +402,10 @@ pub fn undo(
             let (plan, _) = stored(store, run, Millis::MAX)?;
             match rollback::left_nothing(&plan, state) {
                 Some(answer) => Ok(answer),
-                None => rollback::propose(store, root, run, clock),
+                None => {
+                    rollback::still_wanted(run, not_started)?;
+                    rollback::propose(store, root, run, clock)
+                }
             }
         };
         let start = |(ask, _): &(Ask, RunId), run: &RunId| log.add(ask, run, false);
@@ -375,15 +415,18 @@ pub fn undo(
         };
         each(store, root, runs, propose, Some(start), told)
     })?;
-    answer.undo_first = in_the_way(store, id, &answer);
+    let skills = answer.computers.iter().flat_map(|c| &c.skills);
+    answer.undo_first = in_the_way(store, id, skills.filter_map(|skill| skill.reason.as_ref()));
     Ok(answer)
 }
 
 /// The later syncs with a run that stands in the way of undoing this one. What the
 /// other computer says about it is text, so the runs are looked for in there.
-fn in_the_way(store: &Store, undone: &RunId, answer: &Synced) -> Vec<RunId> {
-    let reasons = answer.computers.iter().flat_map(|c| &c.skills);
-    let reasons = reasons.filter_map(|skill| skill.reason.as_ref());
+pub(crate) fn in_the_way<'a>(
+    store: &Store,
+    undone: &RunId,
+    reasons: impl Iterator<Item = &'a Error>,
+) -> Vec<RunId> {
     let reasons = reasons.filter(|reason| reason.code == ErrorCode::OutdatedPlan);
     let reasons: Vec<_> = reasons.map(Error::to_string).collect();
     if reasons.is_empty() {

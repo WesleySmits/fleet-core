@@ -117,7 +117,9 @@ Commands:
   remove PUBLISHER/NAME [--target ID] [--config PATH] [--dry-run]
                                   Take this skill off every computer, after you took it out of
                                   the configuration. 'rollback' puts it back
-  rollback RUN                    Put back what a run or a whole sync changed
+  rollback RUN [--review | --yes CODE]
+                                  Put back what a run or a whole sync changed. --review only
+                                  shows it, with the code for a yes to exactly that
   services [--all] [--target ID [--config PATH]]
                                   Show which services and Docker containers run
   services stop NAME... [--target ID [--config PATH]] [--dry-run|--review --json|--yes CODE]

@@ -109,7 +109,7 @@ The other codes are those of [`plan`](plan.md), [`apply`](apply.md#how-a-run-can
 
 ## What you cannot rely on
 
-- **A plan leaves a file on the target**, `plans/<run>.json`, also if you then say no. It does nothing by itself and expires after 15 minutes.
+- **A plan leaves a file on the target**, `plans/<run>.json`, also if you then say no, and so does a [review of an undo](sync.md#a-review-of-an-undo). It does nothing by itself and expires after 15 minutes.
 - **More than 30 seconds of silence after your approval is `outcome-unknown`**, also if the target is just slow. Ask with `fleet inspect`. Before the approval it is `not-reachable`, and nothing has changed.
 - **A target that lies about its own state.** The controller sees that a plan or an answer does not fit. It cannot see whether the target really did what it says.
 - **The same run at both ends.** The run is stored on both computers, so somebody at the target can carry it out too. If that is before the files have come, it ends as `abandoned`. Nothing has changed then, and you make a new plan.

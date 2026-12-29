@@ -224,14 +224,13 @@ fn lines(skill: &Skill) -> String {
 }
 
 fn change(item: &Entry) -> String {
-    let short = |tree: &Digest| tree.hex()[..8].to_owned();
     let from = item.installed.as_ref();
-    let from = from.map_or("nothing".into(), |r| {
-        format!("{} ({})", printable(&r.version), short(&r.tree))
-    });
+    let from = from.map_or("nothing".into(), |r| release(&r.version, &r.tree));
     let to = item.desired.as_ref();
-    let to = to.map_or("nothing".into(), |w| {
-        format!("{} ({})", printable(&w.version), short(&w.tree))
-    });
+    let to = to.map_or("nothing".into(), |w| release(&w.version, &w.tree));
     format!("    {}: {from} becomes {to}\n", quoted(&item.path))
+}
+
+pub fn release(version: &str, tree: &Digest) -> String {
+    format!("{} ({})", printable(version), &tree.hex()[..8])
 }

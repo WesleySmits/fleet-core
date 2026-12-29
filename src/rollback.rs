@@ -1,6 +1,8 @@
 //! Makes a plan that puts back what a committed run changed. `model` decides
 //! whether that can be done.
 
+pub mod review;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
@@ -26,26 +28,8 @@ pub fn propose(
     run: &RunId,
     clock: impl FnOnce() -> Millis,
 ) -> Result<Answer, Error> {
-    let nothing = |why: &str| {
-        let message =
-            format!("run {run} {why}. Only a run that ended as committed can be rolled back");
-        Err(Error::new(ErrorCode::NothingToRollBack, message))
-    };
-    match store.read_run(run)?.map(|history| history.run().state) {
-        Some(RunState::Committed) => {}
-        Some(state) if !state.is_final() => return Err(unfinished(run)),
-        Some(RunState::Conflict) => {
-            let inspect =
-                format!("ended as a conflict, and 'fleet inspect {run}' says what it left");
-            return nothing(&inspect);
-        }
-        Some(_) => return nothing("changed nothing, or put it back itself"),
-        None => return nothing("was not carried out here"),
-    }
-    settled(store)?;
-    // A clock that was set back does not matter for a run that is finished.
-    let (done, identity) = stored(store, run, Millis::MAX)?;
-    let outcome = match look(store, root, &done, &identity)? {
+    let (done, decision) = decide(store, root, run)?;
+    let outcome = match decision {
         Decision::Unchanged(installed_as) => Outcome::Unchanged(installed_as),
         Decision::Refused(refusals) => Outcome::Refused(refusals),
         Decision::Change(body) => {
@@ -66,6 +50,31 @@ pub fn propose(
     Ok(answer)
 }
 
+/// The plan of this run, and what undoing it would change now. Stores nothing.
+fn decide(store: &Store, root: &Path, run: &RunId) -> Result<(Plan, Decision), Error> {
+    let nothing = |why: &str| {
+        let message =
+            format!("run {run} {why}. Only a run that ended as committed can be rolled back");
+        Err(Error::new(ErrorCode::NothingToRollBack, message))
+    };
+    match store.read_run(run)?.map(|history| history.run().state) {
+        Some(RunState::Committed) => {}
+        Some(state) if !state.is_final() => return Err(unfinished(run)),
+        Some(RunState::Conflict) => {
+            let inspect =
+                format!("ended as a conflict, and 'fleet inspect {run}' says what it left");
+            return nothing(&inspect);
+        }
+        Some(_) => return nothing("changed nothing, or put it back itself"),
+        None => return nothing("was not carried out here"),
+    }
+    settled(store)?;
+    // A clock that was set back does not matter for a run that is finished.
+    let (done, identity) = stored(store, run, Millis::MAX)?;
+    let decision = look(store, root, &done, &identity)?;
+    Ok((done, decision))
+}
+
 /// The answer about a run that was taken back, or that put everything back itself.
 pub(crate) fn left_nothing(plan: &Plan, state: Option<RunState>) -> Option<Answer> {
     let is_nothing = matches!(state, Some(RunState::RolledBack | RunState::Abandoned));
@@ -75,6 +84,18 @@ pub(crate) fn left_nothing(plan: &Plan, state: Option<RunState>) -> Option<Answe
         skill: plan.body.skill.clone(),
         outcome: Outcome::Unchanged(Vec::new()),
     })
+}
+
+/// An error if the yes was only to keep this run from starting, and it began since.
+pub(crate) fn still_wanted(run: &RunId, not_started: &BTreeSet<RunId>) -> Result<(), Error> {
+    if !not_started.contains(run) {
+        return Ok(());
+    }
+    let message = format!(
+        "run {run} had not started when somebody said yes, and it has now. Nobody said yes to \
+         undoing it. Look again with --review"
+    );
+    Err(Error::new(ErrorCode::NotApproved, message))
 }
 
 /// An error, with the paths that it is about, if this is a rollback or a removal that

@@ -1,0 +1,92 @@
+{
+  "schema": "fleet.rollback-review",
+  "version": {
+    "major": 1,
+    "minor": 0
+  },
+  "data": {
+    "id": "0123456789abcdef0123456789abcdef",
+    "undo_first": [
+      "fedcba9876543210fedcba9876543210"
+    ],
+    "computers": [
+      {
+        "target": "desk",
+        "error": null,
+        "runs": [
+          {
+            "run": "dddddddddddddddddddddddddddddddd",
+            "product": "codex",
+            "skill": "example/spelling",
+            "outcome": "not-started",
+            "reason": null,
+            "changes": []
+          },
+          {
+            "run": "cccccccccccccccccccccccccccccccc",
+            "product": "codex",
+            "skill": "example/other",
+            "outcome": "planned",
+            "reason": null,
+            "changes": [
+              {
+                "path": "/home/example/.codex/skills/other",
+                "now": {
+                  "kind": "release",
+                  "version": "2",
+                  "tree": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+                },
+                "then": {
+                  "kind": "release",
+                  "version": "1",
+                  "tree": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+                }
+              },
+              {
+                "path": "/home/example/.codex/skills/new",
+                "now": {
+                  "kind": "release",
+                  "version": "1",
+                  "tree": "sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+                },
+                "then": {
+                  "kind": "nothing"
+                }
+              }
+            ]
+          },
+          {
+            "run": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "product": "codex",
+            "skill": "example/format-note",
+            "outcome": "refused",
+            "reason": {
+              "code": "outdated-plan",
+              "message": "/home/example/.codex/skills/format-note: run ffffffffffffffffffffffffffffffff changed it later; 'fleet rollback ffffffffffffffffffffffffffffffff' has to come first"
+            },
+            "changes": []
+          }
+        ]
+      },
+      {
+        "target": "laptop",
+        "error": {
+          "code": "not-reachable",
+          "message": "laptop did not answer"
+        },
+        "runs": [
+          {
+            "run": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "product": "codex",
+            "skill": "example/other",
+            "outcome": "unknown",
+            "reason": null,
+            "changes": []
+          }
+        ]
+      }
+    ],
+    "question": "desk\n  take back what never started, or stops halfway if it starts before that: example/spelling for codex\n  undo: example/other for codex\n    ...\n",
+    "approval_code": "1a2b3c4d"
+  }
+}

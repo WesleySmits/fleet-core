@@ -151,6 +151,18 @@ pub fn inspect(store: &Store, run: &RunId) -> Result<(Plan, RunReport), Error> {
     Ok((plan, report))
 }
 
+/// Why nobody can say whether a run without a journal left something.
+pub(crate) fn unreadable(found: &RunReport) -> Option<Error> {
+    let is_unread = |link: &&LinkReport| matches!(link.now, None | Some(Now::Unreadable));
+    let link = found.links.iter().find(is_unread)?;
+    let message = format!(
+        "there is no journal of run {}, and {} in {} cannot be read, so nobody can say whether \
+         this run began",
+        found.run, link.name, found.folder
+    );
+    Some(Error::new(ErrorCode::Unreadable, message))
+}
+
 /// For a run that was carried out while its outcome cannot be shown.
 pub fn untold(run: &RunId, e: &Error) -> Error {
     let message = format!("{e}; 'fleet inspect {run}' tells how run {run} ended");

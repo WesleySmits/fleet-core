@@ -86,9 +86,9 @@ pub fn reverse(
                 side(body, change, false).is_some_and(|package| package.name == *required)
             });
             if !there.contains_key(required) && (is_removed || needed.contains(name)) {
-                let message = format!("{name} requires it, and it would not be there");
-                let reason = Error::new(ErrorCode::StillRequired, message);
-                refuse(folder.at(&required.link()), reason);
+                let Refusal { path, reason } =
+                    Refusal::still_required(folder.at(&required.link()), name);
+                refuse(path, reason);
             }
         }
     }
@@ -120,6 +120,17 @@ pub fn reverse(
         still_kept: Vec::new(),
         ..body.clone()
     })))
+}
+
+impl Refusal {
+    /// A review compares with this to find out which refusals are gone by the time that it
+    /// is the turn of a run. Another computer says it too, so a new text has to keep the old
+    /// one working.
+    pub(crate) fn still_required(path: String, by: &PackageName) -> Self {
+        let message = format!("{by} requires it, and it would not be there");
+        let reason = Error::new(ErrorCode::StillRequired, message);
+        Self { path, reason }
+    }
 }
 
 /// Whether everything is as the run left it, also what it took over or gave back.

@@ -4,6 +4,7 @@ use std::fmt::Write as _;
 use fleet::error::Error;
 use fleet::measure::clock;
 use fleet::store::{Store, state_root};
+use fleet::sync::Outcome;
 use fleet::syncs::{Syncs, syncs};
 
 use super::{Reply, no_more, status, sync};
@@ -34,7 +35,13 @@ pub fn run(args: lexopt::Parser) -> Result<Reply, Error> {
         for run in &one.runs {
             let word = run.did.map_or("unknown", |did| did.word());
             let (skill, product, target) = (&run.skill, &run.product, &run.target);
-            let _ = writeln!(text, "  {word}: {skill} for {product} on {target}");
+            let undo = run.undo.as_ref().map_or("", |undo| match undo.outcome {
+                Outcome::Changed => ", undone",
+                Outcome::Conflict => ", undone for a part",
+                Outcome::Refused => ", not undone",
+                _ => ", nobody here knows if it was undone",
+            });
+            let _ = writeln!(text, "  {word}: {skill} for {product} on {target}{undo}");
         }
     }
     if all.omitted > 0 {
