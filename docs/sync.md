@@ -183,6 +183,8 @@ It does not touch `fleet.lock`, the folders of your skills or the parts of your 
 
 **If the undo itself is stopped halfway,** give the same command again, with the same ID. Standard error says that too.
 
+**To see first what it would do,** add `--review`. That changes nothing, and ends with the command that undoes exactly what it showed. What it leaves alone, for example on a computer that is off, stays out of that. A program gets the same [as a document](#a-review-of-an-undo).
+
 If a later `sync` changed the same skill, that one has to be undone first. The answer gives its ID. It cannot do that for a later `fleet remove`: then it says that the link was removed, and `remove` told the ID.
 
 ## For programs
@@ -212,6 +214,36 @@ If a later `sync` changed the same skill, that one has to be undone first. The a
 
 Then give the same command with `--yes CODE` instead of `--review`. The answer is a `fleet.sync` document. It also has what you chose and was right already, and what Fleet left alone, with the reason. Then the exit code is not 0. If the connection to Fleet is lost before that answer, look with [`fleet syncs`](#earlier-syncs) and `fleet inventory` before you try again.
 
+### A review of an undo
+
+`fleet rollback RUN --review --json` only looks, for a sync and for one run. It gives a `fleet.rollback-review` document. The exit code is 0 if it could look, whatever it found, also if a computer is off.
+
+| Field | Meaning |
+|---|---|
+| `id` | The whole ID of the sync or the run |
+| `undo_first` | The IDs of later syncs that have to be undone before this one. The yes does not do that |
+| `computers` | Each with `target`, `error`, which says why some of its runs are `unknown`, and `runs`: all of them, in the order in which they are undone |
+| `question` | The list for the person who decides, or `null` if there is nothing to undo |
+| `approval_code` | For `--yes`, only after that person said yes to exactly this `question`. `null` if there is none |
+
+Each of the `runs` has `run`, `product`, `skill`, `reason` and `outcome`:
+
+| `outcome` | Meaning |
+|---|---|
+| `planned` | The yes undoes it. `changes` says what that does, and is empty for all others |
+| `not-started` | It never began. The yes makes sure that it never will, and changes nothing else. A review leaves it as it is |
+| `unchanged` | Everything is as it was before this run |
+| `refused` | It cannot be undone now. `reason` has [the code](recovery.md#undo-a-run) |
+| `unknown` | Nobody could look |
+
+Each of the `changes` has a `path`, and what is there `now` and `then`, each with a `kind`: `nothing`, `release` with the `version` and `tree` that Fleet placed, `link` with the text (`to`) of a link that Fleet did not make, or `kept` with the place in which Fleet keeps your folder or file (`in`). If `then` is `nothing`, it is taken away. Otherwise something is put back.
+
+Then give the same command with `--yes CODE` instead of `--review`. It looks again. If it finds something else to do than the review, it does nothing and says `not-approved`: a later `sync` of the same skill, a computer that was off and is there, or one that is gone. The answer is the same document as without `--yes`. For a sync it also has the runs that were left out, with the reason, or in `not_tried`. Then the exit code is not 0.
+
+**A code counts once.** As soon as an undo of one of these runs has begun, the code is worth nothing, also if somebody undid that undo. So if the answer is lost, you can give the same command again: it does nothing twice. Then ask for a new review, which shows what is left.
+
+A review stores nothing on this computer. Another computer is asked for a plan, and [that leaves a file there](remote.md#what-you-cannot-rely-on). Nobody carries it out, and it expires after 15 minutes.
+
 ### Earlier syncs
 
 `fleet syncs` shows the last 50 syncs that began here, the newest first, also those of `fleet share`, `fleet remove` and an undo. It asks no other computer. With `--json` it gives `fleet.syncs`: `now_ms`, `syncs`, and `omitted`, how many older ones there are. Each of the `syncs` has:
@@ -220,9 +252,11 @@ Then give the same command with `--yes CODE` instead of `--review`. The answer i
 |---|---|
 | `id` | What `fleet rollback` needs |
 | `at_ms` | When it began, by the clock of this computer, or `null` if nobody can tell |
-| `undone_by` | The `id` of the last sync that began to undo this one, or `null` |
-| `runs` | What was about to start: `run`, `target`, `product`, `skill`, and `did`, which is `place`, `remove`, `undo` or `null`. [`fleet inspect RUN`](recovery.md) says how it ended |
+| `undone_by` | The `id` of the last sync that began to undo this one, or `null`. It can have undone only a part |
+| `runs` | What was about to start: `run`, `target`, `product`, `skill`, and `did`, which is `place`, `remove`, `undo` or `null`. [`fleet inspect RUN`](recovery.md) says how it ended. `undo` says what became of undoing it, see below |
 | `error` | Why what is stored about it cannot be used, or has too many runs to show (`message-too-large`), or `null` |
+
+`undo` is left out if nothing here began to undo that run, or if that was undone itself. It has the `run` that did it, the `sync` that this was a part of, or `null` if somebody undid only this run, and the `outcome`, with the same meaning as above: `changed` if the run was undone, `refused` if everything is still as it was, `conflict` if it was undone for a part, and `unknown` if nobody here knows. So a sync is undone completely if all of its runs have `changed`. After `unknown`, `fleet reconcile` with that `run` finds out, and `fleet syncs` knows it from then on. An undo on another computer by a Fleet before 0.5.0 is `unknown` too.
 
 ## What you cannot rely on
 

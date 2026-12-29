@@ -2,6 +2,7 @@
 //! decides and does everything itself. This one checks what it says, before a
 //! person sees it and again before it counts as an outcome.
 
+use std::cell::Cell;
 use std::collections::BTreeSet;
 use std::path::Path;
 use std::thread::sleep;
@@ -11,10 +12,10 @@ use super::{LIMIT, advise, known, paired, route, unknown};
 use crate::apply::{Applied, granted};
 use crate::contract::{decode, encode};
 use crate::error::{Error, ErrorCode};
-use crate::inspect::{RunReport, untold};
+use crate::inspect::{LinkReport, Now, RunReport, untold};
 use crate::model::{
     Desired, Digest, Enrolment, Grant, Millis, Package, Paired, Plan, PlanAction, PlanBody, Route,
-    RunId, Sent, TargetId, Wanted,
+    RunId, RunState, Sent, TargetId, Wanted,
 };
 use crate::plan::{Answer, Ask, Outcome, Subject, asked, subject};
 use crate::rollback::left_nothing;
@@ -50,8 +51,24 @@ fn path(run: &RunId) -> String {
     format!("sent/{run}.json")
 }
 
-/// How it went for one of several skills. Has the run if nobody knows how it ended.
+/// How it went for one of several skills. Has the run if nobody knows how it ended, and
+/// after [`rollback_all`] without `start` if it never began.
 pub type Ended = (Option<RunId>, Result<Finished, Error>);
+
+fn ended_path(run: &RunId) -> String {
+    format!("ended/{run}.json")
+}
+
+impl Done {
+    /// How this undo on another computer ended, as far as this one heard it. `None` if
+    /// nobody here knows.
+    pub(crate) fn heard(store: &Store, plan: &Plan) -> Option<RunState> {
+        let bytes = store.read(&ended_path(&plan.run)).ok()??;
+        let report: RunReport = decode(&bytes).ok()?;
+        report.check(plan).ok()?;
+        report.state
+    }
+}
 
 /// The plan of this run, if it is about another computer.
 pub fn sent(store: &Store, run: &RunId) -> Result<Option<Sent>, Error> {
@@ -199,12 +216,14 @@ pub fn install_all(
 }
 
 /// Undoes all of these runs on one computer, in this order. Those of which nothing
-/// is known here any more are refused first. The rest is the same.
+/// is known here any more are refused first. The rest is the same. Without `start` it
+/// undoes nothing and takes nothing back: `told` then hears of a plan, which stays there
+/// until it expires, or gets the run if that never began.
 pub fn rollback_all<T>(
     store: &Store,
     id: &TargetId,
     runs: &[(T, RunId)],
-    start: impl Fn(&T, &RunId) -> Result<(), Error>,
+    start: Option<impl Fn(&T, &RunId) -> Result<(), Error>>,
     mut told: impl FnMut(&T, Ended),
 ) -> Result<(), Error> {
     let (paired, _) = paired(store, id)?;
@@ -223,8 +242,14 @@ pub fn rollback_all<T>(
     let Some((_, Sent { route, .. })) = known.first() else {
         return Ok(());
     };
+    let (only_looks, is_new) = (start.is_none(), Cell::new(false));
     let propose = |talk: &mut Talk, (_, sent): &(&T, Sent)| {
-        let mut state = talk.inspect(&sent.plan)?.state;
+        let found = talk.inspect(&sent.plan)?;
+        let mut state = found.state;
+        is_new.set(only_looks && state.is_none());
+        if is_new.get() {
+            return never_began(&sent.plan, &found);
+        }
         if state.is_none() {
             // The grant can still be on its way.
             state = talk.reconcile(&sent.plan)?.1.state;
@@ -234,9 +259,28 @@ pub fn rollback_all<T>(
             None => talk.propose_rollback(&sent.plan),
         }
     };
-    let start = |(one, _): &(&T, Sent), run: &RunId| start(one, run);
-    let told = |(one, _): &(&T, Sent), ended| told(one, ended);
-    each(store, route, &paired, &known, propose, Some(start), told)
+    let start = start.map(|start| move |(one, _): &(&T, Sent), run: &RunId| start(one, run));
+    let told = |(one, sent): &(&T, Sent), (run, ended): Ended| {
+        let is_new = is_new.get() && ended.is_ok();
+        told(one, (run.or(is_new.then(|| sent.plan.run.clone())), ended));
+    };
+    each(store, route, &paired, &known, propose, start, told)
+}
+
+/// The answer about a run without a journal there. If what it would have placed is there,
+/// only that computer can find out whose it is, and only by taking the run back.
+fn never_began(plan: &Plan, found: &RunReport) -> Result<Answer, Error> {
+    let is_there = |link: &LinkReport| matches!(link.now, Some(Now::AsAfter | Now::Modified));
+    if found.links.iter().any(is_there) {
+        let message = format!(
+            "there is no journal of run {} there, while something is as this run would have \
+             left it. Another run can have done that, or the journal is lost",
+            plan.run
+        );
+        return Err(Error::new(ErrorCode::NothingToRollBack, message));
+    }
+    let state = Some(RunState::Abandoned);
+    Ok(left_nothing(plan, state).expect("such a run left nothing"))
 }
 
 fn gone(run: &RunId) -> Error {
@@ -525,7 +569,24 @@ impl Talk<'_> {
     fn reconcile(&mut self, plan: &Plan) -> Result<(Applied, RunReport), Error> {
         self.connection.more_time();
         let ended = self.client.reconcile(&plan.run)?;
-        certain(plan, ended)
+        self.certain(plan, ended)
+    }
+
+    /// The outcome, if it really is the one of this plan. That of an undo is written down
+    /// here, because `fleet syncs` tells it without asking anybody. If that fails, it stays
+    /// unknown here.
+    fn certain(
+        &self,
+        plan: &Plan,
+        ended: (Applied, RunReport),
+    ) -> Result<(Applied, RunReport), Error> {
+        let (applied, report) = certain(plan, ended)?;
+        let is_undo = matches!(plan.body.action, PlanAction::Rollback { .. });
+        if is_undo && report.state.is_some_and(RunState::is_final) {
+            let path = ended_path(&plan.run);
+            let _ = encode(&report).and_then(|bytes| self.store.replace(&path, &bytes));
+        }
+        Ok((applied, report))
     }
 
     /// `approved` is called before anything more is said. When it returns, this
@@ -550,7 +611,7 @@ impl Talk<'_> {
         }
         self.connection.more_time();
         let ended = self.client.apply(&plan.run, &grant)?;
-        certain(plan, ended)
+        self.certain(plan, ended)
     }
 
     /// What the target lacks. It can only ask for files of this plan. In a

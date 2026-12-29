@@ -6,12 +6,12 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use crate::apply::stored;
-use crate::contract::{Message, Room};
+use crate::contract::{Message, Room, Version};
 use crate::error::{Error, ErrorCode};
-use crate::model::{Millis, PackageName, Plan, PlanAction, ProductId, RunId, TargetId};
-use crate::remote;
+use crate::model::{Millis, PackageName, Plan, PlanAction, ProductId, RunId, RunState, TargetId};
+use crate::remote::{self, Done};
 use crate::store::Store;
-use crate::sync::{Made, made};
+use crate::sync::{Made, Outcome, made};
 
 /// How many are told, the newest first.
 const MOST: usize = 50;
@@ -29,6 +29,8 @@ pub struct Syncs {
 
 impl Message for Syncs {
     const SCHEMA: &'static str = "fleet.syncs";
+    /// 1.1 added `undo` to a run.
+    const VERSION: Version = Version { major: 1, minor: 1 };
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -38,7 +40,8 @@ pub struct Sync {
     pub id: RunId,
     /// When it began. `None` if nobody can tell any more.
     pub at_ms: Option<Millis>,
-    /// The later one that was started to undo this.
+    /// The later one that was started to undo this. Each of the `runs` says what became
+    /// of that.
     pub undone_by: Option<RunId>,
     pub runs: Vec<Started>,
     /// Why what is stored about it cannot be used or shown.
@@ -55,6 +58,21 @@ pub struct Started {
     pub skill: PackageName,
     /// `None` if its plan is gone.
     pub did: Option<Did>,
+    /// Left out if nobody here began to undo it, or if that was undone again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub undo: Option<Undo>,
+}
+
+/// What became of undoing one run, as far as this computer knows.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Undo {
+    /// The run that did it, or tried to.
+    pub run: RunId,
+    /// The undo that it was a part of. `None` if somebody undid only this run.
+    pub sync: Option<RunId>,
+    /// `Changed` if the run was undone.
+    pub outcome: Outcome,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -88,13 +106,19 @@ pub fn syncs(store: &Store, now_ms: Millis) -> Result<Syncs, Error> {
             Err(e) => Err(e),
         };
         // An earlier Fleet did not write this down. The clock of another computer can be wrong.
-        let first = |made: &Made| Some(plan(store, &made.runs().first()?.1)?.created_at_ms);
+        let first = |made: &Made| Some(plan_of(store, &made.runs().first()?.1)?.created_at_ms);
         let known = made.as_ref().ok();
         let at_ms = known.and_then(|made| made.at_ms().or_else(|| first(made)));
         all.push((at_ms, id, made));
     }
     all.sort_by(|a, b| (b.0, &b.1).cmp(&(a.0, &a.1)));
 
+    let undos = Undos::find(store)?;
+    let mut parts = BTreeMap::new();
+    for (_, id, made) in &all {
+        let runs = made.iter().flat_map(Made::runs);
+        parts.extend(runs.map(|(_, run)| (run.clone(), id.clone())));
+    }
     let count = all.len();
     let mut syncs = Vec::new();
     // Which sync undid a run, the newest first.
@@ -107,7 +131,7 @@ pub fn syncs(store: &Store, now_ms: Millis) -> Result<Syncs, Error> {
         };
         let mut undoes = Vec::new();
         let started = made.runs().iter().map(|(ask, run)| {
-            let did = plan(store, run).map(|plan| match plan.body.action {
+            let did = plan_of(store, run).map(|plan| match plan.body.action {
                 PlanAction::Install => Did::Place,
                 PlanAction::Remove => Did::Remove,
                 PlanAction::Rollback { reverses } => {
@@ -121,6 +145,11 @@ pub fn syncs(store: &Store, now_ms: Millis) -> Result<Syncs, Error> {
                 product: ask.product.clone().expect("a sync names each product"),
                 skill: ask.skill.clone(),
                 did,
+                undo: undos.last(run).map(|(run, outcome)| Undo {
+                    run: run.clone(),
+                    sync: parts.get(run).cloned(),
+                    outcome,
+                }),
             }
         });
         let mut one = Sync {
@@ -158,8 +187,95 @@ pub fn syncs(store: &Store, now_ms: Millis) -> Result<Syncs, Error> {
 }
 
 /// The plan of a run here or on another computer, as it is stored here.
-fn plan(store: &Store, run: &RunId) -> Option<Plan> {
+pub(crate) fn plan_of(store: &Store, run: &RunId) -> Option<Plan> {
     let sent = remote::sent(store, run).ok().flatten();
     let here = || stored(store, run, Millis::MAX).ok().map(|(plan, _)| plan);
     sent.map(|sent| sent.plan).or_else(here)
+}
+
+/// Every undo that began here, by the run that it undoes.
+pub struct Undos(BTreeMap<RunId, Vec<Begun>>);
+
+struct Begun {
+    run: RunId,
+    at_ms: Millis,
+    outcome: Outcome,
+}
+
+impl Undos {
+    /// Looks at every plan that is stored here. One that cannot be used is left out:
+    /// nobody can tell what it was for.
+    pub fn find(store: &Store) -> Result<Self, Error> {
+        let mut undos = BTreeMap::<_, Vec<_>>::new();
+        for (folder, is_remote) in [("sent", true), ("plans", false)] {
+            for name in store.list(folder)? {
+                let run = name.strip_suffix(".json").and_then(|run| run.parse().ok());
+                let bytes = store.read(&format!("{folder}/{name}"));
+                let (Some(run), Ok(Some(bytes))) = (run, bytes) else {
+                    continue;
+                };
+                // There can be thousands, and checking one takes longer than reading it.
+                if !String::from_utf8_lossy(&bytes).contains("\"reverses\"") {
+                    continue;
+                }
+                let Some(plan) = plan_of(store, &run) else {
+                    continue;
+                };
+                let PlanAction::Rollback { reverses } = &plan.body.action else {
+                    continue;
+                };
+                let state = match is_remote {
+                    true => Done::heard(store, &plan),
+                    false => match store.read_run(&run) {
+                        // Only a plan, such as one that somebody else looked with.
+                        Ok(None) => continue,
+                        history => history.ok().flatten().map(|history| history.run().state),
+                    },
+                };
+                undos.entry(reverses.clone()).or_default().push(Begun {
+                    run,
+                    at_ms: plan.created_at_ms,
+                    outcome: outcome(state),
+                });
+            }
+        }
+        for begun in undos.values_mut() {
+            begun.sort_by(|a, b| (a.at_ms, &a.run).cmp(&(b.at_ms, &b.run)));
+        }
+        Ok(Self(undos))
+    }
+
+    /// All that began to undo this run, whatever became of them.
+    pub fn of(&self, run: &RunId) -> Vec<&RunId> {
+        let begun = self.0.get(run).into_iter().flatten();
+        begun.map(|begun| &begun.run).collect()
+    }
+
+    /// The one that says how it is now. Only one can have worked, because after that there
+    /// is nothing to undo until somebody undoes that one.
+    fn last(&self, run: &RunId) -> Option<(&RunId, Outcome)> {
+        let counting = self.0.get(run)?.iter().filter_map(|begun| {
+            let outcome = match self.last(&begun.run) {
+                Some((_, Outcome::Changed)) => return None,
+                Some((_, Outcome::Unknown | Outcome::Conflict)) => Outcome::Unknown,
+                _ => begun.outcome,
+            };
+            Some((&begun.run, outcome))
+        });
+        counting.max_by_key(|(_, outcome)| match outcome {
+            Outcome::Changed => 3,
+            Outcome::Conflict => 2,
+            Outcome::Unknown => 1,
+            _ => 0,
+        })
+    }
+}
+
+fn outcome(state: Option<RunState>) -> Outcome {
+    match state {
+        Some(RunState::Committed) => Outcome::Changed,
+        Some(RunState::Conflict) => Outcome::Conflict,
+        Some(state) if state.is_final() => Outcome::Refused,
+        _ => Outcome::Unknown,
+    }
 }

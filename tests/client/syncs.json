@@ -2,7 +2,7 @@
   "schema": "fleet.syncs",
   "version": {
     "major": 1,
-    "minor": 0
+    "minor": 1
   },
   "data": {
     "now_ms": 1766700000000,
@@ -32,7 +32,12 @@
             "target": "desk",
             "product": "codex",
             "skill": "example/other",
-            "did": "place"
+            "did": "place",
+            "undo": {
+              "run": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "sync": "fedcba9876543210fedcba9876543210",
+              "outcome": "changed"
+            }
           },
           {
             "run": "cccccccccccccccccccccccccccccccc",

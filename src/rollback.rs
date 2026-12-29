@@ -1,6 +1,8 @@
 //! Makes a plan that puts back what a committed run changed. `model` decides
 //! whether that can be done.
 
+pub mod review;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
@@ -26,6 +28,30 @@ pub fn propose(
     run: &RunId,
     clock: impl FnOnce() -> Millis,
 ) -> Result<Answer, Error> {
+    let (done, decision) = decide(store, root, run)?;
+    let outcome = match decision {
+        Decision::Unchanged(installed_as) => Outcome::Unchanged(installed_as),
+        Decision::Refused(refusals) => Outcome::Refused(refusals),
+        Decision::Change(body) => {
+            let new = RunId::from_random(random()?);
+            Outcome::Planned(Box::new(Plan::new(new, clock(), done.sources, *body)?))
+        }
+    };
+    let answer = Answer {
+        target: done.body.target.id,
+        product: done.body.product,
+        skill: done.body.skill,
+        outcome,
+    };
+    encode(&answer)?;
+    if let Outcome::Planned(plan) = &answer.outcome {
+        keep(store, plan)?;
+    }
+    Ok(answer)
+}
+
+/// The plan of this run, and what undoing it would change now. Stores nothing.
+fn decide(store: &Store, root: &Path, run: &RunId) -> Result<(Plan, Decision), Error> {
     let nothing = |why: &str| {
         let message =
             format!("run {run} {why}. Only a run that ended as committed can be rolled back");
@@ -45,25 +71,8 @@ pub fn propose(
     settled(store)?;
     // A clock that was set back does not matter for a run that is finished.
     let (done, identity) = stored(store, run, Millis::MAX)?;
-    let outcome = match look(store, root, &done, &identity)? {
-        Decision::Unchanged(installed_as) => Outcome::Unchanged(installed_as),
-        Decision::Refused(refusals) => Outcome::Refused(refusals),
-        Decision::Change(body) => {
-            let new = RunId::from_random(random()?);
-            Outcome::Planned(Box::new(Plan::new(new, clock(), done.sources, *body)?))
-        }
-    };
-    let answer = Answer {
-        target: done.body.target.id,
-        product: done.body.product,
-        skill: done.body.skill,
-        outcome,
-    };
-    encode(&answer)?;
-    if let Outcome::Planned(plan) = &answer.outcome {
-        keep(store, plan)?;
-    }
-    Ok(answer)
+    let decision = look(store, root, &done, &identity)?;
+    Ok((done, decision))
 }
 
 /// The answer about a run that was taken back, or that put everything back itself.

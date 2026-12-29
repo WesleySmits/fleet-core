@@ -22,6 +22,8 @@ mod talk;
 #[allow(dead_code)]
 #[path = "support/terminal.rs"]
 mod terminal;
+#[path = "sync/undo.rs"]
+mod undo;
 #[allow(dead_code)]
 #[path = "support/world.rs"]
 mod world;
