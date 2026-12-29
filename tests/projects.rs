@@ -4,6 +4,9 @@
 #[path = "support/app.rs"]
 mod app;
 #[allow(dead_code)]
+#[path = "support/did.rs"]
+mod did;
+#[allow(dead_code)]
 #[path = "support/repository.rs"]
 mod repository;
 #[allow(dead_code)]
@@ -29,12 +32,14 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use app::App;
+use did::did;
 use fleet::contract::{decode, encode};
 use fleet::error::{Error, ErrorCode};
 use fleet::look::{Here, Seen};
 use fleet::measure::clock;
 use fleet::model::{
-    Attention, Checkout, CheckoutId, Listing, Problems, Project, Source, SourceState, Tasks,
+    Attention, Checkout, CheckoutId, Listing, Problems, Project, SinceState, Source, SourceState,
+    StepState, Tasks,
 };
 use fleet::projects::prefer::Shown;
 use fleet::projects::{Projects, refresh};
@@ -268,6 +273,10 @@ fn names_that_an_older_fleet_did_not_tell_are_not_known() {
     let checkout = &mut data["projects"]["data"]["projects"][0]["checkouts"][0];
     let state = checkout["state"].as_object_mut().unwrap();
     state.remove("conflicted_files").unwrap();
+    let listing = data["projects"]["data"].as_object_mut().unwrap();
+    listing.remove("changes_since_scan").unwrap();
+    let gone = &mut listing["projects"][0]["checkouts"][1];
+    gone.as_object_mut().unwrap().remove("since_scan").unwrap();
     old["version"]["minor"] = 0.into();
     let world = world();
     let bytes = old.to_string().into_bytes();
@@ -325,6 +334,88 @@ fn a_missing_upstream_stays_unknown() {
     assert_eq!(attention, [Attention::UpstreamGone]);
     git(&shop, &["checkout", "--quiet", "-b", "new"]);
     assert_eq!(read(), (None, vec![Attention::NoUpstream]));
+}
+
+/// A clone that has all its commits elsewhere, with a worktree that has not.
+fn with_side(world: &World) -> (PathBuf, PathBuf) {
+    let (shop, side) = (home(world).join("shop"), world.path("side"));
+    repository(&world.path("origin"));
+    git(
+        &world.path(""),
+        &["clone", "--quiet", "origin", "private/Projects/shop"],
+    );
+    let add = ["worktree", "add", "--quiet", "-b", "side"];
+    git(&shop, &[&add[..], &[side.to_str().unwrap()]].concat());
+    (shop, side)
+}
+
+#[test]
+fn a_worktree_that_fleet_removed_needs_no_attention() {
+    let world = world();
+    let (shop, side) = with_side(&world);
+    let before = look(&world);
+    let shown = || {
+        let (text, out) = world.both(&["projects"]);
+        (text, decode::<Shown>(&out.stdout).unwrap())
+    };
+    let needs = |shown: &Shown| {
+        let all = shown.needs_attention.clone().unwrap();
+        all.into_values().collect::<Vec<_>>()
+    };
+    assert_eq!(needs(&shown().1), [Some(true)]);
+
+    let store = world.store();
+    let bytes = store.read(RESULT).unwrap();
+    did(&store, did::remove(&side), StepState::Started, clock());
+    assert_eq!(needs(&shown().1), [Some(true)]);
+    fs::remove_dir_all(&side).unwrap();
+    did(&store, did::remove(&side), StepState::Done, clock());
+    let (text, now) = shown();
+    assert_eq!(needs(&now), [Some(false)]);
+    assert!(text.contains("1 gone since then"), "{text}");
+    assert!(!text.contains("no upstream"), "{text}");
+    assert_eq!(store.read(RESULT).unwrap(), bytes);
+
+    let source = now.projects.unwrap();
+    let was = before.projects.as_ref().unwrap();
+    assert_eq!(source.read_at_ms(), was.read_at_ms());
+    let sum = source.data().unwrap().changes_since_scan.clone().unwrap();
+    assert_eq!((sum.is_changed, sum.error), (true, None));
+    let all = &source.data().unwrap().projects[0];
+    let marked = checkout(all, &side);
+    assert_eq!(marked.since_scan.as_ref().unwrap().state, SinceState::Gone);
+    // It is still told how it was.
+    assert_eq!(marked.attention, [Attention::NoUpstream]);
+    assert_eq!(checkout(all, &shop).since_scan, None);
+}
+
+/// It stays in the list with what was known of it, so what Fleet did to it stays too.
+#[test]
+fn a_look_that_could_not_see_a_removed_worktree_does_not_bring_it_back() {
+    let world = world();
+    let (shop, side) = with_side(&world);
+    look(&world);
+    did(&world.store(), did::remove(&side), StepState::Done, clock());
+    fs::remove_dir_all(&side).unwrap();
+    // Git cannot say of which worktree this is.
+    fs::write(shop.join(".git/worktrees/side/gitdir"), "").unwrap();
+    std::thread::sleep(Duration::from_millis(5));
+    let seen = look(&world);
+    let found = checkout(project(&seen, "shop"), &side);
+    assert!(!found.is_seen);
+    assert_eq!(
+        found.since_scan.as_ref().unwrap().state,
+        SinceState::Unknown
+    );
+    assert_eq!(checkout(project(&seen, "shop"), &shop).since_scan, None);
+
+    // Nor one of a project that was not seen as a whole.
+    chmod(&home(&world), 0);
+    let seen = look(&world);
+    chmod(&home(&world), 0o755);
+    let shop = project(&seen, "shop");
+    assert!(!shop.is_seen);
+    assert!(checkout(shop, &side).since_scan.is_some());
 }
 
 #[test]

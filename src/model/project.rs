@@ -7,7 +7,7 @@ use std::str::FromStr;
 use serde::{Deserialize, Serialize};
 
 use super::id::text_type;
-use super::{Digest, Millis};
+use super::{Digest, Millis, SinceScan};
 use crate::error::{Error, ErrorCode};
 
 const ID_DIGITS: usize = 12;
@@ -75,11 +75,13 @@ impl Project {
     }
 
     /// What weighs most of all that a person should look at. It is also a reason if not all
-    /// of it is known, because then nobody knows that it is fine.
+    /// of it is known, because then nobody knows that it is fine. A checkout that Fleet
+    /// removed since then gives none.
     pub fn reason(&self) -> Option<Attention> {
         let reasons = self
             .checkouts
             .iter()
+            .filter(|one| !one.is_gone())
             .flat_map(|one| &one.attention)
             .copied();
         reasons
@@ -116,9 +118,24 @@ pub struct Checkout {
     pub state: Option<CheckoutState>,
     pub attention: Vec<Attention>,
     pub problems: Vec<Error>,
+    /// `None` if Fleet did nothing to it since then, see [`super::ChangesSinceScan`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since_scan: Option<SinceScan>,
 }
 
 impl Checkout {
+    /// Fleet removed it after this look.
+    pub fn is_gone(&self) -> bool {
+        self.since_scan.as_ref().is_some_and(SinceScan::is_gone)
+    }
+
+    /// Nobody can tell whether Fleet left it as this look saw it.
+    pub fn is_uncertain(&self) -> bool {
+        self.since_scan
+            .as_ref()
+            .is_some_and(SinceScan::is_uncertain)
+    }
+
     pub(super) fn conflicted_files(&mut self) -> Option<&mut Vec<String>> {
         self.state.as_mut()?.conflicted_files.as_mut()
     }
@@ -304,6 +321,7 @@ pub(crate) mod tests {
             }),
             attention: Vec::new(),
             problems: Vec::new(),
+            since_scan: None,
         }
     }
 

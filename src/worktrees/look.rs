@@ -133,6 +133,7 @@ impl Look<'_> {
             facts: Facts::unknown(nobody),
             size: None,
             problems: Vec::new(),
+            since_scan: None,
         };
         found.facts.is_list_whole = known.is_list_whole;
         let mut made = Made::new();

@@ -8,14 +8,14 @@ use fleet::failure::Failure;
 use fleet::look::{Question, Seen, mixed_up};
 use fleet::model::{
     Attention, ByProject, CheckoutId, CheckoutTasks, Listing, Part, Preference, Project,
-    ProjectState, Source, SourceState, standing,
+    ProjectState, SinceState, Source, SourceState, standing,
 };
 use fleet::plan;
 use fleet::projects::prefer::{Shown, stored};
 use fleet::store::state_root;
 use lexopt::{Arg, ValueExt as _};
 
-use super::look::{Place, fit, look, since, state};
+use super::look::{Place, changes, fit, look, since, state};
 use super::status::sentence;
 use super::{Reply, config, prefer, usage};
 
@@ -120,6 +120,7 @@ fn found(seen: &Shown, source: &Source<Listing>, all: bool) -> String {
         let projects = if count == 1 { "project" } else { "projects" };
         let _ = writeln!(text, "{count} {projects} in {roots}, seen {when}");
         table(&mut text, listing, seen, all);
+        text += &changes(listing.changes_since_scan.as_ref());
     }
     if source.state() != SourceState::Complete {
         text.push('\n');
@@ -277,8 +278,22 @@ impl<'a> Row<'a> {
         if project.checkouts_left_out > 0 {
             notes.push(format!("{} not shown", project.checkouts_left_out));
         }
+        let marked = |state| {
+            let marks = project.checkouts.iter().flat_map(|one| &one.since_scan);
+            marks.filter(|mark| mark.state == state).count()
+        };
+        let gone = marked(SinceState::Gone);
+        for (count, name) in [
+            (gone, "gone since then"),
+            (marked(SinceState::Changed), "changed since then"),
+            (marked(SinceState::Unknown), "not certain"),
+        ] {
+            if count > 0 {
+                notes.push(format!("{count} {name}"));
+            }
+        }
         let with = |reason| {
-            let all = project.checkouts.iter();
+            let all = project.checkouts.iter().filter(|one| !one.is_gone());
             all.filter(|c| c.attention.contains(&reason)).count()
         };
         for (reason, name) in REASONS {
@@ -298,7 +313,7 @@ impl<'a> Row<'a> {
             Some(checkout) => checkout.branch.as_deref().map_or("?".into(), printable),
             None => "-".into(),
         };
-        let shown = u32::try_from(project.checkouts.len()).unwrap_or(u32::MAX);
+        let shown = u32::try_from(project.checkouts.len() - gone).unwrap_or(u32::MAX);
         Self {
             project,
             part: Part::of(preference.state, waiting > 0, first.is_some()),

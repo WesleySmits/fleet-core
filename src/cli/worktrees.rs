@@ -5,14 +5,15 @@ use fleet::error::{Error, ErrorCode, printable};
 use fleet::look::{Question, Seen, mixed_up};
 use fleet::model::worktree::{Reason, Size, Verdict, Worktree};
 use fleet::model::{
-    CheckoutId, Merge, MergeState, SourceState, Staged, Unsaved, UnsavedKind, Wish,
+    ChangesSinceScan, CheckoutId, Merge, MergeState, SinceScan, SourceState, Staged, Unsaved,
+    UnsavedKind, Wish,
 };
 use fleet::worktrees::backup::{BackupSeen, Backups};
 use fleet::worktrees::changes::{ChangeList, WorktreeChanges};
 use fleet::worktrees::{List, Worktrees};
 use lexopt::{Arg, ValueExt as _};
 
-use super::look::{Place, ask, fit, look, since, size, state};
+use super::look::{Place, ask, changes as changes_since, fit, look, mark, since, size, state};
 use super::operate::{How, carry_out};
 use super::projects::configured;
 use super::{Reply, config, once, usage};
@@ -302,11 +303,23 @@ fn table(list: &List, now_ms: u64, read_at_ms: u64) -> String {
         since(now_ms, read_at_ms),
         since(now_ms, list.projects_read_at_ms)
     );
-    let (free, kept): (Vec<_>, Vec<_>) = list
-        .worktrees
-        .iter()
-        .partition(|one| one.verdict.is_removable());
-    for (title, rows) in [("Can go", free), ("Stays", kept)] {
+    let is_gone = |one: &&Worktree| one.since_scan.as_ref().is_some_and(SinceScan::is_gone);
+    let (gone, there): (Vec<_>, Vec<_>) = list.worktrees.iter().partition(is_gone);
+    let changes = list.changes_since_scan.as_ref();
+    // What nobody could read can be about any of them.
+    let is_unread = changes.is_some_and(|changes| changes.error.is_some());
+    // The verdict is from before that.
+    let is_other =
+        |one: &Worktree| one.since_scan.is_some() || is_unread && one.verdict.is_removable();
+    let (other, same): (Vec<_>, Vec<_>) = there.into_iter().partition(|one| is_other(one));
+    let (free, kept): (Vec<_>, Vec<_>) =
+        same.into_iter().partition(|one| one.verdict.is_removable());
+    for (title, rows) in [
+        ("Can go", free),
+        ("Stays", kept),
+        ("Look again", other),
+        ("Gone", gone),
+    ] {
         if rows.is_empty() {
             continue;
         }
@@ -324,9 +337,13 @@ fn table(list: &List, now_ms: u64, read_at_ms: u64) -> String {
             is_at_least,
         } = list.removable_size;
         let at_least = if is_at_least { "at least " } else { "" };
+        let (can, take) = match changes.is_none_or(ChangesSinceScan::is_as_seen) {
+            false => ("could", "took"),
+            true => ("can", "take"),
+        };
         let _ = write!(
             text,
-            "\n{} can go. Together they take {at_least}{}",
+            "\n{} {can} go. Together they {take} {at_least}{}",
             list.removable,
             size(disk_bytes)
         );
@@ -337,14 +354,16 @@ fn table(list: &List, now_ms: u64, read_at_ms: u64) -> String {
         text.push_str(".\n");
         let is_blind = |one: &Worktree| {
             let processes = one.facts.processes;
-            one.verdict.is_removable() && processes.is_none_or(|p| !p.has_other_users)
+            !is_other(one)
+                && one.verdict.is_removable()
+                && processes.is_none_or(|p| !p.has_other_users)
         };
         if list.worktrees.iter().any(is_blind) {
             text += "Fleet cannot see here whether a program of another user works in one of \
                      these.\n";
         }
     }
-    text
+    text + &changes_since(list.changes_since_scan.as_ref())
 }
 
 fn row(one: &Worktree) -> String {
@@ -364,7 +383,13 @@ fn row(one: &Worktree) -> String {
         fit(&printable(&one.project_name), 16),
         fit(&branch, 20),
     );
-    format!("{}\n{:>14}{}\n", line.trim_end(), "", printable(&one.path))
+    format!(
+        "{}{}\n{:>14}{}\n",
+        line.trim_end(),
+        mark(one.since_scan.as_ref()),
+        "",
+        printable(&one.path)
+    )
 }
 
 /// Why it is known that the work is somewhere else.

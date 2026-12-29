@@ -7,7 +7,7 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-use super::{Attention, Checkout, Project, ProjectId, Tasks};
+use super::{Attention, ChangesSinceScan, Checkout, Project, ProjectId, Tasks};
 use crate::contract::Room;
 use crate::error::{Error, ErrorCode};
 
@@ -20,6 +20,10 @@ pub struct Listing {
     pub projects: Vec<Project>,
     /// How many there are next to these.
     pub projects_left_out: u32,
+    /// What Fleet did after this scan. `None` in what is stored, and if an older Fleet
+    /// answered, which does not look at that.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub changes_since_scan: Option<ChangesSinceScan>,
 }
 
 /// A folder with projects in it.
@@ -113,6 +117,7 @@ impl Found {
                 true => 0,
                 false => known.projects_left_out,
             },
+            changes_since_scan: None,
         }
     }
 
@@ -290,6 +295,7 @@ mod tests {
             roots: vec![root(Some(ROOT))],
             projects: folders.iter().map(|folder| project(folder)).collect(),
             projects_left_out: 0,
+            changes_since_scan: None,
         }
     }
 

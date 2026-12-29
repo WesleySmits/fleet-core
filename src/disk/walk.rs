@@ -664,6 +664,7 @@ impl<'a> Walk<'a> {
                 disk_bytes: entry.disk_bytes,
                 apparent_bytes: entry.apparent_bytes,
                 changed_at_ms: entry.changed_at_ms,
+                since_scan: None,
             });
         }
     }
@@ -804,6 +805,7 @@ impl<'a> Walk<'a> {
             suggestions: found.suggestions,
             caches: found.caches,
             snapshots: self.has_all_roots.into_inner().then(snapshots).flatten(),
+            changes_since_scan: None,
         };
         let watched = Watched {
             newest_ms: found.newest_ms,

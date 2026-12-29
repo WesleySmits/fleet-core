@@ -239,7 +239,8 @@ mod crash_test {
 
     use super::*;
     use app::App;
-    use fleet::model::{OperationReport, Outcome, Recovery, StepState, Task};
+    use fleet::model::{OperationReport, Outcome, Recovery, SinceState, StepState, Task};
+    use fleet::worktrees::Worktrees;
     use image::Image;
     use repository::ask;
     use route::Two;
@@ -267,6 +268,20 @@ mod crash_test {
         fn look(&self, what: &str) {
             let out = later(self.world.command(&[what, "--refresh"])).output();
             assert!(out.as_ref().unwrap().status.success(), "{out:?}");
+        }
+
+        /// What the last list says that Fleet did to it after that. Nobody looks again.
+        fn mark(&self, world: &World, more: &[&str]) -> Option<SinceState> {
+            let args = [&["worktrees", "--json"], more].concat();
+            let out = later(world.command(&args)).output().unwrap();
+            let seen: Worktrees = decode(&out.stdout).unwrap_or_else(|e| panic!("{e}: {out:?}"));
+            let list = seen.worktrees.as_ref().unwrap().data().unwrap();
+            let mut all = list.worktrees.iter();
+            let one = all.find(|one| one.id == self.id()).unwrap();
+            let state = one.since_scan.as_ref().map(|mark| mark.state);
+            let sum = list.changes_since_scan.as_ref().unwrap();
+            assert_eq!((sum.is_changed, &sum.error), (state.is_some(), &None));
+            state
         }
 
         fn command(&self) -> Command {
@@ -467,6 +482,8 @@ mod crash_test {
         let folder = shop.main.join(".git/fleet-saved").join(backup.as_str());
         assert!(folder.join("files/notes/a").exists());
         assert_ne!(paths.map(mine), before);
+        let changed = Some(SinceState::Changed);
+        assert_eq!(shop.mark(&shop.world, &[]), changed);
 
         let rest = shop.rest();
         let (state, why) = ended(&report(&shop.removed()));
@@ -479,6 +496,8 @@ mod crash_test {
         let restored = run(&["worktrees", "restore", backup.as_str(), "--json"]);
         assert_eq!(restored.outcome, Outcome::Done);
         assert_eq!(paths.map(mine), before);
+        // It is there again, and nobody measured it since.
+        assert_eq!(shop.mark(&shop.world, &[]), changed);
     }
 
     #[test]
@@ -1027,16 +1046,29 @@ mod crash_test {
         let halfway = std::sync::atomic::AtomicUsize::new(0);
         each(&points, |(at, name)| {
             let shop = Shop::seen();
+            shop.look("worktrees");
             let (rest, side) = (shop.rest(), kept(&shop.side, &[]));
             let kill = [("FLEET_CRASH_AT", at.to_string())];
             let done = quickly(shop.command(), &kill).end();
             assert!(done.signal.is_some(), "{at} {name}: {}", done.text());
             same(&shop.rest(), &rest, name);
+            // It never says more than what was written down before the crash.
+            let mark = shop.mark(&shop.world, &[]);
+            let is_whole = shop.side.exists() && kept(&shop.side, &[]) == side;
+            assert!(mark.is_some() || is_whole, "{at} {name}");
+            if mark == Some(SinceState::Gone) {
+                assert!(!shop.side.exists() && !shop.own().exists(), "{name}");
+            }
 
             let (state, error) = ended(&reconciled(&shop));
             println!("{at} {name}: {state:?} {error}");
+            let expected = match state {
+                StepState::Done => Some(SinceState::Gone),
+                StepState::Waiting => None,
+                _ => Some(SinceState::Unknown),
+            };
+            assert_eq!(shop.mark(&shop.world, &[]), expected, "{at} {name}");
             same(&shop.rest(), &rest, name);
-            let is_whole = shop.side.exists() && kept(&shop.side, &[]) == side;
             match state {
                 StepState::Done => shop.is_gone(&rest),
                 StepState::Waiting => assert!(is_whole, "{at} {name}"),
@@ -1519,8 +1551,10 @@ mod crash_test {
         let (main, side) = (world.path("private/Projects/shop"), world.path("side"));
         let shop = Shop::at(world, main, side);
         shop.look("projects");
+        shop.look("worktrees");
         let (all, rest) = (shop.all(), shop.rest());
         let id = shop.id().to_string();
+        let mark = || shop.mark(&two.desk, &["--target", "laptop"]);
         let args = ["worktrees", "remove", &id, "--target", "laptop", "--json"];
         let ask = || later(two.desk.command(&args));
 
@@ -1537,10 +1571,12 @@ mod crash_test {
         assert_eq!(done.error(), ErrorCode::NotPermitted);
         same(&shop.all(), &all, "not allowed");
         fs::write(&file, pairing).unwrap();
+        assert_eq!(mark(), None);
 
         let done = answered(ask(), "yes\n");
         assert_eq!(report(&done).outcome, Outcome::Done, "{}", done.text());
         shop.is_gone(&rest);
+        assert_eq!(mark(), Some(SinceState::Gone));
     }
 
     /// A file that is some days old, so that Git has no reason to read it again.

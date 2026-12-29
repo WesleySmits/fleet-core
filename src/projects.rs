@@ -25,6 +25,7 @@ use crate::model::{
     Checkout, CheckoutId, CheckoutState, Found, Listing, Millis, Problems, Project, ProjectId,
     Root, Source, Tasks, attention, remote_name,
 };
+use crate::operate;
 use crate::status::{load, usable};
 use crate::store::Store;
 use tasks::Folder;
@@ -56,9 +57,9 @@ pub struct Projects {
 
 impl Message for Projects {
     const SCHEMA: &'static str = "fleet.projects";
-    /// 1.2: `conflicted_files`. 1.1 and 1.3 are only in what [`prefer::Shown`] adds to
-    /// this.
-    const VERSION: Version = Version { major: 1, minor: 2 };
+    /// 1.2: `conflicted_files`. 1.4: `since_scan` and `changes_since_scan`. 1.1 and 1.3
+    /// are only in what [`prefer::Shown`] adds to this.
+    const VERSION: Version = Version { major: 1, minor: 4 };
 }
 
 /// The stored result, or a new one that is stored. `roots` are absolute folders;
@@ -69,10 +70,47 @@ pub fn answer(
     roots: &[String],
     tell: &mut dyn FnMut(Progress) -> Result<(), Error>,
 ) -> Result<Projects, Error> {
-    match refresh {
-        true => self::refresh(here, roots, LIMIT, tell),
-        false => stored(here),
+    let mut known = match refresh {
+        true => self::refresh(here, roots, LIMIT, tell)?,
+        false => stored(here)?,
+    };
+    mark(here, &mut known);
+    // After the files, or what another process stored in between would seem to lie in
+    // the future.
+    known.now_ms = (here.clock)();
+    Ok(known)
+}
+
+/// Says what Fleet did to these checkouts after the look, also if that was during it.
+fn mark(here: &Here<'_>, known: &mut Projects) {
+    let Some(source) = &mut known.projects else {
+        return;
+    };
+    let read_at_ms = source.read_at_ms();
+    let Some(listing) = source.data_mut() else {
+        return;
+    };
+    // One that was not seen is from an earlier look, and nobody kept from which one.
+    let seen_at = |project: Millis, one: &Checkout| one.is_seen.then_some(project);
+    let moments = listing.projects.iter().flat_map(|project| {
+        let checkouts = project.checkouts.iter();
+        checkouts.map(|one| seen_at(project.last_seen_ms, one).unwrap_or(0))
+    });
+    let (first, last) = moments.fold((read_at_ms, read_at_ms), |(first, last), at| {
+        (first.min(at), last.max(at))
+    });
+    let later = operate::since(here, (first, last));
+    let mut has_marks = false;
+    for project in &mut listing.projects {
+        for one in &mut project.checkouts {
+            one.since_scan =
+                later.of_worktree(Path::new(&one.path), seen_at(project.last_seen_ms, one));
+            has_marks |= one.since_scan.is_some();
+        }
     }
+    let is_cut = listing.left_out() != (0, 0);
+    let can_be_cut = is_cut && later.has_worktree_steps(read_at_ms);
+    listing.changes_since_scan = Some(later.sum(has_marks || can_be_cut));
 }
 
 fn stored(here: &Here<'_>) -> Result<Projects, Error> {
@@ -80,15 +118,11 @@ fn stored(here: &Here<'_>) -> Result<Projects, Error> {
         Some(store) => load::<Projects>(&store, FILE).map_err(advise)?,
         None => None,
     };
-    let mut known = known.unwrap_or(Projects {
+    Ok(known.unwrap_or(Projects {
         now_ms: 0,
         projects: None,
         tasks: None,
-    });
-    // After the file, or what another process stored in between would seem to lie in
-    // the future.
-    known.now_ms = (here.clock)();
-    Ok(known)
+    }))
 }
 
 fn advise(e: Error) -> Error {
@@ -463,6 +497,7 @@ impl Look {
             state: None,
             attention: Vec::new(),
             problems: Vec::new(),
+            since_scan: None,
         };
         let device = |path: &Path| fs::metadata(path).ok().map(|stat| stat.dev());
         let is_other = |at: u64| self.home.map(|home| home != at);
@@ -574,6 +609,7 @@ fn unread(path: &str, why: Error) -> Checkout {
         state: None,
         attention: Vec::new(),
         problems: vec![why],
+        since_scan: None,
     };
     checkout.attention = attention(&checkout, true);
     checkout

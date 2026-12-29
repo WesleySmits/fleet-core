@@ -113,7 +113,7 @@ for path in $changed_files; do
             add_bins fleet disk clean snapshots tools services projects
             ;;
         src/projects|src/projects.rs|src/projects/*)
-            add_bins fleet projects disk attention
+            add_bins fleet projects disk preferences attention
             ;;
         src/services|src/services.rs|src/services/*|src/docker.rs|src/plist.rs)
             add_bins fleet services disk attention

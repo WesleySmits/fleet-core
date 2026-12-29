@@ -27,6 +27,8 @@ Fleet cannot see here whether a program of another user works in one of these.
 
 **A stored result is only a view.** A minute later somebody can work in a worktree that could go before. So Fleet never acts on a stored verdict. What changes or removes a worktree looks at that one again, directly before.
 
+If Fleet removed one after the last look, it is in a part `Gone`, and one that Fleet changed, or can have changed, is in a part `Look again`. The sizes and numbers stay those of the last look: [how that works](operations.md#lists-from-before-an-operation).
+
 Looking takes minutes, because all names in all worktrees are read for the size. The list of projects is the one of the last `fleet projects --refresh`, and its age is in the answer. Only if there is none does Fleet look for projects first, in the folders of the configuration.
 
 ## When one can go
@@ -327,7 +329,9 @@ This is what [`fleet disk`](disk.md) says about the folder, with [the same limit
 | `worktrees[].facts` | What the verdict comes from. `null` means that nobody knows. `is_list_whole` is `false` if Git did not tell all worktrees of the repository |
 | `worktrees[].size` | `null` if it was not measured |
 | `worktrees[].problems` | What could not be read |
+| `worktrees[].since_scan` | What [Fleet did to it after this look](operations.md#lists-from-before-an-operation). Left out if that is nothing. If it is there, do not use the `verdict` |
 | `left_out` | How many did not fit. They do count in `removable` |
+| `changes_since_scan` | Whether Fleet changed something after this look. Then `removable` and `removable_size` are from before that. Left out by a Fleet from before version 1.1 of this document |
 
 The exit code is 1 if one of the three sources failed completely.
 

@@ -4,6 +4,8 @@
 #[allow(dead_code)]
 #[path = "support/app.rs"]
 mod app;
+#[path = "support/did.rs"]
+mod did;
 #[cfg(target_os = "macos")]
 #[path = "support/image.rs"]
 mod image;
@@ -33,14 +35,16 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, SystemTime};
 
 use app::App;
+use did::did;
 use fleet::contract::{decode, encode};
 use fleet::error::{Error, ErrorCode};
-use fleet::look::Here;
+use fleet::look::{Here, Seen};
 use fleet::measure::clock;
 use fleet::model::worktree::{Paths, Place, Reason, Verdict, Worktree};
-use fleet::model::{CheckoutId, MergeState, Millis, SourceState};
+use fleet::model::{CheckoutId, MergeState, Millis, SinceState, SourceState, StepState};
+use fleet::worker::Reply;
 use fleet::worktrees::{List, Worktrees, answer, examine};
-use repository::{commit, git, repository};
+use repository::{commit, git, let_go, make_slow, repository};
 use route::{Two, perform};
 use world::*;
 
@@ -962,6 +966,162 @@ fn a_damaged_or_busy_result_is_told() {
 
     let _lock = store.lock("worktrees").unwrap();
     assert_eq!(shop.world.error(&args).0, ErrorCode::Busy);
+}
+
+/// Whatever happened, the scan is still the one of then, and nobody looks again.
+#[test]
+fn the_list_says_what_fleet_did_after_it() {
+    let shop = shop();
+    let paths = ["one", "two", "three", "four"].map(|name| shop.add(name));
+    let read = |here: &Here<'_>| answer(here, false, &[], &mut |_| Ok(())).unwrap();
+    let before = shop.with(clock, |here| answer(here, true, &[], &mut |_| Ok(())));
+    let before = before.unwrap();
+    let sum = list(&before).changes_since_scan.clone().unwrap();
+    assert_eq!((sum.is_changed, sum.error), (false, None));
+    let store = shop.world.store();
+    let bytes = store.read(RESULT).unwrap();
+    // An older Fleet here can read it: there is nothing new in it.
+    assert!(!String::from_utf8_lossy(bytes.as_ref().unwrap()).contains("since_scan"));
+
+    fs::remove_dir_all(&paths[0]).unwrap();
+    let run = did(&store, did::remove(&paths[0]), StepState::Done, clock());
+    did(&store, did::remove(&paths[1]), StepState::Blocked, clock());
+    did(&store, did::remove(&paths[2]), StepState::Failed, clock());
+    let target = did::clean(&paths[3].join("target"));
+    did(&store, target, StepState::Done, clock());
+    let (text, out) = shop.world.both(&["worktrees"]);
+    let after: Worktrees = decode(&out.stdout).unwrap();
+    assert_eq!(store.read(RESULT).unwrap(), bytes);
+    let mut found = list(&after).clone();
+    assert!(found.changes_since_scan.as_ref().unwrap().is_changed);
+    let of = |path: &PathBuf| {
+        let mut all = found.worktrees.iter();
+        let one = all.find(|one| Path::new(&one.path) == path).unwrap();
+        one.since_scan.clone()
+    };
+    let states = paths.each_ref().map(|path| of(path).map(|one| one.state));
+    let expected = [
+        Some(SinceState::Gone),
+        None,
+        Some(SinceState::Unknown),
+        Some(SinceState::Changed),
+    ];
+    assert_eq!(states, expected);
+    assert_eq!(of(&paths[0]).unwrap().run, run);
+    let gone = text.split_once("  Gone\n").unwrap().1;
+    assert!(gone.contains(paths[0].to_str().unwrap()), "{text}");
+    // The verdict is from before, so none of these stands with what can go.
+    let (first, other) = text.split_once("  Look again\n").unwrap();
+    for (path, is_marked) in paths.iter().zip([true, false, true, true]) {
+        assert_ne!(first.contains(path.to_str().unwrap()), is_marked, "{text}");
+    }
+    assert!(other.contains("  (not certain since then)"), "{text}");
+    assert!(text.contains("  (changed since then)"), "{text}");
+    // All that the scan found is as it was.
+    for one in &mut found.worktrees {
+        one.since_scan = None;
+    }
+    found.changes_since_scan = list(&before).changes_since_scan.clone();
+    assert_eq!(&found, list(&before));
+    let read_at = |seen: &Worktrees| seen.worktrees.as_ref().unwrap().read_at_ms();
+    assert_eq!(read_at(&after), read_at(&before));
+
+    // A journal that nobody can read can be about any of them.
+    let course = format!("operations/courses/{run}.json");
+    store.replace(&course, b"{").unwrap();
+    let damaged = shop.with(clock, read);
+    let sum = list(&damaged).changes_since_scan.clone().unwrap();
+    assert_eq!(sum.error.unwrap().code, ErrorCode::DamagedJournal);
+    let first = &list(&damaged).worktrees;
+    let first = first.iter().find(|one| Path::new(&one.path) == paths[0]);
+    assert_eq!(first.unwrap().since_scan, None);
+    let out = shop.world.fleet(&["worktrees"]);
+    assert_eq!(out.status.code(), Some(0));
+    let text = stdout(&out);
+    assert!(text.contains("Nobody can tell all"), "{text}");
+    // One of these is the one that went.
+    assert!(
+        !text.contains("  Can go\n") && !text.contains(" can go."),
+        "{text}"
+    );
+}
+
+/// It can have been measured before it went, so the new list does not bring it back.
+#[test]
+fn a_removal_during_the_look_is_in_the_list_until_a_look_that_began_later() {
+    let shop = shop();
+    let path = shop.add("one");
+    let store = shop.world.store();
+    let state = |out: &[u8]| {
+        let seen: Worktrees = decode(out).unwrap();
+        let mark = list(&seen).worktrees[0].since_scan.clone();
+        let sum = list(&seen).changes_since_scan.as_ref().unwrap();
+        assert_eq!(sum.is_changed, mark.is_some());
+        mark.map(|mark| mark.state)
+    };
+    let refresh = ["worktrees", "--refresh", "--json"];
+    // The projects are known then, so the next one only looks at the worktrees.
+    assert_eq!(state(&shop.world.fleet(&refresh).stdout), None);
+    make_slow(&shop.main);
+    let mut command = shop.world.command(&refresh);
+    let mut busy = command.stdout(Stdio::piped()).spawn().unwrap();
+    // The time of the look is from before its first question to Git.
+    let place = path.to_str().unwrap();
+    let asks = || {
+        let all = route::run("/bin/ps", &["-axww", "-o", "args="]);
+        let all = String::from_utf8_lossy(&all).into_owned();
+        all.lines().any(|line| line.contains(place))
+    };
+    while !asks() {
+        assert!(busy.try_wait().unwrap().is_none());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    did(&store, did::remove(&path), StepState::Done, clock());
+    assert!(let_go(&shop.main, &mut busy).success());
+    let out = busy.wait_with_output().unwrap();
+    // Something is there, whatever that is.
+    assert_eq!(state(&out.stdout), Some(SinceState::Changed));
+    let away = shop.world.path("away");
+    fs::rename(&path, &away).unwrap();
+    let out = shop.world.fleet(&["worktrees", "--json"]);
+    assert_eq!(state(&out.stdout), Some(SinceState::Gone));
+    fs::rename(&away, &path).unwrap();
+
+    fs::remove_file(shop.main.join(".git/info/exclude")).unwrap();
+    assert_eq!(state(&shop.world.fleet(&refresh).stdout), None);
+}
+
+/// What Fleet 0.4.0 stored, or says on another computer, has no word about it.
+#[test]
+fn an_older_list_says_nothing_about_what_happened_after_it() {
+    let mut old: serde_json::Value =
+        serde_json::from_slice(include_bytes!("client/worktrees.json")).unwrap();
+    old["version"]["minor"] = 0.into();
+    let list = &mut old["data"]["worktrees"]["data"];
+    let list = list.as_object_mut().unwrap();
+    list.remove("changes_since_scan").unwrap();
+    let first = list["worktrees"][0].as_object_mut().unwrap();
+    first.remove("since_scan").unwrap();
+    let reply = serde_json::json!({
+        "schema": "fleet.reply",
+        "version": {"major": 1, "minor": 8},
+        "data": {"seen": {"worktrees": old["data"]}},
+    });
+    let read: Worktrees = decode(old.to_string().as_bytes()).unwrap();
+    let reply: Reply = decode(reply.to_string().as_bytes()).unwrap();
+    assert_eq!(reply, Reply::Seen(Box::new(Seen::Worktrees(read.clone()))));
+    assert_eq!(self::list(&read).changes_since_scan, None);
+
+    // But if it is the one of this computer, this Fleet compares it.
+    let shop = shop();
+    let store = shop.world.store();
+    store.replace(RESULT, old.to_string().as_bytes()).unwrap();
+    let path = Path::new("/home/example/worktrees/shop/pay");
+    did(&store, did::remove(path), StepState::Done, clock());
+    let read = |here: &Here<'_>| answer(here, false, &[], &mut |_| Ok(())).unwrap();
+    let seen = shop.with(clock, read);
+    let mark = self::list(&seen).worktrees[0].since_scan.as_ref().unwrap();
+    assert_eq!(mark.state, SinceState::Gone);
 }
 
 #[test]

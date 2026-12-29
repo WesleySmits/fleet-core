@@ -1,6 +1,6 @@
 {
   "schema": "fleet.projects",
-  "version": {"major": 1, "minor": 3},
+  "version": {"major": 1, "minor": 4},
   "data": {
     "now_ms": 1767225600000,
     "projects": {
@@ -60,7 +60,8 @@
                 "last_commit_ms": null,
                 "state": null,
                 "attention": ["unreadable"],
-                "problems": [{"code": "timed-out", "message": "for people"}]
+                "problems": [{"code": "timed-out", "message": "for people"}],
+                "since_scan": {"state": "gone", "at_ms": 1767225540000, "run": "0123456789abcdef0123456789abcdef"}
               },
               {
                 "id": "5e6f0718a9bc",
@@ -92,7 +93,11 @@
             "problems": []
           }
         ],
-        "projects_left_out": 0
+        "projects_left_out": 0,
+        "changes_since_scan": {
+          "is_changed": true,
+          "error": {"code": "damaged-journal", "message": "for people"}
+        }
       },
       "problems": [
         {"error": {"code": "message-too-large", "message": "for people"}, "count": 1},

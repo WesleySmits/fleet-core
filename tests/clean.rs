@@ -33,11 +33,12 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 use fleet::contract::decode;
-use fleet::disk::Category;
+use fleet::disk::{Category, Disk};
 use fleet::error::ErrorCode;
 use fleet::failure::Failure;
 use fleet::model::{
-    Identity, InstanceId, OperationReport, Outcome, Proposal, Recovery, RunId, StepState, Task,
+    Identity, InstanceId, OperationReport, Outcome, Proposal, Recovery, RunId, SinceState,
+    StepState, Task,
 };
 use fleet::operations::Operations;
 use image::Image;
@@ -337,6 +338,39 @@ fn it_deletes_what_was_named_and_nothing_around_it() {
     let out = world.fleet(&clean(&[&target], &["--json"]));
     let refused = planned(&out).refused;
     assert_eq!(refused[0].error.code, ErrorCode::MissingFile);
+}
+
+/// What the list has to delete, with what Fleet did to it since the scan, and if it
+/// says that something is not so any more.
+fn marks(world: &World, args: &[&str]) -> (Vec<(String, Option<SinceState>)>, bool) {
+    let out = world.fleet(&[&["disk", "--json"], args].concat());
+    let disk: Disk = decode(&out.stdout).unwrap_or_else(|error| panic!("{error}: {out:?}"));
+    let scan = disk.scan.unwrap().data().unwrap().clone();
+    let all = scan.suggestions.largest.into_iter();
+    let all = all.map(|one| (one.path, one.since_scan.map(|mark| mark.state)));
+    (all.collect(), scan.changes_since_scan.unwrap().is_changed)
+}
+
+/// With a real scan and a real deletion after it.
+#[test]
+fn the_last_scan_says_that_the_folder_is_gone() {
+    let world = World::new();
+    let target = built(&world.path("private/code/app"));
+    age(&target);
+    let path = text(&target).to_owned();
+    assert_eq!(
+        marks(&world, &["--refresh"]),
+        (vec![(path.clone(), None)], false)
+    );
+    assert_eq!(report(&cleaned(&world, &[&target])).outcome, Outcome::Done);
+    let gone = Some(SinceState::Gone);
+    assert_eq!(marks(&world, &[]), (vec![(path.clone(), gone)], true));
+    // Somebody builds it again.
+    fs::create_dir(&target).unwrap();
+    let changed = Some(SinceState::Changed);
+    assert_eq!(marks(&world, &[]), (vec![(path, changed)], true));
+    fs::remove_dir(&target).unwrap();
+    assert_eq!(marks(&world, &["--refresh"]), (vec![], false));
 }
 
 /// A path through a link, with other capitals and with a slash at the end is still
@@ -1339,6 +1373,8 @@ mod crash_test {
             let home = world.path("private");
             let before = kept(&home, &[&target]);
             let all = kept(&target, &[]).len();
+            assert_eq!(marks(&world, &["--refresh"]).0.len(), 1);
+            let mark = || marks(&world, &[]).0[0].1;
             let kill = [("FLEET_CRASH_AT", at.to_string())];
             let done = quickly(command(&world, &target), &kill).end();
             let left = kept(&home, &[]).len() - before.len();
@@ -1354,6 +1390,10 @@ mod crash_test {
             let store = world.store();
             let is_begun = !store.list("operations/plans").unwrap().is_empty();
             if is_begun {
+                // It never says more than what was written down before the crash.
+                let first = mark();
+                assert!(first != Some(SinceState::Gone) || left == 0, "{at}");
+                assert!(first.is_some() || left == all, "{at}");
                 let out = world.fleet(&["reconcile", &last_run(&world), "--json"]);
                 let report: OperationReport = decode(&out.stdout).unwrap();
                 let states = report.course.iter().flat_map(|course| &course.steps);
@@ -1372,6 +1412,12 @@ mod crash_test {
                         }
                         other => panic!("{at}: {other:?} {error:?}"),
                     }
+                    let expected = match step.state {
+                        StepState::Done => Some(SinceState::Gone),
+                        StepState::Blocked | StepState::Waiting => None,
+                        _ => Some(SinceState::Unknown),
+                    };
+                    assert_eq!(mark(), expected, "{at}");
                 }
             }
             if left > 0 {
@@ -1393,6 +1439,36 @@ mod crash_test {
         let (killed, halfway) = *killed.lock().unwrap();
         println!("{killed} killed, of which {halfway} halfway");
         assert!(killed < numbers.len() && halfway >= 5);
+    }
+
+    /// That Fleet deleted it is only written down after somebody made it again.
+    #[test]
+    fn a_folder_that_was_made_again_before_reconcile_is_not_gone() {
+        for at in 1.. {
+            let (world, target) = start();
+            marks(&world, &["--refresh"]);
+            let kill = [("FLEET_CRASH_AT", at.to_string())];
+            let done = quickly(command(&world, &target), &kill).end();
+            assert!(done.signal.is_some(), "it never stopped with nothing left");
+            if target.exists() {
+                continue;
+            }
+            built(target.parent().unwrap());
+            age(&target);
+            let mark = |args: &[&str]| marks(&world, args).0[0].1;
+            // A step that did not end can still do something.
+            assert_eq!(mark(&["--refresh"]), Some(SinceState::Unknown));
+            world.fleet(&["reconcile", &last_run(&world), "--json"]);
+            let expected = match cfg!(target_os = "linux") {
+                // It cannot tell what became of the first one.
+                true => SinceState::Unknown,
+                false => SinceState::Changed,
+            };
+            assert_eq!(mark(&[]), Some(expected));
+            assert!(target.exists());
+            assert_eq!(mark(&["--refresh"]), None);
+            return;
+        }
     }
 
     /// Nearly all of these is in the folders by which Fleet knows them.

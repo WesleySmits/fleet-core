@@ -492,7 +492,11 @@ fn a_full_list_with_as_many_preferences_as_there_can_be_is_shown_whole() {
     store.replace(RESULT, &encode(&seen).unwrap()).unwrap();
     store.replace(FILE, &encode(&wanted).unwrap()).unwrap();
     let after = shown(&world);
-    assert_eq!(after.projects, seen.projects);
+    let all = |projects: Option<Source<Listing>>| {
+        let listing = projects.unwrap().data().unwrap().clone();
+        (listing.projects, listing.projects_left_out)
+    };
+    assert_eq!(all(after.projects), all(seen.projects));
     assert_eq!(after.preferences.as_ref(), Some(wanted.of(None)));
     // The one that is full says so, and room can be made.
     let (code, message) = refused(&world, &["pin", ProjectId::of("0").as_str(), "shop"]);

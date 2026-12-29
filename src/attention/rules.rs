@@ -5,10 +5,10 @@ use super::{
     FailedTimer, FailedTimers, Finding, LookedAt, Measure, Projects, Reason, Scope, Services,
     Severity, SourceName, Trouble, Unknown, What,
 };
-use crate::error::{Error, ErrorCode};
+use crate::error::{Error, ErrorCode, quoted};
 use crate::model::{
-    Attention, ByProject, Checkout, Millis, Project, ProjectState, Reading, Source, SourceState,
-    Usage,
+    Attention, ByProject, Checkout, Listing, Millis, Project, ProjectState, Reading, Source,
+    SourceState, Usage,
 };
 use crate::overview::Computer;
 use crate::services::{self, ServiceState, TimerState, TimerUnits, Units};
@@ -390,8 +390,42 @@ impl Sorted {
             self.find(Severity::Information, age_ms, What::Unpushed(found));
         }
         let mut checkouts = projects.iter().flat_map(|project| &project.checkouts);
-        if checkouts.any(is_not_compared) {
+        if checkouts.any(|one| !one.is_gone() && is_not_compared(one)) {
             self.unknown(SourceName::Projects, Reason::NotCompared, age_ms, None);
+        }
+        self.unsure(listing, &projects, age_ms);
+    }
+
+    /// Fleet can have changed something after the look, and nobody knows what came of it. So
+    /// what the look says is not enough to say that nothing is wrong.
+    fn unsure(&mut self, listing: &Listing, projects: &[&Project], age_ms: Option<Millis>) {
+        let changes = listing.changes_since_scan.as_ref();
+        let unread = changes.and_then(|changes| changes.error.clone());
+        let checkouts = projects.iter().flat_map(|project| &project.checkouts);
+        let all: Vec<_> = checkouts.filter(|one| one.is_uncertain()).collect();
+        let first = all.first().and_then(|one| {
+            let run = &one.since_scan.as_ref()?.run;
+            let message = format!(
+                "nobody knows how {} is now, because of the operation {run}",
+                quoted(&one.path)
+            );
+            Some(Error::new(ErrorCode::OutcomeUnknown, message))
+        });
+        let count = all.len() + usize::from(unread.is_some());
+        let Some(error) = unread.or(first) else {
+            return;
+        };
+        let others = u32::try_from(count - 1).unwrap_or(u32::MAX);
+        // At most one of each reason.
+        let mut known = self.unknown.iter_mut();
+        let partial =
+            known.find(|one| (one.source, one.reason) == (SourceName::Projects, Reason::Partial));
+        match partial {
+            Some(one) => one.other_errors = one.other_errors.saturating_add(others + 1),
+            None => {
+                let why = Some((&error, others));
+                self.unknown(SourceName::Projects, Reason::Partial, age_ms, why);
+            }
         }
     }
 }
@@ -453,7 +487,8 @@ fn failed_timers(source: &Source<TimerUnits>, scope: Scope, clock: Clock) -> Vec
     failed.collect()
 }
 
-/// The checkouts of these projects with this reason. `is_cut` says that the scan has
+/// The checkouts of these projects with this reason, without those that Fleet removed after
+/// the scan. `is_cut` says that the scan has
 /// more projects than it could tell.
 fn having(
     projects: &[&Project],
@@ -470,7 +505,7 @@ fn having(
     };
     for project in projects {
         let known = found.checkouts.len();
-        let has_it = |one: &&Checkout| one.attention.contains(&reason);
+        let has_it = |one: &&Checkout| !one.is_gone() && one.attention.contains(&reason);
         let checkouts = project.checkouts.iter().filter(has_it);
         found
             .checkouts
@@ -521,7 +556,8 @@ fn attended(project: &Project, one: &Checkout, clock: Clock) -> AttendedCheckout
 mod tests {
     use super::*;
     use crate::model::{
-        Listing, Observation, Preference, Problems, ProjectId, Usage, invented_checkout,
+        ChangesSinceScan, Observation, Preference, Problems, ProjectId, RunId, SinceScan,
+        SinceState, Usage, invented_checkout,
     };
     use crate::overview::Known;
     use crate::services::{Containers, Service, Timer, Timers};
@@ -1031,6 +1067,94 @@ mod tests {
             one.state.as_mut().unwrap().upstream = None;
         };
         assert_eq!(shop(empty, ProjectState::Active), [], "there is no commit");
+    }
+
+    #[test]
+    fn only_a_checkout_that_is_known_to_be_gone_asks_nothing_any_more() {
+        let judged = |state| {
+            let mut shop = project("shop", &[Attention::Conflicted, Attention::Unpushed]);
+            let one = &mut shop.checkouts[0];
+            one.state.as_mut().unwrap().upstream = None;
+            one.since_scan = Some(SinceScan {
+                state,
+                at_ms: THERE,
+                run: RunId::from_random([1; 16]),
+            });
+            with(|told| scanned(told, Some(whole(listing(vec![shop])))))
+        };
+        let gone = judged(SinceState::Gone);
+        assert!(
+            gone.findings.is_empty() && gone.unknown.is_empty(),
+            "{gone:?}"
+        );
+        for (state, unknown) in [(SinceState::Changed, 1), (SinceState::Unknown, 2)] {
+            let one = judged(state);
+            let found = (one.findings.len(), one.unknown.len());
+            assert_eq!(found, (2, unknown), "{state:?}");
+        }
+    }
+
+    /// Otherwise it would say that nothing is wrong after a removal that was stopped halfway.
+    #[test]
+    fn what_fleet_can_have_done_since_the_look_is_not_known() {
+        let marked = |name, state| {
+            let mut one = project(name, &[]);
+            one.checkouts[0].since_scan = Some(SinceScan {
+                state,
+                at_ms: THERE,
+                run: RunId::from_random([1; 16]),
+            });
+            one
+        };
+        let judged = |projects, error: Option<Error>| {
+            let mut all = listing(projects);
+            all.changes_since_scan = Some(ChangesSinceScan {
+                is_changed: true,
+                error,
+            });
+            with(|told| scanned(told, Some(whole(all))))
+        };
+        let clear = judged(vec![marked("shop", SinceState::Changed)], None);
+        assert!(clear.unknown.is_empty(), "{clear:?}");
+
+        let two = || {
+            let names = ["shop", "site"];
+            names.map(|name| marked(name, SinceState::Unknown)).into()
+        };
+        let damaged = || error(ErrorCode::DamagedJournal);
+        for (projects, unread, code, others) in [
+            (two(), None, ErrorCode::OutcomeUnknown, 1),
+            (two(), Some(damaged()), ErrorCode::DamagedJournal, 2),
+            (vec![], Some(damaged()), ErrorCode::DamagedJournal, 0),
+        ] {
+            let found = judged(projects, unread);
+            assert!(found.findings.is_empty());
+            let [one] = &found.unknown[..] else {
+                panic!("{found:?}")
+            };
+            let is = (one.source, one.reason, one.other_errors);
+            assert_eq!(is, (SourceName::Projects, Reason::Partial, others));
+            assert_eq!(one.error.as_ref().unwrap().code, code);
+        }
+    }
+
+    #[test]
+    fn projects_are_partly_known_only_once() {
+        let mut shop = project("shop", &[]);
+        shop.checkouts[0].since_scan = Some(SinceScan {
+            state: SinceState::Unknown,
+            at_ms: THERE,
+            run: RunId::from_random([1; 16]),
+        });
+        let mut problems = Problems::default();
+        problems.add(error(ErrorCode::Unreadable));
+        let source = Source::new(THERE - 5, listing(vec![shop]), problems);
+        let found = with(|told| scanned(told, Some(source)));
+        let [one] = &found.unknown[..] else {
+            panic!("{found:?}")
+        };
+        assert_eq!((one.reason, one.other_errors), (Reason::Partial, 1));
+        assert_eq!(one.error.as_ref().unwrap().code, ErrorCode::Unreadable);
     }
 
     #[test]
