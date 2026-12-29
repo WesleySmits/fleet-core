@@ -424,7 +424,13 @@ pub fn is_honest(failure: &Failure) {
         assert_eq!(action.began, Began::Unknown, "{failure:?}");
         assert!(!action.can_repeat, "{failure:?}");
     }
-    if action.began == Began::No {
+    // What it says to people is the same.
+    let text = failure.error.to_string();
+    let is_told = [
+        "run the same command again",
+        "Run 'fleet share' again to go on",
+    ];
+    if action.began == Began::No || is_told.iter().any(|told| text.contains(told)) {
         assert!(action.can_repeat, "{failure:?}");
     }
 }

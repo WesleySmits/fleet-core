@@ -111,6 +111,16 @@ impl Message for Added {
     const SCHEMA: &'static str = "fleet.added";
 }
 
+/// How to go on after an error of a command that changed something: only like that if
+/// [`Failure::resumable`] says that it can be repeated.
+pub fn onward(code: ErrorCode) -> &'static str {
+    match code {
+        ErrorCode::OutcomeUnknown => " See what is there before you go on",
+        ErrorCode::NotDurable => "",
+        _ => " To go on, run the same command again",
+    }
+}
+
 fn refuse<T>(code: ErrorCode, message: impl AsRef<str>) -> Result<T, Error> {
     Err(Error::new(code, message))
 }
@@ -684,11 +694,11 @@ impl Plan {
         )
     }
 
-    /// Does what is missing. Every error says what is there then, and how to go on.
+    /// Does what is missing. Every error says what is there then, and how to go on if it can.
     pub fn carry_out(&self, root: &Path, location: &Location) -> Result<Vec<Step>, Failure> {
         let id = &self.target;
         let stopped = |e: Error, state: &str| {
-            let message = format!("{e}. {state} To go on, run the same command again");
+            let message = format!("{e}. {state}{}", onward(e.code));
             Error::new(e.code, message)
         };
         let now = || match &self.draft {
@@ -827,6 +837,15 @@ mod tests {
             ("__", None),
         ] {
             assert_eq!(name(host).as_deref(), expected, "{host}");
+        }
+    }
+
+    #[test]
+    fn people_only_hear_to_repeat_what_can_be_repeated() {
+        for (code, name, _) in crate::error::CODES {
+            let failure = Failure::resumable(Error::new(code, "why"), Began::Unknown);
+            let is_told = onward(code).contains("same command again");
+            assert_eq!(is_told, failure.action.unwrap().can_repeat, "{name}");
         }
     }
 

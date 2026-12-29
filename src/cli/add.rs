@@ -4,7 +4,7 @@ use std::ffi::OsString;
 use std::fmt::Write as _;
 use std::path::Path;
 
-use fleet::add::{Added, Goods, Pairing, Plan, Rights, Step, Wish, plan};
+use fleet::add::{Added, Goods, Pairing, Plan, Rights, Step, Wish, onward, plan};
 use fleet::config::{Location, absolute_path, host};
 use fleet::error::{Error, ErrorCode, printable, quoted};
 use fleet::failure::{Began, Failure};
@@ -310,7 +310,8 @@ fn finish(
     let unplaced = |Failure { error: e, .. }: Failure| {
         let message = format!(
             "{e}. {id} is paired and in the configuration, but its skills are not certain to be \
-             there. To go on, run the same command again"
+             there.{}",
+            onward(e.code)
         );
         Error::new(e.code, message)
     };

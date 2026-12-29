@@ -214,7 +214,7 @@ Only you can read these files (mode 0600). Fleet changes nothing in `~/.ssh`, op
 
 ## When it does not work
 
-`fleet add` says in each message what is there at that moment, and that you can run the same command again. It ends with the exit code of [the sync](sync.md#for-programs) if it came that far. Some of its own answers:
+`fleet add` says in each message what is there at that moment, and that you can run the same command again. It does not say the second after `outcome-unknown`, because somebody has to look first, or after `not-durable`, because [a loss of power can still undo](storage.md) what it wrote. It ends with the exit code of [the sync](sync.md#for-programs) if it came that far. Some of its own answers:
 
 | Code | Exit code | What to do |
 |---|---|---|

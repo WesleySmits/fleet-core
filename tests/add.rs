@@ -934,6 +934,8 @@ fn a_connection_that_is_lost_is_no_problem_the_next_time() {
 /// syncing has its own tests, so what counts are the steps before that begins.
 #[cfg(feature = "crash-test")]
 mod crash_test {
+    use std::sync::Mutex;
+
     use super::*;
 
     fn killed_everywhere(side: &str, least: usize) {
@@ -977,6 +979,47 @@ mod crash_test {
 
     /// More than there are steps on any side.
     const MOST: usize = 30;
+
+    /// A second try would find the new target and place skills there, and a loss of power can
+    /// still bring back the old file.
+    #[test]
+    fn a_configuration_that_may_not_last_is_not_for_a_second_try() {
+        fleet::crash::NO_FLUSH.store(true, Ordering::Relaxed);
+        let written = Mutex::new(Vec::new());
+        let fail = |at: usize| {
+            let case = Case::new();
+            let config = case.config();
+            let yes = code_in(&case.add(&[]));
+            let mut command = case.command_for("laptop", &["--json", "--yes", &yes]);
+            let out = command
+                .env("FLEET_FAIL_AT", at.to_string())
+                .output()
+                .unwrap();
+            case.two.hide_stored();
+            if let Some(offer) = stored_offer(&case.two.laptop) {
+                case.two.hide(offer.code.shown());
+            }
+            if out.status.success() {
+                return false;
+            }
+            let Ok(Failure { error, action }) = decode(&out.stdout) else {
+                // From then on it is the report of a sync.
+                return true;
+            };
+            let can_repeat = action.unwrap().can_repeat;
+            let is_told = error.to_string().contains("run the same command again");
+            assert!(can_repeat || !is_told, "{at}: {error}");
+            if case.config() != config {
+                written.lock().unwrap().push((error.code, can_repeat));
+            }
+            true
+        };
+        let most = 200;
+        let count = terminal::until_done(most, fail);
+        assert!(count < most, "{count}");
+        let written = written.into_inner().unwrap();
+        assert_eq!(written, [(ErrorCode::NotDurable, false)]);
+    }
 
     #[test]
     fn a_kill_here_is_no_problem_the_next_time() {
