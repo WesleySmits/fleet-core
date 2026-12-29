@@ -206,6 +206,14 @@ fn suggested(disk: &Disk, scan: &Scan) -> String {
                     true => "would have become",
                 };
                 let _ = write!(text, ", at least {} {becomes} free", size(freed));
+                let own = one
+                    .total
+                    .disk_bytes
+                    .saturating_sub(one.linked_elsewhere_bytes);
+                let shared = own.saturating_sub(freed);
+                if shared > 0 {
+                    let _ = write!(text, ", {} can belong to a clone too", size(shared));
+                }
             }
             text.push('\n');
         }
@@ -232,11 +240,19 @@ fn suggested(disk: &Disk, scan: &Scan) -> String {
         "Not known if these can be missed; look at them first",
         &scan.caches,
     );
-    if let Some(count @ 1..) = scan.snapshots {
-        let _ = writeln!(
-            text,
-            "\nSnapshots: {count}. What you delete can stay in use until they are gone"
-        );
+    let can_free = [&scan.suggestions, &scan.caches]
+        .iter()
+        .any(|all| all.at_least_freed_bytes > Some(0));
+    match scan.snapshots {
+        Some(0) => {}
+        Some(count) => {
+            let _ = writeln!(
+                text,
+                "\nSnapshots: {count}. What they hold stays in use until they are gone"
+            );
+        }
+        None if can_free => text += "\nSnapshot count unknown. Snapshots may delay freeing space\n",
+        None => {}
     }
     text
 }

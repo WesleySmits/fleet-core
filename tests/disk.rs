@@ -989,6 +989,13 @@ fn deleting_a_suggestion_frees_at_least_what_it_says() {
     assert!((4_000_000..4_100_000).contains(&freed), "{freed}");
     assert!(one.total.disk_bytes > 9_000_000);
     assert_eq!(scan_of(&disk).snapshots, Some(0));
+    let (text, _) = world.both(&["disk", "--path", at.to_str().unwrap()]);
+    let line = text.lines().find(|line| line.contains("download again"));
+    let line = line.unwrap();
+    assert!(
+        line.contains(" becomes free, 2.8 MiB can belong to a clone too"),
+        "{line}"
+    );
 
     let free = || {
         run("/bin/sync", &[]);

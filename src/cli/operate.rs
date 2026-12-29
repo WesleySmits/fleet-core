@@ -495,7 +495,10 @@ fn describe_folder(task: &FolderTask, now: Millis) -> Text {
     let mut lines = vec![
         ("What", task.category.why().into()),
         ("Size", measured(task.disk_bytes, task.files, task.folders)),
-        ("Frees", freed(task.at_least_freed_bytes, task.snapshots)),
+        (
+            "Frees",
+            freed(task.disk_bytes, task.at_least_freed_bytes, task.snapshots),
+        ),
         ("Changed", Text::passing(since(now, task.changed_at_ms))),
         ("Back", back.into()),
         ("Git", "no repository around it keeps a file in it".into()),
@@ -524,16 +527,30 @@ fn measured(disk_bytes: u64, files: u64, folders: u64) -> Text {
 }
 
 /// The snapshots and the other files of the disk decide it, not this folder.
-fn freed(at_least_bytes: Option<u64>, snapshots: Option<u64>) -> Text {
-    Text::passing(match (at_least_bytes, snapshots) {
-        (None, _) | (_, None) => "nobody can tell how much".into(),
-        (Some(bytes), Some(0)) => format!("at least {}", size(bytes)),
-        (Some(bytes), Some(snapshots)) => format!(
-            "at least {}, but not before {snapshots} snapshots of this disk are gone. macOS \
-             removes its own, mostly within a day",
-            size(bytes)
-        ),
-    })
+fn freed(disk_bytes: u64, at_least_bytes: Option<u64>, snapshots: Option<u64>) -> Text {
+    let Some(bytes) = at_least_bytes else {
+        return Text::passing("nobody can tell how much");
+    };
+    let mut text = format!("at least {}", size(bytes));
+    let rest = disk_bytes.saturating_sub(bytes);
+    if rest > 0 {
+        let _ = write!(
+            text,
+            ". Files somewhere else can share the other {}",
+            size(rest)
+        );
+    }
+    match snapshots {
+        Some(0) => {}
+        Some(count) => {
+            let _ = write!(
+                text,
+                ". Snapshots on this disk ({count}) may delay some or all of this saving"
+            );
+        }
+        None => text += ". Snapshot count unknown. Snapshots may delay this saving",
+    }
+    Text::passing(text)
 }
 
 /// `now` is the clock of the computer that has the worktree.
@@ -548,7 +565,10 @@ fn describe_worktree(task: &WorktreeTask, now: Millis) -> Text {
         ("Branch", branch.into()),
         ("Commit", printable(&task.head).into()),
         ("Size", measured(task.disk_bytes, task.files, task.folders)),
-        ("Frees", freed(task.at_least_freed_bytes, task.snapshots)),
+        (
+            "Frees",
+            freed(task.disk_bytes, task.at_least_freed_bytes, task.snapshots),
+        ),
         ("Changed", Text::passing(since(now, task.last_change_ms))),
     ];
     let mut text = table(&lines);
@@ -878,6 +898,31 @@ mod tests {
             changed.iter().for_each(|at| _ = left.remove(at));
         }
         assert!(left.is_empty(), "does a yes hold after these? {left:?}");
+    }
+
+    #[test]
+    fn what_is_shared_held_or_unknown_is_told_apart() {
+        let told = |at_least, snapshots| freed(4096, at_least, snapshots).shown().to_owned();
+        assert_eq!(told(Some(4096), Some(0)), "at least 4.0 KiB");
+        let shared = told(Some(0), Some(0));
+        assert!(shared.contains("can share the other 4.0 KiB"), "{shared}");
+        assert!(!shared.contains("napshot"), "{shared}");
+        // A snapshot can hold something, and nobody knows that it does.
+        let held = told(Some(4096), Some(12));
+        assert!(
+            held.contains("Snapshots on this disk (12) may delay"),
+            "{held}"
+        );
+        assert!(
+            !held.contains("share") && !held.contains("not before"),
+            "{held}"
+        );
+        let unknown = told(Some(4096), None);
+        assert!(
+            unknown.starts_with("at least 4.0 KiB. Snapshot count unknown"),
+            "{unknown}"
+        );
+        assert_eq!(told(None, Some(12)), "nobody can tell how much");
     }
 
     fn other() -> Digest {

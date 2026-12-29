@@ -30,7 +30,8 @@ pub struct Suggestion {
     /// The part of `total.disk_bytes` in files that have a name somewhere else too.
     /// They stay there.
     pub linked_elsewhere_bytes: u64,
-    /// What no other file has. `None` if the file system does not tell.
+    /// What no other file has. A snapshot can still hold on to it. `None` if the file
+    /// system does not tell.
     pub at_least_freed_bytes: Option<u64>,
     /// The newest change of anything in it.
     pub changed_at_ms: Millis,
