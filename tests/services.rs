@@ -134,12 +134,7 @@ fn stop<'a>(more: &[&'a str]) -> Vec<&'a str> {
 
 fn report(out: &Output) -> OperationReport {
     let report: OperationReport = decode(&out.stdout).unwrap_or_else(|e| panic!("{e}: {out:?}"));
-    let sent = OperationReport {
-        can_be_partial: None,
-        ..report.clone()
-    };
-    sent.check(&report.operation).unwrap();
-    assert_eq!(sent.judged(), report);
+    report.check(&report.operation).unwrap();
     report
 }
 

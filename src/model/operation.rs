@@ -373,6 +373,8 @@ impl Task {
     pub fn can_be_partial(&self, step: &StepRecord) -> bool {
         use StepState::{Already, Blocked, Done, Failed, Started, Unknown, Waiting};
         let has_failed = match step.state {
+            // The tool itself arrived. If something else of the plan did not, Fleet says so.
+            Done if matches!(self, Self::UpdateTool(_)) => return step.said.is_some(),
             Waiting | Done | Already | Blocked => return false,
             Started | Unknown => false,
             Failed => true,
@@ -856,7 +858,9 @@ impl OperationReport {
     /// For one that came from another computer.
     pub fn check(&self, operation: &Operation) -> Result<(), Error> {
         let known = Self::new(self.operation.clone(), self.course.clone())?;
-        if self.operation == *operation && known == *self {
+        // Nobody sends the judgement now, but one that is right does no harm.
+        let is_same = known == *self || known.judged() == *self;
+        if self.operation == *operation && is_same {
             return Ok(());
         }
         let message = "the computer there tells about another operation, or contradicts itself";
@@ -978,16 +982,37 @@ mod tests {
             bytes: 1,
             snapshots: Vec::new(),
         });
+        let restore = Task::RestoreWorktree(RestoreTask {
+            backup: RunId::from_random([1; 16]),
+            saved_at_ms: 1,
+            folder: "/home/example/backup".into(),
+            path: "/home/example/shop".into(),
+            moved: Moved::default(),
+            contents: Digest::of(b""),
+        });
+        let update = Task::UpdateTool(UpdateTask {
+            formula: "jq".parse().unwrap(),
+            changes: Vec::new(),
+            command: "jq".parse().unwrap(),
+            stay: Vec::new(),
+            can_break: Vec::new(),
+            listed_at_ms: 1,
+        });
         let whole = container(false);
         let step = |state| StepRecord::new(state, 1, None);
-        for task in [&save, &thin, &whole] {
+        for task in [&save, &thin, &restore, &update, &whole] {
             for state in [Waiting, Done, Already, Blocked] {
                 assert!(!task.can_be_partial(&step(state)), "{state:?}");
             }
         }
         for state in [Started, Failed, Unknown] {
             assert!(!whole.can_be_partial(&step(state)), "{state:?}");
+            // These say nothing about a part, so after a failure there can be one.
+            assert!(restore.can_be_partial(&step(state)), "{state:?}");
+            assert!(update.can_be_partial(&step(state)), "{state:?}");
         }
+        let remark = step(Done).with_said(Some("Planned and not changed: zed".into()));
+        assert!(update.can_be_partial(&remark) && !save.can_be_partial(&remark));
         for (task, known) in [
             (&save, step(Failed).with_said(Some("1 of 2".into()))),
             (&thin, step(Failed).with_gone(vec!["a".into()])),
@@ -1013,8 +1038,12 @@ mod tests {
         assert_eq!(printed.can_be_partial, Some(vec![false]));
         let read: OperationReport = contract::decode(&contract::encode(&printed).unwrap()).unwrap();
         assert_eq!(read, printed);
-        // Nobody sends it, so it is not checked and not believed.
-        assert!(sent.check(&operation).is_ok() && printed.check(&operation).is_err());
+        assert!(sent.check(&operation).is_ok() && printed.check(&operation).is_ok());
+        let wrong = OperationReport {
+            can_be_partial: Some(vec![true]),
+            ..sent
+        };
+        assert!(wrong.check(&operation).is_err());
         let never = OperationReport::new(operation, None).unwrap().judged();
         assert_eq!(never.can_be_partial, None);
     }
@@ -1260,7 +1289,7 @@ mod tests {
         let last = StepRecord::new(StepState::Failed, Millis::MAX, Some(error));
         course.steps = vec![last; MAX_STEPS];
         let report = OperationReport::new(plan, Some(course)).unwrap();
-        contract::encode(&report).unwrap();
+        contract::encode(&report.judged()).unwrap();
     }
 
     #[test]

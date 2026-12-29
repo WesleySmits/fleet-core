@@ -1707,45 +1707,51 @@ mod crash_test {
         }));
     }
 
-    /// The disk with the backup is away when somebody asks how it ended.
+    /// The disk with the backup is away when somebody asks how it ended, and later a part
+    /// of the backup cannot be read.
     #[test]
     fn what_nobody_could_look_at_has_the_right_advice_later() {
         let names = names_of(false);
-        let at = names.iter().position(|one| one == "after a change moved");
-        let shop = start();
-        let before = files(&shop.side);
-        let killed = begin(
-            &shop,
-            &saving(&shop),
-            "FLEET_CRASH_AT",
-            &(at.unwrap() + 1).to_string(),
-        );
-        assert!(killed.end().signal.is_some());
-        let run = last_run(&shop).unwrap();
-        let step = || {
-            let out = shop.world.fleet(&["reconcile", &run, "--json"]);
-            let report: OperationReport = decode(&out.stdout).unwrap();
-            report.course.unwrap().steps[0].clone()
-        };
-        let (here, away) = (shop.main.clone(), shop.world.path("away"));
-        fs::rename(&here, &away).unwrap();
-        let unknown = step();
-        assert_eq!(unknown.state, StepState::Unknown, "{unknown:?}");
-        let error = unknown.error.unwrap().to_string();
-        assert!(error.contains("Its disk can be away"), "{error}");
-        fs::rename(&away, &here).unwrap();
-        // A folder in the backup that nobody can look in now.
-        let is_root = rustix::process::geteuid().is_root();
-        let deep = folder_of(&shop, &run.parse().unwrap()).join("committed/deep");
-        chmod(&deep, 0o000);
-        let failed = step();
-        chmod(&deep, 0o700);
-        assert_eq!(failed.state, StepState::Failed, "{failed:?}");
-        let error = failed.error.unwrap().to_string();
-        assert!(error.contains("can be put back"), "{error}");
-        let said = failed.said.unwrap();
-        assert!(is_root || said.starts_with("at least 1 of"), "{said}");
-        put_all_back(&shop, &before, "the disk is back");
+        for (moment, least) in [
+            ("before a change moves", "at least 0 of"),
+            ("after a change moved", "at least 1 of"),
+        ] {
+            let at = names.iter().position(|one| one == moment).unwrap() + 1;
+            let shop = start();
+            let before = files(&shop.side);
+            let killed = begin(&shop, &saving(&shop), "FLEET_CRASH_AT", &at.to_string());
+            assert!(killed.end().signal.is_some());
+            let run = last_run(&shop).unwrap();
+            let look = || {
+                let out = shop.world.fleet(&["reconcile", &run, "--json"]);
+                let report: OperationReport = decode(&out.stdout).unwrap();
+                let step = report.course.unwrap().steps[0].clone();
+                (step, report.can_be_partial)
+            };
+            let (here, away) = (shop.main.clone(), shop.world.path("away"));
+            fs::rename(&here, &away).unwrap();
+            let (unknown, _) = look();
+            assert_eq!(unknown.state, StepState::Unknown, "{unknown:?}");
+            let error = unknown.error.unwrap().to_string();
+            assert!(error.contains("Its disk can be away"), "{error}");
+            fs::rename(&away, &here).unwrap();
+            // A folder in the backup that nobody can look in now.
+            let is_root = rustix::process::geteuid().is_root();
+            let deep = folder_of(&shop, &run.parse().unwrap()).join("committed/deep");
+            chmod(&deep, 0o000);
+            let (failed, judged) = look();
+            chmod(&deep, 0o700);
+            assert_eq!(failed.state, StepState::Failed, "{failed:?}");
+            // Root can look in it, and then sees that nothing moved.
+            if !is_root {
+                let error = failed.error.unwrap().to_string();
+                assert!(error.contains("can be put back"), "{error}");
+                let said = failed.said.unwrap();
+                assert!(said.starts_with(least), "{said}");
+                assert_eq!(judged, Some(vec![true]));
+            }
+            put_all_back(&shop, &before, "the disk is back");
+        }
     }
 
     #[test]

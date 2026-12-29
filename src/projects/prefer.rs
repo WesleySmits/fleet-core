@@ -32,7 +32,7 @@ pub struct Shown {
     pub preferences: Option<ByProject>,
     pub preferences_error: Option<Error>,
     /// For each project in the list, whether a person should look at it. `None` for one of
-    /// which nobody knows, and for all together if there is no list.
+    /// which nobody knows, and for all together if there is no list or no room.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub needs_attention: Option<BTreeMap<ProjectId, Option<bool>>>,
 }
@@ -66,6 +66,11 @@ impl Shown {
             all.map(|one| (one.id.clone(), shown.needs_attention(one, &waiting)))
                 .collect()
         });
+        // The list left room for what is around it, but not for the longest folders and all
+        // the preferences too. The list itself matters more than this.
+        if contract::encode(&shown).is_err() {
+            shown.needs_attention = None;
+        }
         shown
     }
 
@@ -103,10 +108,10 @@ impl Shown {
             .is_some_and(|tasks| match tasks.state() {
                 // Nobody uses the app there.
                 SourceState::Absent => true,
-                // One of a checkout that did not fit is somewhere else.
+                // One of a checkout that is not in the list is somewhere else.
                 SourceState::Complete => {
                     let elsewhere = tasks.data().map_or(0, |tasks| tasks.elsewhere.waiting);
-                    project.checkouts_left_out == 0 || elsewhere == 0
+                    project.is_known() || elsewhere == 0
                 }
                 SourceState::Partial | SourceState::Failed => false,
             })
@@ -188,7 +193,9 @@ mod tests {
     use crate::model::{
         Attention, CheckoutTasks, Elsewhere, MAX_PREFERENCES, Preference, Problems,
         ProjectState::{Active, Hidden, Parked},
+        Root,
     };
+    use crate::projects::MAX_ROOTS;
 
     fn project(name: &str) -> Project {
         let mut main = crate::model::invented_checkout(&format!("/home/example/{name}"));
@@ -289,7 +296,10 @@ mod tests {
             ("parked with a task", &fine, &waits, Parked, Some(true)),
             ("parked, tasks not known", &fine, &failed, Parked, None),
             ("parked, not whole", &cut, &quiet, Parked, Some(false)),
-            ("parked, can be its task", &cut, &elsewhere, Parked, None),
+            ("its task can be left out", &cut, &elsewhere, Parked, None),
+            ("its task can be older", &unseen, &elsewhere, Parked, None),
+            ("its task can be unread", &broken, &elsewhere, Parked, None),
+            ("not its task", &unpushed, &elsewhere, Parked, Some(false)),
             ("hidden", &unpushed, &waits, Hidden, Some(false)),
             (
                 "hidden, tasks not known",
@@ -328,10 +338,29 @@ mod tests {
         let mut wanted = wants(Parked);
         wanted.checkout = Some(CheckoutId::of("/"));
         let ids = (0..MAX_PREFERENCES).map(|number| ProjectId::of(&format!("away {number}")));
-        let wanted = ids.map(|id| (id, wanted.clone())).collect();
+        let wanted: ByProject = ids.map(|id| (id, wanted.clone())).collect();
         let count = projects.len();
-        let shown = Shown::new(known(projects, None), Ok(wanted));
+        let shown = Shown::new(known(projects.clone(), None), Ok(wanted.clone()));
         assert_eq!(shown.needs_attention.as_ref().unwrap().len(), count);
+        encode(&shown).unwrap();
+        // With the longest folders there is only room for the rest.
+        let mut seen = known(projects, None);
+        let mut long = 1;
+        let shown = loop {
+            let path = format!("/{}", "a".repeat(long * 1000));
+            let root = Root {
+                real_path: Some(path.clone()),
+                path,
+                is_other_disk: Some(false),
+            };
+            let listing = seen.projects.as_mut().unwrap().data_mut().unwrap();
+            listing.roots = vec![root; MAX_ROOTS];
+            let shown = Shown::new(seen.clone(), Ok(wanted.clone()));
+            if shown.needs_attention.is_none() {
+                break shown;
+            }
+            long += 1;
+        };
         encode(&shown).unwrap();
     }
 }

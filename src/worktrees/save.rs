@@ -694,7 +694,8 @@ pub fn is_saved(run: &RunId, planned: &SaveTask) -> Result<After, Error> {
                 operation, and can be put back";
     let all = backup.manifest.entries.len();
     let part = format!("{least}{moved} of {all} changes are in the backup now");
-    Ok(not_yet(left, (moved > 0).then_some(part)))
+    // Also if Fleet could not look at one of them: then nobody knows that nothing moved.
+    Ok(not_yet(left, Some(part)))
 }
 
 fn is_unstaged(backup: &Backup, planned: &SaveTask) -> Result<bool, Error> {

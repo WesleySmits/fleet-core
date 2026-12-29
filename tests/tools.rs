@@ -1066,6 +1066,7 @@ fn what_changed_without_being_planned_is_told() {
               Planned and not changed: zed"
         )
     );
+    assert_eq!(report.judged().can_be_partial, Some(vec![true]));
 }
 
 #[test]
