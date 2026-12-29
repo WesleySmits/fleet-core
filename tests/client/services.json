@@ -1,6 +1,6 @@
 {
   "schema": "fleet.services",
-  "version": {"major": 1, "minor": 1},
+  "version": {"major": 1, "minor": 2},
   "data": {
     "now_ms": 1767225600000,
     "system": {
@@ -38,8 +38,19 @@
             "image": "example/web:1",
             "is_running": true,
             "status": "running",
+            "state": "running",
             "restart": "unless-stopped",
             "ports": [{"port": 8080, "is_local": true, "inside": "80/tcp"}]
+          },
+          {
+            "id": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
+            "name": "db",
+            "image": "example/db:1",
+            "is_running": true,
+            "status": "restarting",
+            "state": "restarting",
+            "restart": "always",
+            "ports": []
           }
         ],
         "containers_left_out": 0

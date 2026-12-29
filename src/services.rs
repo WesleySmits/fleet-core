@@ -43,8 +43,21 @@ pub struct Services {
 
 impl Message for Services {
     const SCHEMA: &'static str = "fleet.services";
-    /// 1.1: `timers`.
-    const VERSION: Version = Version { major: 1, minor: 1 };
+    /// 1.1: `timers`. 1.2: `state` of a container.
+    const VERSION: Version = Version { major: 1, minor: 2 };
+}
+
+impl Services {
+    /// With the state of each container. Only for what is printed: an older Fleet on another
+    /// computer would refuse an answer that has it, and one from there does not have it.
+    pub fn judged(mut self) -> Self {
+        if let Some(docker) = self.docker.data_mut() {
+            for one in &mut docker.containers {
+                one.state = Some(ContainerState::of(&one.status));
+            }
+        }
+        self
+    }
 }
 
 /// What runs comes first, then what failed. Each group is by name.
@@ -151,10 +164,43 @@ pub struct Container {
     pub is_running: bool,
     /// The word of Docker, such as `running`, `paused` or `exited`.
     pub status: String,
+    /// See [`Services::judged`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<ContainerState>,
     /// When Docker starts it again by itself, such as `always`.
     pub restart: String,
     /// What can be reached from outside the container.
     pub ports: Vec<Port>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ContainerState {
+    Running,
+    /// Somebody paused it. It holds its memory and does nothing.
+    Paused,
+    /// It ended, and Docker is starting it again.
+    Restarting,
+    /// It does not run, and that says nothing about why.
+    Stopped,
+    /// Docker could not stop or remove it completely.
+    Failed,
+    /// Docker has a word for it that Fleet does not know.
+    Unknown,
+}
+
+impl ContainerState {
+    /// From the word of Docker, because it calls all of the first three running.
+    fn of(status: &str) -> Self {
+        match status {
+            "running" => Self::Running,
+            "paused" => Self::Paused,
+            "restarting" => Self::Restarting,
+            "created" | "exited" | "removing" => Self::Stopped,
+            "dead" => Self::Failed,
+            _ => Self::Unknown,
+        }
+    }
 }
 
 /// How long Docker gets for everything. The others get less than what is left of the 30
@@ -268,6 +314,7 @@ fn containers(
             image: container.image,
             is_running: container.is_running,
             status: container.status,
+            state: None,
             restart: container.restart,
             ports: container.ports,
         })

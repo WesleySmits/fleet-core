@@ -674,12 +674,6 @@ fn remedy(task: &Task, run: &RunId, other: Option<&TargetId>) -> Option<String> 
     }
 }
 
-/// These go file by file, and what went before it stopped does not come back.
-fn can_have_lost(task: &Task, step: &StepRecord) -> bool {
-    matches!(task, Task::CleanFolder(_) | Task::RemoveWorktree(_))
-        && step.state == StepState::Failed
-}
-
 /// `other` is the computer that it is about, if that is not this one.
 fn reported(
     report: &OperationReport,
@@ -700,7 +694,7 @@ fn reported(
             Outcome::Done if steps().any(|(task, step)| is_only_told(task, step)) => ENDED,
             Outcome::Done => "done, and read back",
             Outcome::Partly => "done in part",
-            Outcome::NotDone if steps().any(|(task, step)| can_have_lost(task, step)) => {
+            Outcome::NotDone if steps().any(|(task, step)| task.can_be_partial(step)) => {
                 "not done, or only in part"
             }
             Outcome::NotDone => "not done",
@@ -724,7 +718,7 @@ fn reported(
         let has_part = |step: &StepRecord| {
             matches!(task, Task::SaveWorktree(_))
                 && step.state == StepState::Failed
-                && step.said.is_some()
+                && task.can_be_partial(step)
         };
         if step.is_some_and(|step| step.state == StepState::Done || has_part(step)) {
             remedies.extend(remedy(task, &operation.run, other));
@@ -766,7 +760,7 @@ fn reported(
             unsettled.error
         );
     }
-    let mut reply = Reply::new(report, text)?;
+    let mut reply = Reply::new(&report.clone().judged(), text)?;
     reply.exit = match report.outcome {
         Outcome::Done | Outcome::NotStarted => 0,
         Outcome::Unfinished | Outcome::Unknown => ErrorCode::OutcomeUnknown.exit_code(),
@@ -1279,6 +1273,8 @@ mod tests {
         let back = format!("fleet worktrees restore {run}");
         let part = Some("1 of 2 changes are in the backup now");
         assert!(text(part, None).contains(&format!("{back}\n")));
+        assert!(text(part, None).contains("Outcome: not done, or only in part\n"));
+        assert!(text(None, None).contains("Outcome: not done\n"));
         let there = text(part, Some(&laptop));
         assert!(
             there.contains(&format!("{back} --target laptop\n")),

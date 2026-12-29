@@ -56,7 +56,8 @@ pub struct Projects {
 
 impl Message for Projects {
     const SCHEMA: &'static str = "fleet.projects";
-    /// 1.2: `conflicted_files`. 1.1 is only in what [`prefer::Shown`] adds to this.
+    /// 1.2: `conflicted_files`. 1.1 and 1.3 are only in what [`prefer::Shown`] adds to
+    /// this.
     const VERSION: Version = Version { major: 1, minor: 2 };
 }
 

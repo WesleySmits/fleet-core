@@ -146,7 +146,7 @@ This includes what laptop measured itself, as it told 2 min ago.
 - **A gap stays a gap.** If neither measured, such as while the other one slept, that part is empty.
 - **An average is of the measurements of both.** A quarter of an hour in which both measured has the measurements of both.
 - **The time is that of the clock there.** If the two clocks are more than a minute apart, the answer is refused, because it would end up at the wrong time. With less, a moment can be up to a minute later than the clock here.
-- **It belongs to one [pairing](pairing.md).** After a new one under the same name, nothing of the old one is shown.
+- **It belongs to one [pairing](pairing.md).** After a new one under the same name, nothing of the old one is shown. Nothing of it is shown either while the file of the pairing is not there.
 
 The measurement itself is stored before this question, so whatever goes wrong with it changes nothing about that. What was told before stays, and `--history` says why there is nothing newer. A Fleet before 0.5.0 on the other computer does not know the question. `--all` does not mention that: it just has less in its history. Only if the question or the answer could not be stored safely, that is its `history_error`.
 
@@ -196,7 +196,7 @@ A `fleet.status-history` document, from `--history`, has:
   - `highest_at_ms`: the first moment of it, or `null` if there is none or nobody knows.
   - `sum`: all shares that count for the average, added up.
   - `count`: how many those are. If it is 0, the average is unknown.
-- `from_there`: what of all this [the other computer measured itself](#what-another-computer-measured-itself), or `null` for this computer and one that was not asked yet. Added in version 1.1 of the document, in Fleet 0.5.0.
+- `from_there`: what of all this [the other computer measured itself](#what-another-computer-measured-itself), or `null` for this computer, for one that was not asked yet, and if what it told belongs to another pairing than the one of now, or there is none. Added in version 1.1 of the document, in Fleet 0.5.0.
   - `read_ms`: when it told that last, on the clock of this computer, or `null` if it never did.
   - `since_ms`: the first of its measurements that the averages know of, or the start of the last day if that one was earlier. `null` if there is none.
   - `error`: why the last question gave nothing newer, or `null`. While the first question is still under way, or if it was interrupted, `read_ms` is `null` too.

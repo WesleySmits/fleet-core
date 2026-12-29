@@ -89,8 +89,8 @@ pub struct StatusHistory {
     pub day: Series,
     /// 60 steps of a minute.
     pub hour: Series,
-    /// What of this the other computer measured itself. `None` for this computer, and for
-    /// one that was not asked yet.
+    /// What of this the other computer measured itself. `None` for this computer, for
+    /// one that was not asked yet, and without the pairing that it was told in.
     pub from_there: Option<FromThere>,
     /// Why attempts from here gave no value in the last day, from old to new.
     pub failures: Vec<Failed>,

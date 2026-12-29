@@ -252,7 +252,6 @@ impl<'a> Row<'a> {
         tasks: &BTreeMap<&CheckoutId, &CheckoutTasks>,
     ) -> Self {
         let mut notes = Vec::new();
-        let mut first = None;
         let own = project.checkouts.iter().filter_map(|c| tasks.get(&c.id));
         let (mut count, mut running, mut waiting) = (0_u64, 0_u64, 0_u64);
         for tasks in own {
@@ -261,7 +260,6 @@ impl<'a> Row<'a> {
             waiting += u64::from(tasks.waiting);
         }
         if waiting > 0 {
-            first = Some(0);
             notes.push(format!("{waiting} waiting for you"));
             if preference.state == ProjectState::Parked {
                 notes.push("parked".to_owned());
@@ -280,14 +278,17 @@ impl<'a> Row<'a> {
         for (reason, name) in REASONS {
             let count = with(reason);
             if count > 0 {
-                first = first.or(Some(1 + reason as u8));
                 notes.push(format!("{count} {name}"));
             }
         }
         let is_known = project.is_seen && project.problems.is_empty();
-        if !is_known {
-            first = first.or(Some(1 + Attention::Unreadable as u8));
+        if project.checkouts_left_out > 0 {
+            notes.push(format!("{} not shown", project.checkouts_left_out));
         }
+        let first = match waiting {
+            0 => project.reason().map(|reason| 1 + reason as u8),
+            _ => Some(0),
+        };
         let (standing, is_lost) = standing(project, preference.checkout.as_ref());
         let branch = match standing {
             Some(checkout) if checkout.is_detached => "(detached)".into(),

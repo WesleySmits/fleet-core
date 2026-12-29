@@ -243,7 +243,11 @@ fn cleaned(world: &World, paths: &[&Path]) -> Done {
 fn report(done: &Done) -> OperationReport {
     let report: OperationReport =
         decode(&done.stdout).unwrap_or_else(|e| panic!("{e}: {}", done.text()));
-    report.check(&report.operation).unwrap();
+    let sent = OperationReport {
+        can_be_partial: None,
+        ..report.clone()
+    };
+    sent.check(&report.operation).unwrap();
     report
 }
 
@@ -1648,7 +1652,9 @@ mod crash_test {
         // Another number, and still the same disk.
         let _image = Image::attach(&world, &at);
         assert_eq!(state().0, StepState::Failed);
-        assert_eq!(report(&cleaned(&world, &[&target])).outcome, Outcome::Done);
+        let done = report(&cleaned(&world, &[&target]));
+        assert_eq!(done.outcome, Outcome::Done);
+        assert_eq!(done.can_be_partial, Some(vec![false]));
         assert!(!target.exists() && at.join("app/Cargo.toml").exists());
     }
 
@@ -1677,7 +1683,11 @@ mod crash_test {
             let run = name.strip_suffix(".json").unwrap();
             let out = two.fleet(&two.desk, &["reconcile", run, "--json"]);
             let report: OperationReport = decode(&out.stdout).unwrap();
-            states.extend(report.course.map(|course| course.steps[0].state));
+            // The computer there does not send this. It is worked out here.
+            let is_partial = report.can_be_partial.map(|all| all[0]);
+            let state = report.course.map(|course| course.steps[0].state);
+            assert_eq!(is_partial, state.map(|state| state == StepState::Failed));
+            states.extend(state);
         }
         assert!(states.contains(&StepState::Failed), "{states:?}");
         assert!(!states.contains(&StepState::Done), "{states:?}");

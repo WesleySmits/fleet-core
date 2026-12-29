@@ -30,6 +30,7 @@ pub fn run(mut args: Parser, json: bool) -> Result<Reply, Error> {
         let Seen::Services(services) = seen else {
             return Err(fleet::look::mixed_up());
         };
+        let services = services.judged();
         let mut reply = Reply::new(&services, title.to_owned() + &text(&services, is_all))?;
         let timers = services.timers.as_ref();
         let has_failed = [

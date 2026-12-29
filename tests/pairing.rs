@@ -612,6 +612,14 @@ fn what_it_measured_while_nobody_asked_comes_with_the_next_answer() {
     assert_eq!(peaks_of(&all)[..3], [9999, 9998, 9997]);
     assert_eq!(shown().day.cpu.average().unwrap().1, 3 + 1 + 2);
 
+    // Without its pairing nobody knows any more about which computer this was.
+    let pairing = two.desk.root().join("paired/laptop.json");
+    let bytes = fs::read(&pairing).unwrap();
+    fs::remove_file(&pairing).unwrap();
+    assert_eq!(shown().from_there, None);
+    fs::write(&pairing, bytes).unwrap();
+    assert!(shown().from_there.is_some());
+
     // Another computer under the same name, also if an older Fleet left the file there.
     let old = fs::read(&file).unwrap();
     fs::remove_file(two.laptop.root().join("identity.json")).unwrap();

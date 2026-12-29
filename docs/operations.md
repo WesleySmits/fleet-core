@@ -67,6 +67,13 @@ Each step stands alone. If one is blocked or fails, the others go on.
 
 The whole is `not-started`, `unfinished`, `done`, `partly`, `not-done` or `unknown`. `not-done` means that no step is `done`. One that is `failed` can have done a part: of a folder or a worktree, files can be gone. Its error says so.
 
+A `fleet.operation-report` has `can_be_partial` for that, with `true` or `false` for each step of `course`, in the same order:
+
+- `true` means that a part of the step can be done and the rest not. That is so for a folder, a worktree or a tool that is `failed`. A `failed` step of `worktrees save` only has it if something is in the backup, and one of `snapshots free` only if a snapshot is gone, because Fleet looked. While such a step is `started` or `unknown` it is always `true`: nobody can tell yet.
+- `false` means that this step did all of it or nothing. The state says which, except for a container or a snapshot that is `started` or `unknown`: then it is one of the two.
+
+It is left out if there is no `course`, and by a Fleet from before version 1.1 of this document. Then only the state and the error say something.
+
 ## If Fleet is stopped halfway
 
 Fleet never does a step again by itself, and does not go on with the steps that were still to come. The next operation looks what became of the step that was going on, writes that down and ends the operation. `fleet reconcile RUN` does the same for one operation, and also looks again at steps that are `unknown` or `failed`. To do the rest, give the command again. That makes a new plan of what is there then.

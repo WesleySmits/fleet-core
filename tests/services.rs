@@ -27,7 +27,7 @@ use fleet::contract::{decode, encode};
 use fleet::error::{Error, ErrorCode};
 use fleet::measure::clock;
 use fleet::model::*;
-use fleet::services::{Containers, Services};
+use fleet::services::{ContainerState, Containers, Services};
 use fleet::worker::{Reply, Request};
 use route::{Two, perform};
 use talk::*;
@@ -134,7 +134,12 @@ fn stop<'a>(more: &[&'a str]) -> Vec<&'a str> {
 
 fn report(out: &Output) -> OperationReport {
     let report: OperationReport = decode(&out.stdout).unwrap_or_else(|e| panic!("{e}: {out:?}"));
-    report.check(&report.operation).unwrap();
+    let sent = OperationReport {
+        can_be_partial: None,
+        ..report.clone()
+    };
+    sent.check(&report.operation).unwrap();
+    assert_eq!(sent.judged(), report);
     report
 }
 
@@ -1003,11 +1008,17 @@ fn clients_can_rely_on_this_document() {
 
 /// A target that was not updated yet is still read, and it says nothing about timers.
 #[test]
-fn a_document_from_before_the_timers_is_still_read() {
+fn a_document_from_before_the_timers_and_states_is_still_read() {
     let mut old: serde_json::Value =
         serde_json::from_slice(include_bytes!("client/services.json")).unwrap();
     old["version"]["minor"] = 0.into();
     old["data"].as_object_mut().unwrap().remove("timers");
+    for one in old["data"]["docker"]["data"]["containers"]
+        .as_array_mut()
+        .unwrap()
+    {
+        one.as_object_mut().unwrap().remove("state").unwrap();
+    }
     let services: Services = decode(old.to_string().as_bytes()).unwrap();
     assert_eq!(services.timers, None);
 
@@ -1022,6 +1033,57 @@ fn a_document_from_before_the_timers_is_still_read() {
     // And what is not known is left out, not written as `null`.
     let now = String::from_utf8(encode(&services).unwrap()).unwrap();
     assert!(!now.contains("timers"), "{now}");
+    // The state of a container is worked out here, also for an older Fleet there.
+    let judged = services.judged();
+    let docker = judged.docker.data().unwrap();
+    let states: Vec<_> = docker.containers.iter().map(|one| one.state).collect();
+    let expected = [ContainerState::Running, ContainerState::Restarting];
+    assert_eq!(states, expected.map(Some));
+}
+
+/// Docker calls one that is paused or starts again and again running.
+#[test]
+fn a_container_that_does_not_really_run_says_so_here_and_there() {
+    use ContainerState::{Failed, Paused, Restarting, Running, Stopped, Unknown};
+    let two = Two::new();
+    two.pair();
+    let docker = Docker::new(&two.laptop);
+    let all = [
+        ("running", true, Running),
+        ("paused", true, Paused),
+        ("restarting", true, Restarting),
+        ("created", false, Stopped),
+        ("exited", false, Stopped),
+        ("removing", false, Stopped),
+        ("dead", false, Failed),
+        ("something-new", true, Unknown),
+    ];
+    let expected = all.map(|(status, is_running, state)| {
+        let at = all.iter().position(|(other, ..)| *other == status);
+        let id = id(&at.unwrap().to_string());
+        let how = format!("{is_running},false,\"no\",null");
+        let line = format!("[\"{id}\",\"/{status}\",\"example\",\"{status}\",null,{how}]\n");
+        docker.set(&format!("all/{id}"), &line);
+        (status.to_owned(), is_running, Some(state))
+    });
+    let read = |world, args: &[&str]| {
+        let out = two.fleet(world, args);
+        let services: Services = decode(&out.stdout).unwrap();
+        let mut found: Vec<_> = services
+            .docker
+            .data()
+            .unwrap()
+            .containers
+            .iter()
+            .filter(|one| one.image == "example")
+            .map(|one| (one.name.clone(), one.is_running, one.state))
+            .collect();
+        found.sort_by_key(|(name, ..)| all.iter().position(|(status, ..)| status == name));
+        found
+    };
+    assert_eq!(read(&two.laptop, &["services", "--json"]), expected);
+    let there = ["services", "--target", "laptop", "--json"];
+    assert_eq!(read(&two.desk, &there), expected);
 }
 
 #[cfg(target_os = "macos")]

@@ -68,6 +68,22 @@ pub struct Project {
     pub problems: Vec<Error>,
 }
 
+impl Project {
+    /// What weighs most of all that a person should look at. It is also a reason if not all
+    /// of it is known, because then nobody knows that it is fine.
+    pub fn reason(&self) -> Option<Attention> {
+        let is_known = self.is_seen && self.problems.is_empty() && self.checkouts_left_out == 0;
+        let reasons = self
+            .checkouts
+            .iter()
+            .flat_map(|one| &one.attention)
+            .copied();
+        reasons
+            .chain((!is_known).then_some(Attention::Unreadable))
+            .min()
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Checkout {

@@ -307,7 +307,11 @@ mod crash_test {
     fn report(done: &Done) -> OperationReport {
         let report: OperationReport =
             decode(&done.stdout).unwrap_or_else(|e| panic!("{e}: {}", done.text()));
-        report.check(&report.operation).unwrap();
+        let sent = OperationReport {
+            can_be_partial: None,
+            ..report.clone()
+        };
+        sent.check(&report.operation).unwrap();
         report
     }
 
