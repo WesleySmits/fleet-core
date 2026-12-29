@@ -126,6 +126,18 @@ struct Who {
     refused: Option<Error>,
 }
 
+impl Who {
+    /// This computer, without the name that the configuration can have for it.
+    fn here() -> Self {
+        Self {
+            target: None,
+            is_here: true,
+            is_local: false,
+            refused: None,
+        }
+    }
+}
+
 /// What was found out about one computer, without what depends on the time.
 #[derive(Clone)]
 struct Found {
@@ -185,12 +197,7 @@ impl Found {
 fn list(root: &Path, desired: &Desired) -> Result<Vec<Who>, Error> {
     // If this folder cannot be used, that is no news about any of the computers.
     Store::open_existing(root)?;
-    let mut here = Who {
-        target: None,
-        is_here: true,
-        is_local: false,
-        refused: None,
-    };
+    let mut here = Who::here();
     let mut others = Vec::new();
     for (id, target) in &desired.targets {
         let refused = match (target.route.is_some(), &here.target) {
@@ -232,6 +239,12 @@ pub fn stored(
     let list = list(root, desired)?;
     let found = list.into_iter().map(|who| look(root, who)).collect();
     Ok(Overview::new(found, clock()))
+}
+
+/// The same about this computer alone, for which it needs no configuration.
+pub(crate) fn stored_here(root: &Path, clock: impl FnOnce() -> Millis) -> Result<Overview, Error> {
+    Store::open_existing(root)?;
+    Ok(Overview::new(vec![look(root, Who::here())], clock()))
 }
 
 fn look(root: &Path, who: Who) -> Found {

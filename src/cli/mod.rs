@@ -4,6 +4,7 @@
 mod add;
 mod apply;
 mod ask;
+mod attention;
 mod computer;
 mod config;
 mod disk;
@@ -64,6 +65,10 @@ Commands:
   apply RUN [--yes CODE]          Show a stored plan, ask for approval and carry it out
   apply --target ID --select skill:NAME [--product ID] [--config PATH] [--yes CODE]
                                   Plan and apply in one, also on a computer behind SSH
+  attention [--all | --target ID] [--config PATH]
+                                  Show what needs a person, the worst first, and what nobody knows:
+                                  computers, full disks, services, timers, Docker and Git projects.
+                                  It never measures or scans. --all: on every computer
   computer [--target ID [--config PATH]]
                                   Show which computer this is: its system and hardware
   config check [--config PATH]    Check the configuration and its lock file
@@ -280,6 +285,7 @@ fn run(mut args: Vec<OsString>, json: bool) -> Result<Reply, Failure> {
             Ok(Reply::new(&help, USAGE.into())?)
         }
         Some("add") => add::run(args),
+        Some("attention") => attention::run(args).map_err(Failure::told),
         Some("computer") => computer::run(args, json).map_err(Failure::told),
         Some("config") => config::run(args),
         Some("disk") => disk::run(args, json).map_err(Failure::told),

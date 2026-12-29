@@ -58,6 +58,7 @@ These only look, here or on another computer with `--target laptop`:
 
 | Command | Shows |
 |---|---|
+| [`fleet attention`](docs/attention.md), `--all` for every computer | What needs you, the worst first: full disks, failed services, conflicts, work that is not pushed |
 | [`fleet status --all --refresh`](docs/status.md) | How busy and full all your computers are |
 | [`fleet worktrees --refresh`](docs/worktrees.md) | Which old Git worktrees can go, and why the others have to stay |
 | [`fleet disk --refresh`](docs/disk.md) | What takes the space, and what can be made again |
