@@ -1936,6 +1936,8 @@ fn a_listed_folder_that_is_no_skill_says_why() {
 /// its own write. Gives the exit code and document of that run.
 #[cfg(feature = "crash-test")]
 mod crash_test {
+    use fleet::failure::Began;
+
     use super::*;
 
     fn pin_while_writing(dir: &Path, step: u32, text: &str) -> (Option<i32>, Vec<u8>) {
@@ -2029,5 +2031,37 @@ mod crash_test {
             }
         }
         assert!(results.len() > 5 && results.is_sorted(), "{results:?}");
+    }
+
+    /// The next one would find the new lock and place skills by it, and a loss of power can
+    /// still bring back the old one.
+    #[test]
+    fn a_new_lock_that_may_not_last_is_not_for_a_second_try() {
+        let dir = folder(CONFIG, &lock());
+        fs::write(dir.path().join("skills/other/SKILL.md"), "new").unwrap();
+        let mut results = Vec::new();
+        for flush in 1.. {
+            fs::write(dir.path().join("fleet.lock"), lock()).unwrap();
+            let out = Command::new(env!("CARGO_BIN_EXE_fleet"))
+                .args(["config", "pin", "--json", "--config"])
+                .arg(dir.path().join("fleet.toml"))
+                .env("FLEET_FAIL_AT", flush.to_string())
+                .env("FLEET_NO_FLUSH", "1")
+                .output()
+                .unwrap();
+            if out.status.success() {
+                break;
+            }
+            let action = decode::<Failure>(&out.stdout).unwrap().action.unwrap();
+            let is_new = read_lock(dir.path()) != lock();
+            let expected = match is_new {
+                true => (Began::Yes, false),
+                false => (Began::No, true),
+            };
+            assert_eq!((action.began, action.can_repeat), expected, "flush {flush}");
+            results.push(is_new);
+        }
+        // Only the last flush comes after the new file is in place.
+        assert_eq!(results, [false, false, true]);
     }
 }

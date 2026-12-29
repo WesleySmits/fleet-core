@@ -47,7 +47,8 @@ pub fn pinning(error: Error) -> Failure {
     after_pin(error, is_written)
 }
 
-/// The lock file can be written already. Again, it gets only what is still to be done.
+/// The lock file can be written already. Again, it gets only what is still to be done, unless
+/// that file itself may not last.
 pub fn after_pin(error: Error, is_written: bool) -> Failure {
     match is_written {
         true => Failure::resumable(error, Began::Yes),
@@ -150,7 +151,7 @@ mod tests {
     #[test]
     fn a_lock_file_that_may_not_last_is_written() {
         let action = |code| pinning(Error::new(code, "why")).action.unwrap();
-        let (began, can_repeat) = (Began::Yes, true);
+        let (began, can_repeat) = (Began::Yes, false);
         assert_eq!(action(ErrorCode::NotDurable), Action { began, can_repeat });
         let refused = ErrorCode::ContentMismatch;
         assert_eq!(action(refused), Action::after(refused));

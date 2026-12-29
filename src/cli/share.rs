@@ -123,8 +123,11 @@ fn carry_out(here: &Here, shown: Found) -> Result<(Found, Synced), Failure> {
         if !is_written {
             return changing(e);
         }
-        let message =
-            format!("{e}; the configuration was written already. Run 'fleet share' again to go on");
+        let next = match e.code {
+            ErrorCode::NotDurable | ErrorCode::OutcomeUnknown => "",
+            _ => ". Run 'fleet share' again to go on",
+        };
+        let message = format!("{e}; the configuration was written already{next}");
         Failure::resumable(Error::new(e.code, message), Began::Yes)
     };
     let Some(desired) = pinned.checked.desired else {

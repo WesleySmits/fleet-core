@@ -98,10 +98,13 @@ impl Failure {
     }
 
     /// Like [`Failure::during`], for a command that does only what is still to be done when it
-    /// is given again. If the outcome is unknown, somebody has to look at that first.
+    /// is given again. If the outcome is unknown, somebody has to look at that first. And
+    /// what may not survive a loss of power looks done to the next one, which would go on
+    /// with it, also on another computer.
     pub fn resumable(error: Error, began: Began) -> Self {
         match error.code {
             ErrorCode::OutcomeUnknown => error.into(),
+            ErrorCode::NotDurable => Self::during(error, began, false),
             _ => Self::during(error, began, true),
         }
     }
@@ -201,11 +204,12 @@ mod tests {
     }
 
     #[test]
-    fn work_that_can_go_on_still_waits_for_an_unknown_outcome() {
+    fn work_that_can_go_on_still_waits_for_what_is_unknown_or_may_not_last() {
         for (code, name, _) in CODES {
             let action = Failure::resumable(Error::new(code, "why"), Began::Yes).action;
             let (began, can_repeat) = match code {
                 ErrorCode::OutcomeUnknown => (Began::Unknown, false),
+                ErrorCode::NotDurable => (Began::Yes, false),
                 _ => (Began::Yes, true),
             };
             assert_eq!(action, Some(Action { began, can_repeat }), "{name}");

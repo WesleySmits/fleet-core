@@ -49,6 +49,7 @@ The code alone does not say this. `share` can find something in use before it wr
 
 - It is about this command. After `fleet apply RUN` or `fleet reconcile RUN`, `no` says nothing about what the run did before.
 - After `outcome-unknown`, `can_repeat` is `false`, also for `fleet reconcile`. The message says how to find out.
+- After `not-durable`, `can_repeat` is `false` for a command that changes something: what it wrote is there, but [a loss of power can undo it](storage.md), and the same command would take it as done.
 - A command that only looks or plans always says `no` and `true`, also if it could not store what it saw.
 - **Without `action`, take it that nobody can tell.** That is so with a Fleet from before 0.5.0, and with [`fleet pair invite`](pairing.md#an-offer-without-a-person-at-the-target), because an older Fleet has to read that. An error inside another document or in [the conversation with a worker](worker.md) has only `code` and `message` too.
 

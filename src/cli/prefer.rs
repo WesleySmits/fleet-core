@@ -204,9 +204,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_choice_that_may_be_written_can_be_made_again() {
-        for code in [ErrorCode::Internal, ErrorCode::NotDurable] {
-            let (began, can_repeat) = (Began::Unknown, true);
+    fn a_choice_that_may_be_written_can_be_made_again_unless_it_may_not_last() {
+        for (code, can_repeat) in [(ErrorCode::Internal, true), (ErrorCode::NotDurable, false)] {
+            let began = Began::Unknown;
             let failure = changing(Error::new(code, "why"));
             assert_eq!(failure.action, Some(Action { began, can_repeat }));
         }
