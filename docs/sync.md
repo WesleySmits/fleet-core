@@ -231,14 +231,14 @@ Each of the `runs` has `run`, `product`, `skill`, `reason` and `outcome`:
 | `outcome` | Meaning |
 |---|---|
 | `planned` | The yes undoes it. `changes` says what that does, and is empty for all others |
-| `not-started` | It never began. The yes makes sure that it never will, and changes nothing else. A review leaves it as it is. If another run on that computer is not finished, the yes cannot do this and the answer says so |
+| `not-started` | It never began. The yes makes sure that it never will. If it begins before that and stops halfway, the yes is also for ending it, as `fleet reconcile` does. A review leaves it as it is. If another run on that computer is not finished, the yes cannot do this and the answer says so |
 | `unchanged` | Everything is as it was before this run |
 | `refused` | It cannot be undone now, or its journal is lost and nobody can say whether it began. `reason` has [the code](recovery.md#undo-a-run) |
 | `unknown` | Nobody could look. `error` of its computer says why |
 
 Each of the `changes` has a `path`, and what is there `now` and `then`, each with a `kind`: `nothing`, `release` with the `version` and `tree` that Fleet placed, `link` with the text (`to`) of a link that Fleet did not make, or `kept` with the place in which Fleet keeps your folder or file (`in`). If `then` is `nothing`, it is taken away. Otherwise something is put back.
 
-Then give the same command with `--yes CODE` instead of `--review`. It looks again. If it finds something else to do than the review, it does nothing and says `not-approved`: a later `sync` of the same skill, a computer that was off and is there, or one that is gone. A run that was `not-started` and begins just then is not undone, but `refused`. If it also stops halfway in that moment, Fleet puts back what it did. The answer is the same document as without `--yes`. For a sync it also has the runs that were left out, with the reason, or in `not_tried`. Then the exit code is not 0.
+Then give the same command with `--yes CODE` instead of `--review`. It looks again. If it finds something else to do than the review, it does nothing and says `not-approved`: a later `sync` of the same skill, a computer that was off and is there, or one that is gone. A run that was `not-started` and begins just then is not undone, but `refused`. If it also stops halfway in that moment, Fleet ends it first, as the question says: it puts back what the run did, or it is `refused` too if everything was done already. The answer is the same document as without `--yes`. For a sync it also has the runs that were left out, with the reason, or in `not_tried`. Then the exit code is not 0.
 
 **A code counts once.** As soon as an undo of one of these runs has begun, the code is worth nothing, also if somebody undid that undo. This computer only knows of an undo that began here. So if the answer is lost, you can give the same command again: it does nothing twice. Then ask for a new review, which shows what is left.
 

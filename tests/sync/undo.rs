@@ -532,6 +532,26 @@ fn an_undo_with_a_damaged_journal_is_unknown_and_not_left_out() {
     assert_eq!(ends(&world, &done.id.unwrap()), [unknown, unknown]);
 }
 
+/// The sync says that it was about to start, so the earlier undo may not count any more.
+#[test]
+fn an_undo_whose_journal_is_gone_is_unknown_and_an_earlier_one_does_not_count() {
+    let world = one();
+    let (_, done) = sync(&world);
+    let first = undo(&world, &done.id).1;
+    let back = undo(&world, &first.id).1;
+    assert_eq!(
+        versions(&world),
+        [Some("1.0.0".into()), Some("1.0.0".into())]
+    );
+    let id = done.id.unwrap();
+    assert_eq!(ends(&world, &id), [None, None]);
+    for skill in &back.computers[0].skills {
+        let run = skill.run.as_ref().unwrap();
+        fs::remove_dir_all(world.root().join(format!("runs/{run}"))).unwrap();
+    }
+    assert_eq!(ends(&world, &id), [Some(Outcome::Unknown); 2]);
+}
+
 #[test]
 fn a_later_sync_is_named_and_the_rest_can_be_undone() {
     let world = one();

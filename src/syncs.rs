@@ -216,6 +216,8 @@ impl Undos {
     /// Looks at every plan that is stored here. One that cannot be used is left out:
     /// nobody can tell what it was for.
     pub fn find(store: &Store) -> Result<Self, Error> {
+        // Read only if it is needed.
+        let mut announced = None;
         let mut undos = BTreeMap::<_, Vec<_>>::new();
         for (folder, is_remote) in [("sent", true), ("plans", false)] {
             for name in store.list(folder)? {
@@ -237,8 +239,17 @@ impl Undos {
                 let state = match is_remote {
                     true => Done::heard(store, &plan),
                     false => match store.read_run(&run) {
-                        // Only a plan, such as one that somebody else looked with.
-                        Ok(None) => continue,
+                        // Only a plan, such as one that somebody else looked with. If a sync
+                        // was about to start it, it can have lost its journal.
+                        Ok(None) => {
+                            if !announced
+                                .get_or_insert_with(|| all_runs(store))
+                                .contains(&run)
+                            {
+                                continue;
+                            }
+                            None
+                        }
                         history => history.ok().flatten().map(|history| history.run().state),
                     },
                 };
@@ -299,6 +310,21 @@ impl Undos {
                 _ => 0,
             })
     }
+}
+
+/// Every run that a sync here was about to start.
+fn all_runs(store: &Store) -> BTreeSet<RunId> {
+    let names = store.list("syncs").unwrap_or_default();
+    let ids = names.iter().filter_map(|name| name.strip_suffix(".json"));
+    let ids = ids.filter_map(|id| id.parse().ok());
+    let made = ids.filter_map(|id| made(store, &id).ok()?);
+    made.flat_map(|made| {
+        made.runs()
+            .iter()
+            .map(|(_, run)| run.clone())
+            .collect::<Vec<_>>()
+    })
+    .collect()
 }
 
 fn outcome(state: Option<RunState>) -> Outcome {

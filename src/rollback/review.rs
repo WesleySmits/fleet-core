@@ -71,7 +71,8 @@ pub struct Run {
 pub enum Outcome {
     /// The yes undoes it.
     Planned,
-    /// It never began. The yes makes sure that it never will, and changes nothing else.
+    /// It never began. The yes makes sure that it never will. If it begins before that and
+    /// stops halfway, the yes is also for the `reconcile` that such a run needs.
     NotStarted,
     /// Everything is as it was before this run.
     Unchanged,

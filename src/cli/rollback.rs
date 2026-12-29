@@ -177,7 +177,9 @@ fn list(store: &Store, review: &Review) -> Result<Text, Error> {
 fn lines(run: &Run) -> String {
     let word = match run.outcome {
         Seen::Planned => "undo",
-        Seen::NotStarted => "take back, because it never started",
+        Seen::NotStarted => {
+            "take back what never started, or stops halfway if it starts before that"
+        }
         Seen::Unchanged => "as it was before already",
         Seen::Refused => "leave alone",
         Seen::Unknown => "not known",

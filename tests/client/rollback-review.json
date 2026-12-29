@@ -86,7 +86,7 @@
         ]
       }
     ],
-    "question": "desk\n  take back, because it never started: example/spelling for codex\n  undo: example/other for codex\n    ...\n",
+    "question": "desk\n  take back what never started, or stops halfway if it starts before that: example/spelling for codex\n  undo: example/other for codex\n    ...\n",
     "approval_code": "1a2b3c4d"
   }
 }
