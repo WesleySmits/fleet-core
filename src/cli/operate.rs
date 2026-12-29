@@ -1282,7 +1282,7 @@ mod tests {
             "{there}"
         );
         assert!(there.contains("1 of 2 changes"), "{there}");
-        // Nothing is known to be in the backup, so there is nothing to put back.
+        // Nobody said that anything is in the backup, so Fleet does not advise to put it back.
         assert!(!text(None, None).contains("restore"));
     }
 

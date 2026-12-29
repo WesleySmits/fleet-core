@@ -377,8 +377,10 @@ impl Task {
             // look, Fleet says so. One from before 0.5.0 only says the first, and a report of
             // it has nothing that shows the second.
             Done if matches!(self, Self::UpdateTool(_)) => return step.said.is_some(),
-            // If macOS chose, this is about its answer, and not about how much came free.
-            Waiting | Done | Already | Blocked => return false,
+            // If macOS chose, `Done` is that it ended well or that all are gone. Neither says
+            // how much came free.
+            Done => return false,
+            Waiting | Already | Blocked => return false,
             Started | Unknown => false,
             Failed => true,
         };
