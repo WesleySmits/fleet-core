@@ -22,7 +22,7 @@ pub use look::{Facts, Place, Program, Seen};
 use crate::config::{self, Draft, Drafted, Entry, Location, Pinned, Scope, extend, load, pin_only};
 use crate::contract::{Message, decode, encode};
 use crate::error::{Error, ErrorCode, quoted};
-use crate::failure::Failure;
+use crate::failure::{Began, Failure};
 use crate::model::{
     Change, Desired, DesiredTarget, Platform, ProductId, RelativePath, Route, TargetId,
 };
@@ -685,7 +685,7 @@ impl Plan {
     }
 
     /// Does what is missing. Every error says what is there then, and how to go on.
-    pub fn carry_out(&self, root: &Path, location: &Location) -> Result<Vec<Step>, Error> {
+    pub fn carry_out(&self, root: &Path, location: &Location) -> Result<Vec<Step>, Failure> {
         let id = &self.target;
         let stopped = |e: Error, state: &str| {
             let message = format!("{e}. {state} To go on, run the same command again");
@@ -698,23 +698,23 @@ impl Plan {
             }
             None => self.is_right(location, load(location).desired.as_ref()),
         };
-        now().map_err(|e| stopped(e, "Nothing was changed."))?;
+        let unchanged = |e: Error| Failure::told(stopped(e, "Nothing was changed."));
+        now().map_err(unchanged)?;
         if self.pairing.is_some() {
-            remote::can_accept(root, &self.desired, id)
-                .map_err(|e| stopped(e, "Nothing was changed."))?;
+            remote::can_accept(root, &self.desired, id).map_err(unchanged)?;
         }
+        // The same command does what is still to be done.
+        let changing = |e| Failure::resumable(e, Began::Unknown);
         let mut steps = Vec::new();
         if let Some(copy) = &self.copy {
             let put = copy.put(Way::of(&self.route), &self.seen);
-            put.map_err(|e| {
-                let state = match e.code {
-                    ErrorCode::WrongTarget => "Nothing was changed.",
-                    _ => {
-                        "Fleet there is as it was before, or it is the new one, and never a part \
-                         of it."
-                    }
-                };
-                stopped(e, state)
+            put.map_err(|e| match e.code {
+                ErrorCode::WrongTarget => unchanged(e),
+                _ => changing(stopped(
+                    e,
+                    "Fleet there is as it was before, or it is the new one, and never a part of \
+                     it.",
+                )),
             })?;
             steps.push(Step::Installed);
         }
@@ -727,12 +727,12 @@ impl Plan {
                          for ten minutes."
                     }
                 };
-                stopped(e, state)
+                changing(stopped(e, state))
             })?;
             remote::accept(root, &self.desired, id, &invited.code, LIMIT).map_err(|e| {
                 let state = "Whether the pairing is there now is not certain, and one from before \
                              can have ended.";
-                stopped(e, state)
+                changing(stopped(e, state))
             })?;
             steps.push(Step::Paired);
         }
@@ -740,7 +740,7 @@ impl Plan {
             let state = format!("The pairing with {id} is right, and the configuration is not.");
             // Once more, because from then on every sync places it.
             let saved = now().and_then(|()| draft.save());
-            saved.map_err(|e| stopped(e, &state))?;
+            saved.map_err(|e| changing(stopped(e, &state)))?;
             steps.push(Step::Configured);
         }
         Ok(steps)

@@ -91,7 +91,7 @@ pub fn run(mut args: lexopt::Parser, json: bool) -> Result<Reply, Failure> {
     }
     approve(&question(&root, &found)?, WHAT, yes.as_ref())?;
     let (found, synced) = carry_out(&here, found)?;
-    // The configuration is written, whatever happens now.
+    // It is done, and only cannot be shown.
     reply(found, synced).map_err(|e| Failure::resumable(e, Began::Yes))
 }
 
@@ -117,7 +117,12 @@ fn carry_out(here: &Here, shown: Found) -> Result<(Found, Synced), Failure> {
         reconcile(&store, here.root, run, clock).map_err(changing)?;
     }
     let pinned = write(&shown, here.location).map_err(changing)?;
+    // Skills that are in it already and only wait to be placed change nothing in it.
+    let is_written = shown.edit != Edit::Nothing || !pinned.packages.is_empty();
     let written = |e: Error| {
+        if !is_written {
+            return changing(e);
+        }
         let message =
             format!("{e}; the configuration was written already. Run 'fleet share' again to go on");
         Failure::resumable(Error::new(e.code, message), Began::Yes)

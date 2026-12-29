@@ -237,8 +237,11 @@ fn a_file_that_fleet_did_not_make_stays_as_it_is() {
         fs::create_dir_all(file.parent().unwrap()).unwrap();
         let refused = || {
             assert_eq!(home.monitor(&[]).state, MonitorState::Foreign);
-            assert_eq!(home.fails(&["start"]), ErrorCode::NotManaged);
-            assert_eq!(home.fails(&["stop"]), ErrorCode::NotManaged);
+            for verb in ["start", "stop"] {
+                let failure: Failure = decode(&home.fleet(&[verb]).stdout).unwrap();
+                assert_eq!(failure, Failure::told(failure.error.clone()), "{verb}");
+                assert_eq!(home.fails(&[verb]), ErrorCode::NotManaged);
+            }
         };
         fs::write(file, "mine").unwrap();
         refused();

@@ -600,6 +600,11 @@ fn only_a_committed_run_can_be_rolled_back() {
     assert_eq!(world.error(&rollback), nothing);
     claimed(&world, &plan);
     assert_eq!(world.error(&rollback), (ErrorCode::UnsettledRun, Some(6)));
+    // Who only wants a plan began nothing.
+    let refused: Failure = decode(&world.both(&PLAN).1.stdout).unwrap();
+    assert_eq!(refused.error.code, ErrorCode::UnsettledRun);
+    let (began, can_repeat) = (Began::No, true);
+    assert_eq!(refused.action, Some(Action { began, can_repeat }));
     let (text, _) = world.both(&rollback);
     assert!(
         text.contains(&format!("run 'fleet reconcile {run}'")),
@@ -1632,8 +1637,10 @@ mod crash_test {
         move_home(&case.world);
         let before = (case.world.state(), snapshot(&case.world.path("moved")));
         let (text, out) = case.world.both(&["reconcile", case.plan.run.as_str()]);
-        let Failure { error, .. } = decode(&out.stdout).unwrap();
+        let Failure { error, action } = decode(&out.stdout).unwrap();
         assert_eq!(error.code, ErrorCode::OutcomeUnknown);
+        let (began, can_repeat) = (Began::Unknown, false);
+        assert_eq!(action, Some(Action { began, can_repeat }));
         assert!(text.contains(skills.to_str().unwrap()), "{text}");
         // An empty folder would not help here.
         assert!(!text.contains("empty folder"), "{text}");

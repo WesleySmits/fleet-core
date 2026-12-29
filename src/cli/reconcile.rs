@@ -2,7 +2,7 @@ use std::path::Path;
 
 use fleet::apply::reconcile;
 use fleet::error::{Error, ErrorCode};
-use fleet::failure::{Action, Failure};
+use fleet::failure::Failure;
 use fleet::inspect::{RunReport, inspect};
 use fleet::measure::clock;
 use fleet::model::{RunId, RunState};
@@ -17,11 +17,7 @@ use super::{Reply, apply::show, find_with, operate};
 pub fn run(args: lexopt::Parser) -> Result<Reply, Failure> {
     let expected = "fleet reconcile RUN";
     let (root, store, run) = find_with(args, expected, Store::find_run_or_operation)?;
-    finish(&root, &store, &run).map_err(|error| {
-        // All of this is made to be done again until it works.
-        let Action { began, .. } = Action::after(error.code);
-        Failure::during(error, began, true)
-    })
+    Ok(finish(&root, &store, &run)?)
 }
 
 fn finish(root: &Path, store: &Store, run: &RunId) -> Result<Reply, Error> {

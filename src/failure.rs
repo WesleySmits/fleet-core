@@ -22,8 +22,9 @@ pub enum Began {
 #[serde(deny_unknown_fields)]
 pub struct Action {
     pub began: Began,
-    /// Whether the same command can be given again without doing anything twice. That does
-    /// not say that it works then.
+    /// Whether the same command can be given again without harm: what was done already is
+    /// left as it is or replaced by the same, and only the rest is done. That does not say
+    /// that it works then.
     pub can_repeat: bool,
 }
 
@@ -86,8 +87,17 @@ impl Failure {
         Self { error, action }
     }
 
-    /// The same for a command that does only what is still to be done when it is given again.
-    /// If the outcome is unknown, somebody has to look at that first.
+    /// For a command that only looks or plans, and for an operation. Whatever else went
+    /// wrong, such as with storing what it saw, it says `OutcomeUnknown` if it can have begun.
+    pub fn told(error: Error) -> Self {
+        match error.code {
+            ErrorCode::OutcomeUnknown => error.into(),
+            _ => Self::during(error, Began::No, true),
+        }
+    }
+
+    /// Like [`Failure::during`], for a command that does only what is still to be done when it
+    /// is given again. If the outcome is unknown, somebody has to look at that first.
     pub fn resumable(error: Error, began: Began) -> Self {
         match error.code {
             ErrorCode::OutcomeUnknown => error.into(),
@@ -174,6 +184,18 @@ mod tests {
                 r#"{{"schema":"fleet.error","version":{{"major":1,"minor":2}},"data":{{"code":"busy","message":"why","action":{action}{more}}}}}"#
             );
             assert!(decode::<Failure>(text.as_bytes()).is_err(), "{text}");
+        }
+    }
+
+    /// Such as a plan that could not be stored for certain, or an earlier run in the way.
+    #[test]
+    fn only_an_unknown_outcome_says_that_looking_or_an_operation_can_have_begun() {
+        for (code, name, _) in CODES {
+            let action = Failure::told(Error::new(code, "why")).action;
+            let is_known = code != ErrorCode::OutcomeUnknown;
+            let began = if is_known { Began::No } else { Began::Unknown };
+            let can_repeat = is_known;
+            assert_eq!(action, Some(Action { began, can_repeat }), "{name}");
         }
     }
 

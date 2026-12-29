@@ -55,15 +55,16 @@ pub fn run(mut args: lexopt::Parser, json: bool) -> Result<Reply, Failure> {
             _ => own,
         },
     };
-    place.find(|root, spot, title| {
+    let reply = place.find(|root, spot, title| {
         let Seen::Projects(seen) = look(root, &spot, question, json)? else {
-            return Err(mixed_up().into());
+            return Err(mixed_up());
         };
         let shown = Shown::new(seen, stored(root, spot.other()));
         let mut reply = Reply::new(&shown, title.to_owned() + &text(&shown, all))?;
         reply.exit = u8::from(shown.has_failed());
         Ok(reply)
-    })
+    });
+    reply.map_err(Failure::told)
 }
 
 /// The folders that the configuration has for this computer, if there is one. With

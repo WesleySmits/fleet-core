@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::contract::Message;
 use crate::error::{Error, ErrorCode};
+use crate::failure::{Began, Failure};
 use crate::model::{Attempt, Digest, Millis};
 use crate::status;
 use crate::store::{Store, dir};
@@ -288,17 +289,17 @@ pub fn state(
 
 /// Has the system measure this computer from now on. Again, it changes nothing, or
 /// repairs what is missing. If it fails, nothing of it stays behind.
-pub fn start(home: &Path, job: &Job) -> Result<(), Error> {
+pub fn start(home: &Path, job: &Job) -> Result<(), Failure> {
     let bodies = scheduler::bodies(&job.command()?);
     let _lock = lock(home)?;
     let found = look(home)?;
     match (found.state, found.problem) {
         (MonitorState::On, _) if found.bodies == bodies => return Ok(()),
-        (MonitorState::Foreign | MonitorState::Unknown, Some(e)) => return Err(e),
+        (MonitorState::Foreign | MonitorState::Unknown, Some(e)) => return Err(Failure::told(e)),
         _ => {}
     }
     // Before anything changes, because it also tells whether the system can do it at all.
-    scheduler::unschedule(home)?;
+    scheduler::unschedule(home).map_err(changing)?;
     let started = write(home, &bodies)
         .and_then(|()| scheduler::schedule(home))
         .and_then(|()| match scheduler::scheduled(home)? {
@@ -313,19 +314,24 @@ pub fn start(home: &Path, job: &Job) -> Result<(), Error> {
             Ok(()) => "this computer is not measured by itself now".to_owned(),
             Err(e) => format!("removing it again failed too: {e}"),
         };
-        Error::new(e.code, format!("{e}; {rest}"))
+        changing(Error::new(e.code, format!("{e}; {rest}")))
     })
 }
 
+/// Starting and stopping do only what is still to be done.
+fn changing(error: Error) -> Failure {
+    Failure::resumable(error, Began::Unknown)
+}
+
 /// Ends that, and removes what [`start`] made. What was measured stays.
-pub fn stop(home: &Path) -> Result<(), Error> {
+pub fn stop(home: &Path) -> Result<(), Failure> {
     let _lock = lock(home)?;
     let found = look(home)?;
     match (found.state, found.problem) {
         (MonitorState::Off, _) => Ok(()),
-        (MonitorState::Foreign, Some(e)) => Err(e),
-        (MonitorState::Unknown, Some(e)) if !is_absent(&e) => Err(e),
-        _ => end(home),
+        (MonitorState::Foreign, Some(e)) => Err(Failure::told(e)),
+        (MonitorState::Unknown, Some(e)) if !is_absent(&e) => Err(Failure::told(e)),
+        _ => end(home).map_err(changing),
     }
 }
 

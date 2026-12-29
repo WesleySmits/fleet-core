@@ -90,7 +90,7 @@ pub fn run(mut args: lexopt::Parser) -> Result<Reply, Failure> {
         if plan.installs().is_some() {
             syncing::say(&format!("Putting Fleet on {}", plan.target));
         }
-        steps = plan.carry_out(&root, &location).map_err(changing)?;
+        steps = plan.carry_out(&root, &location)?;
     }
     finish(plan, steps, (&root, &store), &location).map_err(changing)
 }

@@ -246,9 +246,12 @@ impl Done {
     }
 
     pub fn error(&self) -> ErrorCode {
-        let Failure { error, .. } =
+        let Failure { error, action } =
             decode(&self.stdout).unwrap_or_else(|e| panic!("{e}: {self:?}"));
         assert_eq!(self.exit, Some(i32::from(error.code.exit_code())));
+        let can_repeat = action.expect("it says whether it began").can_repeat;
+        // Nothing that asks a question can be given again without looking first.
+        assert!(error.code != ErrorCode::OutcomeUnknown || !can_repeat);
         error.code
     }
 

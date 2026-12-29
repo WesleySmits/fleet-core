@@ -28,20 +28,20 @@ pub fn run(mut args: lexopt::Parser) -> Result<Reply, Failure> {
             // What the system starts has to be able to use it.
             Store::open(&root)?;
             let (home, job) = (home()?, job(&root)?);
-            monitor::start(&home, &job).map_err(changing)?;
+            monitor::start(&home, &job)?;
             return tell(&root).map_err(changing);
         }
         Some(Some("stop")) => {
-            monitor::stop(&home()?).map_err(changing)?;
+            monitor::stop(&home()?)?;
             return tell(&root).map_err(changing);
         }
-        Some(Some("once")) => return Ok(once(&Store::open(&root)?)?),
+        Some(Some("once")) => return once(&Store::open(&root)?).map_err(Failure::told),
         Some(_) => return Err(usage("expected 'fleet monitor [start|stop|once]'").into()),
     }
-    Ok(tell(&root)?)
+    tell(&root).map_err(Failure::told)
 }
 
-/// Starting and stopping do only what is still to be done.
+/// After starting or stopping, which do only what is still to be done.
 fn changing(error: Error) -> Failure {
     Failure::resumable(error, Began::Unknown)
 }

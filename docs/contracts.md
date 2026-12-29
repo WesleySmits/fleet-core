@@ -45,10 +45,11 @@ The code alone does not say this. `share` can find something in use before it wr
 | `began` is `no` | Nothing was changed of what this command is for. What it stored to prepare that, such as a plan or a measurement, can be there |
 | `began` is `yes` | Something was changed |
 | `began` is `unknown` | Nobody can tell |
-| `can_repeat` | Whether the same command can be run again without doing anything twice. It then does all of it, or what is still to be done. It does not mean that it will work: the reason can still be there |
+| `can_repeat` | Whether the same command can be run again without harm. What was done already then stays, or is replaced by the same, and the rest is done. `fleet add`, for example, makes a new pairing if the last one was only stored on one side. It does not mean that it will work: the reason can still be there |
 
 - It is about this command. After `fleet apply RUN` or `fleet reconcile RUN`, `no` says nothing about what the run did before.
-- A command that only looks always says `no` and `true`.
+- After `outcome-unknown`, `can_repeat` is `false`, also for `fleet reconcile`. The message says how to find out.
+- A command that only looks or plans always says `no` and `true`, also if it could not store what it saw.
 - **Without `action`, take it that nobody can tell.** That is so with a Fleet from before 0.5.0, and with [`fleet pair invite`](pairing.md#an-offer-without-a-person-at-the-target), because an older Fleet has to read that. An error inside another document or in [the conversation with a worker](worker.md) has only `code` and `message` too.
 
 ## Looking at a computer

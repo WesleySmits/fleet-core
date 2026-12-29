@@ -422,6 +422,7 @@ pub fn is_honest(failure: &Failure) {
     let action = failure.action.as_ref().expect("it says whether it began");
     if failure.error.code == ErrorCode::OutcomeUnknown {
         assert_eq!(action.began, Began::Unknown, "{failure:?}");
+        assert!(!action.can_repeat, "{failure:?}");
     }
     if action.began == Began::No {
         assert!(action.can_repeat, "{failure:?}");

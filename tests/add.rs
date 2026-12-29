@@ -26,7 +26,7 @@ use std::thread;
 use fleet::add::{Added, Step};
 use fleet::contract::{decode, encode};
 use fleet::error::{Error, ErrorCode, quoted};
-use fleet::failure::Failure;
+use fleet::failure::{Began, Failure};
 use fleet::model::*;
 use fleet::version::platform;
 use route::*;
@@ -644,6 +644,8 @@ fn a_configuration_that_somebody_changes_meanwhile_stays_as_it_is() {
     let write = || fs::write(case.two.desk.path("fleet.toml"), &changed).unwrap();
     let done = case.typed(write, "yes\n");
     assert_eq!(done.error(), ErrorCode::Busy);
+    let failure: Failure = decode(&done.stdout).unwrap();
+    assert_eq!(failure, Failure::told(failure.error.clone()));
     assert!(case.two.pairing().is_none() && case.two.paired().is_none());
     assert_eq!(case.config(), changed);
 
@@ -654,8 +656,12 @@ fn a_configuration_that_somebody_changes_meanwhile_stays_as_it_is() {
         "[ \"$1\" = worker ] && ! [ -e {0}.once ] && {{ : >{0}.once; echo '# Another one.' >>{0}; }}",
         file.display()
     ));
-    let error = failed(&case.add_with_yes().1);
-    assert_eq!(error.code, ErrorCode::Busy);
+    let (_, out) = case.add_with_yes();
+    let error = failed(&out);
+    let failure: Failure = decode(&out.stdout).unwrap();
+    // The same code, and now it did something.
+    let then = Failure::resumable(error.clone(), Began::Unknown);
+    assert_eq!((error.code, failure), (ErrorCode::Busy, then));
     assert!(
         error
             .to_string()
