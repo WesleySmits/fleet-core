@@ -10,7 +10,7 @@ use super::{
     CheckoutId, DevTool, Digest, FolderTask, MAX_CLOCK_SKEW_MS, Millis, RestoreTask, Route, RunId,
     SaveTask, SnapshotTask, Target, ThinTask, UpdateTask, WorktreeTask,
 };
-use crate::contract::{self, Message};
+use crate::contract::{self, Message, Version};
 use crate::error::{Error, ErrorCode, quoted};
 
 /// How long an operation can still begin after it was planned, and an approval
@@ -368,6 +368,38 @@ impl Task {
             && step.said.as_ref().is_none_or(is_short)
     }
 
+    /// Whether a part of the step can be done and the rest not. Also if nobody can tell yet
+    /// what a step did that has more than one part.
+    pub fn can_be_partial(&self, step: &StepRecord) -> bool {
+        use StepState::{Already, Blocked, Done, Failed, Started, Unknown, Waiting};
+        let has_failed = match step.state {
+            // The tool itself arrived. If something else of the plan did not, or nobody could
+            // look, Fleet says so. One from before 0.5.0 only says the first, and a report of
+            // it has nothing that shows the second.
+            Done if matches!(self, Self::UpdateTool(_)) => return step.said.is_some(),
+            // If macOS chose, `Done` is that it ended well or that all are gone. Neither says
+            // how much came free.
+            Done => return false,
+            Waiting | Already | Blocked => return false,
+            Started | Unknown => false,
+            Failed => true,
+        };
+        match self {
+            // The container runs or not, and the snapshot is there or not.
+            Self::StopContainer(_) | Self::DeleteSnapshot(_) => false,
+            // Afterwards Fleet looked which ones are gone.
+            Self::ThinSnapshots(_) => !has_failed || !step.gone.is_empty(),
+            // These go file by file. An update can bring only what the tool needs, or
+            // leave out what comes after it. A save tells what is in the backup, but an
+            // older Fleet says nothing if it could not look at all of it.
+            Self::CleanFolder(_)
+            | Self::SaveWorktree(_)
+            | Self::RemoveWorktree(_)
+            | Self::RestoreWorktree(_)
+            | Self::UpdateTool(_) => true,
+        }
+    }
+
     /// How long it can still go on after Fleet itself was stopped, because something
     /// else is doing it.
     pub fn goes_on_ms(&self) -> Millis {
@@ -604,8 +636,9 @@ pub struct StepRecord {
     /// to do, these are the words of its program, and nobody can tell more. After a save
     /// it is what Git still calls changed. After a save or a restore it is also what went
     /// wrong although the step is done. If a save failed or was stopped, it is how much of
-    /// it is in the backup, and `None` if that is nothing. After an update of a tool it is
-    /// what is not as it was planned, and after one that failed what was changed.
+    /// it is in the backup, and `None` if that is nothing, or if a Fleet from before 0.5.0
+    /// could not look at all of it. After an update of a tool it is what is not as it was
+    /// planned or what nobody could see, and after one that failed what was changed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub said: Option<String>,
 }
@@ -790,10 +823,15 @@ pub struct OperationReport {
     pub operation: Operation,
     /// `None` if it was never started.
     pub course: Option<Course>,
+    /// See [`Self::judged`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub can_be_partial: Option<Vec<bool>>,
 }
 
 impl Message for OperationReport {
     const SCHEMA: &'static str = "fleet.operation-report";
+    /// 1.1: `can_be_partial`.
+    const VERSION: Version = Version { major: 1, minor: 1 };
 }
 
 impl OperationReport {
@@ -805,13 +843,30 @@ impl OperationReport {
             outcome: outcome(course.as_ref()),
             operation,
             course,
+            can_be_partial: None,
         })
+    }
+
+    /// With, for each step of the course, whether a part of it can be done and the rest
+    /// not. Only for what is printed: an older Fleet on another computer would refuse a
+    /// report that has it, and can work it out itself.
+    pub fn judged(mut self) -> Self {
+        let tasks = &self.operation.body.steps;
+        self.can_be_partial = self.course.as_ref().map(|course| {
+            let steps = tasks.iter().zip(&course.steps);
+            steps
+                .map(|(task, step)| task.can_be_partial(step))
+                .collect()
+        });
+        self
     }
 
     /// For one that came from another computer.
     pub fn check(&self, operation: &Operation) -> Result<(), Error> {
         let known = Self::new(self.operation.clone(), self.course.clone())?;
-        if self.operation == *operation && known == *self {
+        // Nobody sends the judgement now, but one that is right does no harm.
+        let is_same = known == *self || known.judged() == *self;
+        if self.operation == *operation && is_same {
             return Ok(());
         }
         let message = "the computer there tells about another operation, or contradicts itself";
@@ -862,7 +917,7 @@ impl Message for SentOperation {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{DATA, NamedSnapshot, VolumeAt};
+    use crate::model::{DATA, Moved, NamedSnapshot, VolumeAt};
 
     fn container(is_removed: bool) -> Task {
         Task::StopContainer(ContainerTask {
@@ -908,6 +963,91 @@ mod tests {
         );
         let worst = operation(vec![stop, lose]);
         assert_eq!(worst.body.recovery, Recovery::Irreversible);
+    }
+
+    #[test]
+    fn a_step_can_be_partial_if_it_has_parts_and_did_not_end_well() {
+        use StepState::{Already, Blocked, Done, Failed, Started, Unknown, Waiting};
+        let path = String::from("/home/example/shop");
+        let save = Task::SaveWorktree(SaveTask {
+            worktree: CheckoutId::of(&path),
+            path: path.clone(),
+            git_dir: path,
+            branch: None,
+            head: None,
+            moved: Moved::default(),
+            staged: 0,
+            contents: Digest::of(b""),
+        });
+        let thin = Task::ThinSnapshots(ThinTask {
+            volume: VolumeAt {
+                mount_point: DATA.into(),
+                device: "disk3s5".into(),
+                uuid: "00000000-0000-4000-8000-00000000000B".into(),
+            },
+            bytes: 1,
+            snapshots: Vec::new(),
+        });
+        let restore = Task::RestoreWorktree(RestoreTask {
+            backup: RunId::from_random([1; 16]),
+            saved_at_ms: 1,
+            folder: "/home/example/backup".into(),
+            path: "/home/example/shop".into(),
+            moved: Moved::default(),
+            contents: Digest::of(b""),
+        });
+        let update = Task::UpdateTool(UpdateTask {
+            formula: "jq".parse().unwrap(),
+            changes: Vec::new(),
+            command: "jq".parse().unwrap(),
+            stay: Vec::new(),
+            can_break: Vec::new(),
+            listed_at_ms: 1,
+        });
+        let whole = container(false);
+        let step = |state| StepRecord::new(state, 1, None);
+        for task in [&save, &thin, &restore, &update, &whole] {
+            for state in [Waiting, Done, Already, Blocked] {
+                assert!(!task.can_be_partial(&step(state)), "{state:?}");
+            }
+        }
+        for state in [Started, Failed, Unknown] {
+            assert!(!whole.can_be_partial(&step(state)), "{state:?}");
+            // Of these nobody says for certain that there is no part.
+            assert!(restore.can_be_partial(&step(state)), "{state:?}");
+            assert!(update.can_be_partial(&step(state)), "{state:?}");
+            assert!(save.can_be_partial(&step(state)), "{state:?}");
+        }
+        let remark = step(Done).with_said(Some("Planned and not changed: zed".into()));
+        assert!(update.can_be_partial(&remark) && !save.can_be_partial(&remark));
+        assert!(thin.can_be_partial(&step(Failed).with_gone(vec!["a".into()])));
+        // Fleet looked, and there is no part.
+        assert!(!thin.can_be_partial(&step(Failed)));
+        assert!(thin.can_be_partial(&step(Started)));
+        assert!(thin.can_be_partial(&step(Unknown)));
+    }
+
+    /// A computer with an older Fleet refuses a field that it does not know.
+    #[test]
+    fn only_a_printed_report_says_what_can_be_partial() {
+        let operation = operation(vec![container(false)]);
+        let approval = Approval::confirmed(&operation, 1_000_000);
+        let course = Course::new(&operation, &approval, 1_000_000);
+        let sent = OperationReport::new(operation.clone(), Some(course)).unwrap();
+        let bytes = contract::encode(&sent).unwrap();
+        assert!(!String::from_utf8(bytes).unwrap().contains("can_be_partial"));
+        let printed = sent.clone().judged();
+        assert_eq!(printed.can_be_partial, Some(vec![false]));
+        let read: OperationReport = contract::decode(&contract::encode(&printed).unwrap()).unwrap();
+        assert_eq!(read, printed);
+        assert!(sent.check(&operation).is_ok() && printed.check(&operation).is_ok());
+        let wrong = OperationReport {
+            can_be_partial: Some(vec![true]),
+            ..sent
+        };
+        assert!(wrong.check(&operation).is_err());
+        let never = OperationReport::new(operation, None).unwrap().judged();
+        assert_eq!(never.can_be_partial, None);
     }
 
     #[test]
@@ -1151,7 +1291,7 @@ mod tests {
         let last = StepRecord::new(StepState::Failed, Millis::MAX, Some(error));
         course.steps = vec![last; MAX_STEPS];
         let report = OperationReport::new(plan, Some(course)).unwrap();
-        contract::encode(&report).unwrap();
+        contract::encode(&report.judged()).unwrap();
     }
 
     #[test]

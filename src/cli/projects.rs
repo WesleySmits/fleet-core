@@ -252,7 +252,6 @@ impl<'a> Row<'a> {
         tasks: &BTreeMap<&CheckoutId, &CheckoutTasks>,
     ) -> Self {
         let mut notes = Vec::new();
-        let mut first = None;
         let own = project.checkouts.iter().filter_map(|c| tasks.get(&c.id));
         let (mut count, mut running, mut waiting) = (0_u64, 0_u64, 0_u64);
         for tasks in own {
@@ -261,7 +260,6 @@ impl<'a> Row<'a> {
             waiting += u64::from(tasks.waiting);
         }
         if waiting > 0 {
-            first = Some(0);
             notes.push(format!("{waiting} waiting for you"));
             if preference.state == ProjectState::Parked {
                 notes.push("parked".to_owned());
@@ -273,6 +271,10 @@ impl<'a> Row<'a> {
         if !project.is_seen {
             notes.push("not seen now".to_owned());
         }
+        // Before the reasons, because the end can be cut off.
+        if project.checkouts_left_out > 0 {
+            notes.push(format!("{} not shown", project.checkouts_left_out));
+        }
         let with = |reason| {
             let all = project.checkouts.iter();
             all.filter(|c| c.attention.contains(&reason)).count()
@@ -280,14 +282,14 @@ impl<'a> Row<'a> {
         for (reason, name) in REASONS {
             let count = with(reason);
             if count > 0 {
-                first = first.or(Some(1 + reason as u8));
                 notes.push(format!("{count} {name}"));
             }
         }
-        let is_known = project.is_seen && project.problems.is_empty();
-        if !is_known {
-            first = first.or(Some(1 + Attention::Unreadable as u8));
-        }
+        let is_read = project.is_seen && project.problems.is_empty();
+        let first = match waiting {
+            0 => project.reason().map(|reason| 1 + reason as u8),
+            _ => Some(0),
+        };
         let (standing, is_lost) = standing(project, preference.checkout.as_ref());
         let branch = match standing {
             Some(checkout) if checkout.is_detached => "(detached)".into(),
@@ -301,7 +303,7 @@ impl<'a> Row<'a> {
             is_pinned: preference.is_pinned,
             first: first.unwrap_or(u8::MAX),
             is_waiting: waiting > 0,
-            is_unread: !is_known || with(Attention::Unreadable) > 0,
+            is_unread: !is_read || with(Attention::Unreadable) > 0,
             lost: preference.checkout.as_ref().filter(|_| is_lost),
             branch,
             checkouts: shown.saturating_add(project.checkouts_left_out),

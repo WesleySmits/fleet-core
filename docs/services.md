@@ -89,10 +89,20 @@ Fleet asks `systemctl` twice: for the moments and for the states. If a timer com
 | Field | Meaning |
 |---|---|
 | `id`, `name`, `image` | The whole ID, and what the container and its image are called |
-| `is_running` | Also `true` for one that is paused |
+| `is_running` | Also `true` for one that is paused or starts again and again. So use `state` to show how it is |
 | `status` | The word of Docker, such as `running`, `paused`, `restarting` or `exited` |
+| `state` | See below. Left out by a Fleet from before version 1.2 of this document |
 | `restart` | When Docker starts it again by itself: `no`, `always`, `unless-stopped` or `on-failure` |
 | `ports` | What can be reached from outside it: `port` on the computer, `inside` for the one in the container, such as `80/tcp`, and `is_local`, which is `true` if only that computer itself can reach it |
+
+| `state` of a container | Word of Docker | Meaning |
+|---|---|---|
+| `running` | `running` | It runs |
+| `paused` | `paused` | Somebody paused it, so it does nothing. `docker unpause` lets it go on |
+| `restarting` | `restarting` | It ended, and Docker is starting it again. If that lasts, something is wrong with it |
+| `stopped` | `created`, `exited`, `removing` | It does not run. That says nothing about why |
+| `failed` | `dead` | Docker could not stop or remove it completely |
+| `unknown` | Any other | Fleet does not know this word, so nobody can say that it is fine |
 
 The exit code is 1 if a source is `failed`, also one in `timers`.
 

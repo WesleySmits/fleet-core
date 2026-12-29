@@ -264,6 +264,7 @@ fn names_that_an_older_fleet_did_not_tell_are_not_known() {
     let data = old["data"].as_object_mut().unwrap();
     data.remove("preferences");
     data.remove("preferences_error");
+    data.remove("needs_attention").unwrap();
     let checkout = &mut data["projects"]["data"]["projects"][0]["checkouts"][0];
     let state = checkout["state"].as_object_mut().unwrap();
     state.remove("conflicted_files").unwrap();
@@ -278,6 +279,12 @@ fn names_that_an_older_fleet_did_not_tell_are_not_known() {
     assert_eq!((state.conflicted, &state.conflicted_files), (3, &None));
     let text = String::from_utf8(out.stdout).unwrap();
     assert!(!text.contains("conflicted_files"), "{text}");
+    // But what needs attention is worked out here, in the words for people too.
+    let shown: Shown = decode(text.as_bytes()).unwrap();
+    let all: Vec<_> = shown.needs_attention.unwrap().into_values().collect();
+    assert_eq!(all, [Some(true)]);
+    let text = stdout(&world.fleet(&["projects"]));
+    assert!(text.contains("Needs attention"), "{text}");
 
     let reply = serde_json::json!({
         "schema": "fleet.reply",

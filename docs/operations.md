@@ -59,13 +59,20 @@ Each step stands alone. If one is blocked or fails, the others go on.
 |---|---|
 | `waiting` | Not begun. If the operation has ended, it never will |
 | `started` | It is going on, or Fleet was stopped during it |
-| `done` | It was read back. Only of [letting macOS choose](snapshots.md#let-macos-choose-free) it means that macOS ended it without an error |
+| `done` | It was read back. Only of [letting macOS choose](snapshots.md#let-macos-choose-free) it means that macOS ended it without an error and the list could be read afterwards, or that none of the planned snapshots was there any more, however it ended |
 | `already` | It was so already, and nothing was done |
 | `blocked` | It is not what was planned any more, or nobody could tell, so nothing was done |
 | `failed` | It was tried, and it is not done, or only in part. `fleet reconcile` still finds out if it was done later than anybody expected. It cannot tell who did it, so a container that somebody stopped by hand in the meantime is `done` too |
 | `unknown` | It was tried, and nobody can tell yet. It cannot be looked up now, or something else, such as Docker, can still be doing it |
 
 The whole is `not-started`, `unfinished`, `done`, `partly`, `not-done` or `unknown`. `not-done` means that no step is `done`. One that is `failed` can have done a part: of a folder or a worktree, files can be gone. Its error says so.
+
+A `fleet.operation-report` has `can_be_partial` for that, with `true` or `false` for each step of `course`, in the same order:
+
+- `true` means that a part of the step can be done and the rest not. That is so after a `failed` step of `disk clean`, `worktrees remove`, `worktrees save`, `worktrees restore` or `tools update`. The error and `said` tell more, such as how much a save has in the backup. A `failed` step of `snapshots free` only has it if a snapshot is gone. While such a step is `started` or `unknown` it is always `true`: nobody can tell yet. It is also `true` after a `tools update` that is `done`, but with something in `said`: the tool itself is there, and those words can say that another formula of the plan did not change.
+- `false` means that this step did all of it or nothing. The state says which, except for a container or a snapshot that is `started` or `unknown`: then it is one of the two. `snapshots free` that is `done` has it too, but there it says nothing about how much space came free, and nothing about how macOS ended: `done` has the two meanings of the table above. `gone` has the planned snapshots that were not there any more when Fleet looked. For a `tools update` that is `done` it goes by what the Fleet that did it told: it saw nothing of the plan that did not change. One from before 0.5.0 does not tell if it could not look at the other formulae, and then nothing in the report shows that. So whoever needs to know that all of that plan is there asks Homebrew.
+
+It is left out if there is no `course`, and by a Fleet from before version 1.1 of this document. Then only the state and the error say something.
 
 ## If Fleet is stopped halfway
 

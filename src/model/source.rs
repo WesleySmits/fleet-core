@@ -181,6 +181,10 @@ impl<T> Source<T> {
         self.data.as_ref()
     }
 
+    pub(crate) fn data_mut(&mut self) -> Option<&mut T> {
+        self.data.as_mut()
+    }
+
     pub fn problems(&self) -> &[Problem] {
         &self.problems
     }

@@ -52,7 +52,7 @@ projects = ["/home/example/Projects", "/srv/work"]
 | missing | `folder-missing` | Git knows this checkout, but its folder is not there |
 | unread | `unreadable` | Fleet could not find out. It is not known to be fine |
 
-The number is in how many checkouts of the project. What weighs most comes first. A project in the lower part has nothing of all this.
+The number is in how many checkouts of the project. What weighs most comes first. A project in the lower part has nothing of all this. If not all checkouts of a project fit in the list, it says how many are `not shown` and needs attention too: nobody knows how those are.
 
 A project with a task that waits for you comes before all others, see [Tasks](#tasks-of-t3-code).
 
@@ -141,6 +141,15 @@ The disk of a project or of one checkout can hang, such as a network disk withou
 |---|---|
 | `preferences` | For each project that you said something about, by its ID: `state` (`active`, `parked` or `hidden`), `is_pinned`, and `checkout`, the ID of the preferred one or `null` for the main one. It can have projects that are not in the list now |
 | `preferences_error` | Why `preferences` is `null`, and otherwise `null` |
+| `needs_attention` | For each project in the list, by its ID, whether a person should look at it. See below |
+
+`needs_attention` has one of these for a project:
+
+- `true`: a task in it waits for you, or there is [a reason](#what-needs-attention). That is also so if the project was not seen, has `problems` or has checkouts that are left out. For a parked project only a task counts.
+- `false`: none of that, as far as the last look goes, or you hid it.
+- `null`: nobody knows. Nothing that counts was found, but not all tasks could be read, or one waits in another folder and not all checkouts of this project are known. Do not show it as fine. The list for people has no such word: there the project is under "Nothing to do" or "Parked", and if tasks could not be read it says why.
+
+If there is a `preferences_error`, it counts as if you parked and hid nothing. The whole field is left out if there is no list, if the answer would become too large with it, and by a Fleet from before version 1.3 of this document.
 
 Nothing is left out for a preference: hidden projects are in `projects` too, so a program that follows them has to do that itself.
 

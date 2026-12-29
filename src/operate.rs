@@ -108,6 +108,8 @@ fn looked(after: Result<After, Error>) -> (Result<bool, Error>, Vec<String>) {
 
 /// What came of a wish.
 #[derive(Clone, Debug)]
+// There is one at a time.
+#[allow(clippy::large_enum_variant)]
 pub enum Answered {
     /// It was not carried out.
     Proposal(Proposal),

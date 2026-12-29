@@ -674,12 +674,6 @@ fn remedy(task: &Task, run: &RunId, other: Option<&TargetId>) -> Option<String> 
     }
 }
 
-/// These go file by file, and what went before it stopped does not come back.
-fn can_have_lost(task: &Task, step: &StepRecord) -> bool {
-    matches!(task, Task::CleanFolder(_) | Task::RemoveWorktree(_))
-        && step.state == StepState::Failed
-}
-
 /// `other` is the computer that it is about, if that is not this one.
 fn reported(
     report: &OperationReport,
@@ -700,7 +694,7 @@ fn reported(
             Outcome::Done if steps().any(|(task, step)| is_only_told(task, step)) => ENDED,
             Outcome::Done => "done, and read back",
             Outcome::Partly => "done in part",
-            Outcome::NotDone if steps().any(|(task, step)| can_have_lost(task, step)) => {
+            Outcome::NotDone if steps().any(|(task, step)| task.can_be_partial(step)) => {
                 "not done, or only in part"
             }
             Outcome::NotDone => "not done",
@@ -766,7 +760,7 @@ fn reported(
             unsettled.error
         );
     }
-    let mut reply = Reply::new(report, text)?;
+    let mut reply = Reply::new(&report.clone().judged(), text)?;
     reply.exit = match report.outcome {
         Outcome::Done | Outcome::NotStarted => 0,
         Outcome::Unfinished | Outcome::Unknown => ErrorCode::OutcomeUnknown.exit_code(),
@@ -1279,13 +1273,16 @@ mod tests {
         let back = format!("fleet worktrees restore {run}");
         let part = Some("1 of 2 changes are in the backup now");
         assert!(text(part, None).contains(&format!("{back}\n")));
+        for said in [part, None] {
+            assert!(text(said, None).contains("Outcome: not done, or only in part\n"));
+        }
         let there = text(part, Some(&laptop));
         assert!(
             there.contains(&format!("{back} --target laptop\n")),
             "{there}"
         );
         assert!(there.contains("1 of 2 changes"), "{there}");
-        // Nothing moved, so there is nothing to put back.
+        // Nobody said that anything is in the backup, so Fleet does not advise to put it back.
         assert!(!text(None, None).contains("restore"));
     }
 

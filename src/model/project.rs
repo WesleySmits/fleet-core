@@ -68,6 +68,26 @@ pub struct Project {
     pub problems: Vec<Error>,
 }
 
+impl Project {
+    /// Whether the last look found all of its checkouts, and all of them are here.
+    pub fn is_known(&self) -> bool {
+        self.is_seen && self.problems.is_empty() && self.checkouts_left_out == 0
+    }
+
+    /// What weighs most of all that a person should look at. It is also a reason if not all
+    /// of it is known, because then nobody knows that it is fine.
+    pub fn reason(&self) -> Option<Attention> {
+        let reasons = self
+            .checkouts
+            .iter()
+            .flat_map(|one| &one.attention)
+            .copied();
+        reasons
+            .chain((!self.is_known()).then_some(Attention::Unreadable))
+            .min()
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Checkout {
