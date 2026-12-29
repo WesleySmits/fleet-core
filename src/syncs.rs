@@ -1,7 +1,7 @@
 //! The earlier syncs of this computer as a controller, from what it wrote down before each
 //! run. It asks nobody, so it says what was started and not how that ended.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -67,7 +67,8 @@ pub struct Started {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Undo {
-    /// The run that did it, or tried to.
+    /// The run that did it, or tried to. If undoing that one is `Unknown` or a `Conflict`,
+    /// it is the run of that.
     pub run: RunId,
     /// The undo that it was a part of. `None` if somebody undid only this run.
     pub sync: Option<RunId>,
@@ -253,21 +254,38 @@ impl Undos {
 
     /// The one that says how it is now. Only one can have worked, because after that there
     /// is nothing to undo until somebody undoes that one.
-    fn last(&self, run: &RunId) -> Option<(&RunId, Outcome)> {
-        let counting = self.0.get(run)?.iter().filter_map(|begun| {
-            let outcome = match self.last(&begun.run) {
-                Some((_, Outcome::Changed)) => return None,
-                Some((_, Outcome::Unknown | Outcome::Conflict)) => Outcome::Unknown,
-                _ => begun.outcome,
-            };
-            Some((&begun.run, outcome))
-        });
-        counting.max_by_key(|(_, outcome)| match outcome {
-            Outcome::Changed => 3,
-            Outcome::Conflict => 2,
-            Outcome::Unknown => 1,
-            _ => 0,
-        })
+    fn last<'a>(&'a self, run: &'a RunId) -> Option<(&'a RunId, Outcome)> {
+        self.after(run, &mut BTreeSet::new())
+    }
+
+    /// `passed` is there for damaged files: only those can say that a run undid itself.
+    fn after<'a>(
+        &'a self,
+        run: &'a RunId,
+        passed: &mut BTreeSet<&'a RunId>,
+    ) -> Option<(&'a RunId, Outcome)> {
+        if !passed.insert(run) {
+            return None;
+        }
+        let mut counting = Vec::new();
+        for begun in self.0.get(run)? {
+            match self.after(&begun.run, passed) {
+                // The run was in place before that undo and is again, so nothing earlier
+                // counts either.
+                Some((_, Outcome::Changed)) => counting.clear(),
+                // Then this is the one that somebody has to look at.
+                Some(open @ (_, Outcome::Unknown | Outcome::Conflict)) => counting.push(open),
+                _ => counting.push((&begun.run, begun.outcome)),
+            }
+        }
+        counting
+            .into_iter()
+            .max_by_key(|(_, outcome)| match outcome {
+                Outcome::Changed => 3,
+                Outcome::Unknown => 2,
+                Outcome::Conflict => 1,
+                _ => 0,
+            })
     }
 }
 
@@ -277,5 +295,91 @@ fn outcome(state: Option<RunState>) -> Outcome {
         Some(RunState::Conflict) => Outcome::Conflict,
         Some(state) if state.is_final() => Outcome::Refused,
         _ => Outcome::Unknown,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn id(name: &str) -> RunId {
+        name.repeat(32).parse().unwrap()
+    }
+
+    /// Each of these undid another run, in this order.
+    fn undos(begun: &[(&str, &str, Outcome)]) -> Undos {
+        let mut undos = BTreeMap::<_, Vec<_>>::new();
+        for (at_ms, (run, undone, outcome)) in begun.iter().enumerate() {
+            undos.entry(id(undone)).or_default().push(Begun {
+                run: id(run),
+                at_ms: at_ms as Millis,
+                outcome: *outcome,
+            });
+        }
+        Undos(undos)
+    }
+
+    #[test]
+    fn the_undo_that_decides_is_named() {
+        use Outcome::{Changed, Conflict, Refused, Unknown};
+        for (begun, expected) in [
+            (&[("b", "a", Changed)][..], Some(("b", Changed))),
+            // What nobody knows is said, also next to what went wrong before or later.
+            (
+                &[("b", "a", Conflict), ("c", "a", Unknown)],
+                Some(("c", Unknown)),
+            ),
+            (
+                &[("b", "a", Unknown), ("c", "a", Conflict)],
+                Some(("b", Unknown)),
+            ),
+            (
+                &[("b", "a", Unknown), ("c", "a", Changed)],
+                Some(("c", Changed)),
+            ),
+            // The undo of an undo.
+            (&[("b", "a", Changed), ("c", "b", Changed)], None),
+            (
+                &[("b", "a", Changed), ("c", "b", Refused)],
+                Some(("b", Changed)),
+            ),
+            (
+                &[("b", "a", Changed), ("c", "b", Unknown)],
+                Some(("c", Unknown)),
+            ),
+            (
+                &[("b", "a", Changed), ("c", "b", Conflict)],
+                Some(("c", Conflict)),
+            ),
+            // The answer about `b` was lost, but only a run that worked can be undone.
+            (&[("b", "a", Unknown), ("c", "b", Changed)], None),
+            // What came before an undo that worked says nothing any more.
+            (
+                &[
+                    ("b", "a", Refused),
+                    ("c", "a", Changed),
+                    ("d", "c", Changed),
+                ],
+                None,
+            ),
+            (
+                &[
+                    ("b", "a", Changed),
+                    ("c", "b", Changed),
+                    ("d", "a", Refused),
+                ],
+                Some(("d", Refused)),
+            ),
+        ] {
+            let undos = undos(begun);
+            let run = id("a");
+            let found = undos
+                .last(&run)
+                .map(|(run, outcome)| (run.clone(), outcome));
+            let expected = expected.map(|(run, outcome)| (id(run), outcome));
+            assert_eq!(found, expected, "{begun:?}");
+        }
+        // Only damaged files can say this. It has to end.
+        undos(&[("b", "a", Changed), ("a", "b", Changed)]).last(&id("a"));
     }
 }

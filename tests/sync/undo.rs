@@ -287,6 +287,31 @@ fn one_run_can_be_reviewed_and_undone_like_a_sync() {
     assert_eq!(shown.approval_code, None);
 }
 
+/// A plan for this skill on `target` that nobody carries out.
+fn planned(desk: &World, target: &str, skill: &str) -> Plan {
+    let select = format!("skill:{skill}");
+    let args = ["plan", "--target", target, "--select", &select, "--json"];
+    let answer: Answer = decode(&desk.fleet(&args).stdout).unwrap();
+    match answer.outcome {
+        plan::Outcome::Planned(plan) => *plan,
+        _ => panic!("{answer:?}"),
+    }
+}
+
+/// As if this sync stopped on both computers right before it started one of its runs.
+fn never_started(desk: &World, done: &Synced, at: usize, skill: &str) -> [Plan; 2] {
+    let id = done.id.as_ref().unwrap();
+    let record = desk.root().join(format!("syncs/{id}.json"));
+    [0, 1].map(|number| {
+        let computer = &done.computers[number];
+        let plan = planned(desk, computer.target.as_str(), skill);
+        let old = computer.skills[at].run.as_ref().unwrap();
+        let text = fs::read_to_string(&record).unwrap();
+        fs::write(&record, text.replace(old.as_str(), plan.run.as_str())).unwrap();
+        plan
+    })
+}
+
 #[test]
 fn a_run_that_never_started_is_only_taken_back_after_a_yes() {
     let two = two();
@@ -294,18 +319,7 @@ fn a_run_that_never_started_is_only_taken_back_after_a_yes() {
     let (_, done) = sync(desk);
     let id = done.id.clone().unwrap();
     assert_eq!(undo(desk, &done.id).0, Some(0));
-    let record = desk.root().join(format!("syncs/{id}.json"));
-    for (target, computer) in ["desk", "laptop"].iter().zip(&done.computers) {
-        let select = format!("skill:{SKILL}");
-        let args = ["plan", "--target", target, "--select", &select, "--json"];
-        let answer: Answer = decode(&desk.fleet(&args).stdout).unwrap();
-        let plan::Outcome::Planned(plan) = answer.outcome else {
-            panic!("{answer:?}")
-        };
-        let old = computer.skills[0].run.as_ref().unwrap();
-        let text = fs::read_to_string(&record).unwrap();
-        fs::write(&record, text.replace(old.as_str(), plan.run.as_str())).unwrap();
-    }
+    never_started(desk, &done, 0, SKILL);
     let started = || [desk, &two.laptop].map(|world| world.store().runs().unwrap().len());
     let before = started();
     let shown = review(desk, &id);
@@ -319,6 +333,117 @@ fn a_run_that_never_started_is_only_taken_back_after_a_yes() {
     assert_eq!(started(), before.map(|count| count + 1));
     is_outdated(desk, &shown);
     assert_eq!(review(desk, &id).approval_code, None);
+}
+
+/// The yes was to keep it from starting, not to undo it.
+#[test]
+fn a_run_that_starts_after_the_yes_is_not_undone() {
+    let two = two();
+    let desk = &two.desk;
+    let (_, done) = sync(desk);
+    assert_eq!(undo(desk, &done.id).0, Some(0));
+    let [_, plan] = never_started(desk, &done, 0, SKILL);
+    let shown = review(desk, done.id.as_ref().unwrap());
+
+    // The first connection looks again. The second one is there for the work.
+    let args = ["apply", plan.run.as_str()];
+    let asked = stderr(&two.laptop.fleet(&args));
+    let code = asked.split("--yes ").nth(1).expect(&asked);
+    let code: String = code.chars().take_while(char::is_ascii_hexdigit).collect();
+    let apply = two.laptop.command(&[&args[..], &["--yes", &code]].concat());
+    let vars = apply
+        .get_envs()
+        .map(|(name, value)| format!("{}='{}'", name.display(), value.unwrap().display()));
+    let words = [apply.get_program()].into_iter().chain(apply.get_args());
+    let words = words.map(|word| format!("'{}'", word.display()));
+    let apply: Vec<_> = vars.chain(words).collect();
+    let mark = two.ssh("looked");
+    let mark = mark.display();
+    let proxy = fs::read_to_string(two.ssh("proxy")).unwrap();
+    let line = format!(
+        "if [ -e {mark} ]; then {} </dev/null; fi\ntouch {mark}\n{}",
+        apply.join(" "),
+        proxy.lines().last().unwrap()
+    );
+    two.script("proxy", &line);
+    let (exit, back) = read(&confirm(desk, &shown));
+    assert_eq!(versions(&two.laptop), [Some("1.0.0".into()), None]);
+    let expected = vec![Unchanged, Unchanged, Unchanged, Refused];
+    let mut found = outcomes(&back);
+    found.sort_by_key(|end| *end == Refused);
+    assert_eq!((exit, found), (Some(5), expected), "{back:?}");
+    let mut reasons = back.computers[1]
+        .skills
+        .iter()
+        .filter_map(|s| s.reason.as_ref());
+    assert_eq!(reasons.next().unwrap().code, ErrorCode::NotApproved);
+
+    // The same on this computer.
+    let world = one();
+    let id = sync(&world).1.id.unwrap();
+    let made = || fleet::sync::made(&world.store(), &id).unwrap().unwrap();
+    let all = review(&world, &id).runs(|_| true);
+    let before = all_of(&world);
+    let undo = |not_started| {
+        let (root, store) = (world.path(""), world.store());
+        fleet::sync::undo(&root, &store, &id, made(), not_started, &|_| {}).unwrap()
+    };
+    let refused = undo(&all);
+    assert_eq!(outcomes(&refused), [Refused; 2]);
+    for skill in &refused.computers[0].skills {
+        assert_eq!(skill.reason.as_ref().unwrap().code, ErrorCode::NotApproved);
+    }
+    assert_eq!(all_of(&world), before);
+}
+
+/// Taking such a run back has to wait for the unfinished one too.
+#[test]
+fn an_unfinished_run_also_hides_what_never_started() {
+    let two = two();
+    let desk = &two.desk;
+    let (_, done) = sync(desk);
+    desk.pin_alone("2.0.0");
+    never_started(desk, &done, 1, "example/other");
+    for (world, target) in [(desk, "desk"), (&two.laptop, "laptop")] {
+        claimed(world, &planned(desk, target, SKILL));
+    }
+    let shown = review(desk, done.id.as_ref().unwrap());
+    for computer in &shown.computers {
+        assert_eq!(seen(computer), [Seen::Unknown; 2], "{shown:?}");
+        let error = computer.error.as_ref().unwrap();
+        assert_eq!(error.code, ErrorCode::UnsettledRun);
+    }
+    assert_eq!(shown.approval_code, None);
+}
+
+/// There is no question then, so there is no code that anybody can have been given.
+#[test]
+fn a_yes_to_nothing_does_nothing_and_gets_no_code() {
+    let two = two();
+    let desk = &two.desk;
+    let (_, done) = sync(desk);
+    assert_eq!(undo(desk, &done.id).0, Some(0));
+    let mut ids = vec![done.id.clone().unwrap()];
+    let last = |at: usize| done.computers[at].skills[1].run.clone().unwrap();
+    ids.extend([last(0), last(1)]);
+    for id in ids {
+        let shown = review(desk, &id);
+        assert_eq!((shown.question, shown.approval_code), (None, None));
+        let before = all_of(desk);
+        let out = desk.fleet(&["rollback", id.as_str(), "--yes", "1a2b3c4d", "--json"]);
+        let failure: Failure = decode(&out.stdout).unwrap();
+        assert_eq!(failure.error.code, ErrorCode::NotApproved);
+        assert!(!format!("{} {}", failure.error, stderr(&out)).contains("--yes"));
+        assert_eq!((out.status.code(), all_of(desk)), (Some(4), before));
+    }
+}
+
+#[test]
+fn what_nobody_tried_is_no_success() {
+    let mut done = sync(&one()).1;
+    assert_eq!(done.exit_code(), 0);
+    done.computers[0].not_tried = 1;
+    assert_eq!(done.exit_code(), 5);
 }
 
 #[test]
@@ -335,6 +460,18 @@ fn a_journal_that_is_gone_is_not_taken_for_a_run_that_never_started() {
         assert_eq!(seen(computer), [Seen::Planned, Seen::Refused]);
         assert_eq!(computer.runs[1].reason.as_ref().unwrap().code, code);
     }
+
+    // The record of who placed it can be gone too. The link still says enough.
+    let world = one();
+    let (_, done) = sync(&world);
+    let run = done.computers[0].skills[0].run.as_ref().unwrap();
+    for (from, to) in [(format!("runs/{run}"), "run"), ("owners".into(), "owners")] {
+        fs::rename(world.root().join(from), world.path(to)).unwrap();
+    }
+    let shown = review(&world, &done.id.unwrap());
+    let run = &shown.computers[0].runs[1];
+    assert_eq!(run.outcome, Seen::Refused);
+    assert_eq!(run.reason.as_ref().unwrap().code, ErrorCode::DamagedJournal);
 }
 
 #[test]
@@ -400,6 +537,14 @@ fn what_was_there_before_fleet_is_shown() {
         },
     ];
     assert!(then.eq(&expected), "{shown:?}");
+
+    // After the undo it is in its own place again.
+    let back = read(&confirm(&world, &shown)).1;
+    let question = review(&world, &back.id.unwrap()).question.unwrap();
+    assert!(
+        question.contains(": what you have there becomes "),
+        "{question}"
+    );
 }
 
 /// An earlier Fleet did not write down what it heard.

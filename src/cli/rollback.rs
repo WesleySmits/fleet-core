@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::fmt::Write as _;
 use std::path::Path;
@@ -45,7 +46,9 @@ pub fn run(args: Parser) -> Result<Reply, Failure> {
             "If this stops halfway, give the same command again: fleet rollback {}",
             sync::short(&run)
         );
-        let undone = undo(&root, &store, &run, made, &|news| tell(news, &again))?;
+        let undone = undo(&root, &store, &run, made, &BTreeSet::new(), &|news| {
+            tell(news, &again)
+        })?;
         return sync::reply(&undone, sync::Did::Undo);
     }
     one(&root, &store, &run).map_err(Failure::told)
@@ -86,7 +89,8 @@ fn look(root: &Path, store: &Store, id: &RunId) -> Result<Reply, Error> {
     let text = list(store, &review)?;
     let mut shown = text.shown().to_owned();
     if review.planned().is_empty() {
-        shown += "There is nothing to undo.\n";
+        shown += nothing(&review);
+        shown += "\n";
     } else {
         let yes = text.yes(WHAT).to_string();
         let id = sync::short(id);
@@ -100,12 +104,30 @@ fn look(root: &Path, store: &Store, id: &RunId) -> Result<Reply, Error> {
     Reply::new(&review, shown)
 }
 
+/// Why there is no question.
+fn nothing(review: &Review) -> &'static str {
+    let runs = || review.computers.iter().flat_map(|c| &c.runs);
+    let has = |outcome| runs().any(|run| run.outcome == outcome);
+    if has(Seen::Unknown) {
+        "Nothing to undo was found, but Fleet could not look at everything."
+    } else if has(Seen::Refused) {
+        "Nothing of this can be undone now."
+    } else {
+        "There is nothing to undo."
+    }
+}
+
 /// `fleet rollback RUN --yes CODE`. It does what that code is about, or nothing.
 fn confirmed(root: &Path, store: &Store, id: &RunId, yes: &Yes) -> Result<Reply, Failure> {
     // From before the look until the end, so that no sync can come in between.
     let _alone = sync::alone(store)?;
     let (made, is_sync) = asked(store, id)?;
     let review = review(root, store, id, &made, is_sync);
+    // Nobody was asked for a yes to nothing, and what can be undone may differ in a moment.
+    if review.planned().is_empty() {
+        let message = format!("{} Nothing was changed", nothing(&review));
+        return Err(Error::new(ErrorCode::NotApproved, message).into());
+    }
     approve(&list(store, &review)?, WHAT, Some(yes))?;
     if !is_sync {
         return one(root, store, id).map_err(Failure::told);
@@ -114,8 +136,11 @@ fn confirmed(root: &Path, store: &Store, id: &RunId, yes: &Yes) -> Result<Reply,
         "If this stops halfway, look at what is left: fleet rollback {} --review",
         sync::short(id)
     );
-    let made = made.only(&review.planned_runs());
-    let mut undone = undo(root, store, id, made, &|news| tell(news, &again))?;
+    let made = made.only(&review.runs(Seen::is_for_the_yes));
+    let not_started = review.runs(|outcome| outcome == Seen::NotStarted);
+    let mut undone = undo(root, store, id, made, &not_started, &|news| {
+        tell(news, &again)
+    })?;
     review.add_left_out(&mut undone);
     sync::reply(&undone, sync::Did::Undo)
 }
@@ -162,17 +187,19 @@ fn lines(run: &Run) -> String {
         let _ = writeln!(text, "    {}: {e}", e.code);
     }
     for Change { path, now, then } in &run.changes {
-        let (path, now, then) = (quoted(path), thing(now), thing(then));
+        let (path, now, then) = (quoted(path), thing(now, true), thing(then, false));
         let _ = writeln!(text, "    {path}: {now} becomes {then}");
     }
     text
 }
 
-fn thing(thing: &Thing) -> String {
+fn thing(thing: &Thing, is_now: bool) -> String {
     match thing {
         Thing::Nothing => "nothing".into(),
         Thing::Release { version, tree } => release(version, tree),
         Thing::Link { to } => format!("your link to {}", quoted(to)),
+        // It is in its own place then.
+        Thing::Kept { .. } if is_now => "what you have there".into(),
         Thing::Kept { r#in } => format!("what you had there, kept in {}", quoted(r#in)),
     }
 }

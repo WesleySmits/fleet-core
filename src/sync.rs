@@ -121,6 +121,7 @@ impl Synced {
         let codes = self.computers.iter().flat_map(|computer| {
             let error = computer.error.as_ref();
             let error = error.map(|e| e.code.exit_code().max(5));
+            let not_tried = (computer.not_tried > 0).then_some(5);
             let skills = computer
                 .skills
                 .iter()
@@ -129,7 +130,7 @@ impl Synced {
                     Outcome::Refused | Outcome::Conflict => 5,
                     Outcome::Unknown => unknown,
                 });
-            skills.chain(error)
+            skills.chain(error).chain(not_tried)
         });
         codes.max().unwrap_or(0)
     }
@@ -373,12 +374,14 @@ fn apart(root: &Path, target: &DesiredTarget) -> Result<(), Error> {
 }
 
 /// Undoes every run of the sync with this ID, the newest first. The caller has
-/// [`LOCK`] since before it read `made`.
+/// [`LOCK`] since before it read `made`. Those in `not_started` are only kept from starting,
+/// so they are refused if they were carried out after all.
 pub fn undo(
     root: &Path,
     store: &Store,
     id: &RunId,
     made: Made,
+    not_started: &BTreeSet<RunId>,
     tell: Tell,
 ) -> Result<Synced, Error> {
     let mut answer = at_once(store, made.newest_first(), tell, |id, runs, log, skills| {
@@ -388,7 +391,7 @@ pub fn undo(
                 skills.push(Skill::new(ask, ended));
                 log.is_done();
             };
-            return remote::rollback_all(store, id, runs, Some(start), told);
+            return remote::rollback_all(store, id, runs, not_started, Some(start), told);
         }
         let propose = |(_, run): &(Ask, RunId)| {
             if store.read_run(run)?.is_none() {
@@ -399,7 +402,10 @@ pub fn undo(
             let (plan, _) = stored(store, run, Millis::MAX)?;
             match rollback::left_nothing(&plan, state) {
                 Some(answer) => Ok(answer),
-                None => rollback::propose(store, root, run, clock),
+                None => {
+                    rollback::still_wanted(run, not_started)?;
+                    rollback::propose(store, root, run, clock)
+                }
             }
         };
         let start = |(ask, _): &(Ask, RunId), run: &RunId| log.add(ask, run, false);

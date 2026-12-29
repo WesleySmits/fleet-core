@@ -18,7 +18,7 @@ use crate::model::{
     RunId, RunState, Sent, TargetId, Wanted,
 };
 use crate::plan::{Answer, Ask, Outcome, Subject, asked, subject};
-use crate::rollback::left_nothing;
+use crate::rollback::{left_nothing, still_wanted};
 use crate::ssh::{Connection, PATIENCE, talk};
 use crate::store::{ADVICE, Store};
 use crate::worker::Client;
@@ -218,11 +218,13 @@ pub fn install_all(
 /// Undoes all of these runs on one computer, in this order. Those of which nothing
 /// is known here any more are refused first. The rest is the same. Without `start` it
 /// undoes nothing and takes nothing back: `told` then hears of a plan, which stays there
-/// until it expires, or gets the run if that never began.
+/// until it expires, or gets the run if that never began. Those in `not_started` are only
+/// kept from starting.
 pub fn rollback_all<T>(
     store: &Store,
     id: &TargetId,
     runs: &[(T, RunId)],
+    not_started: &BTreeSet<RunId>,
     start: Option<impl Fn(&T, &RunId) -> Result<(), Error>>,
     mut told: impl FnMut(&T, Ended),
 ) -> Result<(), Error> {
@@ -256,7 +258,10 @@ pub fn rollback_all<T>(
         }
         match left_nothing(&sent.plan, state) {
             Some(answer) => Ok(answer),
-            None => talk.propose_rollback(&sent.plan),
+            None => {
+                still_wanted(&sent.plan.run, not_started)?;
+                talk.propose_rollback(&sent.plan)
+            }
         }
     };
     let start = start.map(|start| move |(one, _): &(&T, Sent), run: &RunId| start(one, run));

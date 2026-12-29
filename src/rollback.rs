@@ -86,6 +86,18 @@ pub(crate) fn left_nothing(plan: &Plan, state: Option<RunState>) -> Option<Answe
     })
 }
 
+/// An error if the yes was only to keep this run from starting, and it began since.
+pub(crate) fn still_wanted(run: &RunId, not_started: &BTreeSet<RunId>) -> Result<(), Error> {
+    if !not_started.contains(run) {
+        return Ok(());
+    }
+    let message = format!(
+        "run {run} had not started when somebody said yes, and it has now. Nobody said yes to \
+         undoing it. Look again with --review"
+    );
+    Err(Error::new(ErrorCode::NotApproved, message))
+}
+
 /// An error, with the paths that it is about, if this is a rollback or a removal that
 /// would not be planned like this now. Only under the lock does the answer last.
 pub(crate) fn check(

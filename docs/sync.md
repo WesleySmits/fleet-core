@@ -231,16 +231,16 @@ Each of the `runs` has `run`, `product`, `skill`, `reason` and `outcome`:
 | `outcome` | Meaning |
 |---|---|
 | `planned` | The yes undoes it. `changes` says what that does, and is empty for all others |
-| `not-started` | It never began. The yes makes sure that it never will, and changes nothing else. A review leaves it as it is |
+| `not-started` | It never began. The yes makes sure that it never will, and changes nothing else. A review leaves it as it is. If another run on that computer is not finished, the yes cannot do this and the answer says so |
 | `unchanged` | Everything is as it was before this run |
 | `refused` | It cannot be undone now. `reason` has [the code](recovery.md#undo-a-run) |
-| `unknown` | Nobody could look |
+| `unknown` | Nobody could look. `error` of its computer says why |
 
 Each of the `changes` has a `path`, and what is there `now` and `then`, each with a `kind`: `nothing`, `release` with the `version` and `tree` that Fleet placed, `link` with the text (`to`) of a link that Fleet did not make, or `kept` with the place in which Fleet keeps your folder or file (`in`). If `then` is `nothing`, it is taken away. Otherwise something is put back.
 
-Then give the same command with `--yes CODE` instead of `--review`. It looks again. If it finds something else to do than the review, it does nothing and says `not-approved`: a later `sync` of the same skill, a computer that was off and is there, or one that is gone. The answer is the same document as without `--yes`. For a sync it also has the runs that were left out, with the reason, or in `not_tried`. Then the exit code is not 0.
+Then give the same command with `--yes CODE` instead of `--review`. It looks again. If it finds something else to do than the review, it does nothing and says `not-approved`: a later `sync` of the same skill, a computer that was off and is there, or one that is gone. A run that was `not-started` and begins just then is not undone, but `refused`. The answer is the same document as without `--yes`. For a sync it also has the runs that were left out, with the reason, or in `not_tried`. Then the exit code is not 0.
 
-**A code counts once.** As soon as an undo of one of these runs has begun, the code is worth nothing, also if somebody undid that undo. So if the answer is lost, you can give the same command again: it does nothing twice. Then ask for a new review, which shows what is left.
+**A code counts once.** As soon as an undo of one of these runs has begun, the code is worth nothing, also if somebody undid that undo. This computer only knows of an undo that began here. So if the answer is lost, you can give the same command again: it does nothing twice. Then ask for a new review, which shows what is left.
 
 A review stores nothing on this computer. Another computer is asked for a plan, and [that leaves a file there](remote.md#what-you-cannot-rely-on). Nobody carries it out, and it expires after 15 minutes.
 
@@ -256,7 +256,7 @@ A review stores nothing on this computer. Another computer is asked for a plan, 
 | `runs` | What was about to start: `run`, `target`, `product`, `skill`, and `did`, which is `place`, `remove`, `undo` or `null`. [`fleet inspect RUN`](recovery.md) says how it ended. `undo` says what became of undoing it, see below |
 | `error` | Why what is stored about it cannot be used, or has too many runs to show (`message-too-large`), or `null` |
 
-`undo` is left out if nothing here began to undo that run, or if that was undone itself. It has the `run` that did it, the `sync` that this was a part of, or `null` if somebody undid only this run, and the `outcome`, with the same meaning as above: `changed` if the run was undone, `refused` if everything is still as it was, `conflict` if it was undone for a part, and `unknown` if nobody here knows. So a sync is undone completely if all of its runs have `changed`. After `unknown`, `fleet reconcile` with that `run` finds out, and `fleet syncs` knows it from then on. An undo on another computer by a Fleet before 0.5.0 is `unknown` too.
+`undo` is left out if nothing here began to undo that run, or if that was undone itself. It has the `run` that did it or tried to, the `sync` that this was a part of, or `null` if somebody undid only this run, and the `outcome`, with the same meaning as above: `changed` if the run was undone, `refused` if everything is still as it was, `conflict` if it was undone for a part, and `unknown` if nobody here knows. So a sync is undone completely if all of its runs have `changed`. If somebody began to undo that undo and it is `unknown` or `conflict` how that ended, `run` and `sync` are those of that last one. After `unknown`, `fleet reconcile` with that `run` finds out, and `fleet syncs` knows it from then on. An undo on another computer by a Fleet before 0.5.0 is `unknown` too.
 
 ## What you cannot rely on
 

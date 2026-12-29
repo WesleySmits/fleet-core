@@ -134,7 +134,7 @@ for path in $changed_files; do
             add_bins fleet pairing offer add remote
             ;;
         src/remote|src/remote.rs|src/remote/*|src/ssh.rs|src/worker|src/worker.rs|src/worker/*)
-            add_bins fleet remote worker add pairing overview target attention
+            add_bins fleet remote worker add pairing overview target attention sync
             ;;
         src/status.rs|src/measure|src/measure/*|src/overview.rs)
             add_bins fleet status overview history limits attention

@@ -12,12 +12,13 @@ use super::{decide, left_nothing};
 use crate::apply::stored;
 use crate::contract::Message;
 use crate::error::{Error, ErrorCode};
+use crate::inspect::{Now, inspect};
 use crate::model::{
     Decision, Digest, LinkChange, Millis, Package, PackageName, Plan, ProductId, Refusal, RunId,
     TargetId, kept_path,
 };
 use crate::overview::allow_many_files;
-use crate::plan::{self, Ask, read_owner};
+use crate::plan::{self, Ask, read_owner, settled};
 use crate::remote::{self, Ended, Finished};
 use crate::store::{ADVICE, Store};
 use crate::sync::{self, Made, Synced, in_the_way, patiently};
@@ -194,7 +195,11 @@ fn look(
             (Some(Ok(Seen::NotStarted)), _) => (Outcome::NotStarted, None),
             (Some(Ok(Seen::Unchanged)), _) => (Outcome::Unchanged, None),
             (Some(Err(e)), _) => refused(Some(e)),
-            (Some(Ok(Seen::Planned)), None) | (None, _) => (Outcome::Unknown, None),
+            (Some(Ok(Seen::Planned)), None) => {
+                let message = format!("the plan of run {run} cannot be read any more");
+                refused(Some(Error::new(ErrorCode::DamagedPlan, message)))
+            }
+            (None, _) => (Outcome::Unknown, None),
         };
         let plan = plan.filter(|_| outcome == Outcome::Planned);
         let changes = plan.as_ref().map(changes).unwrap_or_default();
@@ -235,10 +240,15 @@ fn see(store: &Store, root: &Path, run: &RunId) -> Result<Seen, Error> {
     let state = store.read_run(run)?.map(|history| history.run().state);
     let (plan, _) = stored(store, run, Millis::MAX)?;
     if state.is_none() {
-        // The same that taking it back would find.
-        for change in &plan.body.changes {
+        // Taking it back needs this too.
+        settled(store)?;
+        let (_, report) = inspect(store, run)?;
+        for (change, link) in plan.body.changes.iter().zip(&report.links) {
+            let is_there = matches!(link.now, Some(Now::AsAfter | Now::Modified));
+            let is_placed = change.after.is_some() && is_there;
+            // Without a record nobody can say that another run placed it.
             let record = read_owner(store, &plan.body.folder.at(&change.name))?;
-            if record.is_some_and(|record| record.run == *run) {
+            if record.map_or(is_placed, |record| record.run == *run) {
                 let message = format!("the journal of run {run} is gone{ADVICE}");
                 return Err(Error::new(ErrorCode::DamagedJournal, message));
             }
@@ -282,7 +292,12 @@ fn there(
         };
         found.insert((*run).clone(), seen);
     };
-    remote::rollback_all(store, target, &runs, start, told)?;
+    let looked = remote::rollback_all(store, target, &runs, &BTreeSet::new(), start, told);
+    // It takes nothing back either as long as another run there is not finished.
+    if matches!(&looked, Err(e) if e.code == ErrorCode::UnsettledRun) {
+        found.retain(|_, seen| !matches!(seen, Ok(Seen::NotStarted)));
+    }
+    looked?;
     lost.map_or(Ok(()), Err)
 }
 
@@ -356,9 +371,10 @@ impl Review {
             .collect()
     }
 
-    pub fn planned_runs(&self) -> BTreeSet<RunId> {
-        let planned = self.planned().into_iter();
-        planned.map(|(_, run)| run.run.clone()).collect()
+    pub fn runs(&self, wanted: impl Fn(Outcome) -> bool) -> BTreeSet<RunId> {
+        let runs = self.computers.iter().flat_map(|c| &c.runs);
+        let runs = runs.filter(|run| wanted(run.outcome));
+        runs.map(|run| run.run.clone()).collect()
     }
 
     /// Adds the runs that the yes was not for, so that it does not look as if all is done.
