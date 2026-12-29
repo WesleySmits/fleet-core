@@ -64,29 +64,29 @@ impl Place {
     /// Does the work for the right computer. It gets the state folder of this one, and
     /// the first line of a text. If the configuration cannot be used, the reply says
     /// that instead.
-    pub fn find(
+    pub fn find<E: From<Error>>(
         self,
-        work: impl FnOnce(&Path, Spot<'_>, &str) -> Result<Reply, Error>,
-    ) -> Result<Reply, Error> {
+        work: impl FnOnce(&Path, Spot<'_>, &str) -> Result<Reply, E>,
+    ) -> Result<Reply, E> {
         if self.target.is_some() {
             return self.find_with_config(|root, spot, title, _| work(root, spot, title));
         }
         if self.config.is_some() {
-            return Err(usage("--config is only for --target"));
+            return Err(usage("--config is only for --target").into());
         }
         let root = state_root(|name| var_os(name))?;
         work(&root, Spot::Here(None), "")
     }
 
     /// The same for work that needs the configuration, also without `--target`.
-    pub fn find_with_config(
+    pub fn find_with_config<E: From<Error>>(
         self,
-        work: impl FnOnce(&Path, Spot<'_>, &str, &Desired) -> Result<Reply, Error>,
-    ) -> Result<Reply, Error> {
+        work: impl FnOnce(&Path, Spot<'_>, &str, &Desired) -> Result<Reply, E>,
+    ) -> Result<Reply, E> {
         let root = state_root(|name| var_os(name))?;
         let checked = config::load(self.config)?;
         let Some(desired) = &checked.desired else {
-            return config::reply(&checked);
+            return Ok(config::reply(&checked)?);
         };
         let Some(target) = self.target else {
             return work(&root, Spot::Here(None), "", desired);

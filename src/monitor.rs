@@ -16,9 +16,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::contract::Message;
 use crate::error::{Error, ErrorCode};
+use crate::failure::{Began, Failure, foremost};
 use crate::model::{Attempt, Digest, Millis};
 use crate::status;
-use crate::store::{Store, dir};
+use crate::store::{Store, dir, not_durable};
 
 #[cfg(any(target_os = "macos", test))]
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -288,17 +289,17 @@ pub fn state(
 
 /// Has the system measure this computer from now on. Again, it changes nothing, or
 /// repairs what is missing. If it fails, nothing of it stays behind.
-pub fn start(home: &Path, job: &Job) -> Result<(), Error> {
+pub fn start(home: &Path, job: &Job) -> Result<(), Failure> {
     let bodies = scheduler::bodies(&job.command()?);
     let _lock = lock(home)?;
     let found = look(home)?;
     match (found.state, found.problem) {
         (MonitorState::On, _) if found.bodies == bodies => return Ok(()),
-        (MonitorState::Foreign | MonitorState::Unknown, Some(e)) => return Err(e),
+        (MonitorState::Foreign | MonitorState::Unknown, Some(e)) => return Err(Failure::told(e)),
         _ => {}
     }
     // Before anything changes, because it also tells whether the system can do it at all.
-    scheduler::unschedule(home)?;
+    scheduler::unschedule(home).map_err(changing)?;
     let started = write(home, &bodies)
         .and_then(|()| scheduler::schedule(home))
         .and_then(|()| match scheduler::scheduled(home)? {
@@ -309,23 +310,30 @@ pub fn start(home: &Path, job: &Job) -> Result<(), Error> {
             }
         });
     started.map_err(|e| {
-        let rest = match end(home) {
-            Ok(()) => "this computer is not measured by itself now".to_owned(),
-            Err(e) => format!("removing it again failed too: {e}"),
+        let Err(rest) = end(home) else {
+            let message = format!("{e}; this computer is not measured by itself now");
+            return changing(Error::new(e.code, message));
         };
-        Error::new(e.code, format!("{e}; {rest}"))
+        let message = format!("{e}; removing it again failed too: {rest}");
+        let code = foremost([e, rest]).map_or(ErrorCode::Internal, |e| e.code);
+        changing(Error::new(code, message))
     })
 }
 
+/// Starting and stopping do only what is still to be done.
+fn changing(error: Error) -> Failure {
+    Failure::resumable(error, Began::Unknown)
+}
+
 /// Ends that, and removes what [`start`] made. What was measured stays.
-pub fn stop(home: &Path) -> Result<(), Error> {
+pub fn stop(home: &Path) -> Result<(), Failure> {
     let _lock = lock(home)?;
     let found = look(home)?;
     match (found.state, found.problem) {
         (MonitorState::Off, _) => Ok(()),
-        (MonitorState::Foreign, Some(e)) => Err(e),
-        (MonitorState::Unknown, Some(e)) if !is_absent(&e) => Err(e),
-        _ => end(home),
+        (MonitorState::Foreign, Some(e)) => Err(Failure::told(e)),
+        (MonitorState::Unknown, Some(e)) if !is_absent(&e) => Err(Failure::told(e)),
+        _ => end(home).map_err(changing),
     }
 }
 
@@ -353,9 +361,11 @@ fn write(home: &Path, bodies: &[String]) -> Result<(), Error> {
     for (path, body) in scheduler::places(home).iter().zip(bodies) {
         let failed = |e: io::Error| {
             let message = format!("cannot write {}: {e}", path.display());
+            let own = e.get_ref().and_then(|e| e.downcast_ref::<Error>());
             let code = match e.kind() {
                 ErrorKind::AlreadyExists => ErrorCode::NotManaged,
-                _ => ErrorCode::Internal,
+                // Why it could not be looked at once more.
+                _ => own.map_or(ErrorCode::Internal, |e| e.code),
             };
             Error::new(code, message)
         };
@@ -367,8 +377,7 @@ fn write(home: &Path, bodies: &[String]) -> Result<(), Error> {
         };
         let folder = dir::make_path(folder).map_err(|e| failed(e.into()))?;
         let text = format!("{body}{}", stamp(body));
-        // If it is lost with the power, `fleet monitor` says that a part is missing.
-        dir::publish(
+        let is_durable = dir::publish(
             &folder,
             name,
             text.as_bytes(),
@@ -382,6 +391,10 @@ fn write(home: &Path, bodies: &[String]) -> Result<(), Error> {
             },
         )
         .map_err(failed)?;
+        // Before the system gets the job: a second start would find it, and not write again.
+        if !is_durable {
+            return Err(not_durable(&path.display().to_string()));
+        }
     }
     Ok(())
 }
@@ -417,12 +430,13 @@ fn remove(path: &Path) -> Result<(), Error> {
         crate::crash::point("before removing a file of the monitor");
         unlinkat(&folder, name, AtFlags::empty())?;
         crate::crash::point("after removing a file of the monitor");
-        dir::sync(&folder)
+        Ok(folder)
     });
-    removed.map_err(|e| {
+    let folder = removed.map_err(|e| {
         let message = format!("cannot remove {}: {e}", path.display());
         Error::new(ErrorCode::Internal, message)
-    })
+    })?;
+    dir::sync(&folder).map_err(|_| not_durable(&path.display().to_string()))
 }
 
 fn split(path: &Path) -> Result<(&Path, &str), Error> {

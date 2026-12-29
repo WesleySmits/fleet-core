@@ -24,7 +24,8 @@ use std::process::Output;
 use std::time::{Duration, Instant};
 
 use fleet::contract::decode;
-use fleet::error::{Error, ErrorCode};
+use fleet::error::ErrorCode;
+use fleet::failure::Failure;
 use fleet::hands::System;
 use fleet::measure::clock;
 use fleet::model::{
@@ -771,7 +772,7 @@ fn what_is_no_snapshot_or_no_size_is_refused() {
     } else {
         for how in ["--dry-run", "--review"] {
             let args = ["snapshots", "delete", &uuid(1), how, "--json"];
-            let error: Error = decode(&world.fleet(&args).stdout).unwrap();
+            let Failure { error, .. } = decode(&world.fleet(&args).stdout).unwrap();
             assert_eq!(error.code, ErrorCode::NotInstalled);
         }
     }

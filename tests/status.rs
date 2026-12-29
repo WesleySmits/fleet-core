@@ -4,6 +4,7 @@ use std::process::{Command, Output};
 
 use fleet::contract::{decode, encode};
 use fleet::error::{Error, ErrorCode};
+use fleet::failure::Failure;
 use fleet::model::{Attempt, BasisPoints, Millis, Observation, Reading, Usage};
 use fleet::status::{self, Status};
 use fleet::store::Store;
@@ -314,7 +315,7 @@ fn a_damaged_file_is_reported_and_replaced_only_by_a_new_measurement() {
             "{}",
             stderr(&out)
         );
-        let error: Error = decode(&home.fleet(&["--json"]).stdout).unwrap();
+        let Failure { error, .. } = decode(&home.fleet(&["--json"]).stdout).unwrap();
         assert_eq!(error.code, code);
         assert_eq!(fs::read(home.file()).unwrap(), contents);
 
@@ -361,7 +362,7 @@ fn a_file_from_a_newer_version_is_never_overwritten() {
         for args in [&["--json"][..], &["--refresh", "--json"]] {
             let out = home.fleet(args);
             assert_eq!(out.status.code(), Some(3));
-            let error: Error = decode(&out.stdout).unwrap();
+            let Failure { error, .. } = decode(&out.stdout).unwrap();
             assert_eq!(error.code, ErrorCode::UnsupportedVersion);
         }
         assert_eq!(fs::read(home.file()).unwrap(), newer);

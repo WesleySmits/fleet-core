@@ -3,6 +3,7 @@ use std::thread::sleep;
 
 use fleet::apply::{carry_out, granted};
 use fleet::error::{Error, ErrorCode};
+use fleet::failure::Failure;
 use fleet::measure::clock;
 use fleet::model::{Route, RunId};
 use fleet::plan::{Answer, Outcome};
@@ -16,7 +17,7 @@ use super::{Reply, find_with, plan, sync};
 
 /// `fleet rollback`. Like `plan` and `apply` in one, and it asks nothing: whoever
 /// gives this command wants to go back.
-pub fn run(args: lexopt::Parser) -> Result<Reply, Error> {
+pub fn run(args: lexopt::Parser) -> Result<Reply, Failure> {
     let (root, store, run) = find_with(args, "fleet rollback RUN", Store::find_run_or_sync)?;
     if made(&store, &run)?.is_some() {
         let _alone = sync::alone(&store)?;
@@ -32,11 +33,16 @@ pub fn run(args: lexopt::Parser) -> Result<Reply, Error> {
         };
         return sync::reply(&undo(&root, &store, &run, made, &tell)?, sync::Did::Undo);
     }
-    let sent = remote::sent(&store, &run)?;
+    one(&root, &store, &run).map_err(Failure::told)
+}
+
+/// `fleet rollback` of one run.
+fn one(root: &Path, store: &Store, run: &RunId) -> Result<Reply, Error> {
+    let sent = remote::sent(store, run)?;
     let route = sent.as_ref().map(|sent| &sent.route);
     let finished = match &sent {
         Some(sent) => {
-            let go = || remote::rollback(&store, sent, LIMIT, |plan, clock| granted(plan, clock()));
+            let go = || remote::rollback(store, sent, LIMIT, |plan, clock| granted(plan, clock()));
             go().or_else(|e| match e.code {
                 // Something else can be in the middle of that run.
                 ErrorCode::UnsettledRun => {
@@ -46,10 +52,10 @@ pub fn run(args: lexopt::Parser) -> Result<Reply, Error> {
                 _ => Err(e),
             })?
         }
-        None => here(&root, &store, &run)?,
+        None => here(root, store, run)?,
     };
     match finished {
-        Finished::Not(answer) => not_now(&answer, &run, route),
+        Finished::Not(answer) => not_now(&answer, run, route),
         Finished::Run(done) => there(*done, route),
     }
 }

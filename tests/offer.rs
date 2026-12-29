@@ -24,6 +24,7 @@ use std::thread;
 
 use fleet::contract::{decode, digest, encode};
 use fleet::error::{Error, ErrorCode};
+use fleet::failure::Failure;
 use fleet::measure::clock;
 use fleet::model::*;
 use fleet::pair::{self, Invitation, Invited, Machine, Offered, Present, Revoked};
@@ -1126,7 +1127,9 @@ fn a_controller_that_is_logged_in_asks_for_an_offer_itself() {
         );
         let out = invited(&one, &encode(&wanted).unwrap());
         assert_eq!(out.status.code(), Some(5), "{out:?}");
-        assert_eq!(decode::<Error>(&out.stdout).unwrap().code, ErrorCode::Busy);
+        // The controller can be a Fleet that knows no `action`, and would not read it.
+        let Failure { error, action } = decode(&out.stdout).unwrap();
+        assert_eq!((error.code, action), (ErrorCode::Busy, None));
         assert_eq!(one.laptop.state(), before);
         assert!(!one.laptop.path("private/more").exists());
     }
@@ -1156,7 +1159,7 @@ fn a_controller_that_is_logged_in_asks_for_an_offer_itself() {
             boot: boot.to_owned(),
         };
         let out = invited(&one, &encode(&wanted).unwrap());
-        let error = decode::<Error>(&out.stdout).unwrap();
+        let error = decode::<Failure>(&out.stdout).unwrap().error;
         assert_eq!(error.code, code, "{error}");
         assert_eq!(one.laptop.state(), before);
         assert!(!more.exists());
@@ -1180,7 +1183,10 @@ fn a_controller_that_is_logged_in_asks_for_an_offer_itself() {
         one.hidden.hide(answer.code.shown());
     }
     let out = invited(&one, &encode(&invitation(&one)).unwrap());
-    assert_eq!(decode::<Error>(&out.stdout).unwrap().code, ErrorCode::Busy);
+    assert_eq!(
+        decode::<Failure>(&out.stdout).unwrap().error.code,
+        ErrorCode::Busy
+    );
 
     // Without `--json` there is an offer, but nobody sees its code.
     let mut command = one.laptop.command(&["pair", "invite"]);

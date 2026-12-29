@@ -44,6 +44,7 @@ use std::process::ExitCode;
 
 use fleet::contract::{self, Message};
 use fleet::error::{Error, ErrorCode};
+use fleet::failure::Failure;
 use fleet::inspect::untold;
 use fleet::model::RunId;
 use fleet::store::{Store, state_root};
@@ -242,7 +243,7 @@ pub fn main(mut args: Vec<OsString>) -> ExitCode {
         let args = lexopt::Parser::from_args(args.drain(1..));
         return match worker::run(args, json) {
             Ok(()) => ExitCode::SUCCESS,
-            Err(error) => fail(&error, false),
+            Err(error) => fail(&error.into(), false),
         };
     }
     let reply = match run(args, json) {
@@ -252,19 +253,19 @@ pub fn main(mut args: Vec<OsString>) -> ExitCode {
     match print(if json { &reply.json } else { &reply.text }) {
         Ok(()) => ExitCode::from(reply.exit),
         // Standard output does not work, so this cannot go there either.
-        Err(e) => fail(&reply.lost.explain(e), false),
+        Err(e) => fail(&reply.lost.explain(e).into(), false),
     }
 }
 
 /// `json` is only for a command that shows a part of its text before its end.
-fn run(mut args: Vec<OsString>, json: bool) -> Result<Reply, Error> {
+fn run(mut args: Vec<OsString>, json: bool) -> Result<Reply, Failure> {
     let command = if args.is_empty() {
         "help".into()
     } else {
         args.remove(0)
     };
     if command == "apply" {
-        return apply::run(args);
+        return apply::run(args).map_err(Failure::told);
     }
     let args = lexopt::Parser::from_args(args);
     match command.to_str() {
@@ -273,36 +274,33 @@ fn run(mut args: Vec<OsString>, json: bool) -> Result<Reply, Error> {
             let help = Help {
                 usage: USAGE.into(),
             };
-            Reply::new(&help, USAGE.into())
+            Ok(Reply::new(&help, USAGE.into())?)
         }
         Some("add") => add::run(args),
-        Some("computer") => computer::run(args, json),
+        Some("computer") => computer::run(args, json).map_err(Failure::told),
         Some("config") => config::run(args),
-        Some("disk") => disk::run(args, json),
-        Some("explain") => explain::run(args),
-        Some("inspect") => inspect::run(args),
-        Some("inventory") => inventory::run(args, json),
+        Some("disk") => disk::run(args, json).map_err(Failure::told),
+        Some("explain") => explain::run(args).map_err(Failure::told),
+        Some("inspect") => inspect::run(args).map_err(Failure::told),
+        Some("inventory") => inventory::run(args, json).map_err(Failure::told),
         Some("monitor") => monitor::run(args),
         Some("pair") => pair::run(args),
-        Some("plan") => plan::run(args),
-        Some("processes") => processes::run(args, json),
+        Some("plan") => plan::run(args).map_err(Failure::told),
+        Some("processes") => processes::run(args, json).map_err(Failure::told),
         Some("projects") => projects::run(args, json),
         Some("reconcile") => reconcile::run(args),
         Some("remove") => remove::run(args),
         Some("rollback") => rollback::run(args),
-        Some("services") => services::run(args, json),
+        Some("services") => services::run(args, json).map_err(Failure::told),
         Some("share") => share::run(args, json),
-        Some("snapshots") => snapshots::run(args, json),
-        Some("status") => status::run(args, json),
+        Some("snapshots") => snapshots::run(args, json).map_err(Failure::told),
+        Some("status") => status::run(args, json).map_err(Failure::told),
         Some("sync") => sync::run(args, json),
-        Some("syncs") => syncs::run(args),
-        Some("tools") => tools::run(args, json),
-        Some("version") => version::run(args),
-        Some("worktrees") => worktrees::run(args, json),
-        _ => Err(usage(format!(
-            "unknown command {:?}",
-            command.to_string_lossy()
-        ))),
+        Some("syncs") => syncs::run(args).map_err(Failure::told),
+        Some("tools") => tools::run(args, json).map_err(Failure::told),
+        Some("version") => version::run(args).map_err(Failure::told),
+        Some("worktrees") => worktrees::run(args, json).map_err(Failure::told),
+        _ => Err(usage(format!("unknown command {:?}", command.to_string_lossy())).into()),
     }
 }
 
@@ -358,8 +356,9 @@ fn print(text: &str) -> Result<(), Error> {
         .map_err(|e| Error::new(ErrorCode::Internal, format!("cannot write output: {e}")))
 }
 
-fn fail(error: &Error, json: bool) -> ExitCode {
-    match Reply::new(error, String::new()) {
+fn fail(failure: &Failure, json: bool) -> ExitCode {
+    let error = &failure.error;
+    match Reply::new(failure, String::new()) {
         Ok(reply) if json && print(&reply.json).is_ok() => {}
         _ => {
             let hint = match error.code {

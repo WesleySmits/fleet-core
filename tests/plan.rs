@@ -14,6 +14,7 @@ use fleet::config::Report;
 use fleet::contract::{decode, encode};
 use fleet::error::{Error, ErrorCode};
 use fleet::explain::{Explanation, Now};
+use fleet::failure::Failure;
 use fleet::model::*;
 use fleet::plan::{Answer, Outcome, owner_path, read_identity, read_plan};
 use fleet::store::{Journal, STORE_LOCK};
@@ -838,7 +839,7 @@ fn a_first_plan_does_not_take_over_an_identity_made_meanwhile() {
             .unwrap();
         drop(lock);
         let out = child.wait_with_output().unwrap();
-        assert_eq!(decode::<Error>(&out.stdout).unwrap().code, code);
+        assert_eq!(decode::<Failure>(&out.stdout).unwrap().error.code, code);
         assert!(store.list("plans").unwrap().is_empty());
     }
 }

@@ -418,7 +418,7 @@ fn not_a_file(path: &str) -> Error {
     Error::new(ErrorCode::UnsafeStorage, message)
 }
 
-fn not_durable(what: &str) -> Error {
+pub(crate) fn not_durable(what: &str) -> Error {
     let message = format!("the change to {what} may not survive a loss of power");
     Error::new(ErrorCode::NotDurable, message)
 }

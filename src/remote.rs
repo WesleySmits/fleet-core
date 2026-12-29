@@ -84,12 +84,21 @@ pub fn accept(
         .enrolment
         .check(id, &desired.owner, target(desired, id)?);
     let one_sided = |e: Error, here: &str| {
-        let message = format!(
-            "{e}. {here}, but that computer has a pairing now that nobody uses. Make a new \
-             offer there or run 'fleet add {id}' here, which replaces it, or run 'fleet pair \
-             revoke' there"
-        );
-        Error::new(e.code, message)
+        let next = match e.code {
+            // It can be here already, and then `fleet add` finds it and replaces nothing. Or
+            // only what was known of that computer is gone, which comes first.
+            ErrorCode::NotDurable => {
+                "That computer has the new pairing. Whether this one has it too, and keeps it, is \
+                 not certain. 'fleet pair revoke' there ends it"
+                    .to_owned()
+            }
+            _ => format!(
+                "{here}, but that computer has a pairing now that nobody uses. Make a new offer \
+                 there or run 'fleet add {id}' here, which replaces it, or run 'fleet pair \
+                 revoke' there"
+            ),
+        };
+        Error::new(e.code, format!("{e}. {next}"))
     };
     checked.map_err(|e| one_sided(e, "Nothing was stored here"))?;
     keep(root, id, &paired).map_err(|e| one_sided(e, "The pairing could not be stored here"))?;

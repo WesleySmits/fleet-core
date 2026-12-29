@@ -189,7 +189,7 @@ fn a_difference_has_the_texts_of_what_changes_and_nothing_else() {
         "--json",
     ];
     let out = world.fleet(&args);
-    let e: Error = decode(&out.stdout).unwrap();
+    let Failure { error: e, .. } = decode(&out.stdout).unwrap();
     assert_eq!(e.code, ErrorCode::InvalidValue, "{e}");
 }
 
@@ -237,7 +237,7 @@ fn a_computer_without_a_pairing_gives_an_error_and_no_empty_list() {
     let out = two
         .desk
         .fleet(&["inventory", "--target", "laptop", "--json"]);
-    let e: Error = decode(&out.stdout).unwrap();
+    let Failure { error: e, .. } = decode(&out.stdout).unwrap();
     assert_eq!((e.code, out.status.code()), (ErrorCode::NotPaired, Some(4)));
 }
 

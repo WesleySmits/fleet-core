@@ -161,7 +161,9 @@ impl Work<'_> {
                 allows_all(pairing, &known.operation)?;
             }
             let report = operate::settle(store, &System::new(home, self.root), run, &clock)?;
-            Ok(Reply::Operation(Box::new(report)))
+            let reply = Reply::Operation(Box::new(report));
+            contract::encode(&reply).map_err(|e| operate::untold(run, &e))?;
+            Ok(reply)
         })
     }
 

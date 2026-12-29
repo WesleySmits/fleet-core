@@ -6,6 +6,7 @@ use fleet::contract::{
     MAX_MESSAGE_BYTES, MAX_VALUES, Message, Version, decode, digest, encode, read,
 };
 use fleet::error::{Error, ErrorCode};
+use fleet::failure::Failure;
 use fleet::model::{Action, Actor, ActorKind, Digest, Grant, InstanceId, RunId, Target};
 use fleet::version::ProgramVersion;
 use serde::{Deserialize, Serialize};
@@ -217,10 +218,10 @@ fn a_new_minor_version_does_not_change_identities() {
 /// The published names. A change here breaks programs that read Fleet's output.
 #[test]
 fn codes_and_schemas_are_stable() {
-    let error = Error::new(ErrorCode::ForeignOwner, "no");
+    let error = Failure::from(Error::new(ErrorCode::ForeignOwner, "no"));
     assert_eq!(
         String::from_utf8(encode(&error).unwrap()).unwrap(),
-        r#"{"data":{"code":"foreign-owner","message":"no"},"schema":"fleet.error","version":{"major":1,"minor":1}}"#
+        r#"{"data":{"action":{"began":"no","can_repeat":true},"code":"foreign-owner","message":"no"},"schema":"fleet.error","version":{"major":1,"minor":2}}"#
     );
     assert_eq!(ProgramVersion::SCHEMA, "fleet.version");
 }

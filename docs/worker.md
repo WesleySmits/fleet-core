@@ -78,7 +78,7 @@ The documents follow [the contracts](contracts.md#json-documents). Requests are 
 - `status` holds the fields of a `fleet.status` document and `run-report` those of a `fleet.run-report`. `proposed` holds those of a `fleet.proposal`, and `operation` those of a `fleet.operation-report`.
 - `progress` has `items`, `bytes` and `at`, which is `null` or what the worker is looking at. It is only there to show, and it can hold any character. It comes at least every ten seconds while a question takes that long, so silence means that something is wrong. It belongs to the `look`, `propose-operation` or `operate` that is being answered, and that answer or an `error` still follows.
 - `program` is the version of the program that speaks. It is only shown to people.
-- Any request can get `{"error":{"code":"...","message":"..."}}` instead, with the fields of a `fleet.error`.
+- Any request can get `{"error":{"code":"...","message":"..."}}` instead. This is the `code` and the `message` of a `fleet.error`, without its `action`.
 - Answers come in the order of the requests. You may send the next request before you have the answer, but keep reading meanwhile: if nobody reads the answers, the worker stops reading too, and both sides wait forever.
 - An answer does not say which request it is about. If one is missing or not what you asked for, end the conversation and start a new one.
 - `protocol` is about the conversation as a whole, and its `major` has to be the same on both sides. A new request, field or error code gives the document that it is in a higher `minor`. A program that does not know it answers `unsupported-version`. Then update the older of the two programs.

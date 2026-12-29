@@ -7,8 +7,9 @@ use std::process::{Command, Output};
 
 use fleet::config::{Checked, ChosenBy, Location, load};
 use fleet::contract::{decode, encode};
-use fleet::error::{Error, ErrorCode};
+use fleet::error::ErrorCode;
 use fleet::explain::Explanation;
+use fleet::failure::{Began, Failure};
 use fleet::look::Here;
 use fleet::measure::clock;
 use fleet::model::*;
@@ -259,8 +260,9 @@ impl World {
     /// The error code of a command that failed.
     pub fn error(&self, args: &[&str]) -> (ErrorCode, Option<i32>) {
         let (_, out) = self.both(args);
-        let error: Error = decode(&out.stdout).unwrap();
-        (error.code, out.status.code())
+        let failure: Failure = decode(&out.stdout).unwrap();
+        is_honest(&failure);
+        (failure.error.code, out.status.code())
     }
 
     /// Everything that no command may ever change.
@@ -413,4 +415,22 @@ pub fn pause_points(mut command: Command, root: &Path) -> Vec<usize> {
     }
     assert!(child.wait().unwrap().code().is_some());
     chosen
+}
+
+/// Whatever a command did, it says so, and an outcome that nobody knows is never safe.
+pub fn is_honest(failure: &Failure) {
+    let action = failure.action.as_ref().expect("it says whether it began");
+    if failure.error.code == ErrorCode::OutcomeUnknown {
+        assert_eq!(action.began, Began::Unknown, "{failure:?}");
+        assert!(!action.can_repeat, "{failure:?}");
+    }
+    // What it says to people is the same.
+    let text = failure.error.to_string();
+    let is_told = [
+        "run the same command again",
+        "Run 'fleet share' again to go on",
+    ];
+    if action.began == Began::No || is_told.iter().any(|told| text.contains(told)) {
+        assert!(action.can_repeat, "{failure:?}");
+    }
 }

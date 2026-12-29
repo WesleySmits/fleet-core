@@ -276,6 +276,7 @@ pub fn inspect(store: &Store, run: &RunId) -> Result<Option<Reply>, Error> {
         run,
         || operate::report(store, run),
         |sent| remote::inspect_operation(store, sent, LIMIT),
+        |e| e,
     )
 }
 
@@ -288,6 +289,8 @@ pub fn reconcile(store: &Store, run: &RunId) -> Result<Option<Reply>, Error> {
         run,
         || operate::settle(store, &hands, run, &clock),
         |sent| remote::settle_operation(store, sent, LIMIT),
+        // It is written down how it ended, and only cannot be shown.
+        |e| untold(run, &e),
     )
 }
 
@@ -296,13 +299,15 @@ fn find(
     run: &RunId,
     here: impl FnOnce() -> Result<OperationReport, Error>,
     there: impl FnOnce(&fleet::model::SentOperation) -> Result<OperationReport, Error>,
+    unshown: impl Fn(Error) -> Error,
 ) -> Result<Option<Reply>, Error> {
     if let Some(sent) = remote::sent_operation(store, run)? {
         let title = plan::there(&sent.target.id, Some(&sent.route));
-        return reported(&there(&sent)?, &title, Some(&sent.target.id)).map(Some);
+        let reply = reported(&there(&sent)?, &title, Some(&sent.target.id));
+        return reply.map(Some).map_err(unshown);
     }
     match operate::find(store, run)? {
-        Some(_) => reported(&here()?, "", None).map(Some),
+        Some(_) => reported(&here()?, "", None).map(Some).map_err(unshown),
         None => Ok(None),
     }
 }

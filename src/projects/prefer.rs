@@ -151,7 +151,8 @@ pub fn stored(root: &Path, computer: Option<&TargetId>) -> Result<ByProject, Err
 }
 
 /// Lets `work` change what is stored at that moment, and gives what it did. If it
-/// fails, or its result cannot be stored, everything stays as it is.
+/// fails, or its result cannot be stored, everything stays as it is. Only after `Internal`
+/// and `NotDurable` it can be written.
 pub fn change(
     root: &Path,
     work: impl FnOnce(&mut Preferences) -> Result<Vec<PreferenceChange>, Error>,
@@ -164,11 +165,12 @@ pub fn change(
     // sure that the disk has it.
     store.replace(FILE, &contract::encode(&wanted)?)?;
     // The answer says what is there, not what should be.
-    if read(&store)? != wanted {
-        let message = "the stored preferences are not the ones that were just written";
-        return Err(Error::new(ErrorCode::Internal, message));
-    }
-    Ok(changes)
+    let message = match read(&store) {
+        Ok(now) if now == wanted => return Ok(changes),
+        Ok(_) => "the stored preferences are not the ones that were just written".into(),
+        Err(e) => format!("the preferences were written and cannot be read back: {e}"),
+    };
+    Err(Error::new(ErrorCode::Internal, message))
 }
 
 /// Nobody can make these again, so a damaged file is never replaced.

@@ -6,6 +6,7 @@ use std::io::{BufRead as _, BufReader, Read as _, stdin};
 
 use fleet::contract::{MAX_MESSAGE_BYTES, decode};
 use fleet::error::{Error, ErrorCode, quoted};
+use fleet::failure::{Began, Failure};
 use fleet::measure::clock;
 use fleet::model::{Change, Code, OFFER_MS, ProductId};
 use fleet::pair::{self, Offered};
@@ -17,7 +18,7 @@ use super::{Reply, config, no_more, once, terminal, usage};
 
 /// `fleet pair`. Offering and revoking happen on the computer that is managed,
 /// accepting on the one that manages it.
-pub fn run(mut args: Parser) -> Result<Reply, Error> {
+pub fn run(mut args: Parser) -> Result<Reply, Failure> {
     let command = match args.next().map_err(usage)? {
         Some(Arg::Value(command)) => command,
         _ => "".into(),
@@ -26,14 +27,23 @@ pub fn run(mut args: Parser) -> Result<Reply, Error> {
         Some("offer") => offer(args),
         Some("accept") => accept(args),
         Some("revoke") => revoke(args),
-        Some("invite") => invite(args),
-        _ => Err(usage(
-            "expected 'fleet pair offer', 'fleet pair accept' or 'fleet pair revoke'",
-        )),
+        // Another Fleet reads this. One before 0.5.0 would not understand the rest.
+        Some("invite") => invite(args).map_err(|error| Failure {
+            error,
+            action: None,
+        }),
+        _ => Err(
+            usage("expected 'fleet pair offer', 'fleet pair accept' or 'fleet pair revoke'").into(),
+        ),
     }
 }
 
-fn offer(mut args: Parser) -> Result<Reply, Error> {
+/// Nobody can tell how far it came, and a code works only once.
+fn changing(error: Error) -> Failure {
+    Failure::during(error, Began::Unknown, false)
+}
+
+fn offer(mut args: Parser) -> Result<Reply, Failure> {
     let (mut target, mut owner, mut folders) = (None, None, BTreeMap::new());
     let (mut files, mut changes) = (BTreeMap::new(), &[][..]);
     while let Some(arg) = args.next().map_err(usage)? {
@@ -55,13 +65,13 @@ fn offer(mut args: Parser) -> Result<Reply, Error> {
                 add(&mut files, "--instructions", &value)?;
             }
             Arg::Long("allow-changes") => changes = &Change::ALL,
-            other => return Err(usage(other.unexpected())),
+            other => return Err(usage(other.unexpected()).into()),
         }
     }
     let (Some(target), Some(owner)) = (target, owner) else {
         let expected = "fleet pair offer --target ID --owner ID [--product NAME=FOLDER] \
                         [--instructions NAME=FILE] [--allow-changes]";
-        return Err(usage(format!("expected '{expected}'")));
+        return Err(usage(format!("expected '{expected}'")).into());
     };
     let root = state_root(|name| var_os(name))?;
     let enrolment = pair::prepare(&root, &target, &owner, &folders, &files, changes)?;
@@ -103,20 +113,21 @@ fn offer(mut args: Parser) -> Result<Reply, Error> {
     // It shows a secret after that, so only to a person.
     terminal::ask(&text, "offer this")?;
 
-    let offer = pair::offer(&root, enrolment, clock)?;
+    let offer = pair::offer(&root, enrolment, clock).map_err(changing)?;
     let minutes = OFFER_MS / 60_000;
     // Only here: standard output can be a file.
     terminal::show(&format!(
         "\nCode: {}\n\nIt works once, in the next {minutes} minutes. Run 'fleet pair accept \
          {target}' on the other computer and type it there. Give it to nobody else.\n",
         offer.code.shown()
-    ))?;
+    ))
+    .map_err(changing)?;
     let offered = Offered {
         enrolment: offer.enrolment,
         expires_at_ms: offer.expires_at_ms,
     };
     let text = "The offer is stored. 'fleet pair revoke' takes it back.\n";
-    Reply::new(&offered, text.into())
+    Reply::new(&offered, text.into()).map_err(changing)
 }
 
 /// For another Fleet that is logged in here, so the usage does not name it. It gets what
@@ -193,25 +204,25 @@ fn listed(paths: &BTreeMap<ProductId, String>) -> String {
     paths.iter().map(line).collect()
 }
 
-fn accept(mut args: Parser) -> Result<Reply, Error> {
+fn accept(mut args: Parser) -> Result<Reply, Failure> {
     let (mut target, mut option) = (None, None);
     while let Some(arg) = args.next().map_err(usage)? {
         match arg {
             Arg::Long("config") => once(&mut option, "--config", args.value().map_err(usage)?)?,
             Arg::Value(id) if target.is_none() => target = Some(id.parse().map_err(usage)?),
-            other => return Err(usage(other.unexpected())),
+            other => return Err(usage(other.unexpected()).into()),
         }
     }
     let target = target.ok_or_else(|| usage("expected 'fleet pair accept TARGET'"))?;
     let checked = config::load(option)?;
     let Some(desired) = &checked.desired else {
-        return config::reply(&checked);
+        return Ok(config::reply(&checked)?);
     };
     let root = state_root(|name| var_os(name))?;
     remote::can_accept(&root, desired, &target)?;
     let question = format!("The code that 'fleet pair offer' shows on {target} (stays hidden): ");
     let code: Code = terminal::hidden(&question)?.parse()?;
-    let enrolment = remote::accept(&root, desired, &target, &code, LIMIT)?;
+    let enrolment = remote::accept(&root, desired, &target, &code, LIMIT).map_err(changing)?;
     let files = match enrolment.instructions.is_empty() {
         true => String::new(),
         false => format!(
@@ -226,12 +237,15 @@ fn accept(mut args: Parser) -> Result<Reply, Error> {
         enrolment.owner,
         listed(&enrolment.products)
     );
-    Reply::new(&enrolment, text)
+    Reply::new(&enrolment, text).map_err(changing)
 }
 
-fn revoke(args: Parser) -> Result<Reply, Error> {
+fn revoke(args: Parser) -> Result<Reply, Failure> {
     no_more(args)?;
-    let revoked = pair::revoke(&state_root(|name| var_os(name))?)?;
+    let root = state_root(|name| var_os(name))?;
+    // Again, it removes what is still there.
+    let removing = |e| Failure::resumable(e, Began::Unknown);
+    let revoked = pair::revoke(&root).map_err(removing)?;
     let mut text = match (&revoked.controller, revoked.pairing) {
         (Some(name), _) => format!("{name} cannot use this computer any more.\n"),
         (None, true) => "The pairing is gone. It was damaged.\n".into(),
@@ -240,5 +254,5 @@ fn revoke(args: Parser) -> Result<Reply, Error> {
     if revoked.offer {
         text += "The offer is gone too.\n";
     }
-    Reply::new(&revoked, text)
+    Reply::new(&revoked, text).map_err(removing)
 }

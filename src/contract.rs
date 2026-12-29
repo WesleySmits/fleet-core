@@ -39,12 +39,6 @@ pub trait Message: Serialize + DeserializeOwned {
     const VERSION: Version = Version { major: 1, minor: 0 };
 }
 
-impl Message for Error {
-    const SCHEMA: &'static str = "fleet.error";
-    /// 1.1: `not-installed` and `timed-out`.
-    const VERSION: Version = Version { major: 1, minor: 1 };
-}
-
 /// Writes one document as a single line without the line ending. The same value
 /// always gives the same bytes: keys are sorted and there is no optional space.
 pub fn encode<T: Message>(data: &T) -> Result<Vec<u8>, Error> {

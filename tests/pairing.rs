@@ -27,6 +27,7 @@ use std::time::{Duration, Instant};
 
 use fleet::contract::{decode, encode};
 use fleet::error::{Error, ErrorCode};
+use fleet::failure::Failure;
 use fleet::measure::clock;
 use fleet::model::*;
 use fleet::overview::Overview;
@@ -704,7 +705,7 @@ fn a_pairing_that_cannot_be_stored_is_told() {
     // Not in a terminal, so it stops before the question.
     let out = two.fleet(&two.desk, &ACCEPT);
     chmod(&folder, 0o700);
-    let error: Error = decode(&out.stdout).unwrap();
+    let Failure { error, .. } = decode(&out.stdout).unwrap();
     assert_eq!(error.code, ErrorCode::Internal, "{error}");
     assert!(error.to_string().contains("cannot be stored"), "{error}");
 
@@ -825,7 +826,7 @@ fn the_program_waits_half_a_minute_and_no_longer() {
     let out = two.fleet(&two.desk, &plan);
     let took = started.elapsed().as_secs();
     assert_eq!(out.status.code(), Some(5));
-    let error: Error = decode(&out.stdout).unwrap();
+    let Failure { error, .. } = decode(&out.stdout).unwrap();
     assert_eq!(error.code, ErrorCode::NotReachable);
     assert!(error.to_string().contains("within 30 s"), "{error}");
     assert!((29..35).contains(&took), "{took}");
@@ -976,7 +977,7 @@ fn status_of_a_target_needs_a_configuration_that_knows_it() {
     let desk = &two.desk;
     let error = |args: &[&str]| {
         let out = two.fleet(desk, &[args, &["--json"]].concat());
-        decode::<Error>(&out.stdout).unwrap().code
+        decode::<Failure>(&out.stdout).unwrap().error.code
     };
     assert_eq!(
         error(&["status", "--target", "tablet"]),
@@ -1035,7 +1036,7 @@ fn status_of_a_target_needs_a_configuration_that_knows_it() {
     two.offer();
     let out = two.fleet(local, &[&status[..], &["--json"]].concat());
     assert_eq!(
-        decode::<Error>(&out.stdout).unwrap().code,
+        decode::<Failure>(&out.stdout).unwrap().error.code,
         ErrorCode::WrongTarget
     );
 

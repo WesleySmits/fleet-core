@@ -335,7 +335,7 @@ mod crash_test {
         write(&shop.side.join("dist/app.js"), "mine\n");
         let all = shop.all();
         let late = ask(&["--yes", &yes]);
-        let error: fleet::error::Error = decode(&late.stdout).unwrap();
+        let fleet::failure::Failure { error, .. } = decode(&late.stdout).unwrap();
         assert_eq!(error.code, ErrorCode::NotApproved);
         same(&shop.all(), &all, "an old yes");
         let rest = shop.rest();
@@ -393,7 +393,7 @@ mod crash_test {
             later(shop.world.command(&args)).output().unwrap()
         };
         let is_old = |out: &Output| {
-            let error: fleet::error::Error = decode(&out.stdout).unwrap();
+            let fleet::failure::Failure { error, .. } = decode(&out.stdout).unwrap();
             assert_eq!(error.code, ErrorCode::NotApproved);
         };
         let run = |out: &Output| {

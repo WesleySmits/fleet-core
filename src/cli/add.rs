@@ -4,9 +4,10 @@ use std::ffi::OsString;
 use std::fmt::Write as _;
 use std::path::Path;
 
-use fleet::add::{Added, Goods, Pairing, Plan, Rights, Step, Wish, plan};
+use fleet::add::{Added, Goods, Pairing, Plan, Rights, Step, Wish, onward, plan};
 use fleet::config::{Location, absolute_path, host};
 use fleet::error::{Error, ErrorCode, printable, quoted};
+use fleet::failure::{Began, Failure};
 use fleet::model::{Change, TakeOver};
 use fleet::pair::Present;
 use fleet::remote::this_computer;
@@ -20,7 +21,7 @@ use super::{Reply, config, once, sync as syncing, terminal, usage};
 
 /// `fleet add`. It pairs with another computer, writes it into the configuration and places
 /// the skills there. Again, it does what is missing, and nothing if that is nothing.
-pub fn run(mut args: lexopt::Parser) -> Result<Reply, Error> {
+pub fn run(mut args: lexopt::Parser) -> Result<Reply, Failure> {
     let (mut to, mut name, mut option) = (None, None, None);
     let (mut ssh_config, mut yes) = (None, None);
     while let Some(arg) = args.next().map_err(usage)? {
@@ -41,7 +42,7 @@ pub fn run(mut args: lexopt::Parser) -> Result<Reply, Error> {
             Arg::Value(value) if to.is_none() => {
                 to = Some(host(&value.string().map_err(usage)?).map_err(usage)?);
             }
-            other => return Err(usage(other.unexpected())),
+            other => return Err(usage(other.unexpected()).into()),
         }
     }
     let expected = "expected 'fleet add HOST', with a host that 'ssh' knows, such as \
@@ -54,11 +55,11 @@ pub fn run(mut args: lexopt::Parser) -> Result<Reply, Error> {
              the skills on this computer",
             location.path
         );
-        return Err(Error::new(ErrorCode::MissingFile, message));
+        return Err(Error::new(ErrorCode::MissingFile, message).into());
     }
     let checked = fleet::config::load(&location);
     let Some(desired) = &checked.desired else {
-        return config::reply(&checked);
+        return Ok(config::reply(&checked)?);
     };
     let root = state_root(|name| var_os(name))?;
     let home = home_dir().ok_or_else(|| usage("HOME is not set"))?;
@@ -83,13 +84,15 @@ pub fn run(mut args: lexopt::Parser) -> Result<Reply, Error> {
     // No other sync may see the new target before this one has placed everything.
     let store = Store::open(&root)?;
     let _alone = syncing::alone(&store)?;
+    // The same command does what is still to be done.
+    let changing = |e| Failure::resumable(e, Began::Unknown);
     if is_asked {
         if plan.installs().is_some() {
             syncing::say(&format!("Putting Fleet on {}", plan.target));
         }
         steps = plan.carry_out(&root, &location)?;
     }
-    finish(plan, steps, (&root, &store), &location)
+    finish(plan, steps, (&root, &store), &location).map_err(changing)
 }
 
 fn absolute(value: &OsString) -> Result<String, Error> {
@@ -304,10 +307,11 @@ fn finish(
         take_over: TakeOver::Same,
         ..sync::Wish::default()
     };
-    let unplaced = |e: Error| {
+    let unplaced = |Failure { error: e, .. }: Failure| {
         let message = format!(
             "{e}. {id} is paired and in the configuration, but its skills are not certain to be \
-             there. To go on, run the same command again"
+             there.{}",
+            onward(e.code)
         );
         Error::new(e.code, message)
     };
@@ -316,10 +320,12 @@ fn finish(
             Placed::Synced(synced) => synced,
             Placed::Nothing(_) => {
                 let message = "the configuration has a problem, which 'fleet config check' shows";
-                return Err(unplaced(Error::new(ErrorCode::InvalidValue, message)));
+                return Err(unplaced(
+                    Error::new(ErrorCode::InvalidValue, message).into(),
+                ));
             }
         };
-    let placed = syncing::reply(&synced, Did::Place)?;
+    let placed = syncing::reply(&synced, Did::Place).map_err(|failure| failure.error)?;
     text += &placed.text;
     let added = Added {
         target: plan.target,

@@ -26,6 +26,7 @@ use std::thread;
 use fleet::add::{Added, Step};
 use fleet::contract::{decode, encode};
 use fleet::error::{Error, ErrorCode, quoted};
+use fleet::failure::{Began, Failure};
 use fleet::model::*;
 use fleet::version::platform;
 use route::*;
@@ -171,7 +172,9 @@ fn added(out: &Output) -> Added {
 }
 
 fn failed(out: &Output) -> Error {
-    let error: Error = decode(&out.stdout).unwrap_or_else(|e| panic!("{e}: {out:?}"));
+    let failure: Failure = decode(&out.stdout).unwrap_or_else(|e| panic!("{e}: {out:?}"));
+    is_honest(&failure);
+    let error = failure.error;
     let exit = i32::from(error.code.exit_code());
     assert_eq!(out.status.code(), Some(exit), "{out:?}");
     error
@@ -643,6 +646,8 @@ fn a_configuration_that_somebody_changes_meanwhile_stays_as_it_is() {
     let write = || fs::write(case.two.desk.path("fleet.toml"), &changed).unwrap();
     let done = case.typed(write, "yes\n");
     assert_eq!(done.error(), ErrorCode::Busy);
+    let failure: Failure = decode(&done.stdout).unwrap();
+    assert_eq!(failure, Failure::told(failure.error.clone()));
     assert!(case.two.pairing().is_none() && case.two.paired().is_none());
     assert_eq!(case.config(), changed);
 
@@ -653,8 +658,12 @@ fn a_configuration_that_somebody_changes_meanwhile_stays_as_it_is() {
         "[ \"$1\" = worker ] && ! [ -e {0}.once ] && {{ : >{0}.once; echo '# Another one.' >>{0}; }}",
         file.display()
     ));
-    let error = failed(&case.add_with_yes().1);
-    assert_eq!(error.code, ErrorCode::Busy);
+    let (_, out) = case.add_with_yes();
+    let error = failed(&out);
+    let failure: Failure = decode(&out.stdout).unwrap();
+    // The same code, and now it did something.
+    let then = Failure::resumable(error.clone(), Began::Unknown);
+    assert_eq!((error.code, failure), (ErrorCode::Busy, then));
     assert!(
         error
             .to_string()
@@ -927,6 +936,8 @@ fn a_connection_that_is_lost_is_no_problem_the_next_time() {
 /// syncing has its own tests, so what counts are the steps before that begins.
 #[cfg(feature = "crash-test")]
 mod crash_test {
+    use std::sync::Mutex;
+
     use super::*;
 
     fn killed_everywhere(side: &str, least: usize) {
@@ -970,6 +981,62 @@ mod crash_test {
 
     /// More than there are steps on any side.
     const MOST: usize = 30;
+
+    /// A second try would find the new pairing or the new target and place skills there, and a
+    /// loss of power can still take that away here.
+    #[test]
+    fn what_may_not_last_is_not_for_a_second_try() {
+        fleet::crash::NO_FLUSH.store(true, Ordering::Relaxed);
+        let lost = Mutex::new(Vec::new());
+        let fail = |at: usize| {
+            let case = Case::new();
+            // From an earlier pairing. It goes away before the new one is written here.
+            let known = case.two.desk.store();
+            known.replace("status/targets/laptop.json", b"{}").unwrap();
+            let config = case.config();
+            let yes = code_in(&case.add(&[]));
+            let mut command = case.command_for("laptop", &["--json", "--yes", &yes]);
+            let out = command
+                .env("FLEET_FAIL_AT", at.to_string())
+                .output()
+                .unwrap();
+            case.two.hide_stored();
+            if let Some(offer) = stored_offer(&case.two.laptop) {
+                case.two.hide(offer.code.shown());
+            }
+            if out.status.success() {
+                return false;
+            }
+            let Ok(Failure { error, action }) = decode(&out.stdout) else {
+                // From then on it is the report of a sync.
+                return true;
+            };
+            let can_repeat = action.unwrap().can_repeat;
+            let text = error.to_string();
+            let mut told = ["run the same command again", "'fleet add"].iter();
+            let is_told = told.any(|told| text.contains(told));
+            assert!(can_repeat || !is_told, "{at}: {error}");
+            let is_there = (case.two.paired().is_some(), case.config() != config);
+            if error.code == ErrorCode::NotDurable {
+                assert!(!can_repeat, "{error}");
+                let state = match is_there {
+                    (true, true) => "laptop is in the configuration.",
+                    _ => "Whether this one has it too, and keeps it, is not certain.",
+                };
+                assert!(text.contains(state), "{at}: {error}");
+                lost.lock().unwrap().push(is_there);
+            } else {
+                assert!(!is_there.1, "{at}: {error}");
+            }
+            true
+        };
+        let most = 200;
+        let count = terminal::until_done(most, fail);
+        assert!(count < most, "{count}");
+        let mut lost = lost.into_inner().unwrap();
+        lost.sort_unstable();
+        assert_eq!(lost, [(false, false), (true, false), (true, true)]);
+    }
 
     #[test]
     fn a_kill_here_is_no_problem_the_next_time() {

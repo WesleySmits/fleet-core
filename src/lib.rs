@@ -13,6 +13,7 @@ pub mod disk;
 pub mod docker;
 pub mod error;
 pub mod explain;
+pub mod failure;
 pub mod git;
 pub mod hands;
 pub mod inspect;

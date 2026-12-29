@@ -6,6 +6,7 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 use fleet::error::{Error, ErrorCode, printable};
+use fleet::failure::{Began, Failure};
 use fleet::look::{Question, Seen, mixed_up};
 use fleet::model::{
     CheckoutId, Edit, Listing, Preference, PreferenceChange, ProjectId, ProjectState, TargetId,
@@ -16,7 +17,7 @@ use fleet::projects::prefer::{Changed, change, stored};
 use super::look::{Place, Spot, look};
 use super::{Reply, usage};
 
-pub fn run(place: Place, verb: &str, words: &[String], json: bool) -> Result<Reply, Error> {
+pub fn run(place: Place, verb: &str, words: &[String], json: bool) -> Result<Reply, Failure> {
     let edit = match verb {
         "park" => Edit::State(ProjectState::Parked),
         "hide" => Edit::State(ProjectState::Hidden),
@@ -25,13 +26,11 @@ pub fn run(place: Place, verb: &str, words: &[String], json: bool) -> Result<Rep
         "unpin" => Edit::Pinned(false),
         "prefer" => return prefer(place, words, json),
         "undo" if words.is_empty() => return undo(place),
-        "undo" => return Err(usage("'fleet projects undo' takes no project")),
-        _ => return Err(usage(format!("unknown command 'projects {verb}'"))),
+        "undo" => return Err(usage("'fleet projects undo' takes no project").into()),
+        _ => return Err(usage(format!("unknown command 'projects {verb}'")).into()),
     };
     if words.is_empty() {
-        return Err(usage(format!(
-            "expected 'fleet projects {verb} PROJECT...'"
-        )));
+        return Err(usage(format!("expected 'fleet projects {verb} PROJECT...'")).into());
     }
     place.find(|root, spot, title| {
         let list = list(root, &spot, json)?;
@@ -39,7 +38,7 @@ pub fn run(place: Place, verb: &str, words: &[String], json: bool) -> Result<Rep
     })
 }
 
-fn prefer(place: Place, words: &[String], json: bool) -> Result<Reply, Error> {
+fn prefer(place: Place, words: &[String], json: bool) -> Result<Reply, Failure> {
     let (project, checkout) = match words {
         [project, checkout] => (project, checkout),
         // Back to the main one. That needs no list, so also if the project is gone.
@@ -52,7 +51,7 @@ fn prefer(place: Place, words: &[String], json: bool) -> Result<Reply, Error> {
         }
         _ => {
             let message = "expected 'fleet projects prefer PROJECT [CHECKOUT]'";
-            return Err(usage(message));
+            return Err(usage(message).into());
         }
     };
     place.find(|root, spot, title| {
@@ -67,7 +66,7 @@ fn prefer(place: Place, words: &[String], json: bool) -> Result<Reply, Error> {
         let real = real.as_deref().and_then(Path::to_str).unwrap_or(checkout);
         let Some(project) = list.projects.iter().find(|p| p.id == id) else {
             let message = format!("the project {id} is not in the last list");
-            return Err(Error::new(ErrorCode::InvalidValue, message));
+            return Err(Error::new(ErrorCode::InvalidValue, message).into());
         };
         let chosen = find_checkout(project, checkout).or_else(|_| find_checkout(project, real))?;
         let words = [id.to_string()];
@@ -83,16 +82,16 @@ fn prefer(place: Place, words: &[String], json: bool) -> Result<Reply, Error> {
 }
 
 /// It needs no list, so it also works if the project or the other computer is gone.
-fn undo(place: Place) -> Result<Reply, Error> {
+fn undo(place: Place) -> Result<Reply, Failure> {
     place.find(|root, spot, title| {
         let computer = spot.other();
-        let changes = change(root, |all| all.undo(computer))?;
+        let changes = change(root, |all| all.undo(computer)).map_err(changing)?;
         // Only to show names. Another computer is not asked for that.
         let list = match computer {
             None => list(root, &spot, true).unwrap_or_default(),
             Some(_) => Listing::default(),
         };
-        reply(computer, title, changes, &list, false)
+        reply(computer, title, changes, &list, false).map_err(changing)
     })
 }
 
@@ -117,15 +116,24 @@ fn apply(
     list: &Listing,
     words: &[String],
     edit: &Edit,
-) -> Result<Reply, Error> {
+) -> Result<Reply, Failure> {
     let known = stored(root, computer)?;
     let projects = words
         .iter()
         .map(|text| find_project(Some(list), &known, text));
-    let projects = projects.collect::<Result<_, _>>()?;
-    let changes = change(root, |all| all.change(computer, &projects, edit))?;
+    let projects = projects.collect::<Result<_, Error>>()?;
+    let changes = change(root, |all| all.change(computer, &projects, edit)).map_err(changing)?;
     let can_undo = changes.iter().any(|c| c.before != c.after);
-    reply(computer, title, changes, list, can_undo)
+    reply(computer, title, changes, list, can_undo).map_err(changing)
+}
+
+/// It is written at once. Only these two codes can come after that. Twice the same choice is
+/// one choice, and only the last change is kept, so a second undo has nothing to undo.
+fn changing(error: Error) -> Failure {
+    match error.code {
+        ErrorCode::Internal | ErrorCode::NotDurable => Failure::resumable(error, Began::Unknown),
+        _ => error.into(),
+    }
 }
 
 fn reply(
@@ -186,5 +194,23 @@ fn difference(before: &Preference, after: &Preference) -> String {
     match changes.is_empty() {
         true => "was so already".into(),
         false => changes.join(", "),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use fleet::failure::Action;
+
+    use super::*;
+
+    #[test]
+    fn a_choice_that_may_be_written_can_be_made_again_unless_it_may_not_last() {
+        for (code, can_repeat) in [(ErrorCode::Internal, true), (ErrorCode::NotDurable, false)] {
+            let began = Began::Unknown;
+            let failure = changing(Error::new(code, "why"));
+            assert_eq!(failure.action, Some(Action { began, can_repeat }));
+        }
+        let failure = changing(Error::new(ErrorCode::InvalidValue, "why"));
+        assert_eq!(failure.action, Some(Action::after(ErrorCode::InvalidValue)));
     }
 }

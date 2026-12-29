@@ -29,6 +29,7 @@ use std::thread;
 use fleet::apply::{Applied, action};
 use fleet::contract::{decode, encode};
 use fleet::error::{Error, ErrorCode};
+use fleet::failure::Failure;
 use fleet::inspect::RunReport;
 use fleet::model::*;
 use fleet::plan::{Answer, Ask, Outcome};
@@ -1197,7 +1198,7 @@ fn without_a_yes_nothing_happens() {
         let (code, expected) = match done {
             "" => {
                 let out = two.fleet(&two.desk, &args);
-                let error: Error = decode(&out.stdout).unwrap();
+                let Failure { error, .. } = decode(&out.stdout).unwrap();
                 (error.code, ErrorCode::ApprovalRequired)
             }
             keys => {
@@ -1356,8 +1357,8 @@ fn only_one_of_many_at_once_makes_the_change() {
             near.answer("yes\n");
             let near = near.end();
             let mut all = far.map(|far| far.join().unwrap()).to_vec();
-            all.push(match decode::<Error>(&near.stdout) {
-                Ok(error) => Err(error),
+            all.push(match decode::<Failure>(&near.stdout) {
+                Ok(failure) => Err(failure.error),
                 Err(_) => Ok((Applied::Now, near.report().state)),
             });
             all

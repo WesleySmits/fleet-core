@@ -6,13 +6,14 @@ use fleet::config::{
     self, Change, Checked, ChosenBy, File, Location, PinReport, Pinned, PinnedPackage, Report,
 };
 use fleet::error::{Error, ErrorCode, printable};
+use fleet::failure::{Began, Failure};
 use lexopt::Arg;
 
 use super::{Reply, once, usage};
 
 /// `fleet config check` and `fleet config pin`. The exit code tells whether the
 /// files can be used.
-pub fn run(mut args: lexopt::Parser) -> Result<Reply, Error> {
+pub fn run(mut args: lexopt::Parser) -> Result<Reply, Failure> {
     let mut command = None;
     let mut option = None;
     while let Some(arg) = args.next().map_err(usage)? {
@@ -21,18 +22,41 @@ pub fn run(mut args: lexopt::Parser) -> Result<Reply, Error> {
             Arg::Value(value) if command.is_none() && (value == "check" || value == "pin") => {
                 command = Some(value);
             }
-            other => return Err(usage(other.unexpected())),
+            other => return Err(usage(other.unexpected()).into()),
         }
     }
     match command {
-        None => Err(usage("expected 'fleet config check' or 'fleet config pin'")),
-        Some(command) if command == "pin" => pinned(config::pin(&locate(option)?)?),
-        Some(_) => reply(&load(option)?),
+        None => Err(usage("expected 'fleet config check' or 'fleet config pin'").into()),
+        Some(command) if command == "pin" => {
+            let pin = config::pin(&locate(option)?);
+            pinned(pin.map_err(pinning)?)
+        }
+        Some(_) => Ok(reply(&load(option)?)?),
     }
 }
 
 /// The report of `fleet config pin`. `sync` also gives it when there are problems.
-pub fn pinned(Pinned { packages, checked }: Pinned) -> Result<Reply, Error> {
+pub fn pinned(pinned: Pinned) -> Result<Reply, Failure> {
+    let is_written = !pinned.packages.is_empty();
+    told(pinned).map_err(|e| after_pin(e, is_written))
+}
+
+/// Then the lock file is as it was, or it is the new one and may not survive a loss of power.
+pub fn pinning(error: Error) -> Failure {
+    let is_written = error.code == ErrorCode::NotDurable;
+    after_pin(error, is_written)
+}
+
+/// The lock file can be written already. Again, it gets only what is still to be done, unless
+/// that file itself may not last.
+pub fn after_pin(error: Error, is_written: bool) -> Failure {
+    match is_written {
+        true => Failure::resumable(error, Began::Yes),
+        false => error.into(),
+    }
+}
+
+fn told(Pinned { packages, checked }: Pinned) -> Result<Reply, Error> {
     let has_problems = checked.desired.is_none();
     if has_problems && packages.is_empty() {
         let mut reply = reply(&checked)?;
@@ -116,4 +140,20 @@ fn describe(report: &Report) -> String {
         let _ = writeln!(text, "{path}{line}: {code}: {}", problem.message);
     }
     text
+}
+
+#[cfg(test)]
+mod tests {
+    use fleet::failure::Action;
+
+    use super::*;
+
+    #[test]
+    fn a_lock_file_that_may_not_last_is_written() {
+        let action = |code| pinning(Error::new(code, "why")).action.unwrap();
+        let (began, can_repeat) = (Began::Yes, false);
+        assert_eq!(action(ErrorCode::NotDurable), Action { began, can_repeat });
+        let refused = ErrorCode::ContentMismatch;
+        assert_eq!(action(refused), Action::after(refused));
+    }
 }

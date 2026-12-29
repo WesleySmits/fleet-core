@@ -21,7 +21,8 @@ use std::time::{Duration, Instant};
 
 use fleet::computer::Computer;
 use fleet::contract::decode;
-use fleet::error::{Error, ErrorCode};
+use fleet::error::ErrorCode;
+use fleet::failure::Failure;
 use fleet::look::{PACE, Progress, Question, Seen};
 use fleet::measure::clock;
 use fleet::model::SourceState;
@@ -91,7 +92,7 @@ fn a_target_has_to_be_in_the_configuration() {
     let code = |args: &[&str]| {
         let out = world.fleet(&[args, &["--json"]].concat());
         assert!(!out.status.success());
-        decode::<Error>(&out.stdout).unwrap().code
+        decode::<Failure>(&out.stdout).unwrap().error.code
     };
     assert_eq!(code(&["computer", "--config", "/x"]), ErrorCode::Usage);
     assert_eq!(code(&["computer", "laptop"]), ErrorCode::Usage);
@@ -124,7 +125,7 @@ fn another_computer_answers_the_same_over_ssh_and_neither_stores_it() {
     fs::rename(two.ssh("proxy"), two.ssh("away")).unwrap();
     let out = two.fleet(&two.desk, &THERE);
     assert_eq!(out.status.code(), Some(5), "{out:?}");
-    let error: Error = decode(&out.stdout).unwrap();
+    let Failure { error, .. } = decode(&out.stdout).unwrap();
     assert_eq!(error.code, ErrorCode::NotReachable);
 }
 

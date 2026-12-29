@@ -178,7 +178,10 @@ pub fn carry_out(
     let run = &approval.run;
     let _lock = alone(store)?;
     if !matches!(store.read(&course_path(run)), Ok(None)) {
-        return settle_one(store, hands, run, clock).map_err(|e| untold(run, &e));
+        return settle_one(store, hands, run, clock).map_err(|e| match e.code {
+            ErrorCode::OutcomeUnknown => e,
+            _ => untold(run, &e),
+        });
     }
     let operation = report(store, run)?.operation;
     let unsettled = settle_open(store, hands, clock);
@@ -291,7 +294,7 @@ fn settle_one(
     let Some(mut course) = course else {
         let course = Course::withdrawn(&operation, clock());
         store.create(&course_path(run), &encode(&course)?)?;
-        return OperationReport::new(operation, Some(course));
+        return OperationReport::new(operation, Some(course)).map_err(|e| untold(run, &e));
     };
     let mut has_changed = course.ended_at_ms.is_none();
     for (index, task) in operation.body.steps.iter().enumerate() {
@@ -357,7 +360,7 @@ fn settle_one(
         let ended = course.ended_at_ms.unwrap_or_else(clock);
         end(store, &mut course, ended)?;
     }
-    OperationReport::new(operation, Some(course))
+    OperationReport::new(operation, Some(course)).map_err(|e| untold(run, &e))
 }
 
 /// Finds out how the last one ended, if it was stopped halfway. No step builds on

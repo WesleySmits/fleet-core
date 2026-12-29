@@ -6,6 +6,7 @@ use std::path::Path;
 
 use fleet::config::{Location, Pinned, pin};
 use fleet::error::{Error, ErrorCode, quoted};
+use fleet::failure::{Began, Failure};
 use fleet::model::{RunId, TakeOver};
 use fleet::store::{Lock, Store, state_root};
 use fleet::sync::{Computer, LOCK, News, Outcome, Skill, Synced, TakenOver, Wish, sync};
@@ -15,7 +16,7 @@ use super::{Lost, Reply, config, once, only, usage};
 
 /// `fleet sync`. It brings the lock file in line with the folders of the skills, and
 /// places what the configuration asks for without a question.
-pub fn run(mut args: lexopt::Parser, json: bool) -> Result<Reply, Error> {
+pub fn run(mut args: lexopt::Parser, json: bool) -> Result<Reply, Failure> {
     let (mut target, mut option, mut yes) = (None, None, None);
     let (mut only, mut review) = (BTreeSet::new(), false);
     let (mut take_over, mut is_dry_run) = (TakeOver::Nothing, false);
@@ -39,20 +40,20 @@ pub fn run(mut args: lexopt::Parser, json: bool) -> Result<Reply, Error> {
             Arg::Long("same") => take_over = TakeOver::Same,
             Arg::Long("dry-run") => is_dry_run = true,
             Arg::Long("config") => once(&mut option, "--config", args.value().map_err(usage)?)?,
-            other => return Err(usage(other.unexpected())),
+            other => return Err(usage(other.unexpected()).into()),
         }
     }
     if !only.is_empty() {
         if target.is_some() || is_dry_run || take_over != TakeOver::Nothing {
-            return Err(usage(
-                "--only cannot have --target, --dry-run, --same or --take-over",
-            ));
+            return Err(
+                usage("--only cannot have --target, --dry-run, --same or --take-over").into(),
+            );
         }
         let how = only::How::new(review, yes, json)?;
         return only::run(&config::locate(option)?, &only, &how);
     }
     if review || yes.is_some() {
-        return Err(usage("--review and --yes are only for 'fleet sync --only'"));
+        return Err(usage("--review and --yes are only for 'fleet sync --only'").into());
     }
     let wish = Wish {
         only: target.as_ref(),
@@ -87,17 +88,23 @@ pub fn place(
     location: &Location,
     wish: Wish<'_>,
     pin: impl FnOnce(&Location) -> Result<Pinned, Error>,
-) -> Result<Placed, Error> {
-    let pinned =
-        pin(location).map_err(|e| Error::new(e.code, format!("{e}; no skill was placed")))?;
+) -> Result<Placed, Failure> {
+    let pinned = pin(location).map_err(|e| {
+        let message = format!("{e}; no skill was placed");
+        config::pinning(Error::new(e.code, message))
+    })?;
     let Some(desired) = &pinned.checked.desired else {
         return Ok(Placed::Nothing(Box::new(pinned)));
     };
     let sources = pinned.checked.folder.to_string_lossy();
     let synced = sync(root, store, desired, &sources, wish, &started);
+    // An error means that no skill was placed. But what is pinned is changed.
     let mut synced = synced.map_err(|e| match pinned.packages[..] {
-        [] => e,
-        _ => Error::new(e.code, format!("{e}; before that, fleet.lock was updated")),
+        [] => e.into(),
+        _ => {
+            let message = format!("{e}; before that, fleet.lock was updated");
+            config::after_pin(Error::new(e.code, message), true)
+        }
     })?;
     synced.pinned = pinned.packages;
     Ok(Placed::Synced(synced))
@@ -156,7 +163,12 @@ pub enum Did {
     Undo,
 }
 
-pub fn reply(synced: &Synced, did: Did) -> Result<Reply, Error> {
+pub fn reply(synced: &Synced, did: Did) -> Result<Reply, Failure> {
+    // It was done, or there was nothing to do.
+    told(synced, did).map_err(|e| Failure::resumable(e, Began::Unknown))
+}
+
+fn told(synced: &Synced, did: Did) -> Result<Reply, Error> {
     let mut text = String::new();
     for package in &synced.pinned {
         let word = config::word(package.change);

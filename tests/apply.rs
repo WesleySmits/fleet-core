@@ -18,7 +18,8 @@ use std::process::{Command, Output, Stdio};
 use std::thread;
 
 use fleet::contract::{decode, encode};
-use fleet::error::{Error, ErrorCode};
+use fleet::error::ErrorCode;
+use fleet::failure::Failure;
 use fleet::inspect::{Now, RunReport};
 use fleet::measure::clock;
 use fleet::model::*;
@@ -252,7 +253,8 @@ fn without_a_person_at_a_terminal_nothing_is_approved() {
     let before = (world.state(), world.untouched());
     let run = plan.run.to_string();
     let check = |out: Output, how: &str| {
-        let error: Error = decode(&out.stdout).unwrap_or_else(|e| panic!("{how}: {e} {out:?}"));
+        let Failure { error, .. } =
+            decode(&out.stdout).unwrap_or_else(|e| panic!("{how}: {e} {out:?}"));
         assert_eq!(error.code, ErrorCode::ApprovalRequired, "{how}");
         assert_eq!(out.status.code(), Some(4), "{how}");
         assert_eq!((world.state(), world.untouched()), before, "{how}");
@@ -319,7 +321,7 @@ fn a_code_passes_on_the_yes_to_exactly_what_was_shown() {
         let plain = ["apply", "--target", "desk", "--select", PLAN[4], "--json"];
         world.fleet(&[&plain, more].concat())
     };
-    let error = |out: &Output| decode::<Error>(&out.stdout).unwrap();
+    let error = |out: &Output| decode::<Failure>(&out.stdout).unwrap().error;
     let nothing = world.untouched();
 
     let first = ask(&[]);

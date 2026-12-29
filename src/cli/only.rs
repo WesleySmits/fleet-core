@@ -8,6 +8,7 @@ use std::thread;
 
 use fleet::config::{Change, Location};
 use fleet::error::{Error, ErrorCode, printable, quoted};
+use fleet::failure::Failure;
 use fleet::inventory::{Entry, State};
 use fleet::model::{Digest, TargetId};
 use fleet::placed::Placed;
@@ -59,11 +60,11 @@ impl How {
 /// `fleet sync --only`. It places what the configuration says for these, and nothing else.
 /// The whole of a configuration is the permission for a whole sync. For a part of it,
 /// somebody has to see which part that is, so this asks.
-pub fn run(location: &Location, goals: &BTreeSet<Goal>, how: &How) -> Result<Reply, Error> {
+pub fn run(location: &Location, goals: &BTreeSet<Goal>, how: &How) -> Result<Reply, Failure> {
     let root = state_root(|name| var_os(name))?;
     let (chosen, mut review) = look(&root, location, goals)?;
     if chosen.pinned.checked.desired.is_none() {
-        return config::reply(&chosen.pinned.checked);
+        return Ok(config::reply(&chosen.pinned.checked)?);
     }
     let paired = installations(&root, &chosen, &review)?;
     let text = list(&root, &chosen, &review, &paired)?;
@@ -74,7 +75,7 @@ pub fn run(location: &Location, goals: &BTreeSet<Goal>, how: &How) -> Result<Rep
                 review.question = Some(text.shown().to_owned());
                 review.approval_code = Some(text.yes(WHAT).to_string());
             }
-            return Reply::new(&review, String::new());
+            return Ok(Reply::new(&review, String::new())?);
         }
         How::Do(None) if !has_changes => {
             let text = format!("{}Nothing was changed.\n", text.shown());
@@ -97,7 +98,7 @@ pub fn run(location: &Location, goals: &BTreeSet<Goal>, how: &How) -> Result<Rep
     if !is_same {
         let message = "something in the list changed after it was shown, so nothing was changed. \
                        Look again";
-        return Err(Error::new(ErrorCode::NotApproved, message));
+        return Err(Error::new(ErrorCode::NotApproved, message).into());
     }
     let goals = review.goals();
     let wish = Wish {

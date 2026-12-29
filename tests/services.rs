@@ -24,7 +24,8 @@ use std::process::{Command, Output};
 use std::time::{Duration, Instant};
 
 use fleet::contract::{decode, encode};
-use fleet::error::{Error, ErrorCode};
+use fleet::error::ErrorCode;
+use fleet::failure::{Action, Began, Failure};
 use fleet::measure::clock;
 use fleet::model::*;
 use fleet::services::{ContainerState, Containers, Services};
@@ -139,7 +140,7 @@ fn report(out: &Output) -> OperationReport {
 }
 
 fn error(out: &Output) -> ErrorCode {
-    decode::<Error>(&out.stdout).unwrap().code
+    decode::<Failure>(&out.stdout).unwrap().error.code
 }
 
 #[test]
@@ -538,7 +539,9 @@ fn a_lost_answer_is_unknown_and_can_be_asked_for_later() {
         (ErrorCode::OutcomeUnknown, Some(6)),
         "{out:?}"
     );
-    let error: Error = decode(&out.stdout).unwrap();
+    let Failure { error, action } = decode(&out.stdout).unwrap();
+    let (began, can_repeat) = (Began::Unknown, false);
+    assert_eq!(action, Some(Action { began, can_repeat }));
     let text = error.to_string();
     let run = text.split("fleet reconcile ").nth(1).unwrap();
     let run = run.split('\'').next().unwrap();
@@ -755,8 +758,10 @@ fn a_pairing_taken_back_during_the_last_look_stops_the_step() {
     assert!(two.pairing().is_none(), "{out:?}");
     assert_eq!(docker.stops(), 0, "{out:?}");
     // And who may not ask any more gets no report either.
-    let error: Error = decode(&out.stdout).unwrap();
+    let Failure { error, action } = decode(&out.stdout).unwrap();
     assert_eq!(error.code, ErrorCode::NotPaired, "{out:?}");
+    let (began, can_repeat) = (Began::No, true);
+    assert_eq!(action, Some(Action { began, can_repeat }));
 }
 
 #[test]

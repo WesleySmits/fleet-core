@@ -1,7 +1,8 @@
 {
   "schema": "fleet.error",
-  "version": {"major": 1, "minor": 1},
+  "version": {"major": 1, "minor": 2},
   "data": {
+    "action": {"began": "no", "can_repeat": true},
     "code": "usage",
     "message": "for people"
   }
