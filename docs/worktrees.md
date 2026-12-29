@@ -134,6 +134,8 @@ The time of a file is when its contents or its settings changed. So a file that 
 
 On a Mac Fleet asks `ps` and `lsof`, and on Linux it reads `/proc`. It keeps only how many programs work in each worktree: not their names, and not what they were started with.
 
+The answer of `lsof` can be of any size, because one program that watches many projects has each file of them open. Fleet reads it while it comes and keeps almost nothing of it. If it takes more than 20 seconds, stops in the middle of a line, ends with an error or holds something that Fleet does not know, nothing of it counts, and all worktrees are `activity-unknown`.
+
 On Linux a program can see a folder at another path, such as in a container or after `mount --bind`. Fleet translates the paths of your own programs back to those that you have. Sometimes that cannot be done, such as after `umount --lazy`, or for a program with mounts of its own that also cannot leave a folder (`chroot`). If such a program uses something on a disk with ext4, it counts as one that does not show what it uses.
 
 **Your own programs.** If one of them does not show what it uses, it can be in any worktree. Then all of them stay, as `activity-unknown`. On Linux this is so for each program that guards its memory, such as an `ssh-agent` that you started in a shell. Only what belongs to the login itself does not count, because it works in no project: your `systemd` with its helper `(sd-pam)`, the `sshd` of your connection, and the `ssh-agent` and `gpg-agent` that Ubuntu itself starts for you. If you made one of those work in a worktree, Fleet does not see that. A program counts as yours if it has your rights, whoever started it.

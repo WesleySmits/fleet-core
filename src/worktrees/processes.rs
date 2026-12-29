@@ -29,19 +29,19 @@ struct Folders<'a> {
     seen: Seen,
 }
 
-impl Folders<'_> {
-    fn add<'p>(&mut self, paths: impl Iterator<Item = &'p Path>) {
+impl<'a> Folders<'a> {
+    /// The folders that this path is in. One of these can be in another one.
+    fn around(&self, path: &Path) -> impl Iterator<Item = &'a PathBuf> {
+        let folders = self.folders;
+        let all = short(path).ancestors();
+        all.filter_map(move |path| folders.get(path))
+    }
+
+    /// One program, with all folders that it works in.
+    fn add(&mut self, inside: BTreeSet<&PathBuf>) {
         self.seen.count += 1;
-        let around = |path: &Path| {
-            // One of these can be in another one.
-            let all = short(path)
-                .ancestors()
-                .filter_map(|path| self.folders.get(path));
-            all.cloned().collect::<Vec<_>>()
-        };
-        let inside: BTreeSet<_> = paths.flat_map(around).collect();
         for folder in inside {
-            *self.seen.inside.entry(folder).or_default() += 1;
+            *self.seen.inside.entry(folder.clone()).or_default() += 1;
         }
     }
 
@@ -86,6 +86,7 @@ pub fn read(folders: &BTreeSet<PathBuf>, stop: &AtomicBool) -> Result<Seen, Erro
 #[cfg(target_os = "macos")]
 mod system {
     use std::ffi::OsString;
+    use std::mem;
     use std::os::unix::ffi::OsStringExt as _;
     use std::sync::atomic::Ordering;
     use std::time::Duration;
@@ -96,28 +97,25 @@ mod system {
     const LSOF: &str = "/usr/sbin/lsof";
     const PS: &str = "/bin/ps";
     const LIMIT: Duration = Duration::from_secs(20);
-    const MOST: usize = 16 * 1024 * 1024;
+    /// The most of one line of `lsof` that is kept until its end comes. A path has at most
+    /// 1024 bytes, and each of them takes at most four.
+    const LINE: usize = 64 * 1024;
 
     pub fn read(all: &mut Folders<'_>, stop: &AtomicBool) -> Result<(), Error> {
-        let ask = |tool: Tool| {
-            let told = tool.limit(LIMIT).most(MOST).run_while(&mut || match stop
-                .load(Ordering::Relaxed)
-            {
-                true => Err(Error::new(ErrorCode::Internal, "nobody waits for it")),
-                false => Ok(()),
-            });
-            told?.success()
-        };
         let user = rustix::process::geteuid();
         let running = || {
-            let list = ask(Tool::new(PS).args(["-A", "-o", "pid=,uid=,stat="]))?;
-            Ok::<_, Error>(own(&list, user.as_raw()))
+            let list = Tool::new(PS).args(["-A", "-o", "pid=,uid=,stat="]);
+            let list = list
+                .limit(LIMIT)
+                .run_while(&mut || go_on(stop))?
+                .success()?;
+            own(&list, user.as_raw())
         };
         let before = running()?;
         // No names of computers or ports, no warnings, and for each open file only its
         // name.
-        let told = ask(Tool::new(LSOF).args(["-n", "-P", "-w", "-F", "pn"]))?;
-        let seen = parse(&told, all);
+        let tool = Tool::new(LSOF).args(["-n", "-P", "-w", "-F", "pn"]);
+        let seen = listen(tool.limit(LIMIT), all, stop)?;
         // `lsof` leaves out what it cannot read. What was there all the time has to be
         // in its answer.
         let after = running()?;
@@ -129,41 +127,116 @@ mod system {
     }
 
     /// The numbers of the programs that have the rights of this user. One that ended and
-    /// that nobody asked about yet (`Z`) uses nothing any more.
-    pub fn own(list: &[u8], user: u32) -> BTreeSet<u32> {
+    /// that nobody asked about yet (`Z`) uses nothing any more. A line that cannot be read
+    /// could be a program of this user, so that is an error.
+    pub fn own(list: &[u8], user: u32) -> Result<BTreeSet<u32>, Error> {
         let list = String::from_utf8_lossy(list);
-        let own = list.lines().filter_map(|line| {
+        let mut own = BTreeSet::new();
+        for line in list.lines() {
             let mut parts = line.split_whitespace();
-            let (id, owner) = (parts.next()?.parse().ok()?, parts.next()?);
-            let has_ended = parts.next()?.starts_with('Z');
-            (owner.parse() == Ok(user) && !has_ended).then_some(id)
-        });
-        own.collect()
-    }
-
-    /// Each line begins with a letter that says what it is. A program begins with `p`.
-    /// Gives the numbers of all programs.
-    pub fn parse(output: &[u8], all: &mut Folders<'_>) -> BTreeSet<u32> {
-        let mut seen = BTreeSet::new();
-        let mut paths: Vec<PathBuf> = Vec::new();
-        for line in output.split(|b| *b == b'\n') {
-            match line {
-                [b'p', id @ ..] => {
-                    if !seen.is_empty() {
-                        all.add(paths.iter().map(PathBuf::as_path));
-                        paths.clear();
-                    }
-                    let id = std::str::from_utf8(id).ok().and_then(|id| id.parse().ok());
-                    seen.insert(id.unwrap_or(0));
-                }
-                [b'n', path @ ..] if path.starts_with(b"/") => paths.push(plain(path).into()),
-                _ => {}
+            let mut read = || Some((parts.next()?.parse().ok()?, parts.next()?, parts.next()?));
+            let (id, owner, state) = read().ok_or_else(|| odd(PS, "a line that is no program"))?;
+            let owner = owner
+                .parse::<u32>()
+                .map_err(|_| odd(PS, "an invalid user ID"))?;
+            if owner == user && !state.starts_with('Z') {
+                own.insert(id);
             }
         }
-        if !seen.is_empty() {
-            all.add(paths.iter().map(PathBuf::as_path));
+        Ok(own)
+    }
+
+    fn go_on(stop: &AtomicBool) -> Result<(), Error> {
+        match stop.load(Ordering::Relaxed) {
+            true => Err(Error::new(ErrorCode::Internal, "nobody waits for it")),
+            false => Ok(()),
         }
-        seen
+    }
+
+    fn odd(program: &str, what: &str) -> Error {
+        Error::new(ErrorCode::InvalidMessage, format!("{program} gave {what}"))
+    }
+
+    /// Reads the whole answer while it comes, because it can be of any size: a program
+    /// that watches many projects has each file of them open. Gives the numbers of all
+    /// programs. After an error, what is in `all` is only a part.
+    pub fn listen(
+        tool: Tool,
+        all: &mut Folders<'_>,
+        stop: &AtomicBool,
+    ) -> Result<BTreeSet<u32>, Error> {
+        let mut answer = Answer::new(all);
+        let tool = tool.most(LINE);
+        let told = tool.run_using(&mut || go_on(stop), &mut |output| answer.take(output))?;
+        match told.success()?.is_empty() {
+            true => Ok(answer.finish()),
+            false => Err(odd(LSOF, "only a part of its last line")),
+        }
+    }
+
+    /// What `lsof` said until now. Of the open files it keeps only in which of the folders
+    /// they are.
+    struct Answer<'a, 'f> {
+        all: &'a mut Folders<'f>,
+        seen: BTreeSet<u32>,
+        /// Those of the last program.
+        inside: BTreeSet<&'f PathBuf>,
+    }
+
+    impl<'a, 'f> Answer<'a, 'f> {
+        fn new(all: &'a mut Folders<'f>) -> Self {
+            Self {
+                all,
+                seen: BTreeSet::new(),
+                inside: BTreeSet::new(),
+            }
+        }
+
+        /// Uses up all whole lines.
+        fn take(&mut self, output: &mut Vec<u8>) -> Result<(), Error> {
+            let Some(last) = output.iter().rposition(|b| *b == b'\n') else {
+                return Ok(());
+            };
+            for line in output[..last].split(|b| *b == b'\n') {
+                self.line(line)?;
+            }
+            output.drain(..=last);
+            Ok(())
+        }
+
+        /// Each line begins with a letter that says what it is. A program begins with `p`,
+        /// and each of its files with `f`.
+        fn line(&mut self, line: &[u8]) -> Result<(), Error> {
+            match line {
+                [b'p', id @ ..] => {
+                    let id = std::str::from_utf8(id).ok().and_then(|id| id.parse().ok());
+                    let id = id.ok_or_else(|| odd(LSOF, "a program without a number"))?;
+                    self.end_program();
+                    self.seen.insert(id);
+                }
+                [b'f' | b'n', ..] if self.seen.is_empty() => {
+                    return Err(odd(LSOF, "a file of no program"));
+                }
+                [b'n', path @ ..] if path.starts_with(b"/") => {
+                    let path = PathBuf::from(plain(path));
+                    self.inside.extend(self.all.around(&path));
+                }
+                [b'f' | b'n', ..] => {}
+                _ => return Err(odd(LSOF, "a line that Fleet does not know")),
+            }
+            Ok(())
+        }
+
+        fn end_program(&mut self) {
+            if !self.seen.is_empty() {
+                self.all.add(mem::take(&mut self.inside));
+            }
+        }
+
+        fn finish(mut self) -> BTreeSet<u32> {
+            self.end_program();
+            self.seen
+        }
     }
 
     /// In the plain language that a tool gets, everything that is not ASCII is written
@@ -254,7 +327,7 @@ mod system {
                     return Err(Error::new(ErrorCode::Internal, "nobody waits for it"));
                 }
                 match program(&folder) {
-                    Ok(paths) => all.add(paths.iter().map(PathBuf::as_path)),
+                    Ok(paths) => all.add(paths.iter().flat_map(|path| all.around(path)).collect()),
                     Err(_) => match fs::read_to_string(folder.join("status")) {
                         Err(e) if is_gone(&e) => {}
                         Ok(status) if has_ended(&status) => {}
@@ -430,7 +503,10 @@ mod tests {
             folders: &folders,
             seen: Seen::default(),
         };
-        let mut add = |paths: &[&str]| all.add(paths.iter().map(Path::new));
+        let mut add = |paths: &[&str]| {
+            let inside = paths.iter().flat_map(|path| all.around(Path::new(path)));
+            all.add(inside.collect());
+        };
         add(&["/a/one", "/a/one/x", "/"]);
         add(&["/a/one/in/deep/er"]);
         add(&["/a/ones", "/a", "/b/a/two"]);
@@ -574,22 +650,89 @@ mod tests {
     #[cfg(target_os = "macos")]
     fn programs_that_ended_or_have_the_rights_of_another_user_are_not_missed() {
         let list = b"    1     0 Ss\n  20   501 S+\n  21   501 Z\n  22  5010 S\n  23   501 R\n";
-        assert_eq!(system::own(list, 501), BTreeSet::from([20, 23]));
+        assert_eq!(system::own(list, 501).unwrap(), BTreeSet::from([20, 23]));
+        for part in ["20 501 S+\n21 50", "20 501 S+\n\n", "x 501 S\n", "20 x S\n"] {
+            let error = system::own(part.as_bytes(), 501).unwrap_err();
+            assert_eq!(error.code, ErrorCode::InvalidMessage, "{part:?}");
+        }
+    }
+
+    /// Runs this script in place of `lsof`.
+    #[cfg(target_os = "macos")]
+    fn listen(folders: &[&str], script: &str) -> Result<(BTreeSet<u32>, Seen), Error> {
+        let folders = folders.iter().map(PathBuf::from).collect();
+        let mut all = Folders {
+            folders: &folders,
+            seen: Seen::default(),
+        };
+        let tool = crate::tool::Tool::new("/bin/sh").args(["-c", script]);
+        let tool = tool.limit(std::time::Duration::from_secs(60));
+        let ids = system::listen(tool, &mut all, &AtomicBool::new(false))?;
+        Ok((ids, all.seen))
     }
 
     #[test]
     #[cfg(target_os = "macos")]
     fn the_answer_of_lsof_is_read_with_odd_names() {
-        let folders = ["/a/é x", "/a/b\nc\\"].map(PathBuf::from).into();
-        let mut all = Folders {
-            folders: &folders,
-            seen: Seen::default(),
-        };
-        let text = b"p1\nfcwd\nn/a/\\xc3\\xa9 x\nftxt\nn/bin/sh\nf3\nn->0x12\n\
-            p23\nfcwd\nn/a/b\\nc\\\\/d\np4\nfcwd\nn/\n";
-        assert_eq!(system::parse(text, &mut all), BTreeSet::from([1, 4, 23]));
-        assert_eq!(all.seen.count, 3);
-        let inside: Vec<_> = all.seen.inside.into_iter().collect();
+        let script = r"cat <<'END'
+p1
+fcwd
+n/a/\xc3\xa9 x
+ftxt
+n/bin/sh
+f3
+n->0x12
+p23
+fcwd
+n/a/b\nc\\/d
+p4
+fcwd
+n/
+END";
+        let (ids, seen) = listen(&["/a/é x", "/a/b\nc\\"], script).unwrap();
+        assert_eq!(ids, BTreeSet::from([1, 4, 23]));
+        assert_eq!(seen.count, 3);
+        let inside: Vec<_> = seen.inside.into_iter().collect();
         assert_eq!(inside, [("/a/b\nc\\".into(), 1), ("/a/é x".into(), 1)]);
+    }
+
+    /// One program that watches many projects can have so many files open.
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn an_answer_of_more_than_16_mib_is_read_to_its_end() {
+        let script = r#"
+            echo p1; echo fcwd; echo n/work/first
+            awk 'BEGIN { for (i = 0; i < 200000; i++)
+                printf "f%d\nn/work/many/%0100d\n", i, i }'
+            echo p2; echo fcwd; echo n/work/last/in"#;
+        let folders = ["/work/first", "/work/many", "/work/last", "/work/none"];
+        let (ids, seen) = listen(&folders, script).unwrap();
+        assert_eq!((ids, seen.count), (BTreeSet::from([1, 2]), 2));
+        let inside: Vec<_> = seen.inside.into_iter().collect();
+        let once = |name: &str| (PathBuf::from(name), 1);
+        assert_eq!(
+            inside,
+            ["/work/first", "/work/last", "/work/many"].map(once)
+        );
+    }
+
+    /// What is missing could be the program that works in a worktree.
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn a_part_of_an_answer_or_an_odd_one_is_an_error() {
+        use ErrorCode::{Internal, InvalidMessage, MessageTooLarge};
+        for (script, code) in [
+            (r"printf 'p1\nfcwd\nn/a\n'; exit 1", Internal),
+            (r"printf 'p1\nfcwd\nn/a\n'; kill -9 $$", Internal),
+            (r"printf 'p1\nfcwd\nn/a'", InvalidMessage),
+            (r"printf 'fcwd\nn/a\n'", InvalidMessage),
+            (r"printf 'px\nfcwd\nn/a\n'", InvalidMessage),
+            (r"printf 'p1\nfcwd\n\nn/a\n'", InvalidMessage),
+            (r"printf 'p1\nfcwd\nn/a\noops\n'", InvalidMessage),
+            (r"printf 'p1\nfcwd\nn/'; yes | tr -d '\n'", MessageTooLarge),
+        ] {
+            let error = listen(&["/a"], script).map(|(ids, _)| ids).unwrap_err();
+            assert_eq!(error.code, code, "{script}: {error}");
+        }
     }
 }
