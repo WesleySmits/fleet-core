@@ -353,9 +353,11 @@ fn write(home: &Path, bodies: &[String]) -> Result<(), Error> {
     for (path, body) in scheduler::places(home).iter().zip(bodies) {
         let failed = |e: io::Error| {
             let message = format!("cannot write {}: {e}", path.display());
+            let own = e.get_ref().and_then(|e| e.downcast_ref::<Error>());
             let code = match e.kind() {
                 ErrorKind::AlreadyExists => ErrorCode::NotManaged,
-                _ => ErrorCode::Internal,
+                // Why it could not be looked at once more.
+                _ => own.map_or(ErrorCode::Internal, |e| e.code),
             };
             Error::new(code, message)
         };

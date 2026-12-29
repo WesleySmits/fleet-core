@@ -13,7 +13,8 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use fleet::contract::decode;
-use fleet::error::{Error, ErrorCode};
+use fleet::error::ErrorCode;
+use fleet::failure::Failure;
 use fleet::inspect::RunReport;
 use fleet::measure::clock;
 use fleet::model::*;
@@ -202,7 +203,7 @@ impl Terminal {
 
 /// The code in the message of a command that needs a yes and had nobody to ask.
 pub fn code_in(out: &Output) -> String {
-    let error: Error = decode(&out.stdout).unwrap_or_else(|e| panic!("{e}: {out:?}"));
+    let Failure { error, .. } = decode(&out.stdout).unwrap_or_else(|e| panic!("{e}: {out:?}"));
     let message = error.to_string();
     let (_, rest) = message.split_once("'--yes ").expect("a code");
     rest.split_once('\'').unwrap().0.to_owned()
@@ -245,7 +246,8 @@ impl Done {
     }
 
     pub fn error(&self) -> ErrorCode {
-        let error: Error = decode(&self.stdout).unwrap_or_else(|e| panic!("{e}: {self:?}"));
+        let Failure { error, .. } =
+            decode(&self.stdout).unwrap_or_else(|e| panic!("{e}: {self:?}"));
         assert_eq!(self.exit, Some(i32::from(error.code.exit_code())));
         error.code
     }

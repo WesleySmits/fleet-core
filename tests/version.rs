@@ -1,7 +1,8 @@
 use std::process::{Command, Output};
 
 use fleet::contract::decode;
-use fleet::error::{Error, ErrorCode};
+use fleet::error::ErrorCode;
+use fleet::failure::Failure;
 use fleet::version::ProgramVersion;
 
 /// Runs the real program with an empty environment, so nothing it needs can
@@ -60,7 +61,10 @@ fn wrong_input_is_a_usage_error_in_text_and_in_json() {
         let out = fleet(&[args, &["--json"]].concat());
         assert_eq!(out.status.code(), Some(2), "{args:?}");
         assert!(out.stderr.is_empty());
-        assert_eq!(decode::<Error>(&out.stdout).unwrap().code, ErrorCode::Usage);
+        assert_eq!(
+            decode::<Failure>(&out.stdout).unwrap().error.code,
+            ErrorCode::Usage
+        );
     }
 }
 
@@ -117,7 +121,10 @@ fn a_huge_wrong_argument_still_gives_a_document() {
     let out = fleet(&["\u{1b}".repeat(100_000).as_str(), "--json"]);
     assert_eq!(out.status.code(), Some(2));
     assert!(out.stdout.len() < 10_000 && out.stderr.len() < 10_000);
-    assert_eq!(decode::<Error>(&out.stdout).unwrap().code, ErrorCode::Usage);
+    assert_eq!(
+        decode::<Failure>(&out.stdout).unwrap().error.code,
+        ErrorCode::Usage
+    );
 }
 
 #[test]

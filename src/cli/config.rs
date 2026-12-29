@@ -6,13 +6,14 @@ use fleet::config::{
     self, Change, Checked, ChosenBy, File, Location, PinReport, Pinned, PinnedPackage, Report,
 };
 use fleet::error::{Error, ErrorCode, printable};
+use fleet::failure::{Began, Failure};
 use lexopt::Arg;
 
 use super::{Reply, once, usage};
 
 /// `fleet config check` and `fleet config pin`. The exit code tells whether the
 /// files can be used.
-pub fn run(mut args: lexopt::Parser) -> Result<Reply, Error> {
+pub fn run(mut args: lexopt::Parser) -> Result<Reply, Failure> {
     let mut command = None;
     let mut option = None;
     while let Some(arg) = args.next().map_err(usage)? {
@@ -21,18 +22,31 @@ pub fn run(mut args: lexopt::Parser) -> Result<Reply, Error> {
             Arg::Value(value) if command.is_none() && (value == "check" || value == "pin") => {
                 command = Some(value);
             }
-            other => return Err(usage(other.unexpected())),
+            other => return Err(usage(other.unexpected()).into()),
         }
     }
     match command {
-        None => Err(usage("expected 'fleet config check' or 'fleet config pin'")),
+        None => Err(usage("expected 'fleet config check' or 'fleet config pin'").into()),
         Some(command) if command == "pin" => pinned(config::pin(&locate(option)?)?),
-        Some(_) => reply(&load(option)?),
+        Some(_) => Ok(reply(&load(option)?)?),
     }
 }
 
 /// The report of `fleet config pin`. `sync` also gives it when there are problems.
-pub fn pinned(Pinned { packages, checked }: Pinned) -> Result<Reply, Error> {
+pub fn pinned(pinned: Pinned) -> Result<Reply, Failure> {
+    let is_written = !pinned.packages.is_empty();
+    told(pinned).map_err(|e| after_pin(e, is_written))
+}
+
+/// The lock file can be written already. Again, it gets only what is still to be done.
+pub fn after_pin(error: Error, is_written: bool) -> Failure {
+    match is_written {
+        true => Failure::resumable(error, Began::Yes),
+        false => error.into(),
+    }
+}
+
+fn told(Pinned { packages, checked }: Pinned) -> Result<Reply, Error> {
     let has_problems = checked.desired.is_none();
     if has_problems && packages.is_empty() {
         let mut reply = reply(&checked)?;

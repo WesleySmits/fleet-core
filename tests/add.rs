@@ -26,6 +26,7 @@ use std::thread;
 use fleet::add::{Added, Step};
 use fleet::contract::{decode, encode};
 use fleet::error::{Error, ErrorCode, quoted};
+use fleet::failure::Failure;
 use fleet::model::*;
 use fleet::version::platform;
 use route::*;
@@ -171,7 +172,7 @@ fn added(out: &Output) -> Added {
 }
 
 fn failed(out: &Output) -> Error {
-    let error: Error = decode(&out.stdout).unwrap_or_else(|e| panic!("{e}: {out:?}"));
+    let Failure { error, .. } = decode(&out.stdout).unwrap_or_else(|e| panic!("{e}: {out:?}"));
     let exit = i32::from(error.code.exit_code());
     assert_eq!(out.status.code(), Some(exit), "{out:?}");
     error

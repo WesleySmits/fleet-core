@@ -30,6 +30,7 @@ use std::process::Command;
 
 use fleet::contract::{decode, encode};
 use fleet::error::{Error, ErrorCode};
+use fleet::failure::Failure;
 use fleet::hands::System;
 use fleet::measure::clock;
 use fleet::model::*;
@@ -1106,7 +1107,7 @@ fn a_paired_computer_needs_a_permission_for_each_of_both() {
     ] {
         assert!(all.contains(without), "{all}");
         fs::write(&pairing, all.replace(without, "")).unwrap();
-        let error: Error = decode(&there(args).stdout).unwrap();
+        let Failure { error, .. } = decode(&there(args).stdout).unwrap();
         assert_eq!(error.code, ErrorCode::NotPermitted, "{error}");
         assert!(!side.join("new").exists());
     }
@@ -1166,7 +1167,7 @@ impl Job {
         let result = match carry_out(Path::new(&root), &home, &wish) {
             Ok(Answered::Report(report)) => encode(&report),
             Ok(Answered::Proposal(proposal)) => encode(&proposal),
-            Err(e) => encode(&e),
+            Err(e) => encode(&Failure::from(e)),
         };
         fs::write(result_of(Path::new(&root)), result.unwrap()).unwrap();
         std::process::exit(0);

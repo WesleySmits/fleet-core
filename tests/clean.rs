@@ -35,6 +35,7 @@ use std::process::{Command, Output};
 use fleet::contract::decode;
 use fleet::disk::Category;
 use fleet::error::ErrorCode;
+use fleet::failure::Failure;
 use fleet::model::{
     Identity, InstanceId, OperationReport, Outcome, Proposal, Recovery, StepState, Task,
 };
@@ -997,7 +998,7 @@ fn a_yes_that_is_passed_on_is_for_what_was_there_then() {
     age(&there);
     let all = kept(&home, &[]);
     let late = ask(&["--yes", &yes]);
-    let error: fleet::error::Error = decode(&late.stdout).unwrap();
+    let Failure { error, .. } = decode(&late.stdout).unwrap();
     assert_eq!(error.code, ErrorCode::NotApproved);
     assert_eq!(kept(&home, &[]), all);
 
@@ -1013,7 +1014,7 @@ fn a_yes_that_is_passed_on_is_for_what_was_there_then() {
         change();
         age(&there);
         let out = ask(&["--yes", &yes]);
-        let error: fleet::error::Error = decode(&out.stdout).unwrap();
+        let Failure { error, .. } = decode(&out.stdout).unwrap();
         assert_eq!(error.code, ErrorCode::NotApproved);
         assert!(there.exists());
         yes = code_in(&out);
@@ -1062,7 +1063,7 @@ fn a_review_of_a_folder_deletes_nothing_and_a_yes_is_for_what_it_showed() {
     write(&there.join("debug/deps/new"), 10);
     age(&there);
     let late = ask(&there, &["--yes", &yes]);
-    let error: fleet::error::Error = decode(&late.stdout).unwrap();
+    let Failure { error, .. } = decode(&late.stdout).unwrap();
     assert_eq!(error.code, ErrorCode::NotApproved);
     assert!(there.exists());
     let (_, yes) = reviewed(&ask(&there, &["--review"]));

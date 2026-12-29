@@ -4,6 +4,7 @@ use std::fmt::Write as _;
 
 use fleet::config::Checked;
 use fleet::error::{Error, printable};
+use fleet::failure::Failure;
 use fleet::look::{Question, Seen, mixed_up};
 use fleet::model::{
     Attention, ByProject, CheckoutId, CheckoutTasks, Listing, Part, Preference, Project,
@@ -21,7 +22,7 @@ use super::{Reply, config, prefer, usage};
 /// `fleet projects` only shows what is stored. With `--refresh` it looks first. The
 /// exit code is 1 if a source as a whole could not be read. With a verb it changes
 /// what a person wants of a project.
-pub fn run(mut args: lexopt::Parser, json: bool) -> Result<Reply, Error> {
+pub fn run(mut args: lexopt::Parser, json: bool) -> Result<Reply, Failure> {
     let (mut place, mut refresh, mut all) = (Place::default(), false, false);
     let mut words = Vec::new();
     while let Some(arg) = args.next().map_err(usage)? {
@@ -31,12 +32,12 @@ pub fn run(mut args: lexopt::Parser, json: bool) -> Result<Reply, Error> {
             Arg::Long("target") => place.target(&mut args)?,
             Arg::Long("config") => place.config(&mut args)?,
             Arg::Value(word) => words.push(word.string().map_err(usage)?),
-            other => return Err(usage(other.unexpected())),
+            other => return Err(usage(other.unexpected()).into()),
         }
     }
     if let Some((verb, rest)) = words.split_first() {
         if refresh || all {
-            return Err(usage("--refresh and --all are only for showing the list"));
+            return Err(usage("--refresh and --all are only for showing the list").into());
         }
         return prefer::run(place, verb, rest, json);
     }
@@ -44,7 +45,7 @@ pub fn run(mut args: lexopt::Parser, json: bool) -> Result<Reply, Error> {
     if refresh && !place.has_target() {
         own = match configured()? {
             Ok(folders) => folders,
-            Err(checked) => return config::reply(&checked),
+            Err(checked) => return Ok(config::reply(&checked)?),
         };
     }
     let question = |target: Option<&fleet::model::DesiredTarget>| Question::Projects {
@@ -56,7 +57,7 @@ pub fn run(mut args: lexopt::Parser, json: bool) -> Result<Reply, Error> {
     };
     place.find(|root, spot, title| {
         let Seen::Projects(seen) = look(root, &spot, question, json)? else {
-            return Err(mixed_up());
+            return Err(mixed_up().into());
         };
         let shown = Shown::new(seen, stored(root, spot.other()));
         let mut reply = Reply::new(&shown, title.to_owned() + &text(&shown, all))?;

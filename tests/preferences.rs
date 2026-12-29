@@ -25,7 +25,8 @@ use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use fleet::contract::{decode, encode};
-use fleet::error::{Error, ErrorCode};
+use fleet::error::ErrorCode;
+use fleet::failure::Failure;
 use fleet::model::{
     Attention, ByProject, CheckoutId, CheckoutTasks, Edit, Listing, Preferences, Problems,
     ProjectId, ProjectState, Source, Tasks,
@@ -94,7 +95,7 @@ fn text(world: &World, args: &[&str]) -> String {
 fn refused(world: &World, args: &[&str]) -> (ErrorCode, String) {
     let before = world.store().read(FILE).unwrap();
     let out = world.fleet(&[&["projects"], args, &["--json"]].concat());
-    let error: Error = decode(&out.stdout).unwrap();
+    let Failure { error, .. } = decode(&out.stdout).unwrap();
     assert_eq!(out.status.code(), Some(error.code.exit_code().into()));
     assert_eq!(world.store().read(FILE).unwrap(), before, "{args:?}");
     (error.code, error.to_string())

@@ -39,6 +39,7 @@ use fleet::apply::{Applied, apply, granted};
 use fleet::config::Change;
 use fleet::contract::decode;
 use fleet::error::{Error, ErrorCode};
+use fleet::failure::{Action, Began, Failure};
 use fleet::measure::clock;
 use fleet::model::*;
 use fleet::plan::{self, Answer};
@@ -472,7 +473,7 @@ fn a_skill_goes_when_it_is_asked_and_comes_back() {
 
     // As long as somebody wants it, the next sync would place it again.
     let (text, out) = world.both(&["remove", "example/other"]);
-    let error: Error = decode(&out.stdout).unwrap();
+    let Failure { error, .. } = decode(&out.stdout).unwrap();
     assert_eq!(
         (error.code, out.status.code()),
         (ErrorCode::StillRequired, Some(5))
@@ -847,6 +848,22 @@ fn a_skill_that_is_added_or_edited_needs_no_other_command() {
     ];
     assert_eq!(pinned.collect::<Vec<_>>(), expected);
     assert_eq!(versions(&world), [Some("2".into()), Some("1".into())]);
+
+    // An error after the lock file was written is not one where nothing happened.
+    write("other", "2");
+    let action = || {
+        let out = fleet(&["--target", "nobody", "--json"]);
+        let Failure { error, action } = decode(&out.stdout).unwrap();
+        assert_eq!(error.code, ErrorCode::InvalidValue);
+        action.unwrap()
+    };
+    let was = lock();
+    let (began, can_repeat) = (Began::Yes, true);
+    assert_eq!(action(), Action { began, can_repeat });
+    assert_ne!(lock(), was);
+    assert_eq!(action(), Action::after(ErrorCode::InvalidValue));
+    write("other", "1");
+    fleet(&[]);
 
     let before = snapshot(&world.path("mine"));
     let text = stdout(&fleet(&[]));
@@ -1579,7 +1596,7 @@ fn instructions_are_not_removed_like_a_skill() {
         let now = || (world.store().runs().unwrap(), world.untouched());
         let was = now();
         let (text, out) = world.both(&[&["remove", "alice/instructions"], more].concat());
-        let error: Error = decode(&out.stdout).unwrap();
+        let Failure { error, .. } = decode(&out.stdout).unwrap();
         assert_eq!(error.code, ErrorCode::InvalidValue);
         assert!(text.contains("'fleet rollback'"), "{text}");
         assert_eq!(now(), was);

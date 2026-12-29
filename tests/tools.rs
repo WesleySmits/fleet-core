@@ -27,6 +27,7 @@ use std::time::{Duration, SystemTime};
 use fleet::config::Report;
 use fleet::contract::decode;
 use fleet::error::{Error, ErrorCode};
+use fleet::failure::Failure;
 use fleet::hands::System;
 use fleet::look::{Here, Question};
 use fleet::measure::clock;
@@ -474,7 +475,7 @@ fn the_program_shows_the_tools_of_the_configuration_and_stores_nothing() {
     let (text, json) = world.both(&["tools"]);
     assert_eq!(json.status.code(), Some(3));
     assert_eq!(
-        decode::<Error>(&json.stdout).unwrap().code,
+        decode::<Failure>(&json.stdout).unwrap().error.code,
         ErrorCode::MissingField
     );
     assert!(text.contains("names no tools"), "{text}");

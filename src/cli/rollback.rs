@@ -3,6 +3,7 @@ use std::thread::sleep;
 
 use fleet::apply::{carry_out, granted};
 use fleet::error::{Error, ErrorCode};
+use fleet::failure::Failure;
 use fleet::measure::clock;
 use fleet::model::{Route, RunId};
 use fleet::plan::{Answer, Outcome};
@@ -16,7 +17,7 @@ use super::{Reply, find_with, plan, sync};
 
 /// `fleet rollback`. Like `plan` and `apply` in one, and it asks nothing: whoever
 /// gives this command wants to go back.
-pub fn run(args: lexopt::Parser) -> Result<Reply, Error> {
+pub fn run(args: lexopt::Parser) -> Result<Reply, Failure> {
     let (root, store, run) = find_with(args, "fleet rollback RUN", Store::find_run_or_sync)?;
     if made(&store, &run)?.is_some() {
         let _alone = sync::alone(&store)?;
@@ -49,8 +50,8 @@ pub fn run(args: lexopt::Parser) -> Result<Reply, Error> {
         None => here(&root, &store, &run)?,
     };
     match finished {
-        Finished::Not(answer) => not_now(&answer, &run, route),
-        Finished::Run(done) => there(*done, route),
+        Finished::Not(answer) => Ok(not_now(&answer, &run, route)?),
+        Finished::Run(done) => Ok(there(*done, route)?),
     }
 }
 

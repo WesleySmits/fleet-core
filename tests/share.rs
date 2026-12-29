@@ -23,6 +23,7 @@ use std::process::{Command, Output};
 use fleet::config::Report;
 use fleet::contract::decode;
 use fleet::error::{Error, ErrorCode};
+use fleet::failure::{Began, Failure};
 use fleet::share::{ShareReview, Shared};
 use fleet::sync::Synced;
 use route::Two;
@@ -208,7 +209,16 @@ fn read(out: &Output) -> (Option<i32>, Shared) {
 }
 
 fn error(out: &Output) -> Error {
+    failure(out).error
+}
+
+fn failure(out: &Output) -> Failure {
     decode(&out.stdout).unwrap_or_else(|e| panic!("{e}: {out:?}"))
+}
+
+fn action(out: &Output) -> (Began, bool) {
+    let action = failure(out).action.unwrap();
+    (action.began, action.can_repeat)
 }
 
 /// What was left alone, with the kind of reason.
@@ -709,6 +719,8 @@ fn one_that_fails_leaves_nothing_and_an_edit_after_it_is_shared() {
     let (_, code) = home.list();
     let out = home.fleet(&["share", "--yes", &code, "--json"]);
     assert_eq!(error(&out).code, ErrorCode::Internal);
+    // It was busy with it, whatever is left of that.
+    assert_eq!(action(&out), (Began::Unknown, true));
     same(&home.items(), &was);
     assert!(!home.at(".agents").exists());
     assert_eq!(names(&folder), ["skills"]);
@@ -1114,6 +1126,7 @@ fn a_yes_is_only_for_what_was_in_the_list() {
     let was = home.all();
     let out = home.fleet(&["share", "--yes", &code, "--json"]);
     assert_eq!(error(&out).code, ErrorCode::NotApproved);
+    assert_eq!(action(&out), (Began::No, true));
     assert_eq!(out.status.code(), Some(4));
     same(&home.all(), &was);
 

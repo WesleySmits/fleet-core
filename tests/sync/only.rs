@@ -29,7 +29,7 @@ fn confirm(world: &World, goals: &[&str], review: &Review) -> Output {
 }
 
 fn code_of(out: &Output) -> ErrorCode {
-    decode::<Error>(&out.stdout).unwrap().code
+    decode::<Failure>(&out.stdout).unwrap().error.code
 }
 
 fn syncs(world: &World) -> Syncs {

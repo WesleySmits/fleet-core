@@ -58,7 +58,7 @@ There is exactly one document on standard output, also after an error. In this o
 
 1. **`schema`** says what you got. Instead of the document in the table it can be:
    - `fleet.config-check` with exit code 3: there is no configuration, or it is wrong. `problems` says what, with a `code` for each. If a file does not exist, that is `missing-file`, and `problems[].file` says which: `config` or `lock`.
-   - `fleet.error`: the command failed as a whole. It has a `code`.
+   - `fleet.error`: the command failed as a whole. It has a `code`. If the command was one that changes something, `action` says [whether it began and whether it can be repeated](contracts.md#did-it-begin-and-can-it-be-repeated). Do not derive that from the code. Only offer to do it again if `action.can_repeat` is `true`.
 2. **`version.major`** has to be one that you know for this schema. If not, stop and say so.
 3. **Ignore fields that you do not know.** They can be new.
 4. **Treat an unknown error code as an error**, and show its `message`. Never read anything out of a `message` or out of the output without `--json`: those are for people and can change.

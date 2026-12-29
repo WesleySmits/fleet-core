@@ -4,6 +4,7 @@ use std::path::Path;
 
 use fleet::apply::reconcile;
 use fleet::error::{Error, ErrorCode, quoted};
+use fleet::failure::{Began, Failure};
 use fleet::measure::clock;
 use fleet::model::TakeOver;
 use fleet::remote::this_computer;
@@ -26,7 +27,7 @@ const WHAT: &str = "share this";
 
 /// `fleet share`. It looks what the AI tools here have, asks once, writes that in the
 /// configuration, and then does what `fleet sync --same` does.
-pub fn run(mut args: lexopt::Parser, json: bool) -> Result<Reply, Error> {
+pub fn run(mut args: lexopt::Parser, json: bool) -> Result<Reply, Failure> {
     let (mut option, mut yes, mut without) = (None, None, Vec::new());
     let mut review = false;
     while let Some(arg) = args.next().map_err(usage)? {
@@ -41,7 +42,7 @@ pub fn run(mut args: lexopt::Parser, json: bool) -> Result<Reply, Error> {
                 let name = args.value().map_err(usage)?;
                 without.push(name.string().map_err(usage)?);
             }
-            other => return Err(usage(other.unexpected())),
+            other => return Err(usage(other.unexpected()).into()),
         }
     }
     let how = How::new(review, yes, json)?;
@@ -86,11 +87,12 @@ pub fn run(mut args: lexopt::Parser, json: bool) -> Result<Reply, Error> {
     }
     if !has_question {
         let text = nothing(&here, &found)?;
-        return Reply::new(&found.answer(None), text);
+        return Ok(Reply::new(&found.answer(None), text)?);
     }
     approve(&question(&root, &found)?, WHAT, yes.as_ref())?;
     let (found, synced) = carry_out(&here, found)?;
-    reply(found, synced)
+    // The configuration is written, whatever happens now.
+    reply(found, synced).map_err(|e| Failure::resumable(e, Began::Yes))
 }
 
 fn question(root: &Path, found: &Found) -> Result<Text, Error> {
@@ -101,25 +103,27 @@ fn question(root: &Path, found: &Found) -> Result<Text, Error> {
 }
 
 /// The caller asked. Looks again first, because a yes is only for what was shown.
-fn carry_out(here: &Here, shown: Found) -> Result<(Found, Synced), Error> {
+fn carry_out(here: &Here, shown: Found) -> Result<(Found, Synced), Failure> {
     let store = Store::open(here.root)?;
     let _alone = alone(&store)?;
     if !matches!(look(here)?, Look::Found(now) if *now == shown) {
         let message = "something in the list changed after it was shown, so nothing was changed. \
                        Look again with 'fleet share'";
-        return Err(Error::new(ErrorCode::NotApproved, message));
+        return Err(Error::new(ErrorCode::NotApproved, message).into());
     }
+    // From here on it is finished by the next one, wherever it stops.
+    let changing = |e| Failure::resumable(e, Began::Unknown);
     if let Some(run) = &shown.halfway {
-        reconcile(&store, here.root, run, clock)?;
+        reconcile(&store, here.root, run, clock).map_err(changing)?;
     }
-    let pinned = write(&shown, here.location)?;
+    let pinned = write(&shown, here.location).map_err(changing)?;
     let written = |e: Error| {
         let message =
             format!("{e}; the configuration was written already. Run 'fleet share' again to go on");
-        Error::new(e.code, message)
+        Failure::resumable(Error::new(e.code, message), Began::Yes)
     };
     let Some(desired) = pinned.checked.desired else {
-        return Err(Error::new(ErrorCode::Internal, "no configuration"));
+        return Err(written(Error::new(ErrorCode::Internal, "no configuration")));
     };
     let sources = pinned.checked.folder.to_string_lossy();
     let wish = Wish {
@@ -134,7 +138,7 @@ fn carry_out(here: &Here, shown: Found) -> Result<(Found, Synced), Error> {
 }
 
 fn reply(found: Found, synced: Synced) -> Result<Reply, Error> {
-    let done = super::sync::reply(&synced, Did::Place)?;
+    let done = super::sync::reply(&synced, Did::Place).map_err(|failure| failure.error)?;
     let config = folder(&found);
     let mut text = done.text;
     if synced.id.is_some() {

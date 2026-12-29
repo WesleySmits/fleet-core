@@ -8,7 +8,8 @@ use std::time::{Duration, Instant};
 
 use fleet::config::{Change, ChosenBy, File, Location, MAX_FILE_BYTES, PinReport, Report, load};
 use fleet::contract::decode;
-use fleet::error::{Error, ErrorCode};
+use fleet::error::ErrorCode;
+use fleet::failure::Failure;
 use fleet::model::{Desired, Digest, MAX_INSTRUCTIONS_BYTES, MAX_PACKAGE_BYTES, Platform, Route};
 use tempfile::TempDir;
 
@@ -1402,7 +1403,10 @@ fn the_option_wins_over_the_variable_and_the_variable_over_the_default() {
     ] {
         let out = fleet(here, variables, &["--json"]);
         assert_eq!(out.status.code(), Some(2), "{variables:?}");
-        assert_eq!(decode::<Error>(&out.stdout).unwrap().code, ErrorCode::Usage);
+        assert_eq!(
+            decode::<Failure>(&out.stdout).unwrap().error.code,
+            ErrorCode::Usage
+        );
     }
 
     // Naming it on the command line is a clear choice.
@@ -1969,7 +1973,7 @@ mod crash_test {
             let (exit, out) = pin_while_writing(dir.path(), step, &edited);
             assert_eq!(read_lock(dir.path()), edited, "step {step}");
             assert_eq!(exit, Some(5));
-            assert_eq!(decode::<Error>(&out).unwrap().code, ErrorCode::Busy);
+            assert_eq!(decode::<Failure>(&out).unwrap().error.code, ErrorCode::Busy);
         }
     }
 
@@ -1994,7 +1998,7 @@ mod crash_test {
                 let dir = prepared();
                 let (exit, out) = pin_while_writing(dir.path(), step, "schema = 1 # mine\n");
                 assert_eq!(exit, Some(5));
-                assert_eq!(decode::<Error>(&out).unwrap().code, ErrorCode::Busy);
+                assert_eq!(decode::<Failure>(&out).unwrap().error.code, ErrorCode::Busy);
                 assert_eq!(read_lock(dir.path()), "schema = 1 # mine\n");
             }
         }

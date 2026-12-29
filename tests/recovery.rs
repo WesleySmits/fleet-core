@@ -16,7 +16,8 @@ use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 use fleet::contract::decode;
-use fleet::error::{Error, ErrorCode};
+use fleet::error::ErrorCode;
+use fleet::failure::{Action, Began, Failure};
 use fleet::inspect::RunReport;
 use fleet::measure::clock;
 use fleet::model::*;
@@ -108,8 +109,10 @@ fn soon(mut command: std::process::Command) -> std::process::Output {
 fn is_busy(world: &World, run: &RunId) {
     let before = (world.state(), world.untouched());
     let out = soon(world.command(&["reconcile", run.as_str(), "--json"]));
-    let error: Error = decode(&out.stdout).unwrap();
+    let Failure { error, action } = decode(&out.stdout).unwrap();
     assert_eq!(error.code, ErrorCode::Busy);
+    let (began, can_repeat) = (Began::No, true);
+    assert_eq!(action, Some(Action { began, can_repeat }));
     assert_eq!(out.status.code(), Some(5));
     assert_eq!((world.state(), world.untouched()), before);
 }
@@ -703,7 +706,7 @@ fn a_damaged_file_is_named_and_the_manual_steps_work() {
     let run = next.run.as_str();
     for command in [&["reconcile", run][..], &["inspect", run], &PLAN] {
         let (text, out) = world.both(command);
-        let error: Error = decode(&out.stdout).unwrap();
+        let Failure { error, .. } = decode(&out.stdout).unwrap();
         assert_eq!(error.code, ErrorCode::DamagedJournal);
         for part in [record.to_str().unwrap(), "docs/recovery.md"] {
             assert!(text.contains(part), "{command:?}: {text}");
@@ -726,7 +729,7 @@ fn a_damaged_file_is_named_and_the_manual_steps_work() {
     fs::write(&open, "{").unwrap();
     let run = plan.run.as_str();
     let (text, out) = world.both(&["reconcile", run]);
-    let error: Error = decode(&out.stdout).unwrap();
+    let Failure { error, .. } = decode(&out.stdout).unwrap();
     assert_eq!(error.code, ErrorCode::DamagedJournal);
     for part in [
         open.to_str().unwrap(),
@@ -754,7 +757,7 @@ fn a_damaged_file_is_named_and_the_manual_steps_work() {
         let before = (world.state(), world.untouched());
         for command in ["reconcile", "inspect"] {
             let (text, out) = world.both(&[command, plan.run.as_str()]);
-            assert_eq!(decode::<Error>(&out.stdout).unwrap().code, code);
+            assert_eq!(decode::<Failure>(&out.stdout).unwrap().error.code, code);
             for part in [path.to_str().unwrap(), "docs/recovery.md"] {
                 assert!(text.contains(part), "{text}");
             }
@@ -782,7 +785,7 @@ fn a_damaged_file_is_named_and_the_manual_steps_work() {
     keep(&world.store(), &other.unwrap()).unwrap();
     for command in ["reconcile", "inspect"] {
         let (text, out) = world.both(&[command, plan.run.as_str()]);
-        let error: Error = decode(&out.stdout).unwrap();
+        let Failure { error, .. } = decode(&out.stdout).unwrap();
         assert_eq!(error.code, ErrorCode::DamagedPlan);
         assert!(text.contains("is not the one that was approved"), "{text}");
         assert!(text.contains(path.to_str().unwrap()), "{text}");
@@ -1471,7 +1474,7 @@ mod crash_test {
         let run = world.planned().run;
         let mut command = world.command(&["reconcile", run.as_str(), "--json"]);
         let out = command.env("FLEET_FAIL_AT", "1").output().unwrap();
-        let error: Error = decode(&out.stdout).unwrap();
+        let Failure { error, .. } = decode(&out.stdout).unwrap();
         assert!(error.to_string().starts_with("plans: "), "{error:?}");
         assert_eq!(state_of(&world, &run), None);
     }
@@ -1629,7 +1632,7 @@ mod crash_test {
         move_home(&case.world);
         let before = (case.world.state(), snapshot(&case.world.path("moved")));
         let (text, out) = case.world.both(&["reconcile", case.plan.run.as_str()]);
-        let error: Error = decode(&out.stdout).unwrap();
+        let Failure { error, .. } = decode(&out.stdout).unwrap();
         assert_eq!(error.code, ErrorCode::OutcomeUnknown);
         assert!(text.contains(skills.to_str().unwrap()), "{text}");
         // An empty folder would not help here.
@@ -1748,7 +1751,7 @@ mod crash_test {
                             quiet += u32::from(!is_told);
                         }
                         code => {
-                            let error: Error = decode(&out.stdout).unwrap();
+                            let Failure { error, .. } = decode(&out.stdout).unwrap();
                             assert_eq!(code, Some(error.code.exit_code().into()));
                             assert!(matches!(code, Some(1 | 6)), "{out:?}");
                         }
@@ -1797,7 +1800,7 @@ mod crash_test {
             fs::rename(&skills, &away).unwrap();
             let before = (case.world.state(), snapshot(&away));
             let (text, out) = case.world.both(&["reconcile", run]);
-            let error: Error = decode(&out.stdout).unwrap();
+            let Failure { error, .. } = decode(&out.stdout).unwrap();
             let expected = (ErrorCode::OutcomeUnknown, Some(6));
             assert_eq!((error.code, out.status.code()), expected);
             for part in [
@@ -2168,7 +2171,7 @@ mod crash_test {
             assert_eq!(snapshot(&skills), links);
             let state = case.history();
             let (text, out) = case.world.both(&["reconcile", case.plan.run.as_str()]);
-            let error: Error = decode(&out.stdout).unwrap();
+            let Failure { error, .. } = decode(&out.stdout).unwrap();
             assert_eq!(error.code, ErrorCode::OutcomeUnknown);
             let link = case.world.skill(case.plan.body.changes[0].name.as_str());
             let why = format!("{} was not put back", link.display());

@@ -9,7 +9,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 use fleet::contract::decode;
-use fleet::error::{Error, ErrorCode};
+use fleet::error::ErrorCode;
+use fleet::failure::{Began, Failure};
 use fleet::monitor::{Monitor, MonitorOutcome, MonitorRun, MonitorState};
 use tempfile::TempDir;
 
@@ -119,7 +120,8 @@ impl Home {
 
     fn fails(&self, args: &[&str]) -> ErrorCode {
         let out = self.fleet(args);
-        let error: Error = decode(&out.stdout).unwrap_or_else(|e| panic!("{args:?}: {e}: {out:?}"));
+        let Failure { error, .. } =
+            decode(&out.stdout).unwrap_or_else(|e| panic!("{args:?}: {e}: {out:?}"));
         assert_ne!(out.status.code(), Some(0));
         error.code
     }
@@ -297,6 +299,13 @@ fn a_start_that_fails_leaves_nothing_behind() {
     assert_eq!(home.fails(&["start"]), ErrorCode::Internal);
     assert!(home.is_clean());
     assert_eq!(home.monitor(&[]).state, MonitorState::Off);
+    let action = |args: &[&str]| {
+        let failure: Failure = decode(&home.fleet(args).stdout).unwrap();
+        let action = failure.action.unwrap();
+        (action.began, action.can_repeat)
+    };
+    assert_eq!(action(&["start"]), (Began::Unknown, true));
+    assert_eq!(action(&["begin"]), (Began::No, true));
 }
 
 #[test]

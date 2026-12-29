@@ -22,6 +22,7 @@ pub use look::{Facts, Place, Program, Seen};
 use crate::config::{self, Draft, Drafted, Entry, Location, Pinned, Scope, extend, load, pin_only};
 use crate::contract::{Message, decode, encode};
 use crate::error::{Error, ErrorCode, quoted};
+use crate::failure::Failure;
 use crate::model::{
     Change, Desired, DesiredTarget, Platform, ProductId, RelativePath, Route, TargetId,
 };
@@ -801,8 +802,8 @@ fn invited(answer: &[u8]) -> Result<Invited, Error> {
     if let Ok(invited) = decode(document) {
         return Ok(invited);
     }
-    Err(match decode::<Error>(document) {
-        Ok(e) => Error::new(e.code, format!("the computer there says: {e}")),
+    Err(match decode::<Failure>(document) {
+        Ok(Failure { error: e, .. }) => Error::new(e.code, format!("the computer there says: {e}")),
         Err(_) => {
             let message = "Fleet there does not make an offer. The key can be limited to one \
                            command there, or that Fleet is another one than this";

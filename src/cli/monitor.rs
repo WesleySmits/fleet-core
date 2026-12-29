@@ -1,8 +1,9 @@
 use std::env::var_os;
 use std::fmt::Write as _;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use fleet::error::{Error, ErrorCode};
+use fleet::failure::{Began, Failure};
 use fleet::measure::clock;
 use fleet::monitor::{self, Job, Monitor, MonitorOutcome, MonitorState};
 use fleet::store::{Store, state_root};
@@ -13,11 +14,11 @@ use super::{Reply, no_more, usage};
 
 /// `fleet monitor` tells whether the system measures this computer by itself. `once` is
 /// what the system then starts.
-pub fn run(mut args: lexopt::Parser) -> Result<Reply, Error> {
+pub fn run(mut args: lexopt::Parser) -> Result<Reply, Failure> {
     let action = match args.next().map_err(usage)? {
         None => None,
         Some(Arg::Value(action)) => Some(action),
-        Some(other) => return Err(usage(other.unexpected())),
+        Some(other) => return Err(usage(other.unexpected()).into()),
     };
     no_more(args)?;
     let root = state_root(|name| var_os(name))?;
@@ -26,13 +27,27 @@ pub fn run(mut args: lexopt::Parser) -> Result<Reply, Error> {
         Some(Some("start")) => {
             // What the system starts has to be able to use it.
             Store::open(&root)?;
-            monitor::start(&home()?, &job(&root)?)?;
+            let (home, job) = (home()?, job(&root)?);
+            monitor::start(&home, &job).map_err(changing)?;
+            return tell(&root).map_err(changing);
         }
-        Some(Some("stop")) => monitor::stop(&home()?)?,
-        Some(Some("once")) => return once(&Store::open(&root)?),
-        Some(_) => return Err(usage("expected 'fleet monitor [start|stop|once]'")),
+        Some(Some("stop")) => {
+            monitor::stop(&home()?).map_err(changing)?;
+            return tell(&root).map_err(changing);
+        }
+        Some(Some("once")) => return Ok(once(&Store::open(&root)?)?),
+        Some(_) => return Err(usage("expected 'fleet monitor [start|stop|once]'").into()),
     }
-    let monitor = monitor::state(Store::open_existing(&root)?.as_ref(), &home()?, clock)?;
+    Ok(tell(&root)?)
+}
+
+/// Starting and stopping do only what is still to be done.
+fn changing(error: Error) -> Failure {
+    Failure::resumable(error, Began::Unknown)
+}
+
+fn tell(root: &Path) -> Result<Reply, Error> {
+    let monitor = monitor::state(Store::open_existing(root)?.as_ref(), &home()?, clock)?;
     let mut reply = Reply::new(&monitor, text(&monitor))?;
     reply.exit = u8::from(monitor.problem.is_some());
     Ok(reply)
@@ -47,7 +62,7 @@ fn home() -> Result<PathBuf, Error> {
 }
 
 /// This program. The system starts it without the variables of a terminal.
-fn job(root: &std::path::Path) -> Result<Job, Error> {
+fn job(root: &Path) -> Result<Job, Error> {
     let program = std::env::current_exe().map_err(|e| {
         let message = format!("cannot tell where this program is: {e}");
         Error::new(ErrorCode::Internal, message)
