@@ -19,6 +19,7 @@ Fleet makes the folder and any missing folder above it. Folders get mode 0700 an
 | `open.json` | Names the only run that may be unfinished |
 | `identity.json`, `plans/<run>.json`, `owners/<digest>.json` | [Plans](plan.md), who they are for, and who manages each link |
 | `sent/<run>.json` | A plan that [another computer](remote.md) keeps too, and how to reach it. Stored before that computer may carry it out |
+| `ended/<run>.json` | How an undo on another computer ended, as this one heard it. Only `fleet syncs` uses it. A Fleet before 0.5.0 does not write it |
 | `syncs/<id>.json` | The runs that one [`fleet sync`](sync.md) made, or one undo of it, and which are on another computer. Each is added before it starts. Removed at the end if none did |
 | `operations/plans/<run>.json`, `operations/courses/<run>.json` | The plan of an [operation](operations.md), and what happened to each of its steps. The second is replaced as a whole before and after each step |
 | `operations/sent/<run>.json` | An operation on another computer, and the way to it. Its journal is there |
