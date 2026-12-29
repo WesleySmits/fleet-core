@@ -110,6 +110,14 @@ impl Failure {
     }
 }
 
+/// Of several things that went wrong in one command, the one to report: whatever may not
+/// last comes first, because [`Failure::resumable`] looks at the code.
+pub(crate) fn foremost(errors: impl IntoIterator<Item = Error>) -> Option<Error> {
+    errors
+        .into_iter()
+        .min_by_key(|e| e.code != ErrorCode::NotDurable)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -201,6 +209,19 @@ mod tests {
             let can_repeat = is_known;
             assert_eq!(action, Some(Action { began, can_repeat }), "{name}");
         }
+    }
+
+    #[test]
+    fn what_may_not_last_is_never_hidden_by_another_error() {
+        let codes = |codes: &[ErrorCode]| {
+            let errors: Vec<_> = codes.iter().map(|code| Error::new(*code, "why")).collect();
+            foremost(errors).map(|e| e.code)
+        };
+        let (other, lost) = (ErrorCode::Internal, ErrorCode::NotDurable);
+        assert_eq!(codes(&[other, lost]), Some(lost));
+        assert_eq!(codes(&[lost, other]), Some(lost));
+        assert_eq!(codes(&[ErrorCode::Busy, other]), Some(ErrorCode::Busy));
+        assert_eq!(codes(&[]), None);
     }
 
     #[test]

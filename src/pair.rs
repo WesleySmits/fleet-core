@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::contract::{self, Message, Version, decode, encode};
 use crate::error::{Error, ErrorCode};
+use crate::failure::foremost;
 use crate::model::{
     Agreement, Change, Code, Enrolment, Exchange, Identity, MAX_TRIES, Millis, Nonce, OFFER_MS,
     Offer, OwnerId, Pairing, PairingId, ProductId, Purpose, Seal, Target, TargetId,
@@ -266,8 +267,10 @@ pub fn revoke(root: &Path) -> Result<Revoked, Error> {
     // The offer first: if this process is killed in between, nobody can turn it
     // into a new pairing. A failure with one is no reason to leave the other.
     let removed = [OFFER, PAIRING].map(|path| store.remove(path));
-    removed.into_iter().collect::<Result<(), _>>()?;
-    Ok(revoked)
+    match foremost(removed.into_iter().filter_map(Result::err)) {
+        Some(e) => Err(e),
+        None => Ok(revoked),
+    }
 }
 
 fn load<T: Message>(store: &Store, path: &str) -> Result<Option<T>, Error> {

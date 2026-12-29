@@ -463,3 +463,38 @@ fn crash_test_a_monitor_that_stopped_halfway_can_go_on_or_off() {
         assert!(stops >= kills, "{action} was only killed {stops} times");
     }
 }
+
+/// Without the file nothing would be left to stop, and a loss of power can bring it back.
+#[test]
+fn crash_test_a_removal_that_may_not_last_is_not_for_a_second_try() {
+    let program = Path::new(env!("CARGO_BIN_EXE_fleet"));
+    for action in ["stop", "start"] {
+        let mut lost = 0;
+        for flush in 1.. {
+            let home = Home::new();
+            match action {
+                "stop" => drop(home.monitor(&["start"])),
+                _ => home.system("refuses"),
+            }
+            let mut command = home.command(program, &[action]);
+            command.arg("--json");
+            let out = command.env("FLEET_FAIL_AT", flush.to_string());
+            let out = out.output().unwrap();
+            let text = String::from_utf8_lossy(&out.stderr);
+            if !text.contains("a flush failed") {
+                break;
+            }
+            let failure: Failure = decode(&out.stdout).unwrap();
+            let error = failure.error.to_string();
+            let is_lost = error.contains("may not survive a loss of power");
+            assert_eq!(
+                is_lost,
+                failure.error.code == ErrorCode::NotDurable,
+                "{error}"
+            );
+            assert_eq!(failure.action.unwrap().can_repeat, !is_lost, "{error}");
+            lost += u32::from(is_lost);
+        }
+        assert!(lost > 0, "{action}");
+    }
+}

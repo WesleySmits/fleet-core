@@ -16,10 +16,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::contract::Message;
 use crate::error::{Error, ErrorCode};
-use crate::failure::{Began, Failure};
+use crate::failure::{Began, Failure, foremost};
 use crate::model::{Attempt, Digest, Millis};
 use crate::status;
-use crate::store::{Store, dir};
+use crate::store::{Store, dir, not_durable};
 
 #[cfg(any(target_os = "macos", test))]
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -310,11 +310,13 @@ pub fn start(home: &Path, job: &Job) -> Result<(), Failure> {
             }
         });
     started.map_err(|e| {
-        let rest = match end(home) {
-            Ok(()) => "this computer is not measured by itself now".to_owned(),
-            Err(e) => format!("removing it again failed too: {e}"),
+        let Err(rest) = end(home) else {
+            let message = format!("{e}; this computer is not measured by itself now");
+            return changing(Error::new(e.code, message));
         };
-        changing(Error::new(e.code, format!("{e}; {rest}")))
+        let message = format!("{e}; removing it again failed too: {rest}");
+        let code = foremost([e, rest]).map_or(ErrorCode::Internal, |e| e.code);
+        changing(Error::new(code, message))
     })
 }
 
@@ -425,12 +427,13 @@ fn remove(path: &Path) -> Result<(), Error> {
         crate::crash::point("before removing a file of the monitor");
         unlinkat(&folder, name, AtFlags::empty())?;
         crate::crash::point("after removing a file of the monitor");
-        dir::sync(&folder)
+        Ok(folder)
     });
-    removed.map_err(|e| {
+    let folder = removed.map_err(|e| {
         let message = format!("cannot remove {}: {e}", path.display());
         Error::new(ErrorCode::Internal, message)
-    })
+    })?;
+    dir::sync(&folder).map_err(|_| not_durable(&path.display().to_string()))
 }
 
 fn split(path: &Path) -> Result<(&Path, &str), Error> {
