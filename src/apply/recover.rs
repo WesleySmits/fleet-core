@@ -25,7 +25,8 @@ use crate::store::{ADVICE, Journal, Lock, STORE_LOCK, Store};
 ///
 /// `Busy` means that the run may still be going on. After `Ok` the run has a
 /// final state, or `unknown` if a part could not be put back. `OutcomeUnknown`
-/// means that it is still not finished. All of this can be repeated.
+/// means that it is still not finished. All of this can be
+/// repeated, once what is in the way is solved.
 pub fn reconcile(
     store: &Store,
     root: &Path,

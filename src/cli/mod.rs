@@ -265,7 +265,7 @@ fn run(mut args: Vec<OsString>, json: bool) -> Result<Reply, Failure> {
         args.remove(0)
     };
     if command == "apply" {
-        return Ok(apply::run(args)?);
+        return apply::run(args).map_err(Failure::told);
     }
     let args = lexopt::Parser::from_args(args);
     match command.to_str() {

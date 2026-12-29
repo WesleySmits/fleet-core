@@ -29,8 +29,8 @@ pub struct Action {
 }
 
 impl Action {
-    /// What an error means that comes before the first change, or from work that promises
-    /// to give one of these codes from then on.
+    /// What an error means that comes before the first change. If it can come after it too,
+    /// nobody knows from the code.
     pub fn after(code: ErrorCode) -> Self {
         use ErrorCode::*;
         // Without a wildcard, so that somebody has to think about a new one.
@@ -87,8 +87,9 @@ impl Failure {
         Self { error, action }
     }
 
-    /// For a command that only looks or plans, and for an operation. Whatever else went
-    /// wrong, such as with storing what it saw, it says `OutcomeUnknown` if it can have begun.
+    /// For a command that only looks or plans, for one run, and for an operation. Whatever
+    /// else went wrong, such as with storing what it saw, or with an earlier run that is in the
+    /// way, it says `OutcomeUnknown` if it can have begun.
     pub fn told(error: Error) -> Self {
         match error.code {
             ErrorCode::OutcomeUnknown => error.into(),
@@ -189,7 +190,7 @@ mod tests {
 
     /// Such as a plan that could not be stored for certain, or an earlier run in the way.
     #[test]
-    fn only_an_unknown_outcome_says_that_looking_or_an_operation_can_have_begun() {
+    fn only_an_unknown_outcome_says_that_a_run_or_an_operation_can_have_begun() {
         for (code, name, _) in CODES {
             let action = Failure::told(Error::new(code, "why")).action;
             let is_known = code != ErrorCode::OutcomeUnknown;

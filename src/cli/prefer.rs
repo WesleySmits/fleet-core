@@ -85,8 +85,6 @@ fn prefer(place: Place, words: &[String], json: bool) -> Result<Reply, Failure> 
 fn undo(place: Place) -> Result<Reply, Failure> {
     place.find(|root, spot, title| {
         let computer = spot.other();
-        // Once more would undo the change before it too.
-        let changing = |e| changing(e, false);
         let changes = change(root, |all| all.undo(computer)).map_err(changing)?;
         // Only to show names. Another computer is not asked for that.
         let list = match computer {
@@ -124,18 +122,16 @@ fn apply(
         .iter()
         .map(|text| find_project(Some(list), &known, text));
     let projects = projects.collect::<Result<_, Error>>()?;
-    let changing = |e| changing(e, true);
     let changes = change(root, |all| all.change(computer, &projects, edit)).map_err(changing)?;
     let can_undo = changes.iter().any(|c| c.before != c.after);
     reply(computer, title, changes, list, can_undo).map_err(changing)
 }
 
-/// It is written at once. Only these two codes can come after that.
-fn changing(error: Error, can_repeat: bool) -> Failure {
+/// It is written at once. Only these two codes can come after that. Twice the same choice is
+/// one choice, and only the last change is kept, so a second undo has nothing to undo.
+fn changing(error: Error) -> Failure {
     match error.code {
-        ErrorCode::Internal | ErrorCode::NotDurable => {
-            Failure::during(error, Began::Unknown, can_repeat)
-        }
+        ErrorCode::Internal | ErrorCode::NotDurable => Failure::resumable(error, Began::Unknown),
         _ => error.into(),
     }
 }
@@ -207,17 +203,14 @@ mod tests {
 
     use super::*;
 
-    /// Twice the same choice is one choice, and twice an undo is two.
     #[test]
-    fn an_undo_that_may_be_written_is_not_repeated() {
+    fn a_choice_that_may_be_written_can_be_made_again() {
         for code in [ErrorCode::Internal, ErrorCode::NotDurable] {
-            for can_repeat in [true, false] {
-                let failure = changing(Error::new(code, "why"), can_repeat);
-                let began = Began::Unknown;
-                assert_eq!(failure.action, Some(Action { began, can_repeat }));
-            }
+            let (began, can_repeat) = (Began::Unknown, true);
+            let failure = changing(Error::new(code, "why"));
+            assert_eq!(failure.action, Some(Action { began, can_repeat }));
         }
-        let failure = changing(Error::new(ErrorCode::InvalidValue, "why"), false);
+        let failure = changing(Error::new(ErrorCode::InvalidValue, "why"));
         assert_eq!(failure.action, Some(Action::after(ErrorCode::InvalidValue)));
     }
 }

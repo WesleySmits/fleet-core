@@ -89,8 +89,10 @@ pub fn place(
     wish: Wish<'_>,
     pin: impl FnOnce(&Location) -> Result<Pinned, Error>,
 ) -> Result<Placed, Failure> {
-    let pinned =
-        pin(location).map_err(|e| Error::new(e.code, format!("{e}; no skill was placed")))?;
+    let pinned = pin(location).map_err(|e| {
+        let message = format!("{e}; no skill was placed");
+        config::pinning(Error::new(e.code, message))
+    })?;
     let Some(desired) = &pinned.checked.desired else {
         return Ok(Placed::Nothing(Box::new(pinned)));
     };

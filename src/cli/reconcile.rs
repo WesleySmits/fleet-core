@@ -17,7 +17,7 @@ use super::{Reply, apply::show, find_with, operate};
 pub fn run(args: lexopt::Parser) -> Result<Reply, Failure> {
     let expected = "fleet reconcile RUN";
     let (root, store, run) = find_with(args, expected, Store::find_run_or_operation)?;
-    Ok(finish(&root, &store, &run)?)
+    finish(&root, &store, &run).map_err(Failure::told)
 }
 
 fn finish(root: &Path, store: &Store, run: &RunId) -> Result<Reply, Error> {

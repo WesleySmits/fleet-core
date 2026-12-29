@@ -243,7 +243,9 @@ fn accept(mut args: Parser) -> Result<Reply, Failure> {
 fn revoke(args: Parser) -> Result<Reply, Failure> {
     no_more(args)?;
     let root = state_root(|name| var_os(name))?;
-    let revoked = pair::revoke(&root).map_err(changing)?;
+    // Again, it removes what is still there.
+    let removing = |e| Failure::resumable(e, Began::Unknown);
+    let revoked = pair::revoke(&root).map_err(removing)?;
     let mut text = match (&revoked.controller, revoked.pairing) {
         (Some(name), _) => format!("{name} cannot use this computer any more.\n"),
         (None, true) => "The pairing is gone. It was damaged.\n".into(),
@@ -252,5 +254,5 @@ fn revoke(args: Parser) -> Result<Reply, Failure> {
     if revoked.offer {
         text += "The offer is gone too.\n";
     }
-    Reply::new(&revoked, text).map_err(changing)
+    Reply::new(&revoked, text).map_err(removing)
 }

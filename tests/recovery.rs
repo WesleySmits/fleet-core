@@ -600,11 +600,13 @@ fn only_a_committed_run_can_be_rolled_back() {
     assert_eq!(world.error(&rollback), nothing);
     claimed(&world, &plan);
     assert_eq!(world.error(&rollback), (ErrorCode::UnsettledRun, Some(6)));
-    // Who only wants a plan began nothing.
-    let refused: Failure = decode(&world.both(&PLAN).1.stdout).unwrap();
-    assert_eq!(refused.error.code, ErrorCode::UnsettledRun);
-    let (began, can_repeat) = (Began::No, true);
-    assert_eq!(refused.action, Some(Action { began, can_repeat }));
+    // The run is unfinished. But none of these commands began anything.
+    for args in [&PLAN[..], &rollback, &["apply", run]] {
+        let refused: Failure = decode(&world.both(args).1.stdout).unwrap();
+        assert_eq!(refused.error.code, ErrorCode::UnsettledRun, "{args:?}");
+        let (began, can_repeat) = (Began::No, true);
+        assert_eq!(refused.action, Some(Action { began, can_repeat }));
+    }
     let (text, _) = world.both(&rollback);
     assert!(
         text.contains(&format!("run 'fleet reconcile {run}'")),
