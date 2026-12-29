@@ -14,6 +14,7 @@ use fleet::contract::{Message, decode, encode};
 use fleet::error::{Error, ErrorCode};
 use fleet::model::*;
 use fleet::operate::{After, Ask, Found, Hands, Ready, Tell, carry_out, propose, report, settle};
+use fleet::operations::{Open, State, operations};
 use fleet::store::Store;
 use support::{code, empty_store};
 
@@ -182,6 +183,13 @@ fn other_process() {
     assert_eq!(states(&result.unwrap()), [StepState::Done; 2]);
 }
 
+/// What `fleet operations` says about the operations of this computer.
+fn listed(store: &Store) -> Vec<Open> {
+    let all = operations(store, NOW).unwrap();
+    assert!(all.older.is_empty() && all.omitted == 0);
+    all.operations
+}
+
 fn edit<T: Message>(path: &Path, change: impl FnOnce(&mut T)) {
     let mut value: T = decode(&fs::read(path).unwrap()).unwrap();
     change(&mut value);
@@ -334,10 +342,15 @@ fn what_cannot_be_read_back_is_unknown_and_not_done() {
         (Outcome::Unknown, vec![StepState::Unknown])
     );
     assert_eq!(done.error().unwrap().code, ErrorCode::TimedOut);
+    let open = listed(&store).remove(0);
+    let state = open.steps[0].state;
+    assert_eq!((open.run, open.state), (done.operation.run, State::Unknown));
+    assert_eq!((open.at_ms, state), (Some(NOW), Some(StepState::Unknown)));
     // Later somebody can, and that changes no more than what is written down.
     files.looks.set(u32::MAX);
     let known = settle(&store, &files, &operation.run, &|| NOW).unwrap();
     assert_eq!((known.outcome, files.log().len()), (Outcome::Done, 1));
+    assert_eq!(listed(&store), []);
 }
 
 /// Whatever went wrong first, also if nobody could look at that moment.
@@ -433,7 +446,128 @@ fn what_cannot_be_read_does_not_hold_up_the_next_and_is_never_told_as_not_begun(
             _ => assert_eq!(code(again), ErrorCode::OutcomeUnknown),
         }
         assert_eq!(files.log().len(), 2);
+        if damaged != "open.json" {
+            let [open] = &listed(&store)[..] else {
+                panic!("{damaged}")
+            };
+            assert_eq!((&open.run, open.state), (&first.run, State::Unreadable));
+            assert!(open.error.is_some() && open.steps.is_empty());
+        }
     }
+}
+
+#[test]
+fn only_what_began_and_has_no_known_end_is_listed() {
+    let (_scratch, root, store) = empty_store();
+    let files = Files::new(&root);
+    let [one, two, done] =
+        [["one"], ["two"], ["done"]].map(|names| planned(&store, &files, &names));
+    planned(&store, &files, &["waits"]);
+    for operation in [&one, &two, &done] {
+        approved(&store, &files, operation).unwrap();
+    }
+    for (operation, at_ms) in [(&one, NOW), (&two, NOW + 1)] {
+        let course = format!("operations/courses/{}.json", operation.run);
+        edit::<Course>(&root.join(course), |course| {
+            course.started_at_ms = at_ms;
+            course.ended_at_ms = None;
+            course.steps[0].state = StepState::Started;
+        });
+    }
+    let before = support::snapshot(&root);
+    let all = listed(&store);
+    let runs: Vec<_> = all.iter().map(|open| (&open.run, open.state)).collect();
+    // The newest first.
+    assert_eq!(
+        runs,
+        [(&two.run, State::Unfinished), (&one.run, State::Unfinished)]
+    );
+    assert_eq!(all[0].steps[0].task, container("two"));
+    // Without its plan nobody may think that it never began.
+    fs::remove_file(root.join(format!("operations/plans/{}.json", one.run))).unwrap();
+    assert_eq!(code(report(&store, &one.run)), ErrorCode::DamagedPlan);
+    let open = listed(&store).remove(1);
+    assert_eq!((open.run, open.state), (one.run.clone(), State::Unreadable));
+    assert_eq!(open.error.unwrap().code, ErrorCode::DamagedPlan);
+    let found = store.find_run_or_operation(one.run.as_str());
+    assert_eq!(found.unwrap(), one.run);
+    // Reading changed nothing.
+    let after = support::snapshot(&root);
+    let is_plan = |line: &&String| !line.contains("operations/plans");
+    assert!(
+        before
+            .iter()
+            .filter(is_plan)
+            .eq(after.iter().filter(is_plan))
+    );
+}
+
+/// Without its ID nobody can ask about one.
+#[test]
+fn steps_make_room_for_every_id() {
+    let (_scratch, _root, store) = empty_store();
+    let large = |n: usize| {
+        let step = |at| container(&format!("{}-{n}-{at}", "x".repeat(3000)));
+        let run = RunId::from_random([n as u8; 16]);
+        Operation::new(run, OperationBody::new(NOW, (0..100).map(step).collect())).unwrap()
+    };
+    for operation in (1..=5).map(large) {
+        let run = &operation.run;
+        let mut course = Course::new(&operation, &Approval::confirmed(&operation, NOW), NOW);
+        course.steps[0].state = StepState::Started;
+        for (path, bytes) in [
+            (format!("operations/plans/{run}.json"), encode(&operation)),
+            (format!("operations/courses/{run}.json"), encode(&course)),
+        ] {
+            store.create(&path, &bytes.unwrap()).unwrap();
+        }
+    }
+    let all = operations(&store, NOW).unwrap();
+    assert_eq!((all.operations.len(), all.omitted), (5, 0));
+    let shown = |open: &Open| open.steps.len() + open.omitted_steps as usize == 100;
+    assert!(all.operations.iter().all(shown));
+    assert!(all.operations[0].omitted_steps == 0 && all.operations[4].steps.is_empty());
+    encode(&all).unwrap();
+}
+
+#[test]
+fn what_does_not_fit_is_counted() {
+    let (_scratch, root, store) = empty_store();
+    let folders = ["sent", "answers"].map(|name| root.join("operations").join(name));
+    folders
+        .iter()
+        .for_each(|one| fs::create_dir_all(one).unwrap());
+    const ALL: u32 = 6000;
+    for n in 0..ALL {
+        let run = format!("{n:032x}");
+        let name = format!("{run}.json");
+        fs::write(folders[0].join(&name), "").unwrap();
+        // The rest is of an older Fleet, and comes last.
+        if n < 5000 {
+            fs::write(folders[1].join(&name), "").unwrap();
+        }
+    }
+    let all = operations(&store, NOW).unwrap();
+    let shown = all.operations.len() + all.older.len();
+    assert!(all.omitted > 0 && !all.operations.is_empty());
+    assert_eq!(shown as u32 + all.omitted, ALL);
+    encode(&all).unwrap();
+}
+
+/// It was approved in time, and the next plan is made before it is written down that it began.
+#[test]
+fn a_plan_that_is_about_to_begin_stays() {
+    let (_scratch, root, store) = empty_store();
+    let files = Files::new(&root);
+    let old = planned(&store, &files, &["old"]);
+    let later = NOW + 2 * OPERATION_MS + 1;
+    let next = || propose(&store, &files, &wish(&["old"]), &|| later, &mut |_| Ok(()));
+    let begins = store.try_lock("operations").unwrap();
+    next().unwrap();
+    assert!(report(&store, &old.run).is_ok());
+    drop(begins);
+    next().unwrap();
+    assert_eq!(code(report(&store, &old.run)), ErrorCode::UnknownRun);
 }
 
 #[test]
@@ -481,6 +615,11 @@ mod crash_test {
                 let run: RunId = name.strip_suffix(".json").unwrap().parse().unwrap();
                 let left = [files.runs("one"), files.runs("two")];
                 let before = files.log();
+                // It is listed exactly if it began, also if Fleet could not say so any more.
+                let begun = report(store, &run).unwrap().course;
+                let is_open = begun.is_some_and(|course| course.ended_at_ms.is_none());
+                let open: Vec<_> = listed(store).into_iter().map(|open| open.run).collect();
+                assert_eq!(open, Vec::from_iter(is_open.then(|| run.clone())));
 
                 // The next operation is not held up, and settles this one first.
                 let next = planned(store, &files, &["next"]);
@@ -506,6 +645,7 @@ mod crash_test {
                 let later = NOW + known.operation.body.steps[0].goes_on_ms();
                 let known = settle(store, &files, &run, &|| later).unwrap();
                 assert_ne!(known.outcome, Outcome::Unknown);
+                assert_eq!(listed(store), []);
                 // Asking again changes nothing any more.
                 assert_eq!(settle(store, &files, &run, &|| NOW).unwrap(), known);
                 assert_eq!(approved(store, &files, &known.operation).unwrap(), known);

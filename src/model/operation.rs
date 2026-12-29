@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     CheckoutId, DevTool, Digest, FolderTask, MAX_CLOCK_SKEW_MS, Millis, RestoreTask, Route, RunId,
-    SaveTask, SnapshotTask, Target, ThinTask, UpdateTask, WorktreeTask,
+    SaveTask, SnapshotTask, Target, TargetId, ThinTask, UpdateTask, WorktreeTask,
 };
 use crate::contract::{self, Message, Version};
 use crate::error::{Error, ErrorCode, quoted};
@@ -912,6 +912,22 @@ pub struct SentOperation {
 
 impl Message for SentOperation {
     const SCHEMA: &'static str = "fleet.sent-operation";
+}
+
+/// What this computer heard about such an operation. Stored before it, without an outcome.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SentAnswer {
+    pub run: RunId,
+    pub target: TargetId,
+    /// By the clock of this computer. `None` if a Fleet sent it that did not write this down.
+    pub sent_at_ms: Option<Millis>,
+    /// `None` as long as nobody here knows.
+    pub outcome: Option<Outcome>,
+}
+
+impl Message for SentAnswer {
+    const SCHEMA: &'static str = "fleet.sent-answer";
 }
 
 #[cfg(test)]

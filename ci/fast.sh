@@ -98,7 +98,7 @@ for path in $changed_files; do
             add_bins sync
             ;;
         tests/client/*)
-            add_bins remote worker
+            add_bins remote sync worker
             ;;
         benches/limits.rs)
             add_bins limits

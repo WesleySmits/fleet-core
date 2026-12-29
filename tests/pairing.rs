@@ -572,7 +572,7 @@ fn what_it_measured_while_nobody_asked_comes_with_the_next_answer() {
         at_ms
     };
     let shown = || status::detailed(&two.desk.store(), Some(&id()), clock).unwrap();
-    let since = on_laptop(5 * HOUR, 9999);
+    let since = on_laptop(5 * HOUR, 10_000);
     // It sleeps for two hours.
     on_laptop(3 * HOUR, 9998);
     two.pair();
@@ -588,7 +588,7 @@ fn what_it_measured_while_nobody_asked_comes_with_the_next_answer() {
     let all: Overview = decode(&two.fleet(&two.desk, &args).stdout).unwrap();
     let peaks_of = |all: &Overview| peaks(all.computers[1].history.as_ref().unwrap());
     let before = peaks_of(&all);
-    assert_eq!((before.len(), &before[..2]), (3, &[9999, 9998][..]));
+    assert_eq!((before.len(), &before[..2]), (3, &[10_000, 9998][..]));
     // What was measured from here stays apart.
     let known = status::history(&two.desk.store(), Some(&id())).unwrap();
     assert_eq!(peaks(&known).len(), 1);
@@ -610,7 +610,7 @@ fn what_it_measured_while_nobody_asked_comes_with_the_next_answer() {
             .stdout,
     )
     .unwrap();
-    assert_eq!(peaks_of(&all)[..3], [9999, 9998, 9997]);
+    assert_eq!(peaks_of(&all)[..3], [10_000, 9998, 9997]);
     assert_eq!(shown().day.cpu.average().unwrap().1, 3 + 1 + 2);
 
     // Without its pairing nobody knows any more about which computer this was.

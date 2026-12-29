@@ -24,6 +24,7 @@ use crate::status::{self, Refreshed, Status};
 use crate::store::Store;
 use crate::worker::Client;
 
+pub(crate) use operation::{answer, sent_operations};
 pub use operation::{inspect_operation, operate, sent_operation, settle_operation};
 pub use run::{
     Done, Ended, Finished, MOMENT, apply, inspect, install, install_all, plan, reconcile, rollback,

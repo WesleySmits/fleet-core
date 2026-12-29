@@ -28,6 +28,7 @@ use fleet::error::ErrorCode;
 use fleet::failure::{Action, Began, Failure};
 use fleet::measure::clock;
 use fleet::model::*;
+use fleet::operations::{Operations, State};
 use fleet::services::{ContainerState, Containers, Services};
 use fleet::worker::{Reply, Request};
 use route::{Two, perform};
@@ -176,6 +177,22 @@ fn it_stops_exactly_what_was_named() {
         calls.contains(&format!("stop -t 90 {}", id("cd"))),
         "{calls}"
     );
+}
+
+/// Its journal says that it began, so no command may say that nobody knows it.
+#[test]
+fn an_operation_without_its_plan_is_damaged_and_not_unknown() {
+    let world = World::new();
+    let _docker = Docker::new(&world);
+    let run = report(&world.fleet(&stop(&["web", "--json"])))
+        .operation
+        .run;
+    let plan = format!("operations/plans/{run}.json");
+    fs::remove_file(world.root().join(plan)).unwrap();
+    for command in ["inspect", "reconcile"] {
+        let (code, _) = world.error(&[command, run.as_str()]);
+        assert_eq!(code, ErrorCode::DamagedPlan, "{command}");
+    }
 }
 
 #[test]
@@ -522,6 +539,95 @@ fn another_computer_stops_its_own_containers() {
         assert_eq!(out.status.code(), Some(code.exit_code().into()), "{out:?}");
     }
     assert_eq!(there.stops(), 1);
+    // This computer knows how each of them ended.
+    let all = listed(&two);
+    assert!(all.operations.is_empty() && all.older.is_empty(), "{all:?}");
+
+    // An older Fleet did not write that down.
+    let answer = two
+        .desk
+        .root()
+        .join(format!("operations/answers/{run}.json"));
+    let known = fs::read_to_string(&answer).unwrap();
+    fs::remove_file(&answer).unwrap();
+    let all = listed(&two);
+    assert!(all.operations.is_empty() && all.older == [done.operation.run.clone()]);
+    let text = stdout(&two.fleet(&two.desk, &["operations"]));
+    assert!(text.contains("older Fleet") && text.contains(run), "{text}");
+    let reconciled = || two.fleet(&two.desk, &["reconcile", run, "--json"]);
+    assert_eq!(report(&reconciled()), done);
+    assert!(listed(&two).older.is_empty());
+
+    // A damaged one says so, until somebody asks again. So does one about another operation.
+    for damaged in ["{}", &known.replace(run, &"0".repeat(32))] {
+        fs::write(&answer, damaged).unwrap();
+        let open = listed(&two).operations.remove(0);
+        assert_eq!(open.state, State::Unreadable);
+        assert!(open.error.is_some() && open.steps.len() == 1);
+        assert_eq!(report(&reconciled()), done);
+        assert!(listed(&two).operations.is_empty());
+    }
+
+    // Never told how it ended. Without its plan it is not one that did not begin.
+    let waiting = known.replace("\"done\"", "null");
+    assert_ne!(waiting, known);
+    fs::write(&answer, &waiting).unwrap();
+    let file = |folder| {
+        two.laptop
+            .root()
+            .join(format!("operations/{folder}/{run}.json"))
+    };
+    let journal = fs::read(file("courses")).unwrap();
+    // Without its journal it looks there as if it never began. Here it is known that it did.
+    for heard in ["done", "unknown"] {
+        fs::remove_file(file("courses")).unwrap();
+        let heard = known.replace("\"done\"", &format!("\"{heard}\""));
+        fs::write(&answer, &heard).unwrap();
+        let before = listed(&two).operations;
+        for _ in 0..2 {
+            assert_eq!(error(&reconciled()), ErrorCode::OutcomeUnknown);
+            assert_eq!(fs::read_to_string(&answer).unwrap(), heard);
+            assert_eq!(listed(&two).operations, before);
+        }
+    }
+    assert_eq!(listed(&two).operations[0].state, State::Unknown);
+    fs::write(file("courses"), journal).unwrap();
+    fs::write(&answer, &waiting).unwrap();
+    fs::remove_file(file("plans")).unwrap();
+    assert_eq!(error(&reconciled()), ErrorCode::DamagedPlan);
+    assert_eq!(listed(&two).operations[0].state, State::NoAnswer);
+    fs::remove_file(file("courses")).unwrap();
+    // With nothing left there nobody can tell whether it began, whatever was heard before.
+    for heard in [&waiting, &known.replace("\"done\"", "\"unknown\"")] {
+        fs::write(&answer, heard).unwrap();
+        let before = listed(&two);
+        assert_eq!(before.operations.len(), 1);
+        for _ in 0..2 {
+            assert_eq!(error(&reconciled()), ErrorCode::OutcomeUnknown);
+            assert_eq!(listed(&two).operations, before.operations);
+        }
+    }
+    let sent = two.desk.root().join(format!("operations/sent/{run}.json"));
+    let whole = fs::read(&sent).unwrap();
+    fs::write(&sent, "{}").unwrap();
+    let open = listed(&two).operations.remove(0);
+    assert!(open.state == State::Unreadable && open.steps.is_empty());
+    // Its end is known here, so it is not in the list, and stays known.
+    fs::write(&sent, whole).unwrap();
+    fs::write(&answer, &known).unwrap();
+    assert_eq!(error(&reconciled()), ErrorCode::UnknownRun);
+    assert_eq!(fs::read_to_string(&answer).unwrap(), known);
+    assert!(listed(&two).operations.is_empty());
+}
+
+/// What the controller says about operations of which it does not know the end. Asking
+/// changes nothing, on neither computer.
+fn listed(two: &Two) -> Operations {
+    let before = two.both();
+    let out = two.fleet(&two.desk, &["operations", "--json"]);
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    assert_eq!(two.both(), before);
+    decode(&out.stdout).unwrap()
 }
 
 /// The connection is lost while Docker is busy.
@@ -546,6 +652,17 @@ fn a_lost_answer_is_unknown_and_can_be_asked_for_later() {
     let run = text.split("fleet reconcile ").nth(1).unwrap();
     let run = run.split('\'').next().unwrap();
     fs::remove_file(docker.0.join("later-stop")).unwrap();
+    // Whoever lost that message too finds the same ID.
+    two.is_quiet();
+    let open = listed(&two).operations.remove(0);
+    assert_eq!((open.run.as_str(), open.state), (run, State::NoAnswer));
+    assert_eq!(open.target.unwrap().as_str(), "laptop");
+    assert!(open.at_ms.is_some() && open.steps[0].state.is_none());
+    let text = stdout(&two.fleet(&two.desk, &["operations"]));
+    assert!(
+        text.contains(run) && text.contains("did not hear") && text.contains("web"),
+        "{text}"
+    );
     let mut last = None;
     for _ in 0..50 {
         let out = two.fleet(&two.desk, &["reconcile", run, "--json"]);
@@ -557,6 +674,60 @@ fn a_lost_answer_is_unknown_and_can_be_asked_for_later() {
     }
     assert_eq!(last, Some(Outcome::Done));
     assert_eq!(docker.stops(), 1);
+    assert!(listed(&two).operations.is_empty());
+}
+
+/// Fleet here is killed at every point. What happened there is never without an ID here, so
+/// nobody has to guess, and nothing is done twice.
+#[cfg(feature = "crash-test")]
+#[test]
+fn crash_test_a_controller_that_is_killed_anywhere_can_find_what_it_started() {
+    let two = Two::new();
+    two.pair();
+    let docker = Docker::new(&two.laptop);
+    let args = stop(&["web", "--target", "laptop", "--json"]);
+    // How many of them this computer knows to be done.
+    let ends = || {
+        let store = two.desk.store();
+        let names = store.list("operations/answers").unwrap_or_default();
+        let read = |name: &String| store.read(&format!("operations/answers/{name}"));
+        let all = names.iter().map(|name| read(name).unwrap().unwrap());
+        all.filter(|bytes| String::from_utf8_lossy(bytes).contains("\"done\""))
+            .count()
+    };
+    let (mut lost, mut at) = (0, 0);
+    loop {
+        at += 1;
+        docker.add("ab", "web", "true,false,\"no\",null");
+        let before = docker.stops();
+        let mut command = two.desk.command(&args);
+        let out = command.env("FLEET_CRASH_AT", at.to_string()).output();
+        two.is_quiet();
+        let stops = docker.stops() - before;
+        let open = listed(&two).operations;
+        if out.unwrap().status.success() {
+            assert_eq!((stops, open.len()), (1, 0));
+            break;
+        }
+        // Or it is written down how that one ended, and only nobody was told.
+        let is_told = stops > open.len();
+        assert_eq!(ends() - before, usize::from(is_told), "{at}: {open:?}");
+        assert!(open.len() <= 1, "{at}: {open:?}");
+        for open in &open {
+            assert_eq!(open.state, State::NoAnswer);
+            let out = two.fleet(&two.desk, &["reconcile", open.run.as_str(), "--json"]);
+            let outcomes = [Outcome::NotDone, Outcome::Done];
+            assert_eq!(report(&out).outcome, outcomes[stops], "{at}: {out:?}");
+            assert_eq!(docker.stops() - before, stops);
+            assert!(listed(&two).operations.is_empty());
+            lost += stops;
+        }
+        assert!(at < 100);
+    }
+    assert!(
+        lost > 0,
+        "it was never killed after the other computer was asked"
+    );
 }
 
 #[test]

@@ -22,6 +22,7 @@ Fleet makes the folder and any missing folder above it. Folders get mode 0700 an
 | `syncs/<id>.json` | The runs that one [`fleet sync`](sync.md) made, or one undo of it, and which are on another computer. Each is added before it starts. Removed at the end if none did |
 | `operations/plans/<run>.json`, `operations/courses/<run>.json` | The plan of an [operation](operations.md), and what happened to each of its steps. The second is replaced as a whole before and after each step |
 | `operations/sent/<run>.json` | An operation on another computer, and the way to it. Its journal is there |
+| `operations/answers/<run>.json` | What this computer heard about that operation. Stored before it, without an outcome, and replaced once the outcome is known. An older Fleet does not write it |
 | `operations/open.json` | The last operation that began. It may be unfinished |
 | `status/this-computer.json`, `status/targets/<target>.json` | The last [measurements](status.md) |
 | `history/this-computer.json`, `history/targets/<target>.json` | What was measured in [the last day](status.md#the-last-day), at most 2.6 KB for each computer. Stored after the measurement itself, so after an interruption it can lack that one |
@@ -40,7 +41,7 @@ Fleet makes the folder and any missing folder above it. Folders get mode 0700 an
 | `kept/<run>/<name>` | A folder or file of yours that this run [took over](sync.md#take-over-what-is-exactly-the-same). It was moved here as it was, and an undo moves it back. Nobody can make it again, so Fleet never deletes it. During the move, a link of Fleet can be here instead |
 | `scratch-<number>/` | Files that a program such as Git has to compare. Removed at once, and after an interruption by the next command that needs such a folder. One that another process still uses stays. Never read as data |
 | `backups/<ID>.json` | Where a [backup of a worktree](worktrees.md#the-backups) is. The files themselves are in the repository |
-| `.lock-<name>` | Locks. Never delete them while Fleet runs: two processes could then hold the same lock. They stay behind, also one `.lock-status-<target>` for each name that a target ever had. `fleet sync` and the undo of one hold `.lock-sync` from start to end, an operation `.lock-operations`, `fleet disk --refresh` `.lock-disk`, and `fleet worktrees --refresh` `.lock-worktrees` |
+| `.lock-<name>` | Locks. Never delete them while Fleet runs: two processes could then hold the same lock. They stay behind, also one `.lock-status-<target>` for each name that a target ever had. `fleet sync` and the undo of one hold `.lock-sync` from start to end, an operation `.lock-operations`, writing down what another computer said about one `.lock-operation-answers`, `fleet disk --refresh` `.lock-disk`, and `fleet worktrees --refresh` `.lock-worktrees` |
 | `.tmp-<process>-<number>` | A write that was interrupted. Never read as data. Safe to delete while Fleet does not run |
 
 Names use `a-z`, `0-9`, `-`, `_` and `.`, and only Fleet's own files start with a dot. There are no capital letters, because macOS usually treats `A` and `a` as the same file. A file holds at most 1 MiB. Objects and releases differ: a package holds at most 64 MiB, and its files keep the names from the lock file.

@@ -143,23 +143,27 @@ pub fn propose(
     })
 }
 
-/// Plans that nobody carried out and nobody can any more, so this needs no lock. One
-/// that cannot be read stays.
+/// Plans that nobody carried out and nobody can any more. One that cannot be read stays.
 fn remove_expired(store: &Store, now: Millis) -> Result<(), Error> {
-    for name in store.list(PLANS)? {
-        let Some(Ok(run)) = name.strip_suffix(".json").map(str::parse) else {
-            continue;
+    let is_expired = |run: &RunId| {
+        let Ok(None) = store.read(&course_path(run)) else {
+            return false;
         };
-        let Ok(None) = store.read(&course_path(&run)) else {
-            continue;
-        };
-        let Ok(Some(operation)) = load::<Operation>(store, &plan_path(&run)) else {
-            continue;
+        let Ok(Some(operation)) = load::<Operation>(store, &plan_path(run)) else {
+            return false;
         };
         let age = now.checked_sub(operation.body.made_at_ms);
-        if age.is_some_and(|age| age > 2 * OPERATION_MS) {
-            let _ = store.remove(&plan_path(&run));
-        }
+        age.is_some_and(|age| age > 2 * OPERATION_MS)
+    };
+    let mut expired = runs(store, PLANS)?;
+    expired.retain(is_expired);
+    if expired.is_empty() {
+        return Ok(());
+    }
+    // One that was approved in time can be about to begin.
+    let _lock = alone(store)?;
+    for run in expired.iter().filter(|run| is_expired(run)) {
+        let _ = store.remove(&plan_path(run));
     }
     Ok(())
 }
@@ -386,9 +390,30 @@ fn settle_open(store: &Store, hands: &dyn Hands, clock: &dyn Fn() -> Millis) -> 
 /// What is written down about an operation that was planned here. This needs no
 /// lock, also while it is going on.
 pub fn report(store: &Store, run: &RunId) -> Result<OperationReport, Error> {
-    let operation = find(store, run)?.ok_or_else(|| unknown(run))?;
+    let Some(operation) = find(store, run)? else {
+        return Err(match store.read(&course_path(run))? {
+            None => unknown(run),
+            // It began, so nobody may take it for one that never did.
+            Some(_) => {
+                let message = format!("the plan of the operation {run} is gone");
+                Error::new(ErrorCode::DamagedPlan, message)
+            }
+        });
+    };
     let course = load::<Course>(store, &course_path(run))?;
     OperationReport::new(operation, course).map_err(|e| store.name_file(&course_path(run), e))
+}
+
+/// All operations that began here.
+pub(crate) fn begun(store: &Store) -> Result<Vec<RunId>, Error> {
+    runs(store, COURSES)
+}
+
+/// The operations that have a file in this folder.
+pub(crate) fn runs(store: &Store, folder: &str) -> Result<Vec<RunId>, Error> {
+    let names = store.list(folder)?;
+    let runs = names.iter().filter_map(|name| name.strip_suffix(".json"));
+    Ok(runs.filter_map(|run| run.parse().ok()).collect())
 }
 
 pub(crate) fn unknown(run: &RunId) -> Error {
@@ -420,7 +445,7 @@ fn alone(store: &Store) -> Result<Lock, Error> {
     })
 }
 
-fn load<T: Message>(store: &Store, path: &str) -> Result<Option<T>, Error> {
+pub(crate) fn load<T: Message>(store: &Store, path: &str) -> Result<Option<T>, Error> {
     let bytes = store.read(path)?;
     let value = bytes.map(|bytes| decode(&bytes)).transpose();
     value.map_err(|e| {

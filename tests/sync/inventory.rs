@@ -275,7 +275,9 @@ fn is_as_promised<T: fleet::contract::Message>(promised: &[u8]) -> bool {
 /// The names of the fields that a client can count on.
 #[test]
 fn clients_can_rely_on_these_documents() {
-    use fleet::{review::Review, syncs::Syncs};
+    use fleet::{operations::Operations, review::Review, syncs::Syncs};
+    let operations = include_bytes!("../client/operations.json");
+    assert!(is_as_promised::<Operations>(operations));
     assert!(is_as_promised::<Inventory>(include_bytes!(
         "../client/inventory.json"
     )));
