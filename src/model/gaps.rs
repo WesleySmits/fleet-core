@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 use super::history::{DayHistory, STEP_MS, STEPS};
-use super::{Attempt, Millis};
+use super::{Attempt, Millis, PairingId};
 use crate::error::{Error, ErrorCode};
 
 /// Why values are missing in the last day of one computer, as far as anything proves it. A
@@ -19,21 +19,31 @@ pub struct Gaps {
     slept: Vec<Slept>,
     /// What the last measurement of this computer saw. `None` for another computer.
     seen: Option<Seen>,
+    /// Over which pairing the failures were seen. `None` for this computer itself.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pairing: Option<PairingId>,
 }
 
-/// Attempts in one step of the day that did not measure something, for the same reason.
+/// Attempts in one step of the day that lack the same, for the same kind of reason.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Failed {
     pub first_ms: Millis,
     /// There can be a success between the first and the last.
     pub last_ms: Millis,
-    /// What was not measured, in at least one of these attempts.
+    /// What was not measured in any of these attempts.
     pub cpu: bool,
     pub memory: bool,
     pub disk: bool,
     /// Of the last one.
     pub error: Error,
+}
+
+impl Failed {
+    /// Of the processor, the memory and the disk.
+    pub fn lacks(&self) -> [bool; 3] {
+        [self.cpu, self.memory, self.disk]
+    }
 }
 
 /// The computer slept this long at some time between two measurements.
@@ -74,6 +84,7 @@ struct Untrusted {
     failures: Vec<Failed>,
     slept: Vec<Slept>,
     seen: Option<Seen>,
+    pairing: Option<PairingId>,
 }
 
 impl TryFrom<Untrusted> for Gaps {
@@ -84,6 +95,7 @@ impl TryFrom<Untrusted> for Gaps {
             failures,
             slept,
             seen,
+            pairing,
         } = gaps;
         let is_failure = |one: &Failed| {
             one.first_ms <= one.last_ms
@@ -105,6 +117,7 @@ impl TryFrom<Untrusted> for Gaps {
                 failures,
                 slept,
                 seen,
+                pairing,
             }),
             false => Err(Error::new(
                 ErrorCode::InvalidValue,
@@ -126,6 +139,7 @@ impl Gaps {
             failures: failures.cloned().collect(),
             slept: slept.copied().collect(),
             seen: self.seen.clone().filter(|seen| seen.at_ms <= now),
+            pairing: self.pairing.clone(),
         }
     }
 
@@ -144,9 +158,14 @@ impl Gaps {
             attempt.memory.as_ref().err(),
             attempt.disk.as_ref().err(),
         ];
-        for (part, error) in errors.into_iter().enumerate() {
-            if let Some(error) = error {
-                self.fail(at, part, error);
+        let errors = errors.map(|error| error.map(|error| error.shortened(MOST_CHARS)));
+        for (part, error) in errors.iter().enumerate() {
+            // Once for all the parts that have it.
+            if let Some(error) = error
+                && !errors[..part].contains(&Some(error.clone()))
+            {
+                let lacks = errors.each_ref().map(|one| one.as_ref() == Some(error));
+                self.fail(at, lacks, error.clone());
             }
         }
         if let Some(sleep) = sleep {
@@ -160,33 +179,31 @@ impl Gaps {
         self.slept.drain(..too_many(self.slept.len()));
     }
 
-    fn fail(&mut self, at: Millis, part: usize, error: &Error) {
-        let error = error.shortened(MOST_CHARS);
-        let mut known = self.failures.iter_mut();
-        let known =
-            known.find(|one| one.error.code == error.code && one.last_ms / STEP_MS == at / STEP_MS);
-        let one = match known {
+    /// Adds that these parts were not measured because of `error`. Two with the same code can have
+    /// nothing to do with each other, so it only joins those that lack the same parts.
+    fn fail(&mut self, at: Millis, [cpu, memory, disk]: [bool; 3], error: Error) {
+        let is_known = |one: &&mut Failed| {
+            one.error.code == error.code
+                && one.lacks() == [cpu, memory, disk]
+                && one.last_ms / STEP_MS == at / STEP_MS
+        };
+        match self.failures.iter_mut().find(is_known) {
             Some(one) => {
                 if (at, error.to_string()) > (one.last_ms, one.error.to_string()) {
                     one.error = error;
                 }
                 one.first_ms = one.first_ms.min(at);
                 one.last_ms = one.last_ms.max(at);
-                one
             }
-            None => {
-                self.failures.push(Failed {
-                    first_ms: at,
-                    last_ms: at,
-                    cpu: false,
-                    memory: false,
-                    disk: false,
-                    error,
-                });
-                self.failures.last_mut().expect("it was just added")
-            }
-        };
-        *[&mut one.cpu, &mut one.memory, &mut one.disk][part] = true;
+            None => self.failures.push(Failed {
+                first_ms: at,
+                last_ms: at,
+                cpu,
+                memory,
+                disk,
+                error,
+            }),
+        }
     }
 
     fn see(&mut self, at_ms: Millis, sleep: Sleep) {
@@ -210,13 +227,24 @@ impl Gaps {
         self.seen = Some(Seen { at_ms, sleep });
     }
 
-    /// Only what belongs to `day` and to averages that began at `since`, which both get every
-    /// attempt first. After a new pairing an older Fleet begins those again, and does not know
-    /// that there is more to forget.
-    pub fn of(mut self, day: &DayHistory, since: Option<Millis>) -> Self {
-        let is_since = |at: Millis| since.is_some_and(|since| since <= at);
-        self.failures
-            .retain(|one| is_since(one.last_ms) && day.has_failed(one.last_ms));
+    /// Without reasons yet, for what is measured over this pairing.
+    pub(crate) fn over(pairing: Option<PairingId>) -> Self {
+        Self {
+            pairing,
+            ..Self::default()
+        }
+    }
+
+    /// Whether this came over the pairing that there is now. An older Fleet that pairs again
+    /// does not know that there is more to forget. After a pairing has ended, what is known can
+    /// still be shown.
+    pub(crate) fn is_over(&self, pairing: Option<&PairingId>) -> bool {
+        pairing.is_none() || pairing == self.pairing.as_ref()
+    }
+
+    /// Only what belongs to `day`, which gets every attempt first. It can have started again.
+    pub fn of(mut self, day: &DayHistory) -> Self {
+        self.failures.retain(|one| day.has_failed(one.last_ms));
         self
     }
 
@@ -244,13 +272,8 @@ impl Gaps {
                 one.first_ms = one.first_ms.min(now);
             }
         }
-        for one in &mut moved.slept {
-            // As a whole, or it could seem to have slept in all of it.
-            if (now..=until).contains(&one.until_ms) {
-                one.from_ms = one.from_ms.saturating_sub(one.until_ms - now);
-                one.until_ms = now;
-            }
-        }
+        // A sleep that ends later than `now` waits until then. Moved, it would seem longer than it
+        // was, or lie over the one before.
         let moved = moved.moved_to(now);
         (moved.failures, moved.slept)
     }
@@ -298,9 +321,8 @@ mod tests {
     /// Each reason: how long ago it was first and last, what was missing, and its text.
     fn told(gaps: &Gaps) -> Vec<(Millis, Millis, [bool; 3], String)> {
         let failures = gaps.failures.iter().map(|one| {
-            let missing = [one.cpu, one.memory, one.disk];
             let text = one.error.to_string();
-            (NOW - one.first_ms, NOW - one.last_ms, missing, text)
+            (NOW - one.first_ms, NOW - one.last_ms, one.lacks(), text)
         });
         failures.collect()
     }
@@ -337,6 +359,33 @@ mod tests {
         assert_eq!(told(&recorded(&attempts)), expected);
         // Again, all of them.
         attempts.extend(attempts.clone());
+        assert_eq!(told(&recorded(&attempts)), expected);
+    }
+
+    #[test]
+    fn a_value_never_gets_the_reason_of_another_one() {
+        let broken = |text: &str| Error::new(ErrorCode::Internal, text);
+        let mut one = attempt(NOW - 3, Some((ErrorCode::Internal, "no line")));
+        one.disk = Err(broken("no home"));
+        let mut other = attempt(NOW - 2, None);
+        other.memory = Err(broken("no pages"));
+        let mut both = attempt(NOW - 1, Some((ErrorCode::Internal, "busy")));
+        both.memory = Err(broken("busy"));
+        let mut attempts = vec![one, other, both];
+        let mut expected = vec![
+            (3, 3, [true, false, false], "no line".into()),
+            (3, 3, [false, false, true], "no home".into()),
+            (2, 2, [false, true, false], "no pages".into()),
+            (1, 1, [true, true, false], "busy".into()),
+        ];
+        assert_eq!(told(&recorded(&attempts)), expected);
+        attempts.reverse();
+        attempts.extend(attempts.clone());
+        assert_eq!(told(&recorded(&attempts)), expected);
+        // The same value again, so then the last message is enough.
+        attempts.push(attempt(NOW, Some((ErrorCode::Internal, "no core"))));
+        expected[0] = (3, 0, [true, false, false], "no core".into());
+        expected.rotate_left(1);
         assert_eq!(told(&recorded(&attempts)), expected);
     }
 
@@ -429,27 +478,16 @@ mod tests {
         let now = at - MINUTE / 2;
         assert_eq!(gaps.shown(now, now).0.len(), 0);
         let (failures, slept) = gaps.shown(now, at);
-        assert_eq!((failures[0].last_ms, slept[0].until_ms), (now, now));
-        // It was awake for two of the five minutes, and still is.
-        assert_eq!(slept[0].slept_ms, 3 * MINUTE);
-        assert_eq!(now - slept[0].from_ms, 5 * MINUTE + 1);
+        assert_eq!((failures[0].last_ms, slept.len()), (now, 0));
+        assert_eq!(gaps.shown(at, at).1, gaps.slept);
         assert_eq!(gaps.for_another(at).seen, None);
 
         // Here the next step has not begun, so the one before it did not fail.
         let next = (NOW / STEP_MS + 1) * STEP_MS;
-        let mut gaps = Gaps::default();
+        gaps = Gaps::default();
         gaps.record(&silent(next + 1, "off"), None, next + 1);
         assert_eq!(gaps.shown(next, next + 1).0.len(), 1);
         assert_eq!(gaps.shown(next - 1, next + 1).0, []);
-        // A sleep never gets shorter than the least that is told.
-        gaps.record(&silent(next + 2, "off"), sleep("a", 0), next + 2);
-        let at = next + 2 + MINUTE;
-        gaps.record(&silent(at, "off"), sleep("a", 1), at);
-        let slept = gaps.shown(at - MINUTE, at).1;
-        let times = slept
-            .iter()
-            .map(|one| (one.until_ms - one.from_ms, one.slept_ms));
-        assert_eq!(times.collect::<Vec<_>>(), [(MINUTE, MINUTE)]);
     }
 
     #[test]

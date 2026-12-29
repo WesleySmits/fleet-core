@@ -244,7 +244,7 @@ pub fn detailed(
     let now_ms = clock();
     let averages = averages.unwrap_or_else(|| Averages::empty(now_ms));
     let mut history = StatusHistory::new(&averages, &day, now_ms);
-    (history.failures, history.slept) = gaps.of(&day, averages.since_ms()).shown(now_ms, now_ms);
+    (history.failures, history.slept) = gaps.of(&day).shown(now_ms, now_ms);
     match theirs {
         Ok(Some(theirs)) => history.add(theirs),
         Err(e) => {
@@ -267,7 +267,10 @@ fn all_of(
 ) -> Result<(Option<Averages>, DayHistory, Gaps), Error> {
     // In the other order a refresh in between could make the day seem to lack
     // something, because it stores the day first.
-    let gaps = load(store, &gaps_file(target)).map_err(|e| advise(target, e))?;
+    let gaps: Option<Gaps> = load(store, &gaps_file(target)).map_err(|e| advise(target, e))?;
+    // After the reasons, so those of an earlier pairing are left out if somebody pairs now.
+    let pairing = target.map_or(Ok(None), |id| crate::remote::pairing(store, id));
+    let gaps = gaps.filter(|gaps| pairing.is_ok_and(|pairing| gaps.is_over(pairing.as_ref())));
     let averages = load(store, &averages_file(target)).map_err(|e| advise(target, e))?;
     Ok((averages, history(store, target)?, gaps.unwrap_or_default()))
 }
@@ -395,7 +398,7 @@ pub(crate) fn refresh_if(
     let attempt = measure();
     // Only of this computer. What another one counted comes with its own history.
     let sleep = match target {
-        None => crate::measure::sleep().ok(),
+        None => crate::measure::sleep_until(attempt.at_ms),
         Some(_) => None,
     };
     let _lock = lock(store, target)?;
@@ -419,7 +422,7 @@ pub(crate) fn refresh_if(
     // What is not in the day may not be in the averages either.
     let is_kept = history_error.as_ref().is_none_or(|e| is_damage(e.code));
     if let Some(day) = history.as_ref().filter(|_| is_kept) {
-        let (averages, error) = add(
+        let (_, error) = add(
             store,
             &averages_file(target),
             "the file with averages of the last day",
@@ -427,13 +430,10 @@ pub(crate) fn refresh_if(
             || Averages::empty(now),
             |averages| averages.record(&attempt, now),
         );
-        history_error = history_error.or(error);
-        // Without the averages nobody knows which reasons belong to the day.
-        if let Some(averages) = averages {
-            let since = averages.since_ms();
-            let error = explain(store, target, &attempt, sleep, (day, since, now));
-            history_error = history_error.or(error);
-        }
+        history_error =
+            history_error
+                .or(error)
+                .or(explain(store, target, &attempt, sleep, (day, now)));
     }
     // The values can hold an attempt from the future, but the history leaves it out.
     let is_last = last_attempt(&known) == Some(attempt.at_ms) && is_recent(&known, now);
@@ -454,7 +454,7 @@ fn explain(
     target: Option<&TargetId>,
     attempt: &Attempt,
     sleep: Option<Sleep>,
-    (day, since, now): (&DayHistory, Option<Millis>, Millis),
+    (day, now): (&DayHistory, Millis),
 ) -> Option<Error> {
     let file = gaps_file(target);
     if sleep.is_none() && !attempt.has_failure() {
@@ -464,12 +464,17 @@ fn explain(
             return None;
         }
     }
+    // If nobody can tell which pairing there is now, none of these can be shown.
+    let pairing = target.and_then(|id| crate::remote::pairing(store, id).ok().flatten());
     let (_, error) = add(
         store,
         &file,
         "the file with what failed in the last day",
-        |known: Option<Gaps>| known.map(|known| known.of(day, since)),
-        Gaps::default,
+        |known: Option<Gaps>| {
+            let known = known.filter(|known| known.is_over(pairing.as_ref()));
+            known.map(|known| known.of(day))
+        },
+        || Gaps::over(pairing.clone()),
         |gaps| gaps.record(attempt, sleep, now),
     );
     error

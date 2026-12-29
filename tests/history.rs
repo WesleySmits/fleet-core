@@ -410,19 +410,10 @@ fn a_damaged_file_with_reasons_starts_again_at_any_attempt() {
     assert_eq!(error.code, ErrorCode::UnsupportedVersion);
     assert_eq!(fs::read_to_string(root.join(file)).unwrap(), newer);
 
-    // An older version paired again under this name, and forgot only what it knows.
+    // Without the day nobody knows whether anything failed.
     fs::write(root.join(file), &good).unwrap();
     fs::remove_file(root.join("history/targets/t01.json")).unwrap();
-    fs::remove_file(root.join("averages/targets/t01.json")).unwrap();
     let shown = status::detailed(&store, Some(&other), || NOW + 6).unwrap();
-    assert_eq!(shown.failures, []);
-    // The new computer fails in the same quarter, and that brings back nothing of the old one.
-    refresh(broken(NOW + 7));
-    let shown = status::detailed(&store, Some(&other), || NOW + 8).unwrap();
-    let times: Vec<_> = shown.failures.iter().map(|one| one.first_ms).collect();
-    assert_eq!(times, [NOW + 7]);
-    fs::write(root.join(file), &good).unwrap();
-    let shown = status::detailed(&store, Some(&other), || NOW + 8).unwrap();
     assert_eq!(shown.failures, []);
 }
 
@@ -768,8 +759,11 @@ fn other_process() {
                 assert_eq!(refresh(&store, works(at, step as u16)).history_error, None);
             }
         }
+        // One value is missing, so there is a reason to store too.
         _ => {
-            assert_eq!(refresh(&store, works(NOW, 2)).history_error, None);
+            let mut attempt = works(NOW, 2);
+            attempt.disk = broken(NOW).disk;
+            assert_eq!(refresh(&store, attempt).history_error, None);
         }
     }
 }
@@ -855,6 +849,7 @@ mod crash_test {
             0,
             |store| {
                 refresh(store, works(NOW - STEP, 1));
+                refresh(store, broken(NOW - 2 * STEP));
             },
             |_, store, _| {
                 let known = status::stored(store, None, || NOW).unwrap();
@@ -864,8 +859,12 @@ mod crash_test {
                 assert!(history == old || history == new, "{history:?}");
                 // The values come first.
                 assert!(u16::from(value) == 2 || history == old, "{history:?}");
-                // And the averages last.
-                let counted = average(&detailed(store));
+                // The averages and the reasons come after the day.
+                let shown = detailed(store);
+                let counted = average(&shown);
+                let reasons: Vec<_> = shown.failures.iter().map(|one| one.last_ms).collect();
+                assert!([&[NOW - 2 * STEP][..], &[NOW - 2 * STEP, NOW]].contains(&&reasons[..]));
+                assert!(reasons.len() == 1 || history == new, "{history:?}");
                 assert!([Some((1, 1)), Some((1, 2))].contains(&counted));
                 assert!(counted == Some((1, 1)) || history == new, "{counted:?}");
                 let next = refresh(store, works(NOW, 3));

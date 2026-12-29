@@ -48,7 +48,7 @@ fn own_of(root: &Path, clock: impl FnOnce() -> Millis) -> Result<OwnHistory, Err
     let averages = averages.unwrap_or_else(|| Averages::empty(now_ms));
     Ok(OwnHistory {
         now_ms,
-        gaps: gaps.of(&day, averages.since_ms()).for_another(now_ms),
+        gaps: gaps.of(&day).for_another(now_ms),
         day: day.moved_to(now_ms),
         averages: averages.of_the_day(now_ms),
     })
@@ -63,7 +63,7 @@ impl OwnHistory {
 
     /// As [`Gaps::shown`], in the same way.
     pub(super) fn gaps_shown(&self, now: Millis) -> (Vec<Failed>, Vec<Slept>) {
-        let gaps = self.gaps.clone().of(&self.day, self.averages.since_ms());
+        let gaps = self.gaps.clone().of(&self.day);
         gaps.shown(now, self.until(now))
     }
 
@@ -446,6 +446,22 @@ mod tests {
         let there = shown.from_there.unwrap();
         assert_eq!((there.error, there.failures), (None, Vec::new()));
         assert_eq!(shown.day.cpu.average().unwrap().1, 1);
+
+        // The same for an answer of an older worker.
+        use crate::look::Seen;
+        use crate::worker::Reply;
+        let reply = Reply::Seen(Box::new(Seen::History(Box::new(both.told(NOW)))));
+        let bytes = contract::encode(&reply).unwrap();
+        let mut old: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        old["version"]["minor"] = 7.into();
+        let gaps = old["data"]["seen"]["history"].as_object_mut().unwrap();
+        gaps.remove("gaps").unwrap();
+        let Reply::Seen(seen) = contract::decode(old.to_string().as_bytes()).unwrap() else {
+            panic!()
+        };
+        let Seen::History(own) = *seen else { panic!() };
+        let new = both.told(NOW);
+        assert_eq!((own.day, own.averages), (new.day, new.averages));
     }
 
     #[test]

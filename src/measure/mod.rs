@@ -37,9 +37,19 @@ pub fn this_computer(home: Option<&Path>) -> Attempt {
     }
 }
 
+/// How long this computer slept in all until a measurement that was made just now. `None` if it
+/// can have slept after that, because this would count that too. The next one then tells it.
+pub(crate) fn sleep_until(at_ms: Millis) -> Option<Sleep> {
+    let sleep = sleep().ok()?;
+    clock()
+        .checked_sub(at_ms)
+        .is_some_and(|later| later < 1000)
+        .then_some(sleep)
+}
+
 /// How long this computer slept in all since it started. The clock that people set has no part
 /// in it.
-pub fn sleep() -> Result<Sleep, Error> {
+fn sleep() -> Result<Sleep, Error> {
     Ok(Sleep {
         boot: about::boot()?,
         slept_ms: system::slept()?.as_millis() as Millis,
@@ -112,6 +122,13 @@ mod tests {
         assert_eq!(first.boot, second.boot);
         // The tests keep it awake.
         assert!(second.slept_ms.abs_diff(first.slept_ms) < 1000);
+    }
+
+    #[test]
+    fn a_sleep_after_the_measurement_is_for_the_next_one() {
+        assert!(sleep_until(clock()).is_some());
+        assert!(sleep_until(clock() - 60_000).is_none());
+        assert!(sleep_until(clock() + 60_000).is_none());
     }
 
     #[test]

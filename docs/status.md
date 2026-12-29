@@ -125,11 +125,11 @@ Failed measurements
 laptop slept 6 h in all between 11 h ago and 4 h ago.
 ```
 
-- **A failure stays known after the next success.** For each quarter of an hour, Fleet keeps every kind of error with the first and the last time, which of the three values were missing, and the last message. There can have been a success in between. The text puts equal ones together.
+- **A failure stays known after the next success.** For each quarter of an hour, Fleet keeps every kind of error with the first and the last time, which of the three values it was about, and the last message. Values that failed for different reasons have a failure each. There can have been a success in between. The text puts equal ones together.
 - **An empty step without a failure was not measured.** Fleet does not guess why: nobody asked, the computer was off, or it slept.
-- **It only says that a computer slept if that computer counted it itself.** The system counts how long it slept since it started. At each measurement of its own that is stored, Fleet compares this with the one before. So it knows how long the computer slept between these two, but not exactly when, and it counts from one minute. It says nothing about a time before the first measurement or in which the computer started again. It also leaves out what cannot be right because somebody set the clock. A virtual machine does not count it when the computer below it sleeps.
+- **It only says that a computer slept if that computer counted it itself.** The system counts how long it slept since it started. At each measurement of its own that is stored, Fleet compares this with the one before. So it knows how long the computer slept between these two, but not exactly when, and it counts from one minute. It says nothing about a time before the first measurement or in which the computer started again. It also leaves out what cannot be right because somebody set the clock, and what the clock here has not reached yet. A virtual machine does not count it when the computer below it sleeps.
 - **What another computer counted and what failed there** comes with [what it measured itself](#what-another-computer-measured-itself). So why `laptop` could not be reached for an hour is known after `laptop` measured itself again and told that. What failed there has a list of its own, because it is something else than a failed attempt from here.
-- **It has a most size.** Fleet keeps the newest 200 failures and 200 times of sleep, with messages of at most 300 characters. If a step has `failed` and there is no reason, an older Fleet measured it, or it was one of more than 200.
+- **It has a most size.** Fleet keeps the newest 200 failures and 200 times of sleep, with messages of at most 300 characters. If a step has `failed` and there is no reason, an older Fleet measured it, it was one of more than 200, or a file of that day was damaged and started again.
 
 ## What another computer measured itself
 

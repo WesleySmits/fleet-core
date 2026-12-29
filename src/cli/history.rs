@@ -61,23 +61,22 @@ fn from_there(name: &TargetId, there: &FromThere, now: Millis) -> String {
 
 /// One line for each reason in the last day, however often it was in the way.
 fn failed(title: &str, failures: &[Failed], now: Millis) -> String {
-    let what = |one: &Failed| [one.cpu, one.memory, one.disk];
     let mut told: Vec<Failed> = Vec::new();
     for one in failures {
         let is_same =
-            |known: &&mut Failed| known.error.code == one.error.code && what(known) == what(one);
+            |known: &&mut Failed| known.error == one.error && known.lacks() == one.lacks();
         match told.iter_mut().find(is_same) {
             // They come from old to new.
             Some(known) => {
                 known.first_ms = known.first_ms.min(one.first_ms);
-                (known.last_ms, known.error) = (one.last_ms, one.error.clone());
+                known.last_ms = one.last_ms;
             }
             None => told.push(one.clone()),
         }
     }
     let mut text = String::new();
     for one in &told {
-        let names = ["CPU", "memory", "disk"].into_iter().zip(what(one));
+        let names = ["CPU", "memory", "disk"].into_iter().zip(one.lacks());
         let names: Vec<_> = names.filter_map(|(name, is)| is.then_some(name)).collect();
         let when = match (
             ago(now.checked_sub(one.first_ms)),
@@ -95,12 +94,14 @@ fn failed(title: &str, failures: &[Failed], now: Millis) -> String {
 }
 
 fn slept(name: &str, slept: &[Slept], now: Millis) -> String {
-    let (Some(first), Some(last)) = (slept.first(), slept.last()) else {
+    // In the order of their ends. After the clock was set back a later one can begin earlier.
+    let first_ms = slept.iter().map(|one| one.from_ms).min();
+    let (Some(first_ms), Some(last)) = (first_ms, slept.last()) else {
         return String::new();
     };
     let all = slept.iter().map(|one| one.slept_ms);
     let all = span(all.fold(0, Millis::saturating_add));
-    let from = ago(now.checked_sub(first.from_ms));
+    let from = ago(now.checked_sub(first_ms));
     let until = ago(now.checked_sub(last.until_ms));
     format!("{name} slept {all} in all between {from} and {until}.\n")
 }
@@ -140,22 +141,23 @@ mod tests {
 
     #[test]
     fn a_reason_is_told_once_and_sleep_in_all() {
-        let failure = |ago: Millis, code, cpu| Failed {
+        let failure = |ago: Millis, says: &str, cpu| Failed {
             first_ms: 10 * HOUR - ago,
             last_ms: 10 * HOUR - ago,
             cpu,
             memory: true,
             disk: false,
-            error: Error::new(code, format!("since {ago}")),
+            error: Error::new(ErrorCode::Internal, says),
         };
         let failures = [
-            failure(2 * HOUR, ErrorCode::Internal, true),
-            failure(HOUR, ErrorCode::Internal, false),
-            failure(0, ErrorCode::Internal, true),
+            failure(3 * HOUR, "no sensor", true),
+            failure(2 * HOUR, "no sensor", false),
+            failure(HOUR, "too busy", true),
+            failure(0, "no sensor", true),
         ];
         let text = failed("Failed", &failures, 10 * HOUR);
-        let says = "Failed\n  CPU, memory, first 2 h ago, last 0 s ago: since 0\n  \
-                    memory, 1 h ago: since 3600000\n";
+        let says = "Failed\n  CPU, memory, first 3 h ago, last 0 s ago: no sensor\n  \
+                    memory, 2 h ago: no sensor\n  CPU, memory, 1 h ago: too busy\n";
         assert_eq!(text, says);
         assert_eq!(failed("Failed", &[], 0), "");
 
@@ -164,7 +166,7 @@ mod tests {
             until_ms: until * HOUR,
             slept_ms: HOUR,
         };
-        let text = slept("laptop", &[sleep(1, 3), sleep(5, 6)], 10 * HOUR);
+        let text = slept("laptop", &[sleep(2, 3), sleep(1, 6)], 10 * HOUR);
         assert_eq!(
             text,
             "laptop slept 2 h in all between 9 h ago and 4 h ago.\n"
