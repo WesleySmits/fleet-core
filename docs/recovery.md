@@ -82,7 +82,7 @@ Without a backup:
 | `syncs/<id>.json` | The runs themselves are fine. Move it away, and undo each run by itself with its own ID. The names in `runs/` and `sent/` are those IDs |
 | `owners/<digest>.json` | Move it away. Fleet then no longer knows that it made that link, and leaves it alone. To let Fleet manage it again, look at the link, remove it and install the skill again. A run that commits writes the records of its links anew, also over a damaged one |
 | `operations/plans/<run>.json`, `operations/courses/<run>.json`, `operations/open.json` | They hold up nothing, so leave them, or move the plan and the journal of that operation away together. With only a plan left, Fleet takes it for one that never began. Look yourself what became of [the operation](operations.md): Fleet cannot tell any more. A plan that was not carried out yet is made again by giving the command again |
-| `operations/answers/<run>.json` | Run `fleet reconcile RUN`. It asks the other computer how [the operation](operations.md#find-those-that-did-not-end-well) ended, and writes the file again |
+| `operations/answers/<run>.json` | Run `fleet reconcile RUN`. It asks the other computer how [the operation](operations.md#find-those-that-did-not-end-well) ended, and writes the file again, unless nothing of it is left there |
 | `operations/sent/<run>.json` | The operation is on the other computer, with its plan and journal. Use `fleet reconcile RUN` there, and move this file away |
 | `identity.json` | There is no way without a backup to keep what is installed under Fleet's control. See [Plans](plan.md#what-is-stored) |
 

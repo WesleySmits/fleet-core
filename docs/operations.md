@@ -119,11 +119,13 @@ With `--json` it gives `fleet.operations`: `now_ms`, `operations`, `older`, and 
 
 `older` has only IDs. A Fleet from before 0.5.0 sent those to another computer and did not write down what it heard, so most of them ended well. `fleet reconcile RUN` asks, and writes it down.
 
-If nothing of an operation is left on the other computer, `fleet reconcile RUN` answers `outcome-unknown`, and the operation stays in the list. Fleet there removes [a plan that nobody carried out](#what-you-cannot-rely-on), but somebody can also have moved the files of one that did begin away. It cannot begin any more. Look there yourself, at what is in `steps`, and then move its file in `operations/sent` on this computer away.
+If nothing of an operation is left on the other computer, `fleet reconcile RUN` answers `outcome-unknown`, and the operation stays in the list. Fleet there removes [a plan that nobody carried out](#what-you-cannot-rely-on), but somebody can also have moved the files of one that did begin away. It cannot begin any more. Look there yourself, at what is in `steps`, and then move its file in `operations/sent` on this computer away. For one in `older`, that file says what it was going to do.
+
+If only the journal is gone there, Fleet there takes it for one that never began. `fleet reconcile RUN` then answers `outcome-unknown` too if this computer already heard that it did begin.
 
 ## What you cannot rely on
 
-- **`fleet operations` only knows what is stored here.** What another computer started on this one is in the list too, because its journal is here, but not who asked for it. What another computer started on a third one is only known on those two. After a new pairing with another installation of Fleet, `fleet reconcile` refuses the operations of the old one, and they stay in the list until you move their files in `operations/sent` away.
+- **`fleet operations` only knows what is stored here.** What another computer started on this one is in the list too, because its journal is here, but not who asked for it. What another computer started on a third one is only known on those two. After you removed the pairing, or paired with another installation of Fleet, `fleet reconcile` refuses the operations of the old one, and they stay in the list until you move their files in `operations/sent` away.
 - **Between the last look and the step there is a moment.** Each kind of operation says how small it is and what Fleet does against it.
 - **An approval is no wall against programs of the same user.** They can do the same as you without Fleet.
 - **Plans that were not carried out disappear** after half an hour, at the next plan. Journals stay.

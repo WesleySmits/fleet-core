@@ -47,14 +47,18 @@ pub(crate) fn answer(store: &Store, run: &RunId) -> Result<Option<SentAnswer>, E
 
 /// Writes down how it ended. If that does not work, somebody has to ask once more, and gets
 /// the same answer.
-fn heard(store: &Store, sent: &SentOperation, outcome: Outcome) {
+fn heard(store: &Store, sent: &SentOperation, outcome: Outcome, is_withdrawn: bool) {
     let run = &sent.operation.run;
     // Two commands can hear about the same one.
     let Ok(_lock) = store.lock("operation-answers") else {
         return;
     };
     let before = answer(store, run).ok().flatten();
-    match (before.as_ref().and_then(|before| before.outcome), outcome) {
+    let known = before.as_ref().and_then(|before| before.outcome);
+    if is_withdrawn && known.is_some_and(began) {
+        return;
+    }
+    match (known, outcome) {
         // Nothing takes that back.
         (Some(Outcome::Done), _) => return,
         // An answer that was on its way for longer knows less.
@@ -68,6 +72,14 @@ fn heard(store: &Store, sent: &SentOperation, outcome: Outcome) {
         outcome: Some(outcome),
     };
     let _ = encode(&answer).and_then(|bytes| store.replace(&answer_path(run), &bytes));
+}
+
+/// Whether an operation with this outcome did something, or can have done that.
+fn began(outcome: Outcome) -> bool {
+    match outcome {
+        Outcome::Unfinished | Outcome::Unknown | Outcome::Partly | Outcome::Done => true,
+        Outcome::NotStarted | Outcome::NotDone => false,
+    }
 }
 
 /// The operation with this ID, if it is about another computer.
@@ -146,7 +158,7 @@ pub fn operate(
             Err(_) => Some(Outcome::NotStarted),
         };
         if let Some(outcome) = outcome {
-            heard(talk.store, &sent, outcome);
+            heard(talk.store, &sent, outcome, false);
         }
         report.map(Answered::Report)
     })
@@ -202,9 +214,26 @@ pub fn settle_operation(
             _ => e,
         })?;
         let report = ended(&sent.operation, report)?;
-        heard(store, sent, report.outcome);
+        let course = report.course.as_ref();
+        let is_withdrawn = course.is_some_and(|course| course.approval.is_none());
+        heard(store, sent, report.outcome, is_withdrawn);
+        let known = answer(store, &sent.operation.run).ok().flatten();
+        let known = known.and_then(|known| known.outcome);
+        if is_withdrawn && known.is_some_and(began) {
+            return Err(forgotten(sent));
+        }
         Ok(report)
     })
+}
+
+/// It says there that it never began, because its journal is gone. Here it is known that it did.
+fn forgotten(sent: &SentOperation) -> Error {
+    let message = format!(
+        "operation {} began on {}, but its journal is gone there, so nobody can tell any more \
+         what it did. Look there yourself",
+        sent.operation.run, sent.target.id
+    );
+    Error::new(ErrorCode::OutcomeUnknown, message)
 }
 
 /// Nothing of it is left there. A plan that nobody carried out is removed after a while, but
@@ -292,7 +321,19 @@ mod tests {
             (Outcome::NotDone, Outcome::Done),
             (Outcome::Unknown, Outcome::Done),
         ] {
-            heard(&store, &sent, outcome);
+            heard(&store, &sent, outcome, false);
+            assert_eq!(known(), Some(expected));
+        }
+        // What began was not taken back before it did.
+        for (before, expected) in [
+            (Outcome::Done, Outcome::Done),
+            (Outcome::Partly, Outcome::Partly),
+            (Outcome::Unknown, Outcome::Unknown),
+            (Outcome::NotStarted, Outcome::NotDone),
+        ] {
+            store.remove(&answer_path(&run)).unwrap();
+            heard(&store, &sent, before, false);
+            heard(&store, &sent, Outcome::NotDone, true);
             assert_eq!(known(), Some(expected));
         }
     }

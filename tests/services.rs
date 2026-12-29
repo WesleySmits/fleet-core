@@ -577,6 +577,22 @@ fn another_computer_stops_its_own_containers() {
             .root()
             .join(format!("operations/{folder}/{run}.json"))
     };
+    let journal = fs::read(file("courses")).unwrap();
+    // Without its journal it looks there as if it never began. Here it is known that it did.
+    for heard in ["done", "unknown"] {
+        fs::remove_file(file("courses")).unwrap();
+        let heard = known.replace("\"done\"", &format!("\"{heard}\""));
+        fs::write(&answer, &heard).unwrap();
+        let before = listed(&two).operations;
+        for _ in 0..2 {
+            assert_eq!(error(&reconciled()), ErrorCode::OutcomeUnknown);
+            assert_eq!(fs::read_to_string(&answer).unwrap(), heard);
+            assert_eq!(listed(&two).operations, before);
+        }
+    }
+    assert_eq!(listed(&two).operations[0].state, State::Unknown);
+    fs::write(file("courses"), journal).unwrap();
+    fs::write(&answer, &waiting).unwrap();
     fs::remove_file(file("plans")).unwrap();
     assert_eq!(error(&reconciled()), ErrorCode::DamagedPlan);
     assert_eq!(listed(&two).operations[0].state, State::NoAnswer);

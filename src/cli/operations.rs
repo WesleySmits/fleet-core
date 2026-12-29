@@ -55,8 +55,8 @@ fn shown(all: &Operations) -> String {
         }
     }
     if !all.older.is_empty() {
-        text += "An older Fleet sent these to another computer, and did not write down how they \
-                 ended:\n";
+        text += "These were sent to another computer, and nothing is stored here about how they \
+                 ended. Mostly an older Fleet sent them:\n";
         for run in &all.older {
             let _ = writeln!(text, "  {run}");
         }
