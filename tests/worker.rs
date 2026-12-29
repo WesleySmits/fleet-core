@@ -199,7 +199,7 @@ fn asking_makes_no_state_folder() {
 #[test]
 fn the_first_two_messages_have_exactly_these_bytes() {
     let text = format!(
-        r#"{{"data":{{"hello":{{"program":"{PROGRAM}","protocol":{{"major":1,"minor":0}},"session":null}}}},"schema":"fleet.request","version":{{"major":1,"minor":5}}}}"#
+        r#"{{"data":{{"hello":{{"program":"{PROGRAM}","protocol":{{"major":1,"minor":1}},"session":null}}}},"schema":"fleet.request","version":{{"major":1,"minor":5}}}}"#
     );
     let hello = [&b"J\0\0\0"[..], &[text.len() as u8], text.as_bytes()].concat();
     let mut sent = Vec::new();
@@ -208,7 +208,7 @@ fn the_first_two_messages_have_exactly_these_bytes() {
 
     let welcome = |now: &str, nonce: &Nonce| {
         let text = format!(
-            r#"{{"data":{{"welcome":{{"nonce":"{nonce}","now_ms":{now},"paired":null,"platform":"{}","program":"{PROGRAM}","protocol":{{"major":1,"minor":0}}}}}},"schema":"fleet.reply","version":{{"major":1,"minor":8}}}}"#,
+            r#"{{"data":{{"welcome":{{"nonce":"{nonce}","now_ms":{now},"paired":null,"platform":"{}","program":"{PROGRAM}","protocol":{{"major":1,"minor":1}}}}}},"schema":"fleet.reply","version":{{"major":1,"minor":8}}}}"#,
             platform()
         );
         [
@@ -228,7 +228,7 @@ fn the_first_two_messages_have_exactly_these_bytes() {
     let nonce = Nonce::from_random([5; 32]);
     let (_, understood) = Client::connect(&welcome("1000", &nonce)[..], io::sink()).unwrap();
     let expected = Welcome {
-        protocol: Version { major: 1, minor: 0 },
+        protocol: Version { major: 1, minor: 1 },
         program: PROGRAM.into(),
         platform: platform().into(),
         now_ms: 1000,
@@ -565,7 +565,7 @@ fn another_major_protocol_ends_the_conversation_on_both_sides() {
         assert_eq!(answers.len(), 1);
         assert_eq!(code_of(&answers[0]), ErrorCode::UnsupportedVersion);
         let text = stderr(&out);
-        assert!(text.contains("protocol 1.0"), "{text}");
+        assert!(text.contains("protocol 1.1"), "{text}");
         let theirs = format!("the side that asks speaks protocol {major}.5 and is version \"9.9");
         assert!(text.contains(&theirs), "{text}");
         // What the other side wrote cannot steer the terminal.

@@ -118,7 +118,7 @@ With `--json` it gives `fleet.operations`: `now_ms`, `operations`, `older`, and 
 
 `older` has only IDs. A Fleet from before 0.5.0 sent those to another computer and did not write down what it heard, so most of them ended well. `fleet reconcile RUN` asks, and writes it down.
 
-If `fleet reconcile RUN` answers `unknown-run` for an operation on another computer, nothing of it is left there. It cannot begin any more, so it leaves the list too.
+If `fleet reconcile RUN` answers `unknown-run` for an operation on another computer, nothing of it is left there. It cannot begin any more, so it leaves the list too. A Fleet there from before 0.5.0 cannot tell whether it ever began, so then it stays in the list until that Fleet is updated.
 
 ## What you cannot rely on
 

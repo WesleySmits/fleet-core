@@ -31,9 +31,11 @@ use crate::store::Store;
 use crate::version::{PROTOCOL, ProgramVersion};
 use work::Work;
 
+/// 1.1: `unknown-run` about an operation means that nothing of it is left there. Before that
+/// it could also mean that it began and that only its plan is gone.
 const SPOKEN: Version = Version {
     major: PROTOCOL,
-    minor: 0,
+    minor: 1,
 };
 
 /// Everything that can be asked. None of it names a program or an option, or says

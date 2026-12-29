@@ -31,7 +31,7 @@ use fleet::model::*;
 use fleet::operations::{Operations, State};
 use fleet::services::{ContainerState, Containers, Services};
 use fleet::worker::{Reply, Request};
-use route::{Two, perform};
+use route::{Two, perform, test_program};
 use talk::*;
 use terminal::*;
 use world::*;
@@ -177,6 +177,22 @@ fn it_stops_exactly_what_was_named() {
         calls.contains(&format!("stop -t 90 {}", id("cd"))),
         "{calls}"
     );
+}
+
+/// Its journal says that it began, so no command may say that nobody knows it.
+#[test]
+fn an_operation_without_its_plan_is_damaged_and_not_unknown() {
+    let world = World::new();
+    let _docker = Docker::new(&world);
+    let run = report(&world.fleet(&stop(&["web", "--json"])))
+        .operation
+        .run;
+    let plan = format!("operations/plans/{run}.json");
+    fs::remove_file(world.root().join(plan)).unwrap();
+    for command in ["inspect", "reconcile"] {
+        let (code, _) = world.error(&[command, run.as_str()]);
+        assert_eq!(code, ErrorCode::DamagedPlan, "{command}");
+    }
 }
 
 #[test]
@@ -542,13 +558,15 @@ fn another_computer_stops_its_own_containers() {
     assert_eq!(report(&reconciled()), done);
     assert!(listed(&two).older.is_empty());
 
-    // A damaged one says so, until somebody asks again.
-    fs::write(&answer, "{}").unwrap();
-    let open = listed(&two).operations.remove(0);
-    assert_eq!(open.state, State::Unreadable);
-    assert!(open.error.is_some() && open.steps.len() == 1);
-    assert_eq!(report(&reconciled()), done);
-    assert!(listed(&two).operations.is_empty());
+    // A damaged one says so, until somebody asks again. So does one about another operation.
+    for damaged in ["{}", &known.replace(run, &"0".repeat(32))] {
+        fs::write(&answer, damaged).unwrap();
+        let open = listed(&two).operations.remove(0);
+        assert_eq!(open.state, State::Unreadable);
+        assert!(open.error.is_some() && open.steps.len() == 1);
+        assert_eq!(report(&reconciled()), done);
+        assert!(listed(&two).operations.is_empty());
+    }
 
     // Never told how it ended. Without its plan it is not one that did not begin.
     let waiting = known.replace("\"done\"", "null");
@@ -562,8 +580,23 @@ fn another_computer_stops_its_own_containers() {
     fs::remove_file(file("plans")).unwrap();
     assert_eq!(error(&reconciled()), ErrorCode::DamagedPlan);
     assert_eq!(listed(&two).operations[0].state, State::NoAnswer);
-    // With nothing left there it cannot begin any more, so nobody has to ask again.
     fs::remove_file(file("courses")).unwrap();
+    // An older Fleet there says the same if it did begin.
+    let link = two.ssh("fleet");
+    let fleet = fs::read_link(&link).unwrap();
+    fs::remove_file(&link).unwrap();
+    let folder = two.ssh("");
+    let line = format!(
+        "TEST_WORKER=old exec {} --skip {}",
+        test_program(),
+        folder.display()
+    );
+    two.script("fleet", &line);
+    assert_eq!(error(&reconciled()), ErrorCode::UnknownRun);
+    assert_eq!(listed(&two).operations[0].state, State::NoAnswer);
+    fs::remove_file(&link).unwrap();
+    std::os::unix::fs::symlink(fleet, &link).unwrap();
+    // With nothing left there it cannot begin any more, so nobody has to ask again.
     assert_eq!(error(&reconciled()), ErrorCode::UnknownRun);
     assert!(listed(&two).operations.is_empty());
 }
@@ -629,7 +662,7 @@ fn a_lost_answer_is_unknown_and_can_be_asked_for_later() {
 /// nobody has to guess, and nothing is done twice.
 #[cfg(feature = "crash-test")]
 #[test]
-fn a_controller_that_is_killed_anywhere_can_find_what_it_started() {
+fn crash_test_a_controller_that_is_killed_anywhere_can_find_what_it_started() {
     let two = Two::new();
     two.pair();
     let docker = Docker::new(&two.laptop);

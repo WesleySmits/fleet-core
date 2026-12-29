@@ -35,7 +35,14 @@ pub(crate) fn sent_operations(store: &Store) -> Result<Vec<RunId>, Error> {
 
 /// What was heard about it. `None` if a Fleet sent it that did not write this down.
 pub(crate) fn answer(store: &Store, run: &RunId) -> Result<Option<SentAnswer>, Error> {
-    load(store, &answer_path(run))
+    let answer: Option<SentAnswer> = load(store, &answer_path(run))?;
+    match answer {
+        Some(answer) if answer.run != *run => {
+            let e = Error::new(ErrorCode::DamagedJournal, "it is about another one");
+            Err(store.name_file(&answer_path(run), e))
+        }
+        answer => Ok(answer),
+    }
 }
 
 /// Writes down that it is known how it ended. If that fails, somebody has to ask once more,
@@ -181,11 +188,19 @@ pub fn settle_operation(
             if e.code != ErrorCode::UnknownRun {
                 return e;
             }
+            let target = &sent.target.id;
+            // Without this nobody may say that it did not begin.
+            if !talk.client.tells_what_began() {
+                let message = format!(
+                    "{e}. The Fleet on {target} is too old to tell whether it began. Update it, \
+                     and give this command again"
+                );
+                return Error::new(ErrorCode::UnknownRun, message);
+            }
             heard(store, sent, Outcome::NotStarted);
             let message = format!(
-                "{} knows no operation {run} any more, so it cannot begin any more. It did not \
-                 begin before either, unless somebody moved its files away there",
-                sent.target.id
+                "{target} knows no operation {run} any more, so it cannot begin any more. It did \
+                 not begin before either, unless somebody moved its files away there"
             );
             Error::new(ErrorCode::UnknownRun, message)
         })?;

@@ -306,9 +306,10 @@ fn find(
         let reply = reported(&there(&sent)?, &title, Some(&sent.target.id));
         return reply.map(Some).map_err(unshown);
     }
-    match operate::find(store, run)? {
-        Some(_) => reported(&here()?, "", None).map(Some).map_err(unshown),
-        None => Ok(None),
+    match operate::report(store, run) {
+        Err(e) if e.code == ErrorCode::UnknownRun => Ok(None),
+        // Also one without its plan: it began, so it is not something that nobody knows.
+        _ => reported(&here()?, "", None).map(Some).map_err(unshown),
     }
 }
 
