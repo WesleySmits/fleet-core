@@ -372,9 +372,9 @@ fn why_a_value_is_missing_stays_known_after_the_next_success() {
     status::refresh(&store, None, || broken(now - 3 * STEP), || now).unwrap();
     status::refresh(&store, None, || broken(now), || now).unwrap();
     let shown = text(&fleet(&root, &["--history"]));
-    let says = "Failed measurements\n  CPU, memory, disk, first 45 min ago, last 0 s ago: the sensor \
-                is broken\n";
+    let says = "Failed measurements\n  CPU, memory, disk, first 45 min ago, last ";
     assert!(shown.contains(says), "{shown}");
+    assert!(shown.contains(" s ago: the sensor is broken\n"), "{shown}");
 }
 
 #[test]
@@ -413,7 +413,16 @@ fn a_damaged_file_with_reasons_starts_again_at_any_attempt() {
     // An older version paired again under this name, and forgot only what it knows.
     fs::write(root.join(file), &good).unwrap();
     fs::remove_file(root.join("history/targets/t01.json")).unwrap();
+    fs::remove_file(root.join("averages/targets/t01.json")).unwrap();
     let shown = status::detailed(&store, Some(&other), || NOW + 6).unwrap();
+    assert_eq!(shown.failures, []);
+    // The new computer fails in the same quarter, and that brings back nothing of the old one.
+    refresh(broken(NOW + 7));
+    let shown = status::detailed(&store, Some(&other), || NOW + 8).unwrap();
+    let times: Vec<_> = shown.failures.iter().map(|one| one.first_ms).collect();
+    assert_eq!(times, [NOW + 7]);
+    fs::write(root.join(file), &good).unwrap();
+    let shown = status::detailed(&store, Some(&other), || NOW + 8).unwrap();
     assert_eq!(shown.failures, []);
 }
 

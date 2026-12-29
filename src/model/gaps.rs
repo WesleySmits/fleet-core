@@ -96,6 +96,8 @@ impl TryFrom<Untrusted> for Gaps {
             time.is_some_and(|time| (SHORTEST_MS..=time).contains(&one.slept_ms))
         };
         let is_sound = failures.len().max(slept.len()) <= MOST
+            && failures.is_sorted_by_key(|one| one.last_ms)
+            && slept.is_sorted_by_key(|one| one.until_ms)
             && failures.iter().all(is_failure)
             && slept.iter().all(is_sleep);
         match is_sound {
@@ -151,6 +153,8 @@ impl Gaps {
             self.see(at, sleep);
         }
         self.failures.sort_by_key(|one| (one.last_ms, one.first_ms));
+        // Two can overlap after the clock was set back.
+        self.slept.sort_by_key(|one| one.until_ms);
         let too_many = |length: usize| length.saturating_sub(MOST);
         self.failures.drain(..too_many(self.failures.len()));
         self.slept.drain(..too_many(self.slept.len()));
@@ -206,11 +210,18 @@ impl Gaps {
         self.seen = Some(Seen { at_ms, sleep });
     }
 
-    /// Only what belongs to `day`, which gets every attempt first. An older Fleet can have begun
-    /// a new day after a new pairing, and does not know that there is more to forget.
-    pub fn of(mut self, day: &DayHistory) -> Self {
-        self.failures.retain(|one| day.has_failed(one.last_ms));
+    /// Only what belongs to `day` and to averages that began at `since`, which both get every
+    /// attempt first. After a new pairing an older Fleet begins those again, and does not know
+    /// that there is more to forget.
+    pub fn of(mut self, day: &DayHistory, since: Option<Millis>) -> Self {
+        let is_since = |at: Millis| since.is_some_and(|since| since <= at);
+        self.failures
+            .retain(|one| is_since(one.last_ms) && day.has_failed(one.last_ms));
         self
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        *self == Self::default()
     }
 
     /// Only what another computer needs to know, on the day until `now`.
@@ -226,16 +237,18 @@ impl Gaps {
     pub(crate) fn shown(&self, now: Millis, until: Millis) -> (Vec<Failed>, Vec<Slept>) {
         let mut moved = self.clone();
         for one in &mut moved.failures {
-            if (now..=until).contains(&one.last_ms) {
+            // The day leaves out a step that did not begin yet, and so does this.
+            let is_begun = one.last_ms / STEP_MS == now / STEP_MS;
+            if is_begun && (now..=until).contains(&one.last_ms) {
                 one.last_ms = now;
                 one.first_ms = one.first_ms.min(now);
             }
         }
         for one in &mut moved.slept {
+            // As a whole, or it could seem to have slept in all of it.
             if (now..=until).contains(&one.until_ms) {
+                one.from_ms = one.from_ms.saturating_sub(one.until_ms - now);
                 one.until_ms = now;
-                one.from_ms = one.from_ms.min(now);
-                one.slept_ms = one.slept_ms.min(now - one.from_ms);
             }
         }
         let moved = moved.moved_to(now);
@@ -417,8 +430,26 @@ mod tests {
         assert_eq!(gaps.shown(now, now).0.len(), 0);
         let (failures, slept) = gaps.shown(now, at);
         assert_eq!((failures[0].last_ms, slept[0].until_ms), (now, now));
+        // It was awake for two of the five minutes, and still is.
         assert_eq!(slept[0].slept_ms, 3 * MINUTE);
+        assert_eq!(now - slept[0].from_ms, 5 * MINUTE + 1);
         assert_eq!(gaps.for_another(at).seen, None);
+
+        // Here the next step has not begun, so the one before it did not fail.
+        let next = (NOW / STEP_MS + 1) * STEP_MS;
+        let mut gaps = Gaps::default();
+        gaps.record(&silent(next + 1, "off"), None, next + 1);
+        assert_eq!(gaps.shown(next, next + 1).0.len(), 1);
+        assert_eq!(gaps.shown(next - 1, next + 1).0, []);
+        // A sleep never gets shorter than the least that is told.
+        gaps.record(&silent(next + 2, "off"), sleep("a", 0), next + 2);
+        let at = next + 2 + MINUTE;
+        gaps.record(&silent(at, "off"), sleep("a", 1), at);
+        let slept = gaps.shown(at - MINUTE, at).1;
+        let times = slept
+            .iter()
+            .map(|one| (one.until_ms - one.from_ms, one.slept_ms));
+        assert_eq!(times.collect::<Vec<_>>(), [(MINUTE, MINUTE)]);
     }
 
     #[test]

@@ -244,7 +244,7 @@ pub fn detailed(
     let now_ms = clock();
     let averages = averages.unwrap_or_else(|| Averages::empty(now_ms));
     let mut history = StatusHistory::new(&averages, &day, now_ms);
-    (history.failures, history.slept) = gaps.of(&day).shown(now_ms, now_ms);
+    (history.failures, history.slept) = gaps.of(&day, averages.since_ms()).shown(now_ms, now_ms);
     match theirs {
         Ok(Some(theirs)) => history.add(theirs),
         Err(e) => {
@@ -419,7 +419,7 @@ pub(crate) fn refresh_if(
     // What is not in the day may not be in the averages either.
     let is_kept = history_error.as_ref().is_none_or(|e| is_damage(e.code));
     if let Some(day) = history.as_ref().filter(|_| is_kept) {
-        let (_, error) = add(
+        let (averages, error) = add(
             store,
             &averages_file(target),
             "the file with averages of the last day",
@@ -427,10 +427,13 @@ pub(crate) fn refresh_if(
             || Averages::empty(now),
             |averages| averages.record(&attempt, now),
         );
-        history_error =
-            history_error
-                .or(error)
-                .or(explain(store, target, &attempt, sleep, (day, now)));
+        history_error = history_error.or(error);
+        // Without the averages nobody knows which reasons belong to the day.
+        if let Some(averages) = averages {
+            let since = averages.since_ms();
+            let error = explain(store, target, &attempt, sleep, (day, since, now));
+            history_error = history_error.or(error);
+        }
     }
     // The values can hold an attempt from the future, but the history leaves it out.
     let is_last = last_attempt(&known) == Some(attempt.at_ms) && is_recent(&known, now);
@@ -451,7 +454,7 @@ fn explain(
     target: Option<&TargetId>,
     attempt: &Attempt,
     sleep: Option<Sleep>,
-    (day, now): (&DayHistory, Millis),
+    (day, since, now): (&DayHistory, Option<Millis>, Millis),
 ) -> Option<Error> {
     let file = gaps_file(target);
     if sleep.is_none() && !attempt.has_failure() {
@@ -465,7 +468,7 @@ fn explain(
         store,
         &file,
         "the file with what failed in the last day",
-        |known: Option<Gaps>| known.map(|known| known.of(day)),
+        |known: Option<Gaps>| known.map(|known| known.of(day, since)),
         Gaps::default,
         |gaps| gaps.record(attempt, sleep, now),
     );

@@ -23,8 +23,7 @@ pub fn slept() -> Result<std::time::Duration, Error> {
         std::time::Duration::try_from(clock_gettime(clock))
             .map_err(|_| failed("Linux does not say how long this computer slept"))
     };
-    let awake = read(ClockId::Monotonic)?;
-    Ok(read(ClockId::Boottime)?.saturating_sub(awake))
+    super::difference(|| read(ClockId::Boottime), || read(ClockId::Monotonic))
 }
 
 #[cfg(target_os = "linux")]

@@ -62,8 +62,10 @@ pub fn slept() -> Result<Duration, Error> {
             time => Ok(Duration::from_nanos(time)),
         }
     };
-    let awake = read(libc::CLOCK_UPTIME_RAW)?;
-    Ok(read(libc::CLOCK_MONOTONIC_RAW)?.saturating_sub(awake))
+    super::difference(
+        || read(libc::CLOCK_MONOTONIC_RAW),
+        || read(libc::CLOCK_UPTIME_RAW),
+    )
 }
 
 fn total_memory() -> Result<u64, Error> {

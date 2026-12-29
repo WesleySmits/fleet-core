@@ -98,7 +98,8 @@ fn slept(name: &str, slept: &[Slept], now: Millis) -> String {
     let (Some(first), Some(last)) = (slept.first(), slept.last()) else {
         return String::new();
     };
-    let all = span(slept.iter().map(|one| one.slept_ms).sum());
+    let all = slept.iter().map(|one| one.slept_ms);
+    let all = span(all.fold(0, Millis::saturating_add));
     let from = ago(now.checked_sub(first.from_ms));
     let until = ago(now.checked_sub(last.until_ms));
     format!("{name} slept {all} in all between {from} and {until}.\n")

@@ -29,7 +29,8 @@ pub struct OwnHistory {
     pub now_ms: Millis,
     pub(super) day: DayHistory,
     pub(super) averages: Averages,
-    #[serde(default)]
+    /// Left out if there are none, so that a Fleet from before there were any can be read.
+    #[serde(default, skip_serializing_if = "Gaps::is_empty")]
     pub(super) gaps: Gaps,
 }
 
@@ -47,7 +48,7 @@ fn own_of(root: &Path, clock: impl FnOnce() -> Millis) -> Result<OwnHistory, Err
     let averages = averages.unwrap_or_else(|| Averages::empty(now_ms));
     Ok(OwnHistory {
         now_ms,
-        gaps: gaps.of(&day).for_another(now_ms),
+        gaps: gaps.of(&day, averages.since_ms()).for_another(now_ms),
         day: day.moved_to(now_ms),
         averages: averages.of_the_day(now_ms),
     })
@@ -62,7 +63,8 @@ impl OwnHistory {
 
     /// As [`Gaps::shown`], in the same way.
     pub(super) fn gaps_shown(&self, now: Millis) -> (Vec<Failed>, Vec<Slept>) {
-        self.gaps.clone().of(&self.day).shown(now, self.until(now))
+        let gaps = self.gaps.clone().of(&self.day, self.averages.since_ms());
+        gaps.shown(now, self.until(now))
     }
 
     fn until(&self, now: Millis) -> Millis {
@@ -433,11 +435,17 @@ mod tests {
         assert!(!told.contains("invented"), "{told}");
 
         // One from before it kept reasons.
-        let mut old = serde_json::to_value(both.told(NOW)).unwrap();
-        old.as_object_mut().unwrap().remove("gaps");
-        let old: OwnHistory = serde_json::from_value(old).unwrap();
-        both.keep(Ok(old), NOW);
-        assert_eq!(both.shown(NOW).from_there.unwrap().failures, []);
+        let here = &both.here;
+        let mut old: serde_json::Value =
+            serde_json::from_slice(&here.read(&theirs_file(&laptop())).unwrap().unwrap()).unwrap();
+        old["version"]["minor"] = 0.into();
+        old["data"]["own"].as_object_mut().unwrap().remove("gaps");
+        here.replace(&theirs_file(&laptop()), old.to_string().as_bytes())
+            .unwrap();
+        let shown = both.shown(NOW);
+        let there = shown.from_there.unwrap();
+        assert_eq!((there.error, there.failures), (None, Vec::new()));
+        assert_eq!(shown.day.cpu.average().unwrap().1, 1);
     }
 
     #[test]

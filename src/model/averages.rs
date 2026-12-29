@@ -112,6 +112,10 @@ impl Averages {
         }
     }
 
+    pub(crate) fn since_ms(&self) -> Option<Millis> {
+        self.since_ms
+    }
+
     /// The same as part of the day and the hour until `now`, like
     /// [`DayHistory::moved_to`]. If the clock was set back, the current steps can hold
     /// measurements of a later time, which cannot be taken out of a sum. So their

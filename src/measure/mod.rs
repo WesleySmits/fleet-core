@@ -46,6 +46,24 @@ pub fn sleep() -> Result<Sleep, Error> {
     })
 }
 
+/// How much `whole` is ahead of `part`. Both go on between two reads, and longer if something
+/// else keeps the processor busy, so it only counts if there was almost no time in between.
+fn difference(
+    whole: impl Fn() -> Result<Duration, Error>,
+    part: impl Fn() -> Result<Duration, Error>,
+) -> Result<Duration, Error> {
+    for _ in 0..5 {
+        let before = part()?;
+        let whole = whole()?;
+        if part()?.saturating_sub(before) < Duration::from_secs(1) {
+            return Ok(whole.saturating_sub(before));
+        }
+    }
+    Err(failed(
+        "this computer is too busy to tell how long it slept",
+    ))
+}
+
 fn cpu() -> Result<BasisPoints, Error> {
     let earlier = system::cpu_ticks()?;
     if crash::fast_measure() {
@@ -94,6 +112,33 @@ mod tests {
         assert_eq!(first.boot, second.boot);
         // The tests keep it awake.
         assert!(second.slept_ms.abs_diff(first.slept_ms) < 1000);
+    }
+
+    #[test]
+    fn a_pause_between_two_clocks_is_no_sleep() {
+        use std::cell::Cell;
+        // The computer slept for an hour before this, and is awake now.
+        let awake = Cell::new(100);
+        let pauses = Cell::new(0);
+        let read = || {
+            difference(
+                || {
+                    // Something else has the processor for 70 seconds.
+                    if pauses.get() > 0 {
+                        pauses.set(pauses.get() - 1);
+                        awake.set(awake.get() + 70);
+                    }
+                    Ok(Duration::from_secs(3600 + awake.get()))
+                },
+                || Ok(Duration::from_secs(awake.get())),
+            )
+        };
+        for count in [0, 1, 4] {
+            pauses.set(count);
+            assert_eq!(read().unwrap(), Duration::from_secs(3600));
+        }
+        pauses.set(5);
+        assert!(read().is_err());
     }
 
     #[test]
