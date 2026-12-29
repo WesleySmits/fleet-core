@@ -235,11 +235,11 @@ impl Gaps {
         }
     }
 
-    /// Whether this came over the pairing that there is now. An older Fleet that pairs again
-    /// does not know that there is more to forget. After a pairing has ended, what is known can
-    /// still be shown.
+    /// Whether this came over the pairing that there is now. An older Fleet that pairs again does
+    /// not know that there is more to forget. So after a pairing has ended, nobody knows whether
+    /// this was the last one.
     pub(crate) fn is_over(&self, pairing: Option<&PairingId>) -> bool {
-        pairing.is_none() || pairing == self.pairing.as_ref()
+        pairing == self.pairing.as_ref()
     }
 
     /// Only what belongs to `day`, which gets every attempt first. It can have started again.

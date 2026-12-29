@@ -268,11 +268,13 @@ fn all_of(
     // In the other order a refresh in between could make the day seem to lack
     // something, because it stores the day first.
     let gaps: Option<Gaps> = load(store, &gaps_file(target)).map_err(|e| advise(target, e))?;
-    // After the reasons, so those of an earlier pairing are left out if somebody pairs now.
+    let averages = load(store, &averages_file(target)).map_err(|e| advise(target, e))?;
+    let day = history(store, target)?;
+    // Last, because somebody can pair again meanwhile. A day of the new pairing is then never put
+    // together with reasons of the one before.
     let pairing = target.map_or(Ok(None), |id| crate::remote::pairing(store, id));
     let gaps = gaps.filter(|gaps| pairing.is_ok_and(|pairing| gaps.is_over(pairing.as_ref())));
-    let averages = load(store, &averages_file(target)).map_err(|e| advise(target, e))?;
-    Ok((averages, history(store, target)?, gaps.unwrap_or_default()))
+    Ok((averages, day, gaps.unwrap_or_default()))
 }
 
 /// Says how to get rid of a damaged file.
@@ -395,11 +397,10 @@ pub(crate) fn refresh_if(
     still_right: impl FnOnce() -> Result<(), Error>,
     clock: impl FnOnce() -> Millis,
 ) -> Result<Refreshed, Error> {
-    let attempt = measure();
     // Only of this computer. What another one counted comes with its own history.
-    let sleep = match target {
-        None => crate::measure::sleep_until(attempt.at_ms),
-        Some(_) => None,
+    let (attempt, sleep) = match target {
+        None => crate::measure::with_sleep(measure),
+        Some(_) => (measure(), None),
     };
     let _lock = lock(store, target)?;
     still_right()?;
@@ -464,8 +465,10 @@ fn explain(
             return None;
         }
     }
-    // If nobody can tell which pairing there is now, none of these can be shown.
-    let pairing = target.and_then(|id| crate::remote::pairing(store, id).ok().flatten());
+    let pairing = match target.map(|id| crate::remote::pairing(store, id)) {
+        Some(Err(e)) => return Some(e),
+        pairing => pairing.and_then(Result::ok).flatten(),
+    };
     let (_, error) = add(
         store,
         &file,

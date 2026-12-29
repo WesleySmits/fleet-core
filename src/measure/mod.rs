@@ -37,14 +37,20 @@ pub fn this_computer(home: Option<&Path>) -> Attempt {
     }
 }
 
-/// How long this computer slept in all until a measurement that was made just now. `None` if it
-/// can have slept after that, because this would count that too. The next one then tells it.
-pub(crate) fn sleep_until(at_ms: Millis) -> Option<Sleep> {
-    let sleep = sleep().ok()?;
-    clock()
-        .checked_sub(at_ms)
-        .is_some_and(|later| later < 1000)
-        .then_some(sleep)
+/// Measures, and tells how long this computer had slept in all by then. That is `None` if it
+/// slept meanwhile, because nobody knows on which side of the measurement. The next one tells it.
+pub(crate) fn with_sleep<T>(measure: impl FnOnce() -> T) -> (T, Option<Sleep>) {
+    around(|| sleep().ok(), measure)
+}
+
+fn around<T>(sleep: impl Fn() -> Option<Sleep>, measure: impl FnOnce() -> T) -> (T, Option<Sleep>) {
+    let before = sleep();
+    let measured = measure();
+    let is_same = |after: &Sleep| {
+        let is_awake = |it: &Sleep| after.slept_ms.abs_diff(it.slept_ms) < 1000;
+        before.is_some_and(|it| it.boot == after.boot && is_awake(&it))
+    };
+    (measured, sleep().filter(is_same))
 }
 
 /// How long this computer slept in all since it started. The clock that people set has no part
@@ -126,9 +132,18 @@ mod tests {
 
     #[test]
     fn a_sleep_after_the_measurement_is_for_the_next_one() {
-        assert!(sleep_until(clock()).is_some());
-        assert!(sleep_until(clock() - 60_000).is_none());
-        assert!(sleep_until(clock() + 60_000).is_none());
+        let slept_ms = std::cell::Cell::new(5000);
+        let sleep = || {
+            Some(Sleep {
+                boot: "a".into(),
+                slept_ms: slept_ms.get(),
+            })
+        };
+        assert_eq!(around(sleep, || 1), (1, sleep()));
+        // Whatever the clock says then.
+        assert_eq!(around(sleep, || slept_ms.set(65_000)), ((), None));
+        assert_eq!(around(sleep, || 1), (1, sleep()));
+        assert!(with_sleep(|| ()).1.is_some());
     }
 
     #[test]

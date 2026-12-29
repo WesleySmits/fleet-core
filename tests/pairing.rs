@@ -550,9 +550,9 @@ fn a_reason_stays_with_its_pairing() {
     assert_eq!(shown(), [""; 0]);
     fails("the new one");
     assert_eq!(shown(), ["the new one"]);
-    // Still known after the pairing has ended.
+    // After the pairing has ended, nobody knows of which one they are.
     fs::remove_file(two.desk.root().join("paired/laptop.json")).unwrap();
-    assert_eq!(shown(), ["the new one"]);
+    assert_eq!(shown(), [""; 0]);
 }
 
 #[test]
