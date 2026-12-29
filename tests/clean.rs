@@ -306,6 +306,7 @@ fn it_deletes_what_was_named_and_nothing_around_it() {
         text(&modules),
         "in 7 files and 3 folders",
         "at least",
+        ". Files somewhere else can share the other ",
         "2 h ago",
         "build it again",
         "download it again",

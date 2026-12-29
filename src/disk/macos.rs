@@ -108,7 +108,7 @@ pub fn list(
         dirattr: libc::ATTR_DIR_MOUNTSTATUS,
         fileattr: FILE,
         // With the option below this group has other attributes than its name says.
-        forkattr: libc::ATTR_CMNEXT_PRIVATESIZE,
+        forkattr: libc::ATTR_CMNEXT_PRIVATESIZE | libc::ATTR_CMNEXT_EXT_FLAGS,
     };
     let options = libc::FSOPT_PACK_INVAL_ATTRS | libc::FSOPT_ATTR_CMN_EXTENDED;
     loop {
@@ -186,6 +186,18 @@ impl Fields<'_> {
     }
 }
 
+/// What no clone has too. The private size alone also leaves out what a snapshot holds,
+/// so with a snapshot it is zero for everything from before that. A file that never had
+/// a clone shares its blocks with nothing else than snapshots.
+fn not_in_a_clone(disk_bytes: u64, private: Option<u64>, flags: Option<u64>) -> Option<u64> {
+    // `EF_MAY_SHARE_BLOCKS`.
+    const MAY_SHARE: u64 = 1;
+    match flags {
+        Some(flags) if flags & MAY_SHARE == 0 => Some(disk_bytes),
+        _ => private,
+    }
+}
+
 /// `None` if macOS wrote something else than it promises.
 fn parse(record: &[u8]) -> Option<Found<'_>> {
     let mut fields = Fields(record.get(4..)?);
@@ -216,7 +228,7 @@ fn parse(record: &[u8]) -> Option<Found<'_>> {
         links = fields.short()?;
         sizes = [fields.long()?, fields.long()?];
     }
-    let private = fields.long()?;
+    let (private, sharing) = (fields.long()?, fields.long()?);
     // What this gives says nothing about how much a folder itself takes. On APFS
     // that is nothing, and the walk asks for it when it opens the folder.
     let is_known = COMMON & !common == 0
@@ -236,7 +248,11 @@ fn parse(record: &[u8]) -> Option<Found<'_>> {
         links: links.into(),
         disk_bytes: sizes[0],
         apparent_bytes: sizes[1],
-        private_bytes: (extended & libc::ATTR_CMNEXT_PRIVATESIZE != 0).then_some(private),
+        private_bytes: not_in_a_clone(
+            sizes[0],
+            (extended & libc::ATTR_CMNEXT_PRIVATESIZE != 0).then_some(private),
+            (extended & libc::ATTR_CMNEXT_EXT_FLAGS != 0).then_some(sharing),
+        ),
         changed_at_ms: millis(seconds, nanos_of),
         is_cloud: flags & DATALESS != 0,
         is_mount: mount != 0,
@@ -482,4 +498,55 @@ pub fn volumes() -> Result<Vec<Volume>, Error> {
 fn text(field: &[libc::c_char]) -> String {
     let bytes = field.iter().take_while(|c| **c != 0).map(|c| *c as u8);
     String::from_utf8_lossy(&bytes.collect::<Vec<_>>()).into_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::fd::AsFd as _;
+
+    use super::*;
+
+    #[test]
+    fn what_only_a_snapshot_holds_is_not_told_as_shared_with_a_clone() {
+        // Never cloned, and a snapshot has all of it.
+        assert_eq!(not_in_a_clone(100, Some(0), Some(0)), Some(100));
+        // Another flag says nothing about clones.
+        assert_eq!(not_in_a_clone(100, Some(0), Some(2)), Some(100));
+        // With a clone nobody can tell which of the two has it.
+        assert_eq!(not_in_a_clone(100, Some(0), Some(0x43)), Some(0));
+        assert_eq!(not_in_a_clone(100, Some(30), Some(1)), Some(30));
+        // Without the flags there is only the private size, if there is one.
+        assert_eq!(not_in_a_clone(100, Some(0), None), Some(0));
+        assert_eq!(not_in_a_clone(100, None, None), None);
+        assert_eq!(not_in_a_clone(100, None, Some(1)), None);
+    }
+
+    /// Reads the flags as macOS gives them, in the place where they are in a record.
+    #[test]
+    fn a_file_has_a_clone_only_if_somebody_made_one() {
+        let folder = tempfile::tempdir().unwrap();
+        let [alone, from, to] = ["alone", "from", "to"].map(|name| folder.path().join(name));
+        for path in [&alone, &from] {
+            let file = std::fs::File::create(path).unwrap();
+            std::io::Write::write_all(&mut &file, &[7; 1 << 20]).unwrap();
+            file.sync_all().unwrap();
+        }
+        let copied = std::process::Command::new("/bin/cp")
+            .arg("-c")
+            .args([&from, &to])
+            .status();
+        assert!(copied.unwrap().success());
+        let opened = open_exactly(&folder.path().canonicalize().unwrap()).unwrap();
+        let mut shared = std::collections::BTreeMap::new();
+        list(opened.as_fd(), &mut Buffer::default(), &mut |entry| {
+            let entry = entry.unwrap();
+            let name = String::from_utf8_lossy(entry.name).into_owned();
+            shared.insert(name, (entry.disk_bytes, entry.total().shared_bytes));
+            ControlFlow::Continue(())
+        })
+        .unwrap();
+        assert_eq!(shared["alone"], (1 << 20, Some(0)));
+        assert_eq!(shared["from"], (1 << 20, Some(1 << 20)));
+        assert_eq!(shared["to"], (1 << 20, Some(1 << 20)));
+    }
 }

@@ -108,7 +108,7 @@ pub struct Total {
     /// How long the files say they are.
     pub apparent_bytes: u64,
     /// The part of `disk_bytes` that a clone can hold too. `None` if the file system
-    /// does not tell. It knows nothing of snapshots.
+    /// does not tell. What only a snapshot holds is not in it.
     pub shared_bytes: Option<u64>,
     /// Something in it could not be read, so there is more than this.
     pub is_at_least: bool,
