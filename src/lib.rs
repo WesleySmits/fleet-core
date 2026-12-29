@@ -5,6 +5,7 @@
 
 pub mod add;
 pub mod apply;
+pub mod attention;
 pub mod computer;
 pub mod config;
 pub mod contract;

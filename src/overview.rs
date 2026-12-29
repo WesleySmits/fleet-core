@@ -15,7 +15,7 @@ use crate::error::{Error, ErrorCode};
 use crate::model::{
     Attempt, BasisPoints, DayHistory, Desired, Millis, Observation, Reading, TargetId, Usage,
 };
-use crate::plan::is_here;
+use crate::plan::{is_here, target};
 use crate::remote;
 use crate::status::{self, Refreshed};
 use crate::store::Store;
@@ -126,6 +126,18 @@ struct Who {
     refused: Option<Error>,
 }
 
+impl Who {
+    /// This computer, without the name that the configuration can have for it.
+    fn here() -> Self {
+        Self {
+            target: None,
+            is_here: true,
+            is_local: false,
+            refused: None,
+        }
+    }
+}
+
 /// What was found out about one computer, without what depends on the time.
 #[derive(Clone)]
 struct Found {
@@ -185,12 +197,7 @@ impl Found {
 fn list(root: &Path, desired: &Desired) -> Result<Vec<Who>, Error> {
     // If this folder cannot be used, that is no news about any of the computers.
     Store::open_existing(root)?;
-    let mut here = Who {
-        target: None,
-        is_here: true,
-        is_local: false,
-        refused: None,
-    };
+    let mut here = Who::here();
     let mut others = Vec::new();
     for (id, target) in &desired.targets {
         let refused = match (target.route.is_some(), &here.target) {
@@ -232,6 +239,33 @@ pub fn stored(
     let list = list(root, desired)?;
     let found = list.into_iter().map(|who| look(root, who)).collect();
     Ok(Overview::new(found, clock()))
+}
+
+/// The same about this computer alone, for which it needs no configuration.
+pub(crate) fn stored_here(root: &Path, clock: impl FnOnce() -> Millis) -> Result<Overview, Error> {
+    Store::open_existing(root)?;
+    Ok(Overview::new(vec![look(root, Who::here())], clock()))
+}
+
+/// The same about one target. With several local ones, a name says which of them it is.
+pub(crate) fn stored_one(
+    root: &Path,
+    desired: &Desired,
+    id: &TargetId,
+    clock: impl FnOnce() -> Millis,
+) -> Result<Overview, Error> {
+    Store::open_existing(root)?;
+    let is_local = target(desired, id)?.route.is_none();
+    if is_local {
+        is_here(root, desired, id)?;
+    }
+    let who = Who {
+        target: Some(id.clone()),
+        is_here: is_local,
+        is_local,
+        refused: None,
+    };
+    Ok(Overview::new(vec![look(root, who)], clock()))
 }
 
 fn look(root: &Path, who: Who) -> Found {

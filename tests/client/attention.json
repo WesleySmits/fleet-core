@@ -1,0 +1,260 @@
+{
+  "schema": "fleet.attention",
+  "version": {
+    "major": 1,
+    "minor": 0
+  },
+  "data": {
+    "now_ms": 1790000000000,
+    "verdict": "found",
+    "computers": [
+      {
+        "target": "desk",
+        "is_here": true,
+        "findings": [
+          {
+            "code": "disk-almost-full",
+            "severity": "critical",
+            "age_ms": 6000,
+            "facts": {
+              "used_bytes": 102005473280,
+              "total_bytes": 107374182400
+            }
+          },
+          {
+            "code": "services-failed",
+            "severity": "warning",
+            "age_ms": 40,
+            "facts": {
+              "services": [
+                {
+                  "name": "com.example.nightly",
+                  "scope": "system",
+                  "last_exit": 3
+                }
+              ],
+              "left_out": 0
+            }
+          },
+          {
+            "code": "timers-failed",
+            "severity": "warning",
+            "age_ms": 30,
+            "facts": {
+              "timers": [
+                {
+                  "name": "broken",
+                  "scope": "system",
+                  "starts": "broken.service",
+                  "last_age_ms": 172800000
+                }
+              ],
+              "left_out": 0
+            }
+          },
+          {
+            "code": "docker-not-responding",
+            "severity": "warning",
+            "age_ms": 50,
+            "facts": {
+              "error": {
+                "code": "not-reachable",
+                "message": "for people"
+              },
+              "other_errors": 0
+            }
+          },
+          {
+            "code": "conflicted",
+            "severity": "warning",
+            "age_ms": 120000,
+            "facts": {
+              "projects": 1,
+              "can_be_more_projects": false,
+              "checkouts": [
+                {
+                  "project": "4f0c1f9a7be2",
+                  "project_name": "shop",
+                  "checkout": "b81d02c6e3aa",
+                  "path": "/home/example/Projects/shop",
+                  "is_main": true,
+                  "branch": "main",
+                  "is_detached": false,
+                  "conflicted": 3,
+                  "conflicted_files": [
+                    "src/cart.ts",
+                    "src/price.ts"
+                  ],
+                  "operation": "merge",
+                  "upstream": {
+                    "name": "origin/main",
+                    "ahead": 2,
+                    "behind": 0
+                  },
+                  "not_seen": null
+                }
+              ],
+              "can_be_more_checkouts": false,
+              "left_out": 0
+            }
+          },
+          {
+            "code": "unpushed",
+            "severity": "information",
+            "age_ms": 120000,
+            "facts": {
+              "projects": 1,
+              "can_be_more_projects": false,
+              "checkouts": [
+                {
+                  "project": "4f0c1f9a7be2",
+                  "project_name": "shop",
+                  "checkout": "b81d02c6e3aa",
+                  "path": "/home/example/Projects/shop",
+                  "is_main": true,
+                  "branch": "main",
+                  "is_detached": false,
+                  "conflicted": 3,
+                  "conflicted_files": [
+                    "src/cart.ts",
+                    "src/price.ts"
+                  ],
+                  "operation": "merge",
+                  "upstream": {
+                    "name": "origin/main",
+                    "ahead": 2,
+                    "behind": 0
+                  },
+                  "not_seen": null
+                },
+                {
+                  "project": "4f0c1f9a7be2",
+                  "project_name": "shop",
+                  "checkout": "5e6f0718a9bc",
+                  "path": "/disk/other/shop",
+                  "is_main": false,
+                  "branch": "side",
+                  "is_detached": false,
+                  "conflicted": 0,
+                  "conflicted_files": null,
+                  "operation": null,
+                  "upstream": {
+                    "name": "origin/side",
+                    "ahead": 1,
+                    "behind": 0
+                  },
+                  "not_seen": {
+                    "age_ms": null
+                  }
+                }
+              ],
+              "can_be_more_checkouts": false,
+              "left_out": 0
+            }
+          }
+        ],
+        "unknown": [
+          {
+            "source": "user-services",
+            "reason": "partial",
+            "age_ms": 45,
+            "error": {
+              "code": "message-too-large",
+              "message": "for people"
+            },
+            "other_errors": 0
+          },
+          {
+            "source": "projects",
+            "reason": "not-compared",
+            "age_ms": 120000,
+            "error": null,
+            "other_errors": 0
+          }
+        ],
+        "looked_at": [
+          {
+            "source": "measurements",
+            "age_ms": 6000
+          },
+          {
+            "source": "user-services",
+            "age_ms": 45
+          },
+          {
+            "source": "system-services",
+            "age_ms": 40
+          },
+          {
+            "source": "user-timers",
+            "age_ms": 35
+          },
+          {
+            "source": "system-timers",
+            "age_ms": 30
+          },
+          {
+            "source": "projects",
+            "age_ms": 120000
+          }
+        ]
+      },
+      {
+        "target": "laptop",
+        "is_here": false,
+        "findings": [
+          {
+            "code": "computer-not-reachable",
+            "severity": "information",
+            "age_ms": 0,
+            "facts": {
+              "error": {
+                "code": "not-reachable",
+                "message": "for people"
+              },
+              "last_measured": {
+                "age_ms": 7200000
+              },
+              "failed": []
+            }
+          }
+        ],
+        "unknown": [
+          {
+            "source": "measurements",
+            "reason": "too-old",
+            "age_ms": 7200000,
+            "error": null,
+            "other_errors": 0
+          },
+          {
+            "source": "services",
+            "reason": "not-reachable",
+            "age_ms": null,
+            "error": {
+              "code": "not-reachable",
+              "message": "for people"
+            },
+            "other_errors": 0
+          },
+          {
+            "source": "projects",
+            "reason": "not-reachable",
+            "age_ms": null,
+            "error": {
+              "code": "not-reachable",
+              "message": "for people"
+            },
+            "other_errors": 0
+          }
+        ],
+        "looked_at": [
+          {
+            "source": "measurements",
+            "age_ms": 7200000
+          }
+        ]
+      }
+    ]
+  }
+}

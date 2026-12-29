@@ -98,7 +98,7 @@ for path in $changed_files; do
             add_bins sync
             ;;
         tests/client/*)
-            add_bins remote sync worker
+            add_bins remote sync worker attention
             ;;
         benches/limits.rs)
             add_bins limits
@@ -113,10 +113,10 @@ for path in $changed_files; do
             add_bins fleet disk clean snapshots tools services projects
             ;;
         src/projects|src/projects.rs|src/projects/*)
-            add_bins fleet projects disk
+            add_bins fleet projects disk attention
             ;;
         src/services|src/services.rs|src/services/*|src/docker.rs|src/plist.rs)
-            add_bins fleet services disk
+            add_bins fleet services disk attention
             ;;
         src/snapshots|src/snapshots.rs|src/snapshots/*)
             add_bins fleet snapshots disk
@@ -134,10 +134,10 @@ for path in $changed_files; do
             add_bins fleet pairing offer add remote
             ;;
         src/remote|src/remote.rs|src/remote/*|src/ssh.rs|src/worker|src/worker.rs|src/worker/*)
-            add_bins fleet remote worker add pairing overview target
+            add_bins fleet remote worker add pairing overview target attention
             ;;
         src/status.rs|src/measure|src/measure/*|src/overview.rs)
-            add_bins fleet status overview history limits
+            add_bins fleet status overview history limits attention
             ;;
         src/monitor.rs|src/monitor|src/monitor/*)
             add_bins fleet monitor
@@ -146,10 +146,10 @@ for path in $changed_files; do
             add_bins fleet sync apply recovery plan rollback target kept link merged
             ;;
         src/config|src/config/*)
-            add_bins fleet config preferences share sync
+            add_bins fleet config preferences share sync attention
             ;;
         src/git|src/git.rs|src/git/*)
-            add_bins fleet git worktrees save remove projects
+            add_bins fleet git worktrees save remove projects attention
             ;;
         src/version.rs)
             add_bins fleet version
@@ -161,7 +161,10 @@ for path in $changed_files; do
             add_bins fleet config share sync
             ;;
         src/explain.rs|src/hands.rs|src/look.rs)
-            add_bins fleet operations save remove clean
+            add_bins fleet operations save remove clean attention
+            ;;
+        src/attention.rs|src/attention/*)
+            add_bins fleet attention
             ;;
         *)
             full_fallback=1

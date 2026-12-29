@@ -32,6 +32,10 @@ impl Place {
         self.target.is_some()
     }
 
+    pub fn has_config(&self) -> bool {
+        self.config.is_some()
+    }
+
     pub fn target(&mut self, args: &mut Parser) -> Result<(), Error> {
         let value = args.value().map_err(usage)?;
         once(&mut self.target, "--target", value.parse().map_err(usage)?)
