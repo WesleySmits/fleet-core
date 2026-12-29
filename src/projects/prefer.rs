@@ -10,7 +10,7 @@ use super::Projects;
 use crate::contract::{self, Message, Version};
 use crate::error::{Error, ErrorCode};
 use crate::model::{
-    ByProject, CheckoutId, Listing, Millis, Part, PreferenceChange, Preferences, Project,
+    ByProject, Checkout, CheckoutId, Listing, Millis, Part, PreferenceChange, Preferences, Project,
     ProjectId, ProjectState, Source, SourceState, TargetId, Tasks,
 };
 use crate::status::{is_damage, load};
@@ -97,8 +97,18 @@ impl Shown {
         match Part::of(state, is_waiting, project.reason().is_some()) {
             Part::Attention => Some(true),
             Part::Hidden => Some(false),
+            // Nothing of a parked project counts but its tasks.
+            Part::Rest if !self.knows_checkouts(project) => None,
             Part::Rest | Part::Parked => self.knows_tasks(project).then_some(false),
         }
+    }
+
+    /// Whether its checkouts are as the look saw them, or it is known what Fleet did to them.
+    fn knows_checkouts(&self, project: &Project) -> bool {
+        let listing = self.projects.as_ref().and_then(Source::data);
+        let changes = listing.and_then(|listing| listing.changes_since_scan.as_ref());
+        changes.is_none_or(|changes| changes.error.is_none())
+            && !project.checkouts.iter().any(Checkout::is_uncertain)
     }
 
     /// Whether every task of it that waits would be in the list.
@@ -193,9 +203,10 @@ mod tests {
     use super::*;
     use crate::contract::{Room, encode};
     use crate::model::{
-        Attention, CheckoutTasks, Elsewhere, MAX_PREFERENCES, Preference, Problems,
+        Attention, ChangesSinceScan, CheckoutTasks, Elsewhere, MAX_PREFERENCES, Preference,
+        Problems,
         ProjectState::{Active, Hidden, Parked},
-        Root,
+        Root, RunId, SinceScan, SinceState,
     };
     use crate::projects::MAX_ROOTS;
 
@@ -254,6 +265,33 @@ mod tests {
             state,
             ..Preference::default()
         }
+    }
+
+    /// A removal that was stopped halfway does not leave a project that is fine.
+    #[test]
+    fn nobody_knows_if_a_project_is_fine_after_something_with_an_unknown_end() {
+        let judged = |state, error, wanted| {
+            let mut one = project("shop");
+            one.checkouts[0].since_scan = Some(SinceScan {
+                state,
+                at_ms: 1,
+                run: RunId::from_random([1; 16]),
+            });
+            let quiet = Source::new(1, tasks(&one, 0, 0), Problems::default());
+            let mut seen = known(vec![one.clone()], Some(quiet));
+            let listing = seen.projects.as_mut().unwrap().data_mut().unwrap();
+            listing.changes_since_scan = Some(ChangesSinceScan {
+                is_changed: true,
+                error,
+            });
+            let shown = Shown::new(seen, Ok([(one.id.clone(), wants(wanted))].into()));
+            shown.needs_attention.unwrap()[&one.id]
+        };
+        assert_eq!(judged(SinceState::Changed, None, Active), Some(false));
+        assert_eq!(judged(SinceState::Unknown, None, Active), None);
+        assert_eq!(judged(SinceState::Changed, Some(error()), Active), None);
+        assert_eq!(judged(SinceState::Unknown, None, Parked), Some(false));
+        assert_eq!(judged(SinceState::Unknown, None, Hidden), Some(false));
     }
 
     #[test]

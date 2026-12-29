@@ -82,24 +82,26 @@ An entry that is not as it was any more has `since_scan`, with a `state`, `at_ms
 
 | State | Meaning |
 |---|---|
-| `gone` | Fleet removed it, or found that it was gone. That is so for the moment `at_ms`. If somebody made it again later, only the next `--refresh` sees that |
-| `changed` | Something in it or around it is not as it was. A backup was made or put back, or a folder in it is gone. What the list says about it, such as the size, is from before |
+| `gone` | Fleet removed it, or found that it was gone. There is nothing at that path now either. `at_ms` is when Fleet found out, which can be later, such as with `fleet reconcile` |
+| `changed` | Something in it or around it is not as it was. A backup was made or put back, or a folder in it is gone. Or Fleet removed it, and something is at that path again. What the list says about it, such as the size, is from before |
 | `unknown` | A step on it is going on, was stopped halfway, `failed` or is `unknown`. It can be there, be gone, or be there in part |
 
 A step that is `blocked` or `waiting` did nothing, so it is not in the list. After a crash an entry is `unknown` until `fleet reconcile`, or the next operation, finds out how the step ended. Then the list says it too.
+
+A path is only compared by its name. A Mac shows the same files below `/` and below `/System/Volumes/Data`, and Fleet knows that these are the same.
 
 The list as a whole has `changes_since_scan`:
 
 | Field | Meaning |
 |---|---|
-| `is_changed` | Whether something in the list is not as it was. Then every total and number in it is from before that, and Fleet does not calculate a new one |
+| `is_changed` | Whether something in the list is not as it was, or can be otherwise. Then every total and number in it is from before that, and Fleet does not calculate a new one |
 | `error` | Why some journals could not be read, and otherwise `null`. Then more can have changed than the list says. The exit code stays 0 |
 
 **If `changes_since_scan` is not there, the list says nothing about this.** That is so if a Fleet from before 0.5.0 answered, also on a paired computer. It is not the same as `is_changed: false`.
 
 A look that began before a step ended does not count as newer, because it can have seen the folder before it went. So right after a `--refresh` there can be an entry with `since_scan` too. A look that began after the step has none.
 
-It is only about what Fleet did with folders and worktrees. What you or another program did after the look is not in it, and neither is what `fleet tools update` did.
+It is only about what Fleet did with folders and worktrees. What you or another program did after the look is not in it, and neither is what `fleet tools update`, `fleet snapshots delete` and `fleet snapshots free` did. So the number of `snapshots` of `fleet disk` stays that of the scan, also if `is_changed` is `false`.
 
 ## If Fleet is stopped halfway
 

@@ -1033,14 +1033,19 @@ fn a_folder_that_fleet_deleted_is_marked_and_nothing_is_made_up() {
         StepState::Done,
         clock(),
     );
-    let (text, out) = world.both(&[&["disk"], &args[..]].concat());
+    // It is there, so it was made again after Fleet deleted it.
+    let show = || world.both(&[&["disk"], &args[..]].concat());
+    assert!(show().0.contains("target  (changed since then)"));
+    let away = world.path("away");
+    fs::rename(&target, &away).unwrap();
+    let (text, out) = show();
     let after: Disk = decode(&out.stdout).unwrap();
     assert_eq!(stored(), bytes);
     let read_at = |disk: &Disk| disk.scan.as_ref().unwrap().read_at_ms();
     assert_eq!(read_at(&after), read_at(&before));
     assert!(text.contains("target  (gone since then)"), "{text}");
     assert!(text.contains("work  (changed since then)"), "{text}");
-    assert!(text.contains("totals are from before that"), "{text}");
+    assert!(text.contains("before that; --refresh"), "{text}");
 
     let mut found = scan(&after).clone();
     assert!(found.changes_since_scan.as_ref().unwrap().is_changed);
@@ -1073,7 +1078,8 @@ fn a_folder_that_fleet_deleted_is_marked_and_nothing_is_made_up() {
     found.changes_since_scan = scan(&before).changes_since_scan.clone();
     assert_eq!(&found, scan(&before));
 
-    // The folder is still there, so a scan that began later sees it.
+    // A scan that began later sees it.
+    fs::rename(&away, &target).unwrap();
     let again = scanned(&world, &home);
     assert_eq!(scan(&again).all, scan(&before).all);
     assert!(!scan(&again).changes_since_scan.as_ref().unwrap().is_changed);

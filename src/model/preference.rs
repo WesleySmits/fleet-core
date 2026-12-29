@@ -255,7 +255,7 @@ pub fn find_checkout(project: &Project, text: &str) -> Result<Option<CheckoutId>
     let mut all = project.checkouts.iter();
     let found = all.find(|c| c.id.as_str() == text || std::path::Path::new(&c.path) == path);
     match found {
-        Some(checkout) if checkout.is_missing => {
+        Some(checkout) if checkout.is_missing || checkout.is_gone() => {
             let message = format!("the folder of the checkout {text:?} is not there");
             Err(Error::new(ErrorCode::InvalidValue, message))
         }
@@ -307,6 +307,7 @@ impl Part {
 #[cfg(test)]
 mod tests {
     use super::super::project::tests::checkout;
+    use super::super::{RunId, SinceScan, SinceState};
     use super::*;
     use crate::contract::{decode, encode};
 
@@ -519,6 +520,15 @@ mod tests {
         shop.checkouts[1].is_seen = false;
         assert!(!standing(&shop, Some(&side.id)).1);
         shop.checkouts[1].is_missing = true;
+        assert_eq!(standing(&shop, Some(&side.id)), (Some(&main), true));
+        assert!(find_checkout(&shop, side.id.as_str()).is_err());
+        shop.checkouts[1].is_missing = false;
+        assert!(find_checkout(&shop, side.id.as_str()).is_ok());
+        shop.checkouts[1].since_scan = Some(SinceScan {
+            state: SinceState::Gone,
+            at_ms: 1,
+            run: RunId::from_random([1; 16]),
+        });
         assert_eq!(standing(&shop, Some(&side.id)), (Some(&main), true));
         assert!(find_checkout(&shop, side.id.as_str()).is_err());
         shop.checkouts.clear();

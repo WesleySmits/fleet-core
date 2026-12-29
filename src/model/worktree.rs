@@ -363,7 +363,7 @@ pub struct Worktree {
     pub size: Option<Size>,
     /// What could not be read, and why.
     pub problems: Vec<Error>,
-    /// `None` if Fleet did nothing to it since then, see [`ChangesSinceScan`].
+    /// `None` if Fleet did nothing to it since then, see [`super::ChangesSinceScan`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub since_scan: Option<SinceScan>,
 }

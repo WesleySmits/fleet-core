@@ -14,6 +14,8 @@ pub mod save;
 mod stop;
 mod tree;
 
+pub(crate) use look::short;
+
 use std::cmp::Reverse;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -107,7 +109,8 @@ fn mark(here: &Here<'_>, known: &mut Worktrees) {
         one.since_scan = later.of(Path::new(&one.path), read_at_ms);
     }
     let has_marks = list.worktrees.iter().any(|one| one.since_scan.is_some());
-    list.changes_since_scan = Some(later.sum(has_marks, list.left_out > 0));
+    let can_be_cut = list.left_out > 0 && later.has_steps();
+    list.changes_since_scan = Some(later.sum(has_marks || can_be_cut));
 }
 
 fn stored(here: &Here<'_>) -> Result<Worktrees, Error> {

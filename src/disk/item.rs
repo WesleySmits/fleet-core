@@ -37,7 +37,7 @@ pub struct Suggestion {
     /// For people.
     pub why: String,
     pub way_back: WayBack,
-    /// `None` if Fleet did nothing to it since then, see [`ChangesSinceScan`].
+    /// `None` if Fleet did nothing to it since then, see [`crate::model::ChangesSinceScan`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub since_scan: Option<SinceScan>,
 }

@@ -368,6 +368,7 @@ fn a_worktree_that_fleet_removed_needs_no_attention() {
     let bytes = store.read(RESULT).unwrap();
     did(&store, did::remove(&side), StepState::Started, clock());
     assert_eq!(needs(&shown().1), [Some(true)]);
+    fs::remove_dir_all(&side).unwrap();
     did(&store, did::remove(&side), StepState::Done, clock());
     let (text, now) = shown();
     assert_eq!(needs(&now), [Some(false)]);

@@ -335,7 +335,7 @@ fn mark(here: &Here<'_>, source: &mut Source<Scan>) {
             one.since_scan = later.of(Path::new(&one.path), at);
         }
     }
-    scan.changes_since_scan = Some(later.sum(has_marks, false));
+    scan.changes_since_scan = Some(later.sum(has_marks));
 }
 
 /// What there is in one folder, for a decision about it. Nothing of this is stored.

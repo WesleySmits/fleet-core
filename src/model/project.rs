@@ -118,7 +118,7 @@ pub struct Checkout {
     pub state: Option<CheckoutState>,
     pub attention: Vec<Attention>,
     pub problems: Vec<Error>,
-    /// `None` if Fleet did nothing to it since then, see [`ChangesSinceScan`].
+    /// `None` if Fleet did nothing to it since then, see [`super::ChangesSinceScan`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub since_scan: Option<SinceScan>,
 }
@@ -127,6 +127,13 @@ impl Checkout {
     /// Fleet removed it after this look.
     pub fn is_gone(&self) -> bool {
         self.since_scan.as_ref().is_some_and(SinceScan::is_gone)
+    }
+
+    /// Nobody can tell whether Fleet left it as this look saw it.
+    pub fn is_uncertain(&self) -> bool {
+        self.since_scan
+            .as_ref()
+            .is_some_and(SinceScan::is_uncertain)
     }
 
     pub(super) fn conflicted_files(&mut self) -> Option<&mut Vec<String>> {

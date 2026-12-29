@@ -141,7 +141,7 @@ Fleet does not use the last scan for this. It looks at everything in the folder 
 - **If the connection to a paired computer is lost**, that computer goes on with what you approved. `fleet reconcile RUN` tells later how it ended.
 - **It is `done` if that one folder is not on its disk any more**, wherever somebody moved it. If it was gone before Fleet began and something else has its path now, the step is `blocked`. If the disk is not connected, the step is `unknown`. Linux cannot always tell this: see [below](#on-linux).
 
-`fleet disk` keeps showing the folder until the next `--refresh`, with `gone since then` behind it. The folders around it have `changed since then`. All sizes stay those of the scan, and Fleet does not subtract anything: [how that works](operations.md#lists-from-before-an-operation).
+`fleet disk` keeps showing the folder until the next `--refresh`, with `gone since then` behind it. The folders around it have `changed since then`. All sizes stay those of the scan, and Fleet does not subtract anything. If something is at that path again, it has `changed since then` too: [how that works](operations.md#lists-from-before-an-operation).
 
 ### What you cannot rely on
 

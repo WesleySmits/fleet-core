@@ -106,7 +106,8 @@ fn mark(here: &Here<'_>, known: &mut Projects) {
         }
     }
     let is_cut = listing.left_out() != (0, 0);
-    listing.changes_since_scan = Some(later.sum(has_marks, is_cut));
+    let can_be_cut = is_cut && later.has_worktree_steps();
+    listing.changes_since_scan = Some(later.sum(has_marks || can_be_cut));
 }
 
 fn stored(here: &Here<'_>) -> Result<Projects, Error> {

@@ -2,6 +2,9 @@
 //! `docs/operations.md` says what a user can rely on. Each step is written down
 //! before it is taken, and what is there afterwards decides whether it was done.
 
+use std::io::ErrorKind;
+use std::path::Path;
+
 use crate::contract::{Message, decode, encode};
 use crate::crash;
 use crate::error::{Error, ErrorCode};
@@ -464,13 +467,22 @@ pub(crate) fn since(here: &Here<'_>, looked_at_ms: Millis) -> Later {
             }) => {
                 let steps = course.iter().flat_map(|course| &course.steps);
                 for (task, step) in operation.body.steps.iter().zip(steps) {
-                    later.add(run, task, step);
+                    later.add(run, task, step, is_there);
                 }
             }
             Err(e) => later.fail(e),
         }
     }
     later
+}
+
+/// Whether something is at this path now. A folder of a disk that is not connected is not.
+fn is_there(path: &Path) -> Option<bool> {
+    match path.symlink_metadata() {
+        Ok(_) => Some(true),
+        Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => Some(false),
+        Err(_) => None,
+    }
 }
 
 /// The operations that have a file in this folder.

@@ -27,7 +27,7 @@ Fleet cannot see here whether a program of another user works in one of these.
 
 **A stored result is only a view.** A minute later somebody can work in a worktree that could go before. So Fleet never acts on a stored verdict. What changes or removes a worktree looks at that one again, directly before.
 
-If Fleet removed one after the last look, it is in a part `Gone`, and one that Fleet changed has a note. The sizes and numbers stay those of the last look: [how that works](operations.md#lists-from-before-an-operation).
+If Fleet removed one after the last look, it is in a part `Gone`, and one that Fleet changed, or can have changed, is in a part `Look again`. The sizes and numbers stay those of the last look: [how that works](operations.md#lists-from-before-an-operation).
 
 Looking takes minutes, because all names in all worktrees are read for the size. The list of projects is the one of the last `fleet projects --refresh`, and its age is in the answer. Only if there is none does Fleet look for projects first, in the folders of the configuration.
 

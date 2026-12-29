@@ -304,10 +304,17 @@ fn table(list: &List, now_ms: u64, read_at_ms: u64) -> String {
     );
     let is_gone = |one: &&Worktree| one.since_scan.as_ref().is_some_and(SinceScan::is_gone);
     let (gone, there): (Vec<_>, Vec<_>) = list.worktrees.iter().partition(is_gone);
-    let (free, kept): (Vec<_>, Vec<_>) = there
-        .into_iter()
-        .partition(|one| one.verdict.is_removable());
-    for (title, rows) in [("Can go", free), ("Stays", kept), ("Gone", gone)] {
+    // The verdict is from before that.
+    let (other, same): (Vec<_>, Vec<_>) =
+        there.into_iter().partition(|one| one.since_scan.is_some());
+    let (free, kept): (Vec<_>, Vec<_>) =
+        same.into_iter().partition(|one| one.verdict.is_removable());
+    for (title, rows) in [
+        ("Can go", free),
+        ("Stays", kept),
+        ("Look again", other),
+        ("Gone", gone),
+    ] {
         if rows.is_empty() {
             continue;
         }
@@ -343,7 +350,9 @@ fn table(list: &List, now_ms: u64, read_at_ms: u64) -> String {
         text.push_str(".\n");
         let is_blind = |one: &Worktree| {
             let processes = one.facts.processes;
-            one.verdict.is_removable() && processes.is_none_or(|p| !p.has_other_users)
+            one.since_scan.is_none()
+                && one.verdict.is_removable()
+                && processes.is_none_or(|p| !p.has_other_users)
         };
         if list.worktrees.iter().any(is_blind) {
             text += "Fleet cannot see here whether a program of another user works in one of \

@@ -1,13 +1,13 @@
 //! What Fleet did after a scan, for a list that is older than that. The scan stays as it
 //! was, with its own time: this only says of what it holds that it is not so any more.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
 use super::{Millis, RunId, StepRecord, StepState, Task};
 use crate::error::Error;
-use crate::worktrees::backup;
+use crate::worktrees::{backup, short};
 
 /// What an operation did to one thing after the scan that saw it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -24,8 +24,8 @@ pub struct SinceScan {
 pub enum SinceState {
     /// It was not there any more at that moment.
     Gone,
-    /// Something in it or around it is not as it was. What the scan says of it, such as
-    /// its size, is from before.
+    /// Something in it or around it is not as it was, or something is at its place again.
+    /// What the scan says of it, such as its size, is from before.
     Changed,
     /// It can be there, be gone, or be there in part.
     Unknown,
@@ -53,7 +53,8 @@ pub struct Later {
 /// What one step did in one folder.
 #[derive(Debug)]
 struct Change {
-    path: String,
+    /// As [`short`] says it.
+    path: PathBuf,
     /// `Gone` is about the folder itself. What is around that has changed.
     state: SinceState,
     at_ms: Millis,
@@ -87,16 +88,28 @@ impl Later {
         }
     }
 
-    pub fn add(&mut self, run: &RunId, task: &Task, step: &StepRecord) {
-        // The other one is what Git keeps for a worktree, or where its backup is.
-        let (path, other, is_worktree) = match task {
-            Task::CleanFolder(task) => (&task.path, None, false),
-            Task::RemoveWorktree(task) => (&task.path, Some(task.own_dir.clone()), true),
+    /// `is_there` is whether something is at this path now, and `None` if nobody can tell.
+    /// A step can be known to be done long after it was, and the folder can be made again.
+    pub fn add(
+        &mut self,
+        run: &RunId,
+        task: &Task,
+        step: &StepRecord,
+        is_there: impl Fn(&Path) -> Option<bool>,
+    ) {
+        // The others are what Git keeps for a worktree, or where its backup is.
+        let (path, others, is_worktree) = match task {
+            Task::CleanFolder(task) => (&task.path, Vec::new(), false),
+            Task::RemoveWorktree(task) => (&task.path, vec![task.own_dir.clone()], true),
             Task::SaveWorktree(task) => {
-                let backups = format!("{}/{}", task.git_dir, backup::FOLDER);
-                (&task.path, Some(backups), true)
+                let mut others = vec![format!("{}/{}", task.git_dir, backup::FOLDER)];
+                // The index is in one of these, and nobody wrote down in which one.
+                if task.staged > 0 {
+                    others.push(format!("{}/worktrees", task.git_dir));
+                }
+                (&task.path, others, true)
             }
-            Task::RestoreWorktree(task) => (&task.path, Some(task.folder.clone()), true),
+            Task::RestoreWorktree(task) => (&task.path, vec![task.folder.clone()], true),
             Task::StopContainer(_)
             | Task::DeleteSnapshot(_)
             | Task::ThinSnapshots(_)
@@ -111,17 +124,25 @@ impl Later {
             (StepState::Done | StepState::Already, _) => SinceState::Gone,
             (StepState::Started | StepState::Failed | StepState::Unknown, _) => SinceState::Unknown,
         };
-        let change = |path, is_worktree| Change {
-            path,
-            state,
+        let change = |path: &str, is_worktree| Change {
+            path: short(Path::new(path)).into(),
+            state: match state {
+                SinceState::Gone => match is_there(Path::new(path)) {
+                    Some(false) => SinceState::Gone,
+                    Some(true) => SinceState::Changed,
+                    None => SinceState::Unknown,
+                },
+                state => state,
+            },
             at_ms: step.at_ms.unwrap_or(0),
             run: run.clone(),
             is_open: step.state == StepState::Started || step.at_ms.is_none(),
             is_idle: step.state == StepState::Already,
             is_worktree,
         };
-        self.steps.push(change(path.clone(), is_worktree));
-        self.steps.extend(other.map(|path| change(path, false)));
+        self.steps.push(change(path, is_worktree));
+        let others = others.iter().map(|path| change(path, false));
+        self.steps.extend(others);
         self.steps.sort_by_key(|one| one.at_ms);
     }
 
@@ -132,13 +153,14 @@ impl Later {
 
     /// What happened to this path after it was seen then.
     pub fn of(&self, path: &Path, seen_at_ms: Millis) -> Option<SinceScan> {
-        self.last(path, seen_at_ms, |_| true)
+        self.last(short(path), seen_at_ms, |_| true)
     }
 
     /// The same for a list that says nothing about sizes: only what was done to the
     /// worktree itself. `None` if nobody knows when it was seen. Then it can have been made
     /// again after it was removed.
     pub fn of_worktree(&self, path: &Path, seen_at_ms: Option<Millis>) -> Option<SinceScan> {
+        let path = short(path);
         let is_own = |one: &Change| one.is_worktree && path.starts_with(&one.path);
         let mut last = self.last(path, seen_at_ms.unwrap_or(0), is_own)?;
         if seen_at_ms.is_none() {
@@ -157,7 +179,7 @@ impl Later {
         let mut last = None;
         for one in self.steps.iter().filter(|one| is_asked(one)) {
             let is_in = path.starts_with(&one.path);
-            if !is_in && !Path::new(&one.path).starts_with(path) {
+            if !is_in && !one.path.starts_with(path) {
                 continue;
             }
             // Something else removed that folder, which says little about what is around it.
@@ -182,17 +204,30 @@ impl Later {
         last
     }
 
-    /// `has_marks` is whether anything in the list has one. If things of it were left out, any of the
-    /// steps can be about one of those.
-    pub fn sum(self, has_marks: bool, is_cut: bool) -> ChangesSinceScan {
+    /// Whether there is any step. It can be about something that did not fit in the list.
+    pub fn has_steps(&self) -> bool {
+        !self.steps.is_empty()
+    }
+
+    /// The same for a list that says nothing about sizes.
+    pub fn has_worktree_steps(&self) -> bool {
+        self.steps.iter().any(|one| one.is_worktree)
+    }
+
+    pub fn sum(self, is_changed: bool) -> ChangesSinceScan {
         ChangesSinceScan {
-            is_changed: has_marks || is_cut && !self.steps.is_empty(),
+            is_changed,
             error: self.error,
         }
     }
 }
 
 impl SinceScan {
+    /// It can be as the scan says, and can also be there in part.
+    pub fn is_uncertain(&self) -> bool {
+        self.state == SinceState::Unknown
+    }
+
     pub fn is_gone(&self) -> bool {
         self.state == SinceState::Gone
     }
@@ -268,10 +303,17 @@ mod tests {
     }
 
     fn later(steps: &[(Task, StepState, Millis)]) -> Later {
+        later_with(steps, |_| Some(false))
+    }
+
+    fn later_with(
+        steps: &[(Task, StepState, Millis)],
+        is_there: impl Fn(&Path) -> Option<bool>,
+    ) -> Later {
         let mut later = Later::new(NOW);
         for (number, (task, state, at_ms)) in (0..).zip(steps) {
             let step = StepRecord::new(*state, *at_ms, None);
-            later.add(&RunId::from_random([number; 16]), task, &step);
+            later.add(&RunId::from_random([number; 16]), task, &step, &is_there);
         }
         later
     }
@@ -376,18 +418,70 @@ mod tests {
         assert_eq!(of(SIDE, None), Some(Unknown));
     }
 
+    /// `fleet reconcile` can find out long after it was that a folder went.
     #[test]
-    fn a_list_as_a_whole_is_only_as_it_was_if_nothing_can_have_changed() {
-        let some = || later(&[(remove(SIDE), Done, 50)]);
-        assert!(some().sum(true, false).is_changed);
-        // What was removed can be one of those that did not fit.
-        assert!(some().sum(false, true).is_changed);
-        assert!(!some().sum(false, false).is_changed);
-        assert!(!later(&[]).sum(false, true).is_changed);
+    fn what_is_there_again_is_not_gone() {
+        for (is_there, expected) in [(Some(false), Gone), (Some(true), Changed), (None, Unknown)] {
+            for step in [Done, Already] {
+                let steps = [(clean(SIDE), step, 50)];
+                let found = later_with(&steps, |_| is_there);
+                assert_eq!(state(&found, SIDE, 40), Some(expected), "{step:?}");
+                let inside = "/home/example/side/app";
+                assert_eq!(state(&found, inside, 40), Some(expected), "{step:?}");
+            }
+        }
+        // Each folder counts for itself.
+        let own = "/srv/shop/.git/worktrees/side";
+        let steps = [(remove(SIDE), Done, 50)];
+        let found = later_with(&steps, |path| Some(path == Path::new(SIDE)));
+        assert_eq!(state(&found, SIDE, 40), Some(Changed));
+        assert_eq!(state(&found, own, 40), Some(Gone));
+    }
+
+    #[test]
+    fn both_names_of_the_disk_with_the_files_of_people_are_the_same() {
+        let long = format!("/System/Volumes/Data{SIDE}");
+        for (done, seen) in [(SIDE, &*long), (&long, SIDE)] {
+            let found = later(&[(remove(done), Done, 50)]);
+            assert_eq!(state(&found, seen, 1), Some(Gone), "{seen}");
+            let of_worktree = found.of_worktree(Path::new(seen), Some(1));
+            assert_eq!(of_worktree.unwrap().state, Gone, "{seen}");
+        }
+        let found = later(&[(remove(SIDE), Done, 50)]);
+        let around = "/System/Volumes/Data/home";
+        assert_eq!(state(&found, around, 1), Some(Changed));
+    }
+
+    #[test]
+    fn a_backup_of_something_staged_changes_the_index() {
+        let index = "/srv/shop/.git/worktrees/side/index";
+        for (staged, expected) in [(0, None), (1, Some(Changed))] {
+            let mut task = save(SIDE);
+            let Task::SaveWorktree(one) = &mut task else {
+                unreachable!()
+            };
+            one.staged = staged;
+            let found = later(&[(task, Done, 50)]);
+            assert_eq!(state(&found, index, 1), expected, "{staged}");
+            assert_eq!(state(&found, "/srv/shop/.git/objects", 1), None);
+        }
+    }
+
+    #[test]
+    fn only_a_step_on_a_worktree_counts_for_a_list_without_sizes() {
+        let cleaned = later(&[(clean("/a/target"), Done, 50)]);
+        assert!(cleaned.has_steps() && !cleaned.has_worktree_steps());
+        let removed = later(&[(remove(SIDE), Done, 50)]);
+        assert!(removed.has_steps() && removed.has_worktree_steps());
+        assert!(!later(&[]).has_steps());
+    }
+
+    #[test]
+    fn the_first_error_is_told() {
         let mut unread = later(&[]);
         unread.fail(Error::new(ErrorCode::DamagedJournal, "first"));
         unread.fail(Error::new(ErrorCode::DamagedPlan, "second"));
-        let sum = unread.sum(false, false);
+        let sum = unread.sum(false);
         assert_eq!(sum.error.unwrap().code, ErrorCode::DamagedJournal);
     }
 }

@@ -296,8 +296,8 @@ pub fn changes(changes_since_scan: Option<&ChangesSinceScan>) -> String {
     };
     let mut text = String::new();
     if *is_changed {
-        text += "\nFleet changed something here after this look. The totals are from before that; \
-                 --refresh looks again.\n";
+        text += "\nFleet changed something here after this look, or can have. The totals are from \
+                 before that; --refresh looks again.\n";
     }
     if let Some(e) = error {
         let _ = writeln!(

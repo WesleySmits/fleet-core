@@ -198,7 +198,12 @@ fn suggested(disk: &Disk, scan: &Scan) -> String {
             line(&mut text, &shown(&one.total), 0, &path);
             let _ = write!(text, "{:>14}changed {changed}{back}", "");
             if let Some(freed) = one.at_least_freed_bytes {
-                let _ = write!(text, ", at least {} becomes free", size(freed));
+                // What was so then does not say what is left to delete.
+                let becomes = match one.since_scan {
+                    None => "becomes",
+                    Some(_) => "would have become",
+                };
+                let _ = write!(text, ", at least {} {becomes} free", size(freed));
             }
             text.push('\n');
         }
@@ -212,11 +217,13 @@ fn suggested(disk: &Disk, scan: &Scan) -> String {
             line(&mut text, &size(bytes), 0, &format!("({count} more)"));
         }
         if let Some(freed) = all.at_least_freed_bytes {
-            let _ = writeln!(
-                text,
-                "Of all of these, at least {} becomes free",
-                size(freed)
-            );
+            let changes = scan.changes_since_scan.as_ref();
+            let becomes = match changes.is_some_and(|changes| changes.is_changed) {
+                false => "becomes",
+                true => "would have become",
+            };
+            let freed = size(freed);
+            let _ = writeln!(text, "Of all of these, at least {freed} {becomes} free");
         }
     };
     list("Can be made or downloaded again", &scan.suggestions);

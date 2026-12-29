@@ -983,6 +983,7 @@ fn the_list_says_what_fleet_did_after_it() {
     // An older Fleet here can read it: there is nothing new in it.
     assert!(!String::from_utf8_lossy(bytes.as_ref().unwrap()).contains("since_scan"));
 
+    fs::remove_dir_all(&paths[0]).unwrap();
     let run = did(&store, did::remove(&paths[0]), StepState::Done, clock());
     did(&store, did::remove(&paths[1]), StepState::Blocked, clock());
     did(&store, did::remove(&paths[2]), StepState::Failed, clock());
@@ -1009,7 +1010,12 @@ fn the_list_says_what_fleet_did_after_it() {
     assert_eq!(of(&paths[0]).unwrap().run, run);
     let gone = text.split_once("  Gone\n").unwrap().1;
     assert!(gone.contains(paths[0].to_str().unwrap()), "{text}");
-    assert!(text.contains("  (not certain since then)"), "{text}");
+    // The verdict is from before, so none of these stands with what can go.
+    let (first, other) = text.split_once("  Look again\n").unwrap();
+    for (path, is_marked) in paths.iter().zip([true, false, true, true]) {
+        assert_ne!(first.contains(path.to_str().unwrap()), is_marked, "{text}");
+    }
+    assert!(other.contains("  (not certain since then)"), "{text}");
     assert!(text.contains("  (changed since then)"), "{text}");
     // All that the scan found is as it was.
     for one in &mut found.worktrees {
@@ -1067,9 +1073,13 @@ fn a_removal_during_the_look_is_in_the_list_until_a_look_that_began_later() {
     did(&store, did::remove(&path), StepState::Done, clock());
     assert!(let_go(&shop.main, &mut busy).success());
     let out = busy.wait_with_output().unwrap();
-    assert_eq!(state(&out.stdout), Some(SinceState::Gone));
+    // Something is there, whatever that is.
+    assert_eq!(state(&out.stdout), Some(SinceState::Changed));
+    let away = shop.world.path("away");
+    fs::rename(&path, &away).unwrap();
     let out = shop.world.fleet(&["worktrees", "--json"]);
     assert_eq!(state(&out.stdout), Some(SinceState::Gone));
+    fs::rename(&away, &path).unwrap();
 
     fs::remove_file(shop.main.join(".git/info/exclude")).unwrap();
     assert_eq!(state(&shop.world.fleet(&refresh).stdout), None);
