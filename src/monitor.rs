@@ -377,8 +377,7 @@ fn write(home: &Path, bodies: &[String]) -> Result<(), Error> {
         };
         let folder = dir::make_path(folder).map_err(|e| failed(e.into()))?;
         let text = format!("{body}{}", stamp(body));
-        // If it is lost with the power, `fleet monitor` says that a part is missing.
-        dir::publish(
+        let is_durable = dir::publish(
             &folder,
             name,
             text.as_bytes(),
@@ -392,6 +391,10 @@ fn write(home: &Path, bodies: &[String]) -> Result<(), Error> {
             },
         )
         .map_err(failed)?;
+        // Before the system gets the job: a second start would find it, and not write again.
+        if !is_durable {
+            return Err(not_durable(&path.display().to_string()));
+        }
     }
     Ok(())
 }

@@ -16,13 +16,15 @@ use tempfile::TempDir;
 
 /// Remembers in its own folder what it was given. `nobody` is a user without a session,
 /// and `refuses` makes the start fail. After `leaves` it fails because the user logs out in
-/// the middle. `elsewhere` has the file of a job that something else made.
+/// the middle. With `silent` it says nothing any more about a job that it has. `elsewhere`
+/// has the file of a job that something else made.
 const LAUNCHCTL: &str = r#"#!/bin/sh
 cd "$(dirname "$0")" || exit 9
 echo "$*" >>calls
 [ ! -e nobody ] || { echo "Could not find domain for user gui" >&2; exit 112; }
 case $1 in
 print) [ -e loaded ] || { echo "Could not find service in domain" >&2; exit 113; }
+    [ ! -e silent ] || { echo "Input/output error" >&2; exit 5; }
     echo "gui/501/fleet-core.monitor = {"; printf '\tpath = '
     cat elsewhere 2>/dev/null || echo "$HOME/Library/LaunchAgents/fleet-core.monitor.plist" ;;
 enable) ;;
@@ -43,6 +45,7 @@ echo "$*" >>calls
 [ "$1" = --user ] || exit 9
 units=$HOME/.config/systemd/user
 link=$units/timers.target.wants/fleet-monitor.timer
+[ ! -e silent ] || [ ! -e loaded ] || { echo "Connection timed out" >&2; exit 1; }
 case $2 in
 show) case $3 in *FragmentPath)
         if [ -e elsewhere ]; then echo "FragmentPath=$(cat elsewhere)"
@@ -464,17 +467,21 @@ fn crash_test_a_monitor_that_stopped_halfway_can_go_on_or_off() {
     }
 }
 
-/// Without the file nothing would be left to stop, and a loss of power can bring it back.
+/// A second try would find what the first one did, and a loss of power can still undo it.
 #[test]
-fn crash_test_a_removal_that_may_not_last_is_not_for_a_second_try() {
+fn crash_test_what_may_not_last_is_not_for_a_second_try() {
     let program = Path::new(env!("CARGO_BIN_EXE_fleet"));
-    for action in ["stop", "start"] {
+    for (action, how) in [
+        ("stop", None),
+        ("start", Some("refuses")),
+        ("start", Some("silent")),
+    ] {
         let mut lost = 0;
         for flush in 1.. {
             let home = Home::new();
-            match action {
-                "stop" => drop(home.monitor(&["start"])),
-                _ => home.system("refuses"),
+            match how {
+                None => drop(home.monitor(&["start"])),
+                Some(how) => home.system(how),
             }
             let mut command = home.command(program, &[action]);
             command.arg("--json");
@@ -493,8 +500,10 @@ fn crash_test_a_removal_that_may_not_last_is_not_for_a_second_try() {
                 "{error}"
             );
             assert_eq!(failure.action.unwrap().can_repeat, !is_lost, "{error}");
+            let is_left = action == "start" && home.files().iter().any(|file| file.exists());
+            assert!(is_lost || !is_left, "{error}");
             lost += u32::from(is_lost);
         }
-        assert!(lost > 0, "{action}");
+        assert!(lost > 0, "{action} {how:?}");
     }
 }
