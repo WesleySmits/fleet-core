@@ -77,14 +77,14 @@ impl Later {
         }
     }
 
-    /// Whether a step like this can matter for a scan that began then.
-    pub fn counts(&self, step: &StepRecord, scanned_at_ms: Millis) -> bool {
+    /// Whether a step like this can matter for something that was seen at one of these moments.
+    pub fn counts(&self, step: &StepRecord, first_ms: Millis, last_ms: Millis) -> bool {
         match (step.state, step.at_ms) {
             // These did nothing.
             (StepState::Waiting | StepState::Blocked, _) => false,
             (StepState::Started, _) | (_, None) => true,
             // If the clock was set back, nobody can tell which one came first.
-            (_, Some(at_ms)) => at_ms >= scanned_at_ms || scanned_at_ms > self.now_ms,
+            (_, Some(at_ms)) => at_ms >= first_ms || last_ms > self.now_ms,
         }
     }
 
@@ -102,7 +102,7 @@ impl Later {
             Task::CleanFolder(task) => (&task.path, Vec::new(), false),
             Task::RemoveWorktree(task) => (&task.path, vec![task.own_dir.clone()], true),
             Task::SaveWorktree(task) => {
-                let mut others = vec![format!("{}/{}", task.git_dir, backup::FOLDER)];
+                let mut others = vec![format!("{}/{}/{run}", task.git_dir, backup::FOLDER)];
                 // The index is in one of these, and nobody wrote down in which one.
                 if task.staged > 0 {
                     others.push(format!("{}/worktrees", task.git_dir));
@@ -118,9 +118,10 @@ impl Later {
         let state = match (step.state, task) {
             (StepState::Waiting | StepState::Blocked, _) => return,
             _ if step.at_ms.is_none() => SinceState::Unknown,
-            (StepState::Done, Task::SaveWorktree(_) | Task::RestoreWorktree(_)) => {
-                SinceState::Changed
-            }
+            (
+                StepState::Done | StepState::Already,
+                Task::SaveWorktree(_) | Task::RestoreWorktree(_),
+            ) => SinceState::Changed,
             (StepState::Done | StepState::Already, _) => SinceState::Gone,
             (StepState::Started | StepState::Failed | StepState::Unknown, _) => SinceState::Unknown,
         };
@@ -140,10 +141,11 @@ impl Later {
             is_idle: step.state == StepState::Already,
             is_worktree,
         };
-        self.steps.push(change(path, is_worktree));
         let others = others.iter().map(|path| change(path, false));
-        self.steps.extend(others);
-        self.steps.sort_by_key(|one| one.at_ms);
+        for one in std::iter::once(change(path, is_worktree)).chain(others) {
+            let after = self.steps.partition_point(|it| it.at_ms <= one.at_ms);
+            self.steps.insert(after, one);
+        }
     }
 
     /// The first one is told: each says how to look into it.
@@ -176,7 +178,8 @@ impl Later {
         seen_at_ms: Millis,
         is_asked: impl Fn(&Change) -> bool,
     ) -> Option<SinceScan> {
-        let mut last = None;
+        let mut last: Option<SinceScan> = None;
+        let mut is_unsure = false;
         for one in self.steps.iter().filter(|one| is_asked(one)) {
             let is_in = path.starts_with(&one.path);
             if !is_in && !one.path.starts_with(path) {
@@ -186,15 +189,20 @@ impl Later {
             if one.is_idle && !is_in && last.is_some() {
                 continue;
             }
-            let is_dated = one.at_ms <= self.now_ms && seen_at_ms <= self.now_ms;
-            if is_dated && !one.is_open && one.at_ms < seen_at_ms {
+            // What was done to something in it does not tell how the rest is.
+            if is_unsure && !is_in {
                 continue;
             }
+            if !self.is_after(one, seen_at_ms) {
+                continue;
+            }
+            let is_dated = self.is_dated(one, seen_at_ms);
             let state = match one.state {
                 _ if !is_dated => SinceState::Unknown,
                 SinceState::Gone if !is_in => SinceState::Changed,
                 state => state,
             };
+            is_unsure = is_in && state == SinceState::Unknown;
             last = Some(SinceScan {
                 state,
                 at_ms: one.at_ms,
@@ -204,14 +212,24 @@ impl Later {
         last
     }
 
+    /// Whether the clock was not set back since one of the two.
+    fn is_dated(&self, one: &Change, seen_at_ms: Millis) -> bool {
+        one.at_ms <= self.now_ms && seen_at_ms <= self.now_ms
+    }
+
+    fn is_after(&self, one: &Change, seen_at_ms: Millis) -> bool {
+        !self.is_dated(one, seen_at_ms) || one.is_open || one.at_ms >= seen_at_ms
+    }
+
     /// Whether there is any step. It can be about something that did not fit in the list.
     pub fn has_steps(&self) -> bool {
         !self.steps.is_empty()
     }
 
-    /// The same for a list that says nothing about sizes.
-    pub fn has_worktree_steps(&self) -> bool {
-        self.steps.iter().any(|one| one.is_worktree)
+    /// The same for a list that says nothing about sizes, and of a look at that moment.
+    pub fn has_worktree_steps(&self, seen_at_ms: Millis) -> bool {
+        let mut all = self.steps.iter();
+        all.any(|one| one.is_worktree && self.is_after(one, seen_at_ms))
     }
 
     pub fn sum(self, is_changed: bool) -> ChangesSinceScan {
@@ -326,7 +344,7 @@ mod tests {
     fn only_what_is_known_to_be_done_makes_something_gone() {
         for (step, removed, saved) in [
             (Done, Some(Gone), Some(Changed)),
-            (Already, Some(Gone), Some(Gone)),
+            (Already, Some(Gone), Some(Changed)),
             (Started, Some(Unknown), Some(Unknown)),
             (Failed, Some(Unknown), Some(Unknown)),
             (StepState::Unknown, Some(Unknown), Some(Unknown)),
@@ -361,8 +379,33 @@ mod tests {
             (Blocked, 50, 1, false),
         ] {
             let step = StepRecord::new(step, at_ms, None);
-            assert_eq!(done.counts(&step, seen_at_ms), expected, "{step:?}");
+            let counts = done.counts(&step, seen_at_ms, seen_at_ms);
+            assert_eq!(counts, expected, "{step:?}");
         }
+    }
+
+    /// One project can be from an earlier look than the others.
+    #[test]
+    fn a_clock_that_was_set_back_since_any_look_counts() {
+        let step = StepRecord::new(Done, 40, None);
+        assert!(!later(&[]).counts(&step, 50, NOW));
+        assert!(later(&[]).counts(&step, 50, NOW + 1));
+        let done = later(&[(remove(SIDE), Done, 40)]);
+        let found = done.of_worktree(Path::new(SIDE), Some(NOW + 1));
+        assert_eq!(found.unwrap().state, Unknown);
+    }
+
+    #[test]
+    fn a_clean_up_in_a_worktree_does_not_hide_how_its_removal_was_left() {
+        let target = "/home/example/side/target";
+        let steps = [(remove(SIDE), Failed, 50), (clean(target), Done, 60)];
+        let found = later(&steps);
+        let whole = found.of(Path::new(SIDE), 1).unwrap();
+        assert_eq!((whole.state, whole.at_ms), (Unknown, 50));
+        assert_eq!(state(&found, target, 1), Some(Gone));
+        // This one did look at all of it.
+        let again = later(&[(remove(SIDE), Failed, 50), (remove(SIDE), Done, 60)]);
+        assert_eq!(state(&again, SIDE, 1), Some(Gone));
     }
 
     #[test]
@@ -379,6 +422,15 @@ mod tests {
         let saved = later(&[(save(SIDE), Done, 50)]);
         assert_eq!(state(&saved, "/srv/shop/.git", 1), Some(Changed));
         assert_eq!(state(&saved, "/srv/shop/.git/objects", 1), None);
+        // It is in a folder with the name of the run, next to those of others.
+        let backups = "/srv/shop/.git/fleet-saved";
+        assert_eq!(state(&saved, backups, 1), Some(Changed));
+        let run = RunId::from_random([0; 16]);
+        assert_eq!(
+            state(&saved, &format!("{backups}/{run}/files"), 1),
+            Some(Changed)
+        );
+        assert_eq!(state(&saved, &format!("{backups}/other"), 1), None);
     }
 
     #[test]
@@ -470,9 +522,12 @@ mod tests {
     #[test]
     fn only_a_step_on_a_worktree_counts_for_a_list_without_sizes() {
         let cleaned = later(&[(clean("/a/target"), Done, 50)]);
-        assert!(cleaned.has_steps() && !cleaned.has_worktree_steps());
+        assert!(cleaned.has_steps() && !cleaned.has_worktree_steps(1));
         let removed = later(&[(remove(SIDE), Done, 50)]);
-        assert!(removed.has_steps() && removed.has_worktree_steps());
+        assert!(removed.has_steps() && removed.has_worktree_steps(50));
+        // It was before that look, and is only here because of something older in the list.
+        assert!(!removed.has_worktree_steps(51));
+        assert!(removed.has_worktree_steps(NOW + 1));
         assert!(!later(&[]).has_steps());
     }
 

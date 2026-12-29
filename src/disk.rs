@@ -325,14 +325,17 @@ fn mark(here: &Here<'_>, source: &mut Source<Scan>) {
     let Some(scan) = source.data_mut() else {
         return;
     };
-    let later = operate::since(here, at);
-    let has_marks = branches(&later, &mut scan.roots, Path::new(""), at);
+    let later = operate::since(here, (at, at));
+    let mut has_marks = branches(&later, &mut scan.roots, Path::new(""), at);
+    // Not each of these is in one of the folders that fitted.
     for one in &mut scan.largest_files {
         one.since_scan = later.of(Path::new(&one.path), at);
+        has_marks |= one.since_scan.is_some();
     }
     for list in [&mut scan.suggestions, &mut scan.caches] {
         for one in &mut list.largest {
             one.since_scan = later.of(Path::new(&one.path), at);
+            has_marks |= one.since_scan.is_some();
         }
     }
     scan.changes_since_scan = Some(later.sum(has_marks));

@@ -429,7 +429,9 @@ pub(crate) fn begun(store: &Store) -> Result<Vec<RunId>, Error> {
 
 /// What the operations here did after somebody looked at that moment, or can have done.
 /// Ask this after reading what that somebody saw, or it misses one that ends in between.
-pub(crate) fn since(here: &Here<'_>, looked_at_ms: Millis) -> Later {
+///
+/// If not all of it was seen at the same moment, these are the first and the last one.
+pub(crate) fn since(here: &Here<'_>, (first_ms, last_ms): (Millis, Millis)) -> Later {
     let found = Store::open_existing(here.root).and_then(|store| {
         let runs = store.as_ref().map(begun).transpose()?;
         Ok(store.zip(runs))
@@ -453,7 +455,7 @@ pub(crate) fn since(here: &Here<'_>, looked_at_ms: Millis) -> Later {
         // Most are from before. Then nobody needs their plan.
         let is_later = |course: &Course| {
             let mut steps = course.steps.iter();
-            steps.any(|step| later.counts(step, looked_at_ms))
+            steps.any(|step| later.counts(step, first_ms, last_ms))
         };
         let report = match course {
             Ok(course) if !is_later(&course) => continue,

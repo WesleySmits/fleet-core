@@ -104,7 +104,7 @@ fn mark(here: &Here<'_>, known: &mut Worktrees) {
     let Some(list) = source.data_mut() else {
         return;
     };
-    let later = operate::since(here, read_at_ms);
+    let later = operate::since(here, (read_at_ms, read_at_ms));
     for one in &mut list.worktrees {
         one.since_scan = later.of(Path::new(&one.path), read_at_ms);
     }

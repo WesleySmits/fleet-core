@@ -92,11 +92,14 @@ fn mark(here: &Here<'_>, known: &mut Projects) {
     };
     // One that was not seen is from an earlier look, and nobody kept from which one.
     let seen_at = |project: Millis, one: &Checkout| one.is_seen.then_some(project);
-    let first = listing.projects.iter().flat_map(|project| {
+    let moments = listing.projects.iter().flat_map(|project| {
         let checkouts = project.checkouts.iter();
         checkouts.map(|one| seen_at(project.last_seen_ms, one).unwrap_or(0))
     });
-    let later = operate::since(here, first.min().unwrap_or(read_at_ms));
+    let (first, last) = moments.fold((read_at_ms, read_at_ms), |(first, last), at| {
+        (first.min(at), last.max(at))
+    });
+    let later = operate::since(here, (first, last));
     let mut has_marks = false;
     for project in &mut listing.projects {
         for one in &mut project.checkouts {
@@ -106,7 +109,7 @@ fn mark(here: &Here<'_>, known: &mut Projects) {
         }
     }
     let is_cut = listing.left_out() != (0, 0);
-    let can_be_cut = is_cut && later.has_worktree_steps();
+    let can_be_cut = is_cut && later.has_worktree_steps(read_at_ms);
     listing.changes_since_scan = Some(later.sum(has_marks || can_be_cut));
 }
 
