@@ -1273,7 +1273,9 @@ mod tests {
         let back = format!("fleet worktrees restore {run}");
         let part = Some("1 of 2 changes are in the backup now");
         assert!(text(part, None).contains(&format!("{back}\n")));
-        assert!(text(part, None).contains("Outcome: not done, or only in part\n"));
+        for said in [part, None] {
+            assert!(text(said, None).contains("Outcome: not done, or only in part\n"));
+        }
         let there = text(part, Some(&laptop));
         assert!(
             there.contains(&format!("{back} --target laptop\n")),

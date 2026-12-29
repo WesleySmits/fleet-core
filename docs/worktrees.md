@@ -258,7 +258,7 @@ If a folder came in the place of a file, that folder moves as it is, also if it 
 - **Links are not followed.** If a folder becomes a link at that moment, nothing goes through it.
 - **What was staged is not staged any more.** This is the last thing that changes. If Fleet is stopped before that, Git can say that these files are staged and different. Put the backup back, and everything is as it was.
 
-**If something cannot move, the rest still does.** A folder that you may not write in, or a locked file, stays where it is. Then the step is `failed`, and `said` has how many changes are in the backup. Fleet shows the command that puts them back. Without `said` nothing moved.
+**If something cannot move, the rest still does.** A folder that you may not write in, or a locked file, stays where it is. Then the step is `failed`, and `said` has how many changes are in the backup. Fleet shows the command that puts them back. "At least" in front of it means that a part of the backup could not be read. Without `said` nothing moved, or a Fleet from before 0.5.0 could not read a part of it.
 
 If the step is `failed`, or Fleet was stopped, the ID of the operation is the ID of the backup. `fleet worktrees saved` shows what is in it.
 

@@ -373,7 +373,9 @@ impl Task {
     pub fn can_be_partial(&self, step: &StepRecord) -> bool {
         use StepState::{Already, Blocked, Done, Failed, Started, Unknown, Waiting};
         let has_failed = match step.state {
-            // The tool itself arrived. If something else of the plan did not, Fleet says so.
+            // The tool itself arrived. If something else of the plan did not, or nobody could
+            // look, Fleet says so. One from before 0.5.0 only says the first, and a report of
+            // it has nothing that shows the second.
             Done if matches!(self, Self::UpdateTool(_)) => return step.said.is_some(),
             Waiting | Done | Already | Blocked => return false,
             Started | Unknown => false,
@@ -631,7 +633,8 @@ pub struct StepRecord {
     /// to do, these are the words of its program, and nobody can tell more. After a save
     /// it is what Git still calls changed. After a save or a restore it is also what went
     /// wrong although the step is done. If a save failed or was stopped, it is how much of
-    /// it is in the backup, and `None` if that is nothing. After an update of a tool it is
+    /// it is in the backup, and `None` if that is nothing, or if a Fleet from before 0.5.0
+    /// could not look at all of it. After an update of a tool it is
     /// what is not as it was planned, and after one that failed what was changed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub said: Option<String>,
