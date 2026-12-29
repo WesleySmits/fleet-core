@@ -1080,7 +1080,9 @@ fn a_folder_that_fleet_deleted_is_marked_and_nothing_is_made_up() {
     let journal = store.read(&course).unwrap().unwrap();
     store.replace(&course, b"{").unwrap();
     let text = show().0;
-    assert!(text.contains("would have become free"), "{text}");
+    // Only a Mac tells how much becomes free.
+    let has_room = cfg!(target_os = "macos");
+    assert_eq!(text.contains("would have become free"), has_room, "{text}");
     assert!(!text.contains(" becomes free"), "{text}");
     store.replace(&course, &journal).unwrap();
 
