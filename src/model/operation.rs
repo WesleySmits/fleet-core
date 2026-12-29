@@ -377,6 +377,7 @@ impl Task {
             // look, Fleet says so. One from before 0.5.0 only says the first, and a report of
             // it has nothing that shows the second.
             Done if matches!(self, Self::UpdateTool(_)) => return step.said.is_some(),
+            // If macOS chose, this is about its answer, and not about how much came free.
             Waiting | Done | Already | Blocked => return false,
             Started | Unknown => false,
             Failed => true,
@@ -634,8 +635,8 @@ pub struct StepRecord {
     /// it is what Git still calls changed. After a save or a restore it is also what went
     /// wrong although the step is done. If a save failed or was stopped, it is how much of
     /// it is in the backup, and `None` if that is nothing, or if a Fleet from before 0.5.0
-    /// could not look at all of it. After an update of a tool it is
-    /// what is not as it was planned, and after one that failed what was changed.
+    /// could not look at all of it. After an update of a tool it is what is not as it was
+    /// planned or what nobody could see, and after one that failed what was changed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub said: Option<String>,
 }

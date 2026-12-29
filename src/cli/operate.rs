@@ -1282,7 +1282,7 @@ mod tests {
             "{there}"
         );
         assert!(there.contains("1 of 2 changes"), "{there}");
-        // Nothing moved, so there is nothing to put back.
+        // Nothing is known to be in the backup, so there is nothing to put back.
         assert!(!text(None, None).contains("restore"));
     }
 
