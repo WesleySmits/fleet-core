@@ -190,6 +190,8 @@ impl Brew {
                 remarks.extend(self.unlinked(planned, home));
             }
             remarks.extend(unplanned(planned, &before, &after));
+        } else {
+            remarks.push(format!("Nobody saw what else changed. {NOT_LOOKED}"));
         }
         // What somebody did see is worth more, and the end can be cut off.
         remarks.extend(unseen);

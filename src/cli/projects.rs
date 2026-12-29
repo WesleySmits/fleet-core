@@ -285,7 +285,7 @@ impl<'a> Row<'a> {
                 notes.push(format!("{count} {name}"));
             }
         }
-        let is_known = project.is_seen && project.problems.is_empty();
+        let is_read = project.is_seen && project.problems.is_empty();
         let first = match waiting {
             0 => project.reason().map(|reason| 1 + reason as u8),
             _ => Some(0),
@@ -303,7 +303,7 @@ impl<'a> Row<'a> {
             is_pinned: preference.is_pinned,
             first: first.unwrap_or(u8::MAX),
             is_waiting: waiting > 0,
-            is_unread: !is_known || with(Attention::Unreadable) > 0,
+            is_unread: !is_read || with(Attention::Unreadable) > 0,
             lost: preference.checkout.as_ref().filter(|_| is_lost),
             branch,
             checkouts: shown.saturating_add(project.checkouts_left_out),

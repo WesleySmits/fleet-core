@@ -384,11 +384,11 @@ impl Task {
             Self::StopContainer(_) | Self::DeleteSnapshot(_) => false,
             // Afterwards Fleet looked which ones are gone.
             Self::ThinSnapshots(_) => !has_failed || !step.gone.is_empty(),
-            // And here whether anything is in the backup.
-            Self::SaveWorktree(_) => !has_failed || step.said.is_some(),
             // These go file by file. An update can bring only what the tool needs, or
-            // leave out what comes after it.
+            // leave out what comes after it. A save tells what is in the backup, but an
+            // older Fleet says nothing if it could not look at all of it.
             Self::CleanFolder(_)
+            | Self::SaveWorktree(_)
             | Self::RemoveWorktree(_)
             | Self::RestoreWorktree(_)
             | Self::UpdateTool(_) => true,
@@ -1007,22 +1007,18 @@ mod tests {
         }
         for state in [Started, Failed, Unknown] {
             assert!(!whole.can_be_partial(&step(state)), "{state:?}");
-            // These say nothing about a part, so after a failure there can be one.
+            // Of these nobody says for certain that there is no part.
             assert!(restore.can_be_partial(&step(state)), "{state:?}");
             assert!(update.can_be_partial(&step(state)), "{state:?}");
+            assert!(save.can_be_partial(&step(state)), "{state:?}");
         }
         let remark = step(Done).with_said(Some("Planned and not changed: zed".into()));
         assert!(update.can_be_partial(&remark) && !save.can_be_partial(&remark));
-        for (task, known) in [
-            (&save, step(Failed).with_said(Some("1 of 2".into()))),
-            (&thin, step(Failed).with_gone(vec!["a".into()])),
-        ] {
-            assert!(task.can_be_partial(&known));
-            // Fleet looked, and there is no part.
-            assert!(!task.can_be_partial(&step(Failed)));
-            assert!(task.can_be_partial(&step(Started)));
-            assert!(task.can_be_partial(&step(Unknown)));
-        }
+        assert!(thin.can_be_partial(&step(Failed).with_gone(vec!["a".into()])));
+        // Fleet looked, and there is no part.
+        assert!(!thin.can_be_partial(&step(Failed)));
+        assert!(thin.can_be_partial(&step(Started)));
+        assert!(thin.can_be_partial(&step(Unknown)));
     }
 
     /// A computer with an older Fleet refuses a field that it does not know.

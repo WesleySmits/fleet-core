@@ -196,7 +196,7 @@ A `fleet.status-history` document, from `--history`, has:
   - `highest_at_ms`: the first moment of it, or `null` if there is none or nobody knows.
   - `sum`: all shares that count for the average, added up.
   - `count`: how many those are. If it is 0, the average is unknown.
-- `from_there`: what of all this [the other computer measured itself](#what-another-computer-measured-itself), or `null` for this computer, for one that was not asked yet, and if what it told belongs to another pairing than the one of now, or there is none. Added in version 1.1 of the document, in Fleet 0.5.0.
+- `from_there`: what of all this [the other computer measured itself](#what-another-computer-measured-itself), or `null` for this computer, for one that was not asked yet, and if what it told belongs to another pairing than the one of now, or there is none. If the file with it cannot be read, it is there with that `error`. Added in version 1.1 of the document, in Fleet 0.5.0.
   - `read_ms`: when it told that last, on the clock of this computer, or `null` if it never did.
   - `since_ms`: the first of its measurements that the averages know of, or the start of the last day if that one was earlier. `null` if there is none.
   - `error`: why the last question gave nothing newer, or `null`. While the first question is still under way, or if it was interrupted, `read_ms` is `null` too.

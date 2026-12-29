@@ -718,7 +718,7 @@ fn reported(
         let has_part = |step: &StepRecord| {
             matches!(task, Task::SaveWorktree(_))
                 && step.state == StepState::Failed
-                && task.can_be_partial(step)
+                && step.said.is_some()
         };
         if step.is_some_and(|step| step.state == StepState::Done || has_part(step)) {
             remedies.extend(remedy(task, &operation.run, other));
@@ -1274,7 +1274,6 @@ mod tests {
         let part = Some("1 of 2 changes are in the backup now");
         assert!(text(part, None).contains(&format!("{back}\n")));
         assert!(text(part, None).contains("Outcome: not done, or only in part\n"));
-        assert!(text(None, None).contains("Outcome: not done\n"));
         let there = text(part, Some(&laptop));
         assert!(
             there.contains(&format!("{back} --target laptop\n")),

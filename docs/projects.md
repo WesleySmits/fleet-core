@@ -147,7 +147,7 @@ The disk of a project or of one checkout can hang, such as a network disk withou
 
 - `true`: a task in it waits for you, or there is [a reason](#what-needs-attention). That is also so if the project was not seen, has `problems` or has checkouts that are left out. For a parked project only a task counts.
 - `false`: none of that, as far as the last look goes, or you hid it.
-- `null`: nobody knows, because there is no reason, but not all of its tasks could be read. Do not show it as fine. The list for people puts it under "Nothing to do", and says below that why the tasks are not known.
+- `null`: nobody knows. Nothing that counts was found, but not all tasks could be read, or one waits in another folder and not all checkouts of this project are known. Do not show it as fine. The list for people has no such word: there the project is under "Nothing to do" or "Parked", and if tasks could not be read it says why.
 
 If there is a `preferences_error`, it counts as if you parked and hid nothing. The whole field is left out if there is no list, if the answer would become too large with it, and by a Fleet from before version 1.3 of this document.
 

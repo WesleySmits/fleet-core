@@ -19,8 +19,8 @@ mod terminal;
 #[path = "support/world.rs"]
 mod world;
 
-use std::fs::{self, File};
-use std::os::unix::fs::symlink;
+use std::fs::{self, File, Permissions};
+use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime};
 
@@ -1066,6 +1066,24 @@ fn what_changed_without_being_planned_is_told() {
               Planned and not changed: zed"
         )
     );
+    assert_eq!(report.judged().can_be_partial, Some(vec![true]));
+}
+
+/// The tool arrived, but the list of all formulae cannot be read any more.
+#[test]
+fn an_update_after_which_nobody_can_look_says_so() {
+    if rustix::process::geteuid().is_root() {
+        return;
+    }
+    let mac = Mac::new();
+    let operation = mac.planned(&["jq"]);
+    let does = fs::read_to_string(mac.stand.brew("do-jq")).unwrap();
+    mac.set("do-jq", &does.replace("exit 0", "chmod 111 Cellar; exit 0"));
+    let report = mac.approved(&operation);
+    fs::set_permissions(mac.stand.brew("Cellar"), Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(ends(&report), [(StepState::Done, None)]);
+    let told = said(&report).unwrap();
+    assert!(told.starts_with("Nobody saw what else changed"), "{told}");
     assert_eq!(report.judged().can_be_partial, Some(vec![true]));
 }
 
