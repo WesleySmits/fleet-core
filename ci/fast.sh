@@ -134,7 +134,7 @@ for path in $changed_files; do
             add_bins fleet pairing offer add remote
             ;;
         src/remote|src/remote.rs|src/remote/*|src/ssh.rs|src/worker|src/worker.rs|src/worker/*)
-            add_bins fleet remote worker add pairing overview target
+            add_bins fleet remote worker add pairing overview target attention
             ;;
         src/status.rs|src/measure|src/measure/*|src/overview.rs)
             add_bins fleet status overview history limits attention
@@ -146,10 +146,10 @@ for path in $changed_files; do
             add_bins fleet sync apply recovery plan rollback target kept link merged
             ;;
         src/config|src/config/*)
-            add_bins fleet config preferences share sync
+            add_bins fleet config preferences share sync attention
             ;;
         src/git|src/git.rs|src/git/*)
-            add_bins fleet git worktrees save remove projects
+            add_bins fleet git worktrees save remove projects attention
             ;;
         src/version.rs)
             add_bins fleet version

@@ -123,7 +123,8 @@ fn it_tells_what_the_last_scan_found_and_never_scans_itself() {
     let state = world.state();
     let seen = read(&world.fleet(&args));
     let one = &seen.computers[0];
-    assert_eq!(why(one, SourceName::Projects), []);
+    // `shop` has no remote.
+    assert_eq!(why(one, SourceName::Projects), [Reason::NotCompared]);
     let [conflicts, ahead] = found(one);
     let [shop, notes] = [conflicts[0], ahead[0]];
     assert_eq!((conflicts.len(), ahead.len()), (1, 1));
@@ -155,6 +156,7 @@ fn it_tells_what_the_last_scan_found_and_never_scans_itself() {
     let seen = read(&world.fleet(&args));
     let [conflicts, ahead] = found(&seen.computers[0]);
     assert_eq!((conflicts.len(), ahead.len()), (0, 1));
+    assert_eq!(why(&seen.computers[0], SourceName::Projects), []);
 }
 
 /// Values of this moment, with a disk that is almost full.

@@ -366,6 +366,12 @@ impl Sorted {
             self.unknown(SourceName::Projects, Reason::Missing, None, None);
             return;
         };
+        // Without Git nobody looked. That does not say that there are no projects.
+        if source.state() == SourceState::Absent {
+            let age_ms = clock.age(source.read_at_ms());
+            let why = first(source);
+            return self.unknown(SourceName::Projects, Reason::Failed, age_ms, why);
+        }
         let age_ms = self.source(SourceName::Projects, source, clock);
         let Some(listing) = source.data() else { return };
         if is_too_old(age_ms, SCANNED_MS) {
@@ -383,6 +389,10 @@ impl Sorted {
         if let Some(found) = having(&projects, is_cut, Attention::Unpushed, clock) {
             self.find(Severity::Information, age_ms, What::Unpushed(found));
         }
+        let mut checkouts = projects.iter().flat_map(|project| &project.checkouts);
+        if checkouts.any(is_not_compared) {
+            self.unknown(SourceName::Projects, Reason::NotCompared, age_ms, None);
+        }
     }
 }
 
@@ -396,13 +406,18 @@ fn trouble<'a>(
     clock: Clock,
     now: Millis,
 ) -> Option<(Kind, &'a Error, Option<Millis>)> {
-    if let (Err(e), Err(_)) = (&told.services.result, &told.projects.result) {
+    if let (Err(first), Err(second)) = (&told.services.result, &told.projects.result) {
+        // Any other error than this one comes from a computer that can be reached.
+        let (e, at_ms) = match first.code {
+            ErrorCode::NotReachable => (second, told.projects.at_ms),
+            _ => (first, told.services.at_ms),
+        };
         let kind = match e.code {
             ErrorCode::NotReachable => What::ComputerNotReachable,
             ErrorCode::NotPaired => What::ComputerNotPaired,
             _ => What::ComputerError,
         };
-        return Some((kind, e, now.checked_sub(told.services.at_ms)));
+        return Some((kind, e, now.checked_sub(at_ms)));
     }
     if let Some(e) = &told.measured.error {
         return Some((What::ComputerError, e, clock.since));
@@ -467,6 +482,13 @@ fn having(
         found.can_be_more_projects |= is_cut && !is_in;
     }
     (found.projects > 0).then_some(found)
+}
+
+/// It has commits, but no number of those that were not pushed: it follows no branch, that
+/// branch is gone, there is no remote, or it could not be read.
+fn is_not_compared(one: &Checkout) -> bool {
+    let upstream = one.state.as_ref().and_then(|state| state.upstream.as_ref());
+    one.head.is_some() && upstream.and_then(|up| up.ahead).is_none()
 }
 
 fn attended(project: &Project, one: &Checkout, clock: Clock) -> AttendedCheckout {
@@ -786,6 +808,22 @@ mod tests {
             sources.map(|source| (source, Reason::NotReachable))
         );
 
+        // One said something about itself, so it can be reached, whichever that was.
+        for (services, projects) in [
+            (NotReachable, InvalidMessage),
+            (InvalidMessage, NotReachable),
+        ] {
+            let one = with(|told| {
+                told.services.result = Err(error(services));
+                told.projects.result = Err(error(projects));
+                told.projects.at_ms = NOW - 2000;
+            });
+            let What::ComputerError(trouble) = &only(&one).what else {
+                panic!("{one:?}");
+            };
+            assert_eq!(trouble.error.code, InvalidMessage);
+        }
+
         // Another computer has this name, so all of it was not asked.
         let one = with(|told| {
             told.is_refused = true;
@@ -952,6 +990,51 @@ mod tests {
         assert_eq!(checkouts(&one, 0).projects + checkouts(&one, 1).projects, 4);
         let failed = (SourceName::Preferences, Reason::Failed, None);
         assert_eq!(unknown(&one), [failed]);
+    }
+
+    #[test]
+    fn commits_that_nobody_can_compare_are_not_known() {
+        let shop = |change: fn(&mut Checkout), state| {
+            let mut told = fine();
+            let mut shop = project("shop", &[]);
+            change(&mut shop.checkouts[0]);
+            scanned(&mut told, Some(whole(listing(vec![shop]))));
+            let preference = Preference {
+                state,
+                ..Preference::default()
+            };
+            let wanted = ByProject::from([(ProjectId::of("shop"), preference)]);
+            let one = judge(told, Ok(wanted), NOW);
+            assert!(one.findings.is_empty(), "{one:?}");
+            unknown(&one)
+        };
+        let not_compared = (SourceName::Projects, Reason::NotCompared, Some(2005));
+        // No remote, no branch to follow, and on a commit all look like the first one.
+        let without: fn(&mut Checkout) = |one| one.state.as_mut().unwrap().upstream = None;
+        let gone: fn(&mut Checkout) = |one| {
+            let upstream = one.state.as_mut().unwrap().upstream.as_mut();
+            upstream.unwrap().ahead = None;
+        };
+        for change in [without, gone] {
+            assert_eq!(shop(change, ProjectState::Active), [not_compared]);
+            assert_eq!(shop(change, ProjectState::Hidden), []);
+        }
+        let empty = |one: &mut Checkout| {
+            one.head = None;
+            one.state.as_mut().unwrap().upstream = None;
+        };
+        assert_eq!(shop(empty, ProjectState::Active), [], "there is no commit");
+    }
+
+    #[test]
+    fn a_computer_without_git_was_not_looked_at() {
+        let absent = Source::absent(THERE - 5, error(ErrorCode::NotInstalled));
+        let one = with(|told| scanned(told, Some(absent)));
+        let failed = (SourceName::Projects, Reason::Failed, Some(2005));
+        assert_eq!(unknown(&one), [failed]);
+        assert_eq!(one.unknown[0].error, Some(error(ErrorCode::NotInstalled)));
+        let mut looked_at = one.looked_at.iter();
+        assert!(looked_at.all(|it| it.source != SourceName::Projects));
     }
 
     #[test]

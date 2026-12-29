@@ -318,6 +318,14 @@ fn missing(it: &Unknown, one: &Attended) -> String {
         (Reason::TooOld, _) => format!(", because the last look was {}{help}", ago(it.age_ms)),
         (Reason::Failed, _) => " could not be read".into(),
         (Reason::Partial, _) => " could not be read completely".into(),
+        // Stored, so the computer can be there again.
+        (Reason::NotReachable, "status") => {
+            ", because it did not answer the last time that somebody measured".into()
+        }
+        (Reason::NotCompared, _) => format!(
+            ", because nothing tells whether all commits were pushed. \
+             'fleet projects{target}' shows which have no branch to compare with"
+        ),
         (Reason::NotReachable, _) => ", because it did not answer".into(),
         (Reason::NotAsked, _) => ", because it was not asked".into(),
     };
@@ -350,6 +358,8 @@ Information: laptop: not reachable. For people. Last measured 2 h ago
 
 Not known:
   desk (this computer): services of this user could not be read completely. For people
+  desk (this computer): projects, because nothing tells whether all commits were pushed. \
+'fleet projects' shows which have no branch to compare with
   laptop: measurements, because the last look was 2 h ago. \
 Run 'fleet status --target laptop --refresh' to look now
   laptop: services, timers and Docker, because it did not answer

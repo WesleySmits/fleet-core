@@ -163,16 +163,19 @@
               "message": "for people"
             },
             "other_errors": 0
+          },
+          {
+            "source": "projects",
+            "reason": "not-compared",
+            "age_ms": 120000,
+            "error": null,
+            "other_errors": 0
           }
         ],
         "looked_at": [
           {
             "source": "measurements",
             "age_ms": 6000
-          },
-          {
-            "source": "docker",
-            "age_ms": 50
           },
           {
             "source": "user-services",

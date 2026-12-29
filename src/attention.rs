@@ -210,7 +210,8 @@ pub struct AttendedCheckout {
     pub not_seen: Option<Ago>,
 }
 
-/// Something that nobody can tell now. The same source can be too old and partial.
+/// Something that nobody can tell now. The same source can be here for more than one
+/// reason.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Unknown {
@@ -252,6 +253,8 @@ pub enum Reason {
     NotReachable,
     /// The computers do not know each other, or this name is about another one.
     NotAsked,
+    /// Only for projects: nothing tells whether all commits of a checkout were pushed.
+    NotCompared,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
