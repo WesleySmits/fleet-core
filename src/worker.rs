@@ -185,8 +185,9 @@ impl Message for Reply {
     /// the answer `tools`, and `foreign`, the action `remove` and instructions in a plan
     /// and a report. 1.3: `kept` and `still_kept` in those. 1.4: `timers` in the answer
     /// `services`. 1.5: the answer `placed`. 1.6: `conflicted_files` in the answer
-    /// `projects`. 1.7: the answer `history`. 1.8: `gaps` in that.
-    const VERSION: Version = Version { major: 1, minor: 8 };
+    /// `projects`. 1.7: the answer `history`. 1.8: `gaps` in that. 1.9: `since_scan` and
+    /// `changes_since_scan` in the answers `projects`, `disk` and `worktrees`.
+    const VERSION: Version = Version { major: 1, minor: 9 };
 }
 
 /// The texts come from the other side. Quote them before you show them.

@@ -42,7 +42,7 @@ impl Message for Shown {
     /// 1.1 added the preferences, and 1.3 `needs_attention`, which counts them. They are
     /// never sent and are stored elsewhere, so [`Projects`] has neither. The rest is the
     /// same.
-    const VERSION: Version = Version { major: 1, minor: 3 };
+    const VERSION: Version = Projects::VERSION;
 }
 
 impl Shown {
@@ -220,6 +220,7 @@ mod tests {
             roots: Vec::new(),
             projects,
             projects_left_out: 0,
+            changes_since_scan: None,
         };
         Projects {
             now_ms: 2,

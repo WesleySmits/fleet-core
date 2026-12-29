@@ -1,6 +1,9 @@
 //! `fleet disk`: where the space goes, also on another computer. Every number is
 //! compared with one that this file counts in another way.
 
+#[allow(dead_code)]
+#[path = "support/did.rs"]
+mod did;
 #[cfg(target_os = "macos")]
 #[path = "support/image.rs"]
 mod image;
@@ -28,12 +31,13 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
+use did::did;
 use fleet::contract::decode;
 use fleet::disk::{Ask, Branch, Category, Disk, Scan, Suggestion, Suggestions, Total, WayBack};
 use fleet::error::{Error, ErrorCode};
 use fleet::look::{PACE, Question, answer};
 use fleet::measure::clock;
-use fleet::model::SourceState;
+use fleet::model::{SinceState, SourceState, StepState};
 use fleet::worker::Request;
 #[cfg(target_os = "macos")]
 use image::Image;
@@ -1003,6 +1007,78 @@ fn deleting_a_suggestion_frees_at_least_what_it_says() {
     drop(image);
 }
 
+/// The scan stays as it was, and only says what is not so any more.
+#[test]
+fn a_folder_that_fleet_deleted_is_marked_and_nothing_is_made_up() {
+    let world = World::new();
+    let home = world.path("private/work");
+    projects(&home);
+    let args = ["--path", home.to_str().unwrap()];
+    let before = scanned(&world, &home);
+    let sum = scan(&before).changes_since_scan.clone().unwrap();
+    assert_eq!((sum.is_changed, sum.error), (false, None));
+    let stored = || {
+        let store = world.store();
+        let name = &store.list("disk").unwrap()[0];
+        store.read(&format!("disk/{name}")).unwrap().unwrap()
+    };
+    let bytes = stored();
+    // An older Fleet here can read it: there is nothing new in it.
+    assert!(!String::from_utf8_lossy(&bytes).contains("since_scan"));
+
+    let target = home.join("code/app/target");
+    did(
+        &world.store(),
+        did::clean(&target),
+        StepState::Done,
+        clock(),
+    );
+    let (text, out) = world.both(&[&["disk"], &args[..]].concat());
+    let after: Disk = decode(&out.stdout).unwrap();
+    assert_eq!(stored(), bytes);
+    let read_at = |disk: &Disk| disk.scan.as_ref().unwrap().read_at_ms();
+    assert_eq!(read_at(&after), read_at(&before));
+    assert!(text.contains("target  (gone since then)"), "{text}");
+    assert!(text.contains("work  (changed since then)"), "{text}");
+    assert!(text.contains("totals are from before that"), "{text}");
+
+    let mut found = scan(&after).clone();
+    assert!(found.changes_since_scan.as_ref().unwrap().is_changed);
+    let mut states = Vec::new();
+    fn walk(all: &mut [Branch], around: &Path, states: &mut Vec<(PathBuf, SinceState)>) {
+        for one in all {
+            let path = around.join(&one.name);
+            let mark = one.since_scan.take();
+            states.extend(mark.map(|mark| (path.clone(), mark.state)));
+            walk(&mut one.largest, &path, states);
+        }
+    }
+    walk(&mut found.roots, Path::new(""), &mut states);
+    let state = |path: &Path| states.iter().find(|(one, _)| one == path).map(|one| one.1);
+    assert_eq!(state(&home), Some(SinceState::Changed));
+    assert_eq!(state(&home.join("code")), Some(SinceState::Changed));
+    assert_eq!(state(&target), Some(SinceState::Gone));
+    assert_eq!(state(&home.join("code/site")), None);
+    for one in &mut found.suggestions.largest {
+        let mark = one.since_scan.take().map(|mark| mark.state);
+        let is_target = Path::new(&one.path) == target;
+        assert_eq!(mark, is_target.then_some(SinceState::Gone), "{}", one.path);
+    }
+    for one in &mut found.largest_files {
+        let mark = one.since_scan.take().map(|mark| mark.state);
+        let is_in = Path::new(&one.path).starts_with(&target);
+        assert_eq!(mark, is_in.then_some(SinceState::Gone), "{}", one.path);
+    }
+    // All numbers are the ones of the scan.
+    found.changes_since_scan = scan(&before).changes_since_scan.clone();
+    assert_eq!(&found, scan(&before));
+
+    // The folder is still there, so a scan that began later sees it.
+    let again = scanned(&world, &home);
+    assert_eq!(scan(&again).all, scan(&before).all);
+    assert!(!scan(&again).changes_since_scan.as_ref().unwrap().is_changed);
+}
+
 /// The names of the fields that a client can count on.
 #[test]
 fn clients_can_rely_on_this_document() {
@@ -1030,8 +1106,12 @@ fn clients_can_rely_on_this_document() {
     projects(&home);
     let paths = [top.to_str().unwrap(), home.to_str().unwrap()];
     let paths = ["--path", paths[0], "--path", paths[1]];
-    let out = world.fleet(&[&["disk", "--json", "--refresh"], &paths[..]].concat());
+    seen(&world, &[&["--refresh"], &paths[..]].concat());
     chmod(&top.join("empty"), 0o755);
+    let target = home.join("code/app/target");
+    let done = StepState::Done;
+    did(&world.store(), did::clean(&target), done, clock());
+    let out = world.fleet(&[&["disk", "--json"], &paths[..]].concat());
     let [now, promised] = [&out.stdout[..], promised].map(|bytes| {
         let mut all = BTreeSet::new();
         names(&serde_json::from_slice(bytes).unwrap(), "", &mut all);

@@ -10,7 +10,10 @@ use std::path::Path;
 use fleet::error::{Error, quoted};
 use fleet::look::{Here, Progress, Question, Seen, answer, paced};
 use fleet::measure::clock;
-use fleet::model::{Desired, DesiredTarget, Problem, Source, SourceState, TargetId};
+use fleet::model::{
+    ChangesSinceScan, Desired, DesiredTarget, Problem, SinceScan, SinceState, Source, SourceState,
+    TargetId,
+};
 use fleet::placed::Places;
 use fleet::plan;
 use fleet::remote::{self, LIMIT};
@@ -272,6 +275,36 @@ pub fn state<T>(name: &str, source: &Source<T>) -> String {
             count => format!(" ({count} times)"),
         };
         let _ = writeln!(text, "  {}{times}", sentence(error));
+    }
+    text
+}
+
+/// What Fleet did to one thing after the scan, to put behind its name.
+pub fn mark(since_scan: Option<&SinceScan>) -> &'static str {
+    match since_scan.map(|one| one.state) {
+        None => "",
+        Some(SinceState::Gone) => "  (gone since then)",
+        Some(SinceState::Changed) => "  (changed since then)",
+        Some(SinceState::Unknown) => "  (not certain since then)",
+    }
+}
+
+/// The same for the list as a whole.
+pub fn changes(changes_since_scan: Option<&ChangesSinceScan>) -> String {
+    let Some(ChangesSinceScan { is_changed, error }) = changes_since_scan else {
+        return String::new();
+    };
+    let mut text = String::new();
+    if *is_changed {
+        text += "\nFleet changed something here after this look. The totals are from before that; \
+                 --refresh looks again.\n";
+    }
+    if let Some(e) = error {
+        let _ = writeln!(
+            text,
+            "\nNobody can tell all that Fleet did here after this look:\n  {}",
+            sentence(e)
+        );
     }
     text
 }

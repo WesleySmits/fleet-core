@@ -5,10 +5,10 @@ use std::path::PathBuf;
 use fleet::disk::{Ask, Branch, Disk, Listed, Scan, Suggestions, Total, WayBack};
 use fleet::error::{Error, printable};
 use fleet::look::{Question, Seen, mixed_up};
-use fleet::model::{Source, SourceState, Wish};
+use fleet::model::{SinceScan, Source, SourceState, Wish};
 use lexopt::Arg;
 
-use super::look::{Place, ask, since, size, state};
+use super::look::{Place, ask, changes, mark, since, size, state};
 use super::operate::{How, carry_out};
 use super::{Reply, usage};
 
@@ -105,6 +105,7 @@ fn text(disk: &Disk) -> String {
         text += &tree(scan);
         text += &suggested(disk, scan);
         text += &more(scan);
+        text += &changes(scan.changes_since_scan.as_ref());
     }
     text + &state("Scan", source)
 }
@@ -118,6 +119,10 @@ fn line(text: &mut String, bytes: &str, level: usize, name: &str) {
     );
 }
 
+fn marked(name: &str, since_scan: Option<&SinceScan>) -> String {
+    name.to_owned() + mark(since_scan)
+}
+
 fn shown(total: &Total) -> String {
     let at_least = if total.is_at_least { "≥ " } else { "" };
     format!("{at_least}{}", size(total.disk_bytes))
@@ -128,7 +133,8 @@ const LEVELS: usize = 2;
 
 fn tree(scan: &Scan) -> String {
     fn branch(text: &mut String, one: &Branch, level: usize) {
-        line(text, &shown(&one.total), level, &one.name);
+        let name = marked(&one.name, one.since_scan.as_ref());
+        line(text, &shown(&one.total), level, &name);
         if level == LEVELS || one.largest.is_empty() {
             return;
         }
@@ -188,7 +194,8 @@ fn suggested(disk: &Disk, scan: &Scan) -> String {
                 WayBack::Unknown => "",
             };
             let changed = since(disk.now_ms, one.changed_at_ms);
-            line(&mut text, &shown(&one.total), 0, &one.path);
+            let path = marked(&one.path, one.since_scan.as_ref());
+            line(&mut text, &shown(&one.total), 0, &path);
             let _ = write!(text, "{:>14}changed {changed}{back}", "");
             if let Some(freed) = one.at_least_freed_bytes {
                 let _ = write!(text, ", at least {} becomes free", size(freed));
@@ -231,7 +238,8 @@ fn more(scan: &Scan) -> String {
     if !scan.largest_files.is_empty() {
         text += "\nLargest files\n";
         for file in &scan.largest_files {
-            line(&mut text, &size(file.disk_bytes), 0, &file.path);
+            let path = marked(&file.path, file.since_scan.as_ref());
+            line(&mut text, &size(file.disk_bytes), 0, &path);
         }
     }
     let mut list = |title: &str, listed: &Listed| {

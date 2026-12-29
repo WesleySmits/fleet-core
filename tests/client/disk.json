@@ -1,6 +1,6 @@
 {
   "schema": "fleet.disk",
-  "version": {"major": 1, "minor": 0},
+  "version": {"major": 1, "minor": 1},
   "data": {
     "now_ms": 1767225600000,
     "volumes": {
@@ -55,18 +55,33 @@
                   "is_at_least": false
                 },
                 "largest": [],
-                "rest_disk_bytes": 8000000
+                "rest_disk_bytes": 8000000,
+                "since_scan": {
+                  "state": "changed",
+                  "at_ms": 1767225540000,
+                  "run": "0123456789abcdef0123456789abcdef"
+                }
               }
             ],
-            "rest_disk_bytes": 1000000
+            "rest_disk_bytes": 1000000,
+            "since_scan": {
+              "state": "changed",
+              "at_ms": 1767225540000,
+              "run": "0123456789abcdef0123456789abcdef"
+            }
           }
         ],
         "largest_files": [
           {
-            "path": "/Users/example/Code/large",
-            "disk_bytes": 8000000,
-            "apparent_bytes": 7950000,
-            "changed_at_ms": 1767000000000
+            "path": "/Users/example/Code/app/target/large",
+            "disk_bytes": 4000000,
+            "apparent_bytes": 3950000,
+            "changed_at_ms": 1767000000000,
+            "since_scan": {
+              "state": "gone",
+              "at_ms": 1767225540000,
+              "run": "0123456789abcdef0123456789abcdef"
+            }
           }
         ],
         "mount_points": {"paths": ["/Users/example/disk"], "others": 0},
@@ -90,7 +105,12 @@
               "at_least_freed_bytes": 3500000,
               "changed_at_ms": 1767000000000,
               "why": "for people",
-              "way_back": "rebuild"
+              "way_back": "rebuild",
+              "since_scan": {
+                "state": "gone",
+                "at_ms": 1767225540000,
+                "run": "0123456789abcdef0123456789abcdef"
+              }
             }
           ],
           "others": 0,
@@ -123,7 +143,8 @@
           "others_disk_bytes": 0,
           "at_least_freed_bytes": 3500000
         },
-        "snapshots": 0
+        "snapshots": 0,
+        "changes_since_scan": {"is_changed": true, "error": null}
       },
       "problems": [
         {

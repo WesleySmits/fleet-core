@@ -141,7 +141,7 @@ Fleet does not use the last scan for this. It looks at everything in the folder 
 - **If the connection to a paired computer is lost**, that computer goes on with what you approved. `fleet reconcile RUN` tells later how it ended.
 - **It is `done` if that one folder is not on its disk any more**, wherever somebody moved it. If it was gone before Fleet began and something else has its path now, the step is `blocked`. If the disk is not connected, the step is `unknown`. Linux cannot always tell this: see [below](#on-linux).
 
-`fleet disk` shows the folder until the next `--refresh`.
+`fleet disk` keeps showing the folder until the next `--refresh`, with `gone since then` behind it. The folders around it have `changed since then`. All sizes stay those of the scan, and Fleet does not subtract anything: [how that works](operations.md#lists-from-before-an-operation).
 
 ### What you cannot rely on
 
@@ -182,10 +182,13 @@ macOS asks for permission when a program reads some folders, such as `Documents`
 | `mount_points`, `unread` | The first 20 `paths` of the alphabet, and how many `others` there are |
 | `suggestions`, `caches` | The `largest` ones, at most 500 and 50. `others` is how many more there are, and `others_disk_bytes` how large those are. `at_least_freed_bytes` is for all of them together |
 | `snapshots` | See [above](#what-can-be-made-or-downloaded-again) |
+| `changes_since_scan` | Whether [Fleet changed something after the scan](operations.md#lists-from-before-an-operation). Left out by a Fleet from before version 1.1 of this document |
 
 Each suggestion has a `category`, `path`, `total`, `linked_elsewhere_bytes`, `at_least_freed_bytes` and `way_back`. `device` and `inode` say which folder it was at the time of the scan; a disk can get another number when it is connected again, so never decide with these what to delete. Further, `changed_at_ms` is the newest change of anything in it, and `why` is a sentence for people.
 
 Each root has a `total`, and in `largest` its 10 largest folders, which have the same fields, three levels deep. `rest_disk_bytes` is everything else in it: files, and smaller folders. So the `disk_bytes` of `largest` plus `rest_disk_bytes` are exactly those of `total`. A folder with less than 0.5% of everything is always in the rest.
+
+A root, a folder, a suggestion, a cache or one of the `largest_files` that is not as it was any more has [`since_scan`](operations.md#lists-from-before-an-operation). It is left out if Fleet did nothing to it.
 
 A name that is not valid text has `�` in it.
 

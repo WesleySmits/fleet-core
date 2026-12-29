@@ -1,6 +1,6 @@
 {
   "schema": "fleet.worktrees",
-  "version": {"major": 1, "minor": 0},
+  "version": {"major": 1, "minor": 1},
   "data": {
     "now_ms": 1767225600000,
     "worktrees": {
@@ -45,7 +45,8 @@
               "is_whole": true
             },
             "size": {"disk_bytes": 734003200, "shared_bytes": null, "is_at_least": false},
-            "problems": []
+            "problems": [],
+            "since_scan": {"state": "gone", "at_ms": 1767225540000, "run": "0123456789abcdef0123456789abcdef"}
           },
           {
             "id": "1d2e3f405162",
@@ -86,7 +87,8 @@
             "problems": [{"code": "not-permitted", "message": "a folder cannot be read"}]
           }
         ],
-        "left_out": 0
+        "left_out": 0,
+        "changes_since_scan": {"is_changed": true, "error": null}
       },
       "problems": []
     },

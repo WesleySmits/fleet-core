@@ -107,6 +107,7 @@ The app has to use its normal folder, `.t3` in your home folder.
 - **Git can leave out a checkout without saying so**, for example if a crash left an empty file in `.git/worktrees`. Fleet compares the list of Git with that folder. If there is more in it, or it cannot be read, the project says so, and the checkouts that were known stay with `unread`. The problem says which of two things helps. If the notes of Git still say where the checkout is, `git worktree repair`, in the checkout that is not in the list, can put that right; do not use `git worktree prune` before that, because it makes Git forget the checkout. If they do not say that any more, only `git worktree prune` helps. Look first with `git worktree prune -n`, because it also forgets checkouts on a disk that is not connected.
 - **A slow checkout does not hold up the others.** Four are read at the same moment, and each gets 10 seconds. After two of the same project gave no answer, the rest of that project is not tried this time.
 - **A list that is too long is cut, and says so.** About 1,500 checkouts fit. The main checkouts stay longest, then the ones that need attention, and then the newest.
+- **A worktree that Fleet removed after the last look** stays in the list until the next one, but gives no reason to look at the project any more. The list says how many are [`gone since then`](operations.md#lists-from-before-an-operation). If the last look could not see a worktree, and Fleet ever did something to it, the list says that it is not certain.
 - **A stored result that is damaged** gives an error. The next `--refresh` replaces it and says that what was known before is gone.
 
 ## How it asks Git
@@ -158,6 +159,7 @@ Nothing is left out for a preference: hidden projects are in `projects` too, so 
 | `roots` | The folders: `path` as asked, `real_path` where it leads to, and `is_other_disk`. The last two are `null` if it could never be read |
 | `projects` | By name |
 | `projects_left_out` | How many did not fit |
+| `changes_since_scan` | Whether [Fleet did something to one of the checkouts](operations.md#lists-from-before-an-operation) after this look. Left out by a Fleet from before version 1.4 of this document |
 
 | Field of a project | Meaning |
 |---|---|
@@ -182,6 +184,7 @@ Nothing is left out for a preference: hidden projects are in `projects` too, so 
 | `state.conflicted_files` | The names of some of those with a conflict, below the checkout: at most 20, and fewer if they are very long, cannot be shown or do not fit in the document. So there are `conflicted` minus this many more. Nothing is escaped, so a name can hold a line ending or another control character. The field is left out if there is no conflict, and also if a Fleet from before version 1.2 of this document looked: then `conflicted` is not 0 and the names are not known |
 | `state.operation` | `merge`, `rebase`, `apply-mailbox`, `cherry-pick`, `revert`, `bisect` or `null` |
 | `attention` | [The reasons](#what-needs-attention), and empty if there is nothing |
+| `since_scan` | What [Fleet did to it](operations.md#lists-from-before-an-operation) after it was seen. Left out if that is nothing. If its `state` is `gone`, `attention` is how it was, and does not count in `needs_attention`. With `is_seen: false` it is always `unknown`, because nobody can tell when it was last seen |
 | `problems` | Why something is not known |
 
 If a file with a conflict has a name that is not UTF-8, or one that Git itself never gives a file, it counts in `conflicted`, and `problems` of the checkout says how many there are. The names are only in the JSON.

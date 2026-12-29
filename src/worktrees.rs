@@ -23,12 +23,13 @@ use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
 
-use crate::contract::{self, Message, Room};
+use crate::contract::{self, Message, Room, Version};
 use crate::error::{Error, ErrorCode};
 use crate::git::{self, Git};
 use crate::look::{Here, Progress, each};
 use crate::model::worktree::{Size, Worktree, judge};
-use crate::model::{Listing, Millis, Problems, Project, Source};
+use crate::model::{ChangesSinceScan, Listing, Millis, Problems, Project, Source};
+use crate::operate;
 use crate::projects;
 use crate::status::{is_damage, load, usable};
 use crate::store::Store;
@@ -52,6 +53,8 @@ pub struct Worktrees {
 
 impl Message for Worktrees {
     const SCHEMA: &'static str = "fleet.worktrees";
+    /// 1.1: `since_scan` and `changes_since_scan`.
+    const VERSION: Version = Version { major: 1, minor: 1 };
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -67,6 +70,10 @@ pub struct List {
     pub worktrees: Vec<Worktree>,
     /// How many there are next to these.
     pub left_out: u32,
+    /// What Fleet did after this scan. `None` in what is stored, and if an older Fleet
+    /// answered, which does not look at that.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub changes_since_scan: Option<ChangesSinceScan>,
 }
 
 /// The stored result, or a new one that is stored. `roots` are only used if nobody
@@ -77,10 +84,30 @@ pub fn answer(
     roots: &[String],
     tell: &mut dyn FnMut(Progress) -> Result<(), Error>,
 ) -> Result<Worktrees, Error> {
-    match refresh {
-        true => self::refresh(here, roots, tell),
-        false => stored(here),
+    let mut known = match refresh {
+        true => self::refresh(here, roots, tell)?,
+        false => stored(here)?,
+    };
+    mark(here, &mut known);
+    known.now_ms = (here.clock)();
+    Ok(known)
+}
+
+/// Says what Fleet did to these worktrees after the look, also if that was during it.
+fn mark(here: &Here<'_>, known: &mut Worktrees) {
+    let Some(source) = &mut known.worktrees else {
+        return;
+    };
+    let read_at_ms = source.read_at_ms();
+    let Some(list) = source.data_mut() else {
+        return;
+    };
+    let later = operate::since(here, read_at_ms);
+    for one in &mut list.worktrees {
+        one.since_scan = later.of(Path::new(&one.path), read_at_ms);
     }
+    let has_marks = list.worktrees.iter().any(|one| one.since_scan.is_some());
+    list.changes_since_scan = Some(later.sum(has_marks, list.left_out > 0));
 }
 
 fn stored(here: &Here<'_>) -> Result<Worktrees, Error> {
@@ -95,14 +122,12 @@ fn stored(here: &Here<'_>) -> Result<Worktrees, Error> {
         Some(store) => load::<Worktrees>(&store, FILE).map_err(advise)?,
         None => None,
     };
-    let mut known = known.unwrap_or(Worktrees {
+    Ok(known.unwrap_or(Worktrees {
         now_ms: 0,
         worktrees: None,
         tasks: None,
         processes: None,
-    });
-    known.now_ms = (here.clock)();
-    Ok(known)
+    }))
 }
 
 /// Looks at one worktree at this moment, without anything that is stored. `path` can
@@ -208,6 +233,7 @@ fn refresh(
         },
         worktrees,
         left_out: 0,
+        changes_since_scan: None,
     };
     list.finish(&mut problems)?;
     let mut result = Worktrees {

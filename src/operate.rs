@@ -5,10 +5,10 @@
 use crate::contract::{Message, decode, encode};
 use crate::crash;
 use crate::error::{Error, ErrorCode};
-use crate::look::Progress;
+use crate::look::{Here, Progress};
 use crate::model::{
-    Approval, Course, Millis, OPERATION_MS, Operation, OperationBody, OperationReport, Proposal,
-    Refused, RunId, StepRecord, StepState, Task, Unsettled, Wish, judge,
+    Approval, Course, Later, Millis, OPERATION_MS, Operation, OperationBody, OperationReport,
+    Proposal, Refused, RunId, StepRecord, StepState, Task, Unsettled, Wish, judge,
 };
 use crate::plan::random;
 use crate::store::{Lock, Store};
@@ -390,23 +390,87 @@ fn settle_open(store: &Store, hands: &dyn Hands, clock: &dyn Fn() -> Millis) -> 
 /// What is written down about an operation that was planned here. This needs no
 /// lock, also while it is going on.
 pub fn report(store: &Store, run: &RunId) -> Result<OperationReport, Error> {
-    let Some(operation) = find(store, run)? else {
-        return Err(match store.read(&course_path(run))? {
-            None => unknown(run),
-            // It began, so nobody may take it for one that never did.
-            Some(_) => {
-                let message = format!("the plan of the operation {run} is gone");
-                Error::new(ErrorCode::DamagedPlan, message)
-            }
-        });
-    };
+    // The plan first: without one it is not an operation of this computer.
+    let operation = planned(store, run)?;
     let course = load::<Course>(store, &course_path(run))?;
+    joined(store, run, operation, course)
+}
+
+fn planned(store: &Store, run: &RunId) -> Result<Operation, Error> {
+    if let Some(operation) = find(store, run)? {
+        return Ok(operation);
+    }
+    Err(match store.read(&course_path(run))? {
+        None => unknown(run),
+        // It began, so nobody may take it for one that never did.
+        Some(_) => {
+            let message = format!("the plan of the operation {run} is gone");
+            Error::new(ErrorCode::DamagedPlan, message)
+        }
+    })
+}
+
+fn joined(
+    store: &Store,
+    run: &RunId,
+    operation: Operation,
+    course: Option<Course>,
+) -> Result<OperationReport, Error> {
     OperationReport::new(operation, course).map_err(|e| store.name_file(&course_path(run), e))
 }
 
 /// All operations that began here.
 pub(crate) fn begun(store: &Store) -> Result<Vec<RunId>, Error> {
     runs(store, COURSES)
+}
+
+/// What the operations here did after somebody looked at that moment, or can have done.
+/// Ask this after reading what that somebody saw, or it misses one that ends in between.
+pub(crate) fn since(here: &Here<'_>, looked_at_ms: Millis) -> Later {
+    let found = Store::open_existing(here.root).and_then(|store| {
+        let runs = store.as_ref().map(begun).transpose()?;
+        Ok(store.zip(runs))
+    });
+    let (store, runs) = match found {
+        Ok(Some(found)) => found,
+        Ok(None) => return Later::new((here.clock)()),
+        Err(e) => {
+            let mut later = Later::new((here.clock)());
+            later.fail(e);
+            return later;
+        }
+    };
+    let courses = runs.iter().filter_map(|run| {
+        let course = load::<Course>(&store, &course_path(run)).transpose()?;
+        Some((run, course))
+    });
+    let courses: Vec<_> = courses.collect();
+    let mut later = Later::new((here.clock)());
+    for (run, course) in courses {
+        // Most are from before. Then nobody needs their plan.
+        let is_later = |course: &Course| {
+            let mut steps = course.steps.iter();
+            steps.any(|step| later.counts(step, looked_at_ms))
+        };
+        let report = match course {
+            Ok(course) if !is_later(&course) => continue,
+            Ok(course) => planned(&store, run)
+                .and_then(|operation| joined(&store, run, operation, Some(course))),
+            Err(e) => Err(e),
+        };
+        match report {
+            Ok(OperationReport {
+                operation, course, ..
+            }) => {
+                let steps = course.iter().flat_map(|course| &course.steps);
+                for (task, step) in operation.body.steps.iter().zip(steps) {
+                    later.add(run, task, step);
+                }
+            }
+            Err(e) => later.fail(e),
+        }
+    }
+    later
 }
 
 /// The operations that have a file in this folder.

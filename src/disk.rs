@@ -25,10 +25,11 @@ use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
 
-use crate::contract::{MAX_MESSAGE_BYTES, Message, Room, decode, encode};
+use crate::contract::{MAX_MESSAGE_BYTES, Message, Room, Version, decode, encode};
 use crate::error::{Error, ErrorCode};
 use crate::look::{Here, Progress};
-use crate::model::{Digest, Millis, Problems, Source};
+use crate::model::{ChangesSinceScan, Digest, Later, Millis, Problems, SinceScan, Source};
+use crate::operate;
 use crate::store::Store;
 
 pub use find::{Category, WayBack};
@@ -63,6 +64,8 @@ pub struct Disk {
 
 impl Message for Disk {
     const SCHEMA: &'static str = "fleet.disk";
+    /// 1.1: `since_scan` and `changes_since_scan`.
+    const VERSION: Version = Version { major: 1, minor: 1 };
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -87,6 +90,10 @@ pub struct Scan {
     /// How many snapshots there are of the disks that were scanned. Each can hold on
     /// to what is deleted. `None` if the system does not tell.
     pub snapshots: Option<u64>,
+    /// What Fleet did after this scan. `None` in what is stored, and if an older Fleet
+    /// answered, which does not look at that.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub changes_since_scan: Option<ChangesSinceScan>,
 }
 
 /// What is in a folder, with everything below it.
@@ -127,6 +134,9 @@ pub struct Branch {
     pub largest: Vec<Branch>,
     /// What is in no folder of `largest`. Together they are `total.disk_bytes`.
     pub rest_disk_bytes: u64,
+    /// `None` if Fleet did nothing to it since then, see [`ChangesSinceScan`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since_scan: Option<SinceScan>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -136,6 +146,9 @@ pub struct BigFile {
     pub disk_bytes: u64,
     pub apparent_bytes: u64,
     pub changed_at_ms: Millis,
+    /// `None` if Fleet did nothing to it since then, see [`ChangesSinceScan`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since_scan: Option<SinceScan>,
 }
 
 /// The first of a list of paths, and how many there are more.
@@ -202,6 +215,7 @@ impl Branch {
             total,
             largest: folders,
             rest_disk_bytes: 0,
+            since_scan: None,
         };
         branch.sum();
         branch
@@ -276,16 +290,52 @@ pub fn read(
     tell: &mut dyn FnMut(Progress) -> Result<(), Error>,
 ) -> Result<Disk, Error> {
     let paths = checked(&ask.paths)?;
-    let scan = match ask.refresh {
+    let mut scan = match ask.refresh {
         true => Some(refresh(paths, here, tell)?),
         false => stored(&paths, here)?,
     };
+    if let Some(source) = &mut scan {
+        mark(here, source);
+    }
     let volumes = volumes::read((here.clock)());
     Ok(Disk {
         now_ms: (here.clock)(),
         volumes,
         scan,
     })
+}
+
+/// Says what Fleet did to these folders after the scan, also if that was during it.
+fn mark(here: &Here<'_>, source: &mut Source<Scan>) {
+    fn branches(later: &Later, all: &mut [Branch], around: &Path, at: Millis) -> bool {
+        let mut has_marks = false;
+        for one in all {
+            // The name of a root is its whole path, which replaces the one around it.
+            let path = around.join(&one.name);
+            one.since_scan = later.of(&path, at);
+            // What is around something that changed has changed too.
+            if one.since_scan.is_some() {
+                branches(later, &mut one.largest, &path, at);
+                has_marks = true;
+            }
+        }
+        has_marks
+    }
+    let at = source.read_at_ms();
+    let Some(scan) = source.data_mut() else {
+        return;
+    };
+    let later = operate::since(here, at);
+    let has_marks = branches(&later, &mut scan.roots, Path::new(""), at);
+    for one in &mut scan.largest_files {
+        one.since_scan = later.of(Path::new(&one.path), at);
+    }
+    for list in [&mut scan.suggestions, &mut scan.caches] {
+        for one in &mut list.largest {
+            one.since_scan = later.of(Path::new(&one.path), at);
+        }
+    }
+    scan.changes_since_scan = Some(later.sum(has_marks, false));
 }
 
 /// What there is in one folder, for a decision about it. Nothing of this is stored.
@@ -538,6 +588,7 @@ mod tests {
             suggestions: Suggestions::default(),
             caches: Suggestions::default(),
             snapshots: None,
+            changes_since_scan: None,
         };
         let mut problems = Problems::default();
         scan.cut(&mut problems).unwrap();

@@ -27,6 +27,7 @@ mod rollback;
 mod run;
 mod saving;
 mod sent;
+mod since;
 mod snapshot;
 mod source;
 mod status;
@@ -95,6 +96,8 @@ pub use rollback::{Maker, reverse};
 pub use run::{Run, RunState};
 pub use saving::{MAX_NAMED, Moved, RestoreTask, SaveTask};
 pub use sent::Sent;
+pub(crate) use since::Later;
+pub use since::{ChangesSinceScan, SinceScan, SinceState};
 pub use snapshot::{
     DATA, MAX_FREED, NamedSnapshot, Snapshot, SnapshotKind, SnapshotTask, ThinTask, VolumeAt,
     is_uuid, sort_snapshots,

@@ -278,7 +278,7 @@ pub fn standing<'a>(
     chosen: Option<&CheckoutId>,
 ) -> (Option<&'a Checkout>, bool) {
     let mut all = project.checkouts.iter();
-    let found = chosen.and_then(|id| all.find(|c| c.id == *id && !c.is_missing));
+    let found = chosen.and_then(|id| all.find(|c| c.id == *id && !c.is_missing && !c.is_gone()));
     let main = || project.checkouts.iter().find(|c| c.is_main);
     (found.or_else(main), chosen.is_some() && found.is_none())
 }
@@ -476,6 +476,7 @@ mod tests {
             roots: Vec::new(),
             projects: vec![shop.clone(), other.clone(), notes.clone()],
             projects_left_out: 0,
+            changes_since_scan: None,
         };
         let gone = id("/srv/gone");
         let known = ByProject::from([(gone.clone(), Preference::default())]);

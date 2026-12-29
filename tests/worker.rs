@@ -208,7 +208,7 @@ fn the_first_two_messages_have_exactly_these_bytes() {
 
     let welcome = |now: &str, nonce: &Nonce| {
         let text = format!(
-            r#"{{"data":{{"welcome":{{"nonce":"{nonce}","now_ms":{now},"paired":null,"platform":"{}","program":"{PROGRAM}","protocol":{{"major":1,"minor":0}}}}}},"schema":"fleet.reply","version":{{"major":1,"minor":8}}}}"#,
+            r#"{{"data":{{"welcome":{{"nonce":"{nonce}","now_ms":{now},"paired":null,"platform":"{}","program":"{PROGRAM}","protocol":{{"major":1,"minor":0}}}}}},"schema":"fleet.reply","version":{{"major":1,"minor":9}}}}"#,
             platform()
         );
         [
@@ -756,8 +756,8 @@ fn a_client_believes_no_worker_that_breaks_the_rules() {
     let newer = newer
         .replace("\"now_ms\"", "\"more\":1,\"now_ms\"")
         .replace(
-            "fleet.reply\",\"version\":{\"major\":1,\"minor\":8}",
             "fleet.reply\",\"version\":{\"major\":1,\"minor\":9}",
+            "fleet.reply\",\"version\":{\"major\":1,\"minor\":10}",
         );
     let error = told(&frame(b'J', newer.as_bytes()));
     assert_eq!(error.code, UnsupportedVersion, "{error}");

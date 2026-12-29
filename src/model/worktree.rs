@@ -5,7 +5,7 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
-use super::{CheckoutId, GitOperation, Merge, MergeState, Millis, ProjectId};
+use super::{CheckoutId, GitOperation, Merge, MergeState, Millis, ProjectId, SinceScan};
 use crate::error::Error;
 
 /// How long nothing may have happened. Somebody who stops in the evening and goes on
@@ -363,6 +363,9 @@ pub struct Worktree {
     pub size: Option<Size>,
     /// What could not be read, and why.
     pub problems: Vec<Error>,
+    /// `None` if Fleet did nothing to it since then, see [`ChangesSinceScan`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since_scan: Option<SinceScan>,
 }
 
 /// What `fleet disk` would say about it.

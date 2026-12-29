@@ -14,7 +14,7 @@ use super::walk::lock;
 use super::{Total, keep_largest};
 use crate::contract::Room;
 use crate::error::Error;
-use crate::model::Millis;
+use crate::model::{Millis, SinceScan};
 
 /// A folder that can be made or downloaded again.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -37,6 +37,9 @@ pub struct Suggestion {
     /// For people.
     pub why: String,
     pub way_back: WayBack,
+    /// `None` if Fleet did nothing to it since then, see [`ChangesSinceScan`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since_scan: Option<SinceScan>,
 }
 
 /// The largest ones, and what there is to say about all of them.
@@ -248,6 +251,7 @@ impl Item {
             changed_at_ms: sum.changed_at_ms,
             why: category.why().into(),
             way_back: category.way_back(),
+            since_scan: None,
         }
     }
 }
