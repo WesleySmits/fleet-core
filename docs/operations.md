@@ -95,7 +95,7 @@ The list as a whole has `changes_since_scan`:
 | Field | Meaning |
 |---|---|
 | `is_changed` | Whether something in the list is not as it was, or can be otherwise. Then every total and number in it is from before that, and Fleet does not calculate a new one |
-| `error` | Why some journals could not be read, and otherwise `null`. Then more can have changed than the list says. The exit code stays 0 |
+| `error` | Why some journals could not be read, and otherwise `null`. Then more can have changed than the list says, so take nothing in it for as it was. The exit code stays 0 |
 
 **If `changes_since_scan` is not there, the list says nothing about this.** That is so if a Fleet from before 0.5.0 answered, also on a paired computer. It is not the same as `is_changed: false`.
 

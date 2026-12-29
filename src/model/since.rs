@@ -240,6 +240,13 @@ impl Later {
     }
 }
 
+impl ChangesSinceScan {
+    /// Whether everything in the list without a mark is as the look saw it, and all totals too.
+    pub fn is_as_seen(&self) -> bool {
+        !self.is_changed && self.error.is_none()
+    }
+}
+
 impl SinceScan {
     /// It can be as the scan says, and can also be there in part.
     pub fn is_uncertain(&self) -> bool {

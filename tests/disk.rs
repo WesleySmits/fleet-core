@@ -1027,12 +1027,8 @@ fn a_folder_that_fleet_deleted_is_marked_and_nothing_is_made_up() {
     assert!(!String::from_utf8_lossy(&bytes).contains("since_scan"));
 
     let target = home.join("code/app/target");
-    did(
-        &world.store(),
-        did::clean(&target),
-        StepState::Done,
-        clock(),
-    );
+    let done = StepState::Done;
+    let run = did(&world.store(), did::clean(&target), done, clock());
     // It is there, so it was made again after Fleet deleted it.
     let show = || world.both(&[&["disk"], &args[..]].concat());
     assert!(show().0.contains("target  (changed since then)"));
@@ -1077,6 +1073,16 @@ fn a_folder_that_fleet_deleted_is_marked_and_nothing_is_made_up() {
     // All numbers are the ones of the scan.
     found.changes_since_scan = scan(&before).changes_since_scan.clone();
     assert_eq!(&found, scan(&before));
+
+    // Nobody can tell which folder this one was about.
+    let store = world.store();
+    let course = format!("operations/courses/{run}.json");
+    let journal = store.read(&course).unwrap().unwrap();
+    store.replace(&course, b"{").unwrap();
+    let text = show().0;
+    assert!(text.contains("would have become free"), "{text}");
+    assert!(!text.contains(" becomes free"), "{text}");
+    store.replace(&course, &journal).unwrap();
 
     // A scan that began later sees it.
     fs::rename(&away, &target).unwrap();

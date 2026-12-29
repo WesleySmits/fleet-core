@@ -103,12 +103,14 @@ impl Shown {
         }
     }
 
-    /// Whether its checkouts are as the look saw them, or it is known what Fleet did to them.
+    /// Whether each of its checkouts is as the look saw it, or gone. One that got its changes back
+    /// from a backup was clean then, and is not now.
     fn knows_checkouts(&self, project: &Project) -> bool {
         let listing = self.projects.as_ref().and_then(Source::data);
         let changes = listing.and_then(|listing| listing.changes_since_scan.as_ref());
+        let is_other = |one: &Checkout| one.since_scan.is_some() && !one.is_gone();
         changes.is_none_or(|changes| changes.error.is_none())
-            && !project.checkouts.iter().any(Checkout::is_uncertain)
+            && !project.checkouts.iter().any(is_other)
     }
 
     /// Whether every task of it that waits would be in the list.
@@ -287,9 +289,10 @@ mod tests {
             let shown = Shown::new(seen, Ok([(one.id.clone(), wants(wanted))].into()));
             shown.needs_attention.unwrap()[&one.id]
         };
-        assert_eq!(judged(SinceState::Changed, None, Active), Some(false));
+        assert_eq!(judged(SinceState::Gone, None, Active), Some(false));
+        assert_eq!(judged(SinceState::Changed, None, Active), None);
         assert_eq!(judged(SinceState::Unknown, None, Active), None);
-        assert_eq!(judged(SinceState::Changed, Some(error()), Active), None);
+        assert_eq!(judged(SinceState::Gone, Some(error()), Active), None);
         assert_eq!(judged(SinceState::Unknown, None, Parked), Some(false));
         assert_eq!(judged(SinceState::Unknown, None, Hidden), Some(false));
     }

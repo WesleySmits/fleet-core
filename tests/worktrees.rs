@@ -1037,7 +1037,13 @@ fn the_list_says_what_fleet_did_after_it() {
     assert_eq!(first.unwrap().since_scan, None);
     let out = shop.world.fleet(&["worktrees"]);
     assert_eq!(out.status.code(), Some(0));
-    assert!(stdout(&out).contains("Nobody can tell all"), "{out:?}");
+    let text = stdout(&out);
+    assert!(text.contains("Nobody can tell all"), "{text}");
+    // One of these is the one that went.
+    assert!(
+        !text.contains("  Can go\n") && !text.contains(" can go."),
+        "{text}"
+    );
 }
 
 /// It can have been measured before it went, so the new list does not bring it back.

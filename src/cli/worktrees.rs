@@ -5,7 +5,8 @@ use fleet::error::{Error, ErrorCode, printable};
 use fleet::look::{Question, Seen, mixed_up};
 use fleet::model::worktree::{Reason, Size, Verdict, Worktree};
 use fleet::model::{
-    CheckoutId, Merge, MergeState, SinceScan, SourceState, Staged, Unsaved, UnsavedKind, Wish,
+    ChangesSinceScan, CheckoutId, Merge, MergeState, SinceScan, SourceState, Staged, Unsaved,
+    UnsavedKind, Wish,
 };
 use fleet::worktrees::backup::{BackupSeen, Backups};
 use fleet::worktrees::changes::{ChangeList, WorktreeChanges};
@@ -304,9 +305,13 @@ fn table(list: &List, now_ms: u64, read_at_ms: u64) -> String {
     );
     let is_gone = |one: &&Worktree| one.since_scan.as_ref().is_some_and(SinceScan::is_gone);
     let (gone, there): (Vec<_>, Vec<_>) = list.worktrees.iter().partition(is_gone);
+    let changes = list.changes_since_scan.as_ref();
+    // What nobody could read can be about any of them.
+    let is_unread = changes.is_some_and(|changes| changes.error.is_some());
     // The verdict is from before that.
-    let (other, same): (Vec<_>, Vec<_>) =
-        there.into_iter().partition(|one| one.since_scan.is_some());
+    let is_other =
+        |one: &Worktree| one.since_scan.is_some() || is_unread && one.verdict.is_removable();
+    let (other, same): (Vec<_>, Vec<_>) = there.into_iter().partition(|one| is_other(one));
     let (free, kept): (Vec<_>, Vec<_>) =
         same.into_iter().partition(|one| one.verdict.is_removable());
     for (title, rows) in [
@@ -332,10 +337,9 @@ fn table(list: &List, now_ms: u64, read_at_ms: u64) -> String {
             is_at_least,
         } = list.removable_size;
         let at_least = if is_at_least { "at least " } else { "" };
-        let is_changed = list.changes_since_scan.as_ref();
-        let (can, take) = match is_changed.is_some_and(|since| since.is_changed) {
-            true => ("could", "took"),
-            false => ("can", "take"),
+        let (can, take) = match changes.is_none_or(ChangesSinceScan::is_as_seen) {
+            false => ("could", "took"),
+            true => ("can", "take"),
         };
         let _ = write!(
             text,
@@ -350,7 +354,7 @@ fn table(list: &List, now_ms: u64, read_at_ms: u64) -> String {
         text.push_str(".\n");
         let is_blind = |one: &Worktree| {
             let processes = one.facts.processes;
-            one.since_scan.is_none()
+            !is_other(one)
                 && one.verdict.is_removable()
                 && processes.is_none_or(|p| !p.has_other_users)
         };

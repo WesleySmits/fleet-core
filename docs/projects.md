@@ -148,7 +148,7 @@ The disk of a project or of one checkout can hang, such as a network disk withou
 
 - `true`: a task in it waits for you, or there is [a reason](#what-needs-attention). That is also so if the project was not seen, has `problems` or has checkouts that are left out. For a parked project only a task counts.
 - `false`: none of that, as far as the last look goes, or you hid it.
-- `null`: nobody knows. Nothing that counts was found, but not all tasks could be read, or one waits in another folder and not all checkouts of this project are known. Do not show it as fine. The list for people has no such word: there the project is under "Nothing to do" or "Parked", and if tasks could not be read it says why.
+- `null`: nobody knows. Nothing that counts was found, but not all tasks could be read, or one waits in another folder and not all checkouts of this project are known. Or [Fleet changed a checkout after the look](operations.md#lists-from-before-an-operation), or can have. Do not show it as fine. The list for people has no such word: there the project is under "Nothing to do" or "Parked", and if tasks could not be read it says why.
 
 If there is a `preferences_error`, it counts as if you parked and hid nothing. The whole field is left out if there is no list, if the answer would become too large with it, and by a Fleet from before version 1.3 of this document.
 
@@ -184,7 +184,7 @@ Nothing is left out for a preference: hidden projects are in `projects` too, so 
 | `state.conflicted_files` | The names of some of those with a conflict, below the checkout: at most 20, and fewer if they are very long, cannot be shown or do not fit in the document. So there are `conflicted` minus this many more. Nothing is escaped, so a name can hold a line ending or another control character. The field is left out if there is no conflict, and also if a Fleet from before version 1.2 of this document looked: then `conflicted` is not 0 and the names are not known |
 | `state.operation` | `merge`, `rebase`, `apply-mailbox`, `cherry-pick`, `revert`, `bisect` or `null` |
 | `attention` | [The reasons](#what-needs-attention), and empty if there is nothing |
-| `since_scan` | What [Fleet did to it](operations.md#lists-from-before-an-operation) after it was seen. Left out if that is nothing. If its `state` is `gone`, `attention` is how it was, and does not count in `needs_attention`. If it is `unknown`, `needs_attention` is never `false` for an active project, but `null`, and so it is for all of them if `changes_since_scan` has an `error`. With `is_seen: false` it is always `unknown`, because nobody can tell when it was last seen |
+| `since_scan` | What [Fleet did to it](operations.md#lists-from-before-an-operation) after it was seen. Left out if that is nothing. If its `state` is `gone`, `attention` is how it was, and does not count in `needs_attention`. If it is `changed` or `unknown`, `needs_attention` is never `false` for an active project, but `null`, and so it is for all of them if `changes_since_scan` has an `error`. With `is_seen: false` it is always `unknown`, because nobody can tell when it was last seen |
 | `problems` | Why something is not known |
 
 If a file with a conflict has a name that is not UTF-8, or one that Git itself never gives a file, it counts in `conflicted`, and `problems` of the checkout says how many there are. The names are only in the JSON.

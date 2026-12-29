@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use fleet::disk::{Ask, Branch, Disk, Listed, Scan, Suggestions, Total, WayBack};
 use fleet::error::{Error, printable};
 use fleet::look::{Question, Seen, mixed_up};
-use fleet::model::{SinceScan, Source, SourceState, Wish};
+use fleet::model::{ChangesSinceScan, SinceScan, Source, SourceState, Wish};
 use lexopt::Arg;
 
 use super::look::{Place, ask, changes, mark, since, size, state};
@@ -182,6 +182,8 @@ const MOST_SHOWN: usize = 15;
 
 fn suggested(disk: &Disk, scan: &Scan) -> String {
     let mut text = String::new();
+    let changes = scan.changes_since_scan.as_ref();
+    let is_unread = changes.is_some_and(|changes| changes.error.is_some());
     let mut list = |title: &str, all: &Suggestions| {
         if all.largest.is_empty() {
             return;
@@ -199,9 +201,9 @@ fn suggested(disk: &Disk, scan: &Scan) -> String {
             let _ = write!(text, "{:>14}changed {changed}{back}", "");
             if let Some(freed) = one.at_least_freed_bytes {
                 // What was so then does not say what is left to delete.
-                let becomes = match one.since_scan {
-                    None => "becomes",
-                    Some(_) => "would have become",
+                let becomes = match one.since_scan.is_some() || is_unread {
+                    false => "becomes",
+                    true => "would have become",
                 };
                 let _ = write!(text, ", at least {} {becomes} free", size(freed));
             }
@@ -217,10 +219,9 @@ fn suggested(disk: &Disk, scan: &Scan) -> String {
             line(&mut text, &size(bytes), 0, &format!("({count} more)"));
         }
         if let Some(freed) = all.at_least_freed_bytes {
-            let changes = scan.changes_since_scan.as_ref();
-            let becomes = match changes.is_some_and(|changes| changes.is_changed) {
-                false => "becomes",
-                true => "would have become",
+            let becomes = match changes.is_none_or(ChangesSinceScan::is_as_seen) {
+                true => "becomes",
+                false => "would have become",
             };
             let freed = size(freed);
             let _ = writeln!(text, "Of all of these, at least {freed} {becomes} free");
