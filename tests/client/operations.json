@@ -29,6 +29,7 @@
             "state": null
           }
         ],
+        "omitted_steps": 0,
         "error": null
       },
       {
@@ -53,6 +54,7 @@
             "state": "started"
           }
         ],
+        "omitted_steps": 0,
         "error": null
       },
       {
@@ -77,6 +79,7 @@
             "state": "unknown"
           }
         ],
+        "omitted_steps": 0,
         "error": null
       },
       {
@@ -85,6 +88,7 @@
         "state": "unreadable",
         "at_ms": null,
         "steps": [],
+        "omitted_steps": 0,
         "error": {
           "code": "damaged-journal",
           "message": "cannot use it"

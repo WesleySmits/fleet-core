@@ -143,23 +143,27 @@ pub fn propose(
     })
 }
 
-/// Plans that nobody carried out and nobody can any more, so this needs no lock. One
-/// that cannot be read stays.
+/// Plans that nobody carried out and nobody can any more. One that cannot be read stays.
 fn remove_expired(store: &Store, now: Millis) -> Result<(), Error> {
-    for name in store.list(PLANS)? {
-        let Some(Ok(run)) = name.strip_suffix(".json").map(str::parse) else {
-            continue;
+    let is_expired = |run: &RunId| {
+        let Ok(None) = store.read(&course_path(run)) else {
+            return false;
         };
-        let Ok(None) = store.read(&course_path(&run)) else {
-            continue;
-        };
-        let Ok(Some(operation)) = load::<Operation>(store, &plan_path(&run)) else {
-            continue;
+        let Ok(Some(operation)) = load::<Operation>(store, &plan_path(run)) else {
+            return false;
         };
         let age = now.checked_sub(operation.body.made_at_ms);
-        if age.is_some_and(|age| age > 2 * OPERATION_MS) {
-            let _ = store.remove(&plan_path(&run));
-        }
+        age.is_some_and(|age| age > 2 * OPERATION_MS)
+    };
+    let mut expired = runs(store, PLANS)?;
+    expired.retain(is_expired);
+    if expired.is_empty() {
+        return Ok(());
+    }
+    // One that was approved in time can be about to begin.
+    let _lock = alone(store)?;
+    for run in expired.iter().filter(|run| is_expired(run)) {
+        let _ = store.remove(&plan_path(run));
     }
     Ok(())
 }

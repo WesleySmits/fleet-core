@@ -109,7 +109,8 @@ impl<R: Read, W: Write> Client<R, W> {
 
     /// Whether `UnknownRun` about an operation means that nothing of it is left there.
     pub(crate) fn tells_what_began(&self) -> bool {
-        self.spoken.is_some_and(|spoken| spoken.minor >= 1)
+        self.spoken
+            .is_some_and(|spoken| (spoken.major, spoken.minor) >= (1, 1))
     }
 
     /// Whether an answer was missing or wrong. After an error that the worker gave

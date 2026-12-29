@@ -50,6 +50,9 @@ fn shown(all: &Operations) -> String {
             }
             text.push('\n');
         }
+        if one.omitted_steps > 0 {
+            let _ = writeln!(text, "  and {} more", one.omitted_steps);
+        }
     }
     if !all.older.is_empty() {
         text += "An older Fleet sent these to another computer, and did not write down how they \

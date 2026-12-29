@@ -599,6 +599,19 @@ fn another_computer_stops_its_own_containers() {
     // With nothing left there it cannot begin any more, so nobody has to ask again.
     assert_eq!(error(&reconciled()), ErrorCode::UnknownRun);
     assert!(listed(&two).operations.is_empty());
+
+    // Unless it is known here that it did begin.
+    fs::write(&answer, known.replace("\"done\"", "\"unknown\"")).unwrap();
+    for _ in 0..2 {
+        assert_eq!(listed(&two).operations[0].state, State::Unknown);
+        assert_eq!(error(&reconciled()), ErrorCode::OutcomeUnknown);
+    }
+    let sent = two.desk.root().join(format!("operations/sent/{run}.json"));
+    fs::write(&sent, "{}").unwrap();
+    let open = listed(&two).operations.remove(0);
+    assert!(open.state == State::Unreadable && open.steps.is_empty());
+    fs::write(&answer, known).unwrap();
+    assert!(listed(&two).operations.is_empty());
 }
 
 /// What the controller says about operations of which it does not know the end. Asking

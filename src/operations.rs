@@ -2,6 +2,8 @@
 //! sent to another one. It goes by what is written down here and asks nobody, so
 //! `fleet reconcile` still has to find it out.
 
+use std::mem;
+
 use serde::{Deserialize, Serialize};
 
 use crate::contract::{Message, Room};
@@ -19,7 +21,7 @@ pub struct Operations {
     pub operations: Vec<Open>,
     /// Sent to another computer by a Fleet that did not write down what it heard.
     pub older: Vec<RunId>,
-    /// How many of both do not fit in this document.
+    /// How many of both do not fit in this document. Steps make room for them first.
     pub omitted: u32,
 }
 
@@ -39,6 +41,8 @@ pub struct Open {
     pub at_ms: Option<Millis>,
     /// Empty if they cannot be read.
     pub steps: Vec<Step>,
+    /// How many more there are, which do not fit in this document.
+    pub omitted_steps: u32,
     /// Why what is stored about it cannot be used.
     pub error: Option<Error>,
 }
@@ -86,6 +90,7 @@ pub fn operations(store: &Store, now_ms: Millis) -> Result<Operations, Error> {
                     state: State::Unreadable,
                     at_ms: None,
                     steps,
+                    omitted_steps: 0,
                     error: Some(e),
                 });
                 continue;
@@ -93,8 +98,10 @@ pub fn operations(store: &Store, now_ms: Millis) -> Result<Operations, Error> {
         };
         let state = match answer.outcome {
             None => State::NoAnswer,
-            Some(Outcome::Unknown) => State::Unknown,
-            Some(_) => continue,
+            Some(Outcome::Unknown | Outcome::Unfinished) => State::Unknown,
+            Some(Outcome::NotStarted | Outcome::Done | Outcome::Partly | Outcome::NotDone) => {
+                continue;
+            }
         };
         let (state, steps, error) = match remote::sent_operation(store, &run) {
             Ok(sent) => {
@@ -109,13 +116,21 @@ pub fn operations(store: &Store, now_ms: Millis) -> Result<Operations, Error> {
             state,
             at_ms: answer.sent_at_ms,
             steps,
+            omitted_steps: 0,
             error,
         });
     }
     operations.sort_by(|a, b| (b.at_ms, &a.run).cmp(&(a.at_ms, &b.run)));
     older.sort();
     let mut room = Room::default();
+    // Without its ID nobody can ask about one, so all of those come first.
+    let steps = operations.iter_mut().map(|open| mem::take(&mut open.steps));
+    let steps: Vec<_> = steps.collect();
     let omitted = room.fit(&mut operations)? + room.fit(&mut older)?;
+    for (open, mut steps) in operations.iter_mut().zip(steps) {
+        open.omitted_steps = room.fit(&mut steps)?;
+        open.steps = steps;
+    }
     Ok(Operations {
         now_ms,
         operations,
@@ -137,6 +152,7 @@ fn here_open(store: &Store, run: RunId) -> Option<Open> {
         state: State::Unreadable,
         at_ms: None,
         steps: Vec::new(),
+        omitted_steps: 0,
         error: None,
     };
     match operate::report(store, &open.run) {

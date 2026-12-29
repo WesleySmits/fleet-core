@@ -45,11 +45,21 @@ pub(crate) fn answer(store: &Store, run: &RunId) -> Result<Option<SentAnswer>, E
     }
 }
 
-/// Writes down that it is known how it ended. If that fails, somebody has to ask once more,
-/// and gets the same answer.
-fn heard(store: &Store, sent: &SentOperation, outcome: Outcome) {
+/// Writes down how it ended. If that fails, somebody has to ask once more, and gets the same
+/// answer. This gives what is known now, which can be more than this answer tells.
+fn heard(store: &Store, sent: &SentOperation, outcome: Outcome) -> Outcome {
     let run = &sent.operation.run;
+    // Two commands can hear about the same one.
+    let _lock = store.lock("operation-answers");
     let before = answer(store, run).ok().flatten();
+    let known = before.as_ref().and_then(|before| before.outcome);
+    match (known, outcome) {
+        // An answer that was on its way for longer knows less.
+        (Some(known), Outcome::Unknown) => return known,
+        // What began did not become one that never did.
+        (Some(Outcome::Unknown), Outcome::NotStarted) => return Outcome::Unknown,
+        _ => {}
+    }
     let answer = SentAnswer {
         run: run.clone(),
         target: sent.target.id.clone(),
@@ -57,6 +67,7 @@ fn heard(store: &Store, sent: &SentOperation, outcome: Outcome) {
         outcome: Some(outcome),
     };
     let _ = encode(&answer).and_then(|bytes| store.replace(&answer_path(run), &bytes));
+    outcome
 }
 
 /// The operation with this ID, if it is about another computer.
@@ -128,11 +139,14 @@ pub fn operate(
         connection.more_time();
         let report = talk.client.operate(&approval, &mut progress);
         let report = report.and_then(|report| ended(operation, report));
-        match &report {
-            Ok(report) => heard(talk.store, &sent, report.outcome),
-            Err(e) if e.code == ErrorCode::OutcomeUnknown => {}
+        let outcome = match &report {
+            Ok(report) => Some(report.outcome),
+            Err(e) if e.code == ErrorCode::OutcomeUnknown => None,
             // After any other error it did not begin, and nobody has that approval any more.
-            Err(_) => heard(talk.store, &sent, Outcome::NotStarted),
+            Err(_) => Some(Outcome::NotStarted),
+        };
+        if let Some(outcome) = outcome {
+            heard(talk.store, &sent, outcome);
         }
         report.map(Answered::Report)
     })
@@ -182,32 +196,49 @@ pub fn settle_operation(
     sent: &SentOperation,
     limit: Duration,
 ) -> Result<OperationReport, Error> {
-    about(store, sent, limit, |talk| {
-        let run = &sent.operation.run;
-        let report = talk.client.settle_operation(run).map_err(|e| {
-            if e.code != ErrorCode::UnknownRun {
-                return e;
+    let answered = about(store, sent, limit, |talk| {
+        match talk.client.settle_operation(&sent.operation.run) {
+            Ok(report) => {
+                let report = ended(&sent.operation, report)?;
+                heard(store, sent, report.outcome);
+                Ok(Ok(report))
             }
-            let target = &sent.target.id;
-            // Without this nobody may say that it did not begin.
-            if !talk.client.tells_what_began() {
-                let message = format!(
-                    "{e}. The Fleet on {target} is too old to tell whether it began. Update it, \
-                     and give this command again"
-                );
-                return Error::new(ErrorCode::UnknownRun, message);
+            // Unlike other errors of a conversation, this tells something about before.
+            Err(e) if e.code == ErrorCode::UnknownRun => {
+                Ok(Err(gone(store, sent, &e, talk.client.tells_what_began())))
             }
-            heard(store, sent, Outcome::NotStarted);
-            let message = format!(
-                "{target} knows no operation {run} any more, so it cannot begin any more. It did \
-                 not begin before either, unless somebody moved its files away there"
-            );
-            Error::new(ErrorCode::UnknownRun, message)
-        })?;
-        let report = ended(&sent.operation, report)?;
-        heard(store, sent, report.outcome);
-        Ok(report)
-    })
+            Err(e) => Err(e),
+        }
+    });
+    answered?
+}
+
+/// The worker knows nothing about it.
+fn gone(store: &Store, sent: &SentOperation, e: &Error, tells_what_began: bool) -> Error {
+    let run = &sent.operation.run;
+    let target = &sent.target.id;
+    // Without this nobody may say that it did not begin.
+    if !tells_what_began {
+        let message = format!(
+            "{e}. The Fleet on {target} is too old to tell whether it began. Update it, and give \
+             this command again"
+        );
+        return Error::new(ErrorCode::UnknownRun, message);
+    }
+    if heard(store, sent, Outcome::NotStarted) == Outcome::Unknown {
+        let message = format!(
+            "operation {run} began on {target}, and nothing of it is left there. Look there \
+             yourself what became of it. It stays in the list of 'fleet operations' until you \
+             move {} away",
+            store.at(&path(run))
+        );
+        return Error::new(ErrorCode::OutcomeUnknown, message);
+    }
+    let message = format!(
+        "{target} knows no operation {run} any more, so it cannot begin any more. It did not \
+         begin before either, unless somebody moved its files away there"
+    );
+    Error::new(ErrorCode::UnknownRun, message)
 }
 
 fn about<T>(
@@ -229,4 +260,51 @@ fn about<T>(
         talk.connection.more_time();
         work(talk)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{ContainerTask, InstanceId, OperationBody, Route, Task};
+
+    /// Somebody can ask how it ended while the first command still waits for its answer.
+    #[test]
+    fn what_is_known_is_not_forgotten_for_a_later_answer_that_knows_less() {
+        let folder = tempfile::tempdir().unwrap();
+        let store = Store::open(&folder.path().join("fleet")).unwrap();
+        let step = Task::StopContainer(ContainerTask {
+            endpoint: "unix:///run/docker.sock".into(),
+            engine: "engine".into(),
+            id: "ab".repeat(32),
+            name: "web".into(),
+            image: "example/web:1".into(),
+            is_removed: false,
+            restart: "no".into(),
+            patience_s: 10,
+        });
+        let run = RunId::from_random([1; 16]);
+        let sent = SentOperation {
+            route: Route {
+                host: "laptop".into(),
+                fleet: "/usr/local/bin/fleet".into(),
+                ssh_config: None,
+            },
+            target: Target {
+                id: "laptop".parse().unwrap(),
+                instance: InstanceId::from_random([2; 16]),
+            },
+            operation: Operation::new(run.clone(), OperationBody::new(1, vec![step])).unwrap(),
+        };
+        let known = || answer(&store, &run).unwrap().unwrap().outcome;
+        for (outcome, expected) in [
+            (Outcome::Unknown, Outcome::Unknown),
+            (Outcome::NotStarted, Outcome::Unknown),
+            (Outcome::NotDone, Outcome::NotDone),
+            (Outcome::Unknown, Outcome::NotDone),
+            (Outcome::Done, Outcome::Done),
+        ] {
+            assert_eq!(heard(&store, &sent, outcome), expected);
+            assert_eq!(known(), Some(expected));
+        }
+    }
 }

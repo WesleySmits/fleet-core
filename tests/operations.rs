@@ -502,6 +502,50 @@ fn only_what_began_and_has_no_known_end_is_listed() {
     );
 }
 
+/// Without its ID nobody can ask about one.
+#[test]
+fn steps_make_room_for_every_id() {
+    let (_scratch, _root, store) = empty_store();
+    let large = |n: usize| {
+        let step = |at| container(&format!("{}-{n}-{at}", "x".repeat(3000)));
+        let run = RunId::from_random([n as u8; 16]);
+        Operation::new(run, OperationBody::new(NOW, (0..100).map(step).collect())).unwrap()
+    };
+    for operation in (1..=5).map(large) {
+        let run = &operation.run;
+        let mut course = Course::new(&operation, &Approval::confirmed(&operation, NOW), NOW);
+        course.steps[0].state = StepState::Started;
+        for (path, bytes) in [
+            (format!("operations/plans/{run}.json"), encode(&operation)),
+            (format!("operations/courses/{run}.json"), encode(&course)),
+        ] {
+            store.create(&path, &bytes.unwrap()).unwrap();
+        }
+    }
+    let all = operations(&store, NOW).unwrap();
+    assert_eq!((all.operations.len(), all.omitted), (5, 0));
+    let shown = |open: &Open| open.steps.len() + open.omitted_steps as usize == 100;
+    assert!(all.operations.iter().all(shown));
+    assert!(all.operations[0].omitted_steps == 0 && all.operations[4].steps.is_empty());
+    encode(&all).unwrap();
+}
+
+/// It was approved in time, and the next plan is made before it is written down that it began.
+#[test]
+fn a_plan_that_is_about_to_begin_stays() {
+    let (_scratch, root, store) = empty_store();
+    let files = Files::new(&root);
+    let old = planned(&store, &files, &["old"]);
+    let later = NOW + 2 * OPERATION_MS + 1;
+    let next = || propose(&store, &files, &wish(&["old"]), &|| later, &mut |_| Ok(()));
+    let begins = store.try_lock("operations").unwrap();
+    next().unwrap();
+    assert!(report(&store, &old.run).is_ok());
+    drop(begins);
+    next().unwrap();
+    assert_eq!(code(report(&store, &old.run)), ErrorCode::UnknownRun);
+}
+
 #[test]
 fn old_plans_that_nobody_carried_out_do_not_pile_up() {
     let (_scratch, root, store) = empty_store();
