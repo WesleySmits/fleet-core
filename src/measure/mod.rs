@@ -17,7 +17,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::crash;
 use crate::error::{Error, ErrorCode};
-use crate::model::{Attempt, BasisPoints, Millis, Usage};
+use crate::model::{Attempt, BasisPoints, Millis, Sleep, Usage};
 
 /// The time now. A clock before 1970 counts as 1970.
 pub fn clock() -> Millis {
@@ -35,6 +35,15 @@ pub fn this_computer(home: Option<&Path>) -> Attempt {
         memory: system::memory(),
         at_ms: clock(),
     }
+}
+
+/// How long this computer slept in all since it started. The clock that people set has no part
+/// in it.
+pub fn sleep() -> Result<Sleep, Error> {
+    Ok(Sleep {
+        boot: about::boot()?,
+        slept_ms: system::slept()?.as_millis() as Millis,
+    })
 }
 
 fn cpu() -> Result<BasisPoints, Error> {
@@ -78,6 +87,14 @@ fn failed(message: impl AsRef<str>) -> Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sleep_is_counted_from_the_start_of_the_computer() {
+        let (first, second) = (sleep().unwrap(), sleep().unwrap());
+        assert_eq!(first.boot, second.boot);
+        // The tests keep it awake.
+        assert!(second.slept_ms.abs_diff(first.slept_ms) < 1000);
+    }
 
     #[test]
     fn a_disk_needs_an_absolute_home() {

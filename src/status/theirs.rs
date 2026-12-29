@@ -5,11 +5,13 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-use super::{both, is_damage, load, lock, usable};
-use crate::contract::{self, Message};
+use super::{all_of, is_damage, load, lock, usable};
+use crate::contract::{self, Message, Version};
 use crate::error::{Error, ErrorCode};
 use crate::look::Here;
-use crate::model::{Averages, DayHistory, Millis, Nonce, PairingId, Series, TargetId};
+use crate::model::{
+    Averages, DayHistory, Failed, Gaps, Millis, Nonce, PairingId, Series, Slept, TargetId,
+};
 use crate::plan::random;
 use crate::store::Store;
 
@@ -27,6 +29,8 @@ pub struct OwnHistory {
     pub now_ms: Millis,
     pub(super) day: DayHistory,
     pub(super) averages: Averages,
+    #[serde(default)]
+    pub(super) gaps: Gaps,
 }
 
 /// What this computer measured itself in the last day. Only reads.
@@ -35,14 +39,15 @@ pub(crate) fn own(here: &Here<'_>) -> Result<OwnHistory, Error> {
 }
 
 fn own_of(root: &Path, clock: impl FnOnce() -> Millis) -> Result<OwnHistory, Error> {
-    let (averages, day) = match Store::open_existing(root)? {
-        Some(store) => both(&store, None)?,
-        None => (None, DayHistory::empty(0)),
+    let (averages, day, gaps) = match Store::open_existing(root)? {
+        Some(store) => all_of(&store, None)?,
+        None => (None, DayHistory::empty(0), Gaps::default()),
     };
     let now_ms = clock();
     let averages = averages.unwrap_or_else(|| Averages::empty(now_ms));
     Ok(OwnHistory {
         now_ms,
+        gaps: gaps.of(&day).for_another(now_ms),
         day: day.moved_to(now_ms),
         averages: averages.of_the_day(now_ms),
     })
@@ -52,9 +57,17 @@ impl OwnHistory {
     /// As [`Averages::shown`], at this moment on the clock here. The clock there can have
     /// been ahead when it answered, and that takes nothing out of an average.
     pub(super) fn shown(&self, now: Millis) -> (Option<Millis>, Series, Series) {
+        self.averages.shown_until(&self.day, now, self.until(now))
+    }
+
+    /// As [`Gaps::shown`], in the same way.
+    pub(super) fn gaps_shown(&self, now: Millis) -> (Vec<Failed>, Vec<Slept>) {
+        self.gaps.clone().of(&self.day).shown(now, self.until(now))
+    }
+
+    fn until(&self, now: Millis) -> Millis {
         let is_ahead = self.now_ms <= now.saturating_add(CLOCKS_APART_MS);
-        let until = if is_ahead { self.now_ms.max(now) } else { now };
-        self.averages.shown_until(&self.day, now, until)
+        if is_ahead { self.now_ms.max(now) } else { now }
     }
 }
 
@@ -85,6 +98,8 @@ pub(crate) struct Theirs {
 
 impl Message for Theirs {
     const SCHEMA: &'static str = "fleet.their-history";
+    /// 1.1 added `gaps`.
+    const VERSION: Version = Version { major: 1, minor: 1 };
 }
 
 /// How often another computer is asked for what it measured itself. It answers with the
@@ -239,13 +254,15 @@ pub struct FromThere {
     pub since_ms: Option<Millis>,
     /// Why there is nothing newer, or nothing at all.
     pub error: Option<Error>,
+    /// Why its own attempts gave no value in the last day, from old to new.
+    pub failures: Vec<Failed>,
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{Attempt, BasisPoints, Usage};
-    use crate::status::{StatusHistory, detailed, refresh};
+    use crate::model::{Attempt, BasisPoints, Sleep, Usage};
+    use crate::status::{StatusHistory, detailed, gaps_file, refresh};
 
     const MINUTE: Millis = 60 * 1000;
     const HOUR: Millis = 60 * MINUTE;
@@ -382,6 +399,48 @@ mod tests {
     }
 
     #[test]
+    fn why_it_has_gaps_itself_comes_along() {
+        let both = Both::new();
+        both.measure_there(attempt(NOW - 2 * HOUR, None));
+        both.measure_there(attempt(NOW - HOUR, Some(3000)));
+        // As if it slept since. The tests keep the computer awake.
+        let there = Store::open(&both.there).unwrap();
+        let mut gaps: Gaps = load(&there, &gaps_file(None)).unwrap().unwrap();
+        for (at, slept) in [(NOW - HOUR + 1, 1), (NOW - MINUTE, 50)] {
+            let sleep = Sleep {
+                boot: "invented".into(),
+                slept_ms: slept * MINUTE,
+            };
+            gaps.record(&attempt(at, Some(1)), Some(sleep), at);
+        }
+        let bytes = contract::encode(&gaps).unwrap();
+        there.replace(&gaps_file(None), &bytes).unwrap();
+        both.measure_here(attempt(NOW - 3 * HOUR, None));
+        both.keep(Ok(both.told(NOW)), NOW);
+
+        let shown = both.shown(NOW);
+        let from = |failures: &[Failed]| failures.iter().map(|one| one.last_ms).collect::<Vec<_>>();
+        assert_eq!(from(&shown.failures), [NOW - 3 * HOUR]);
+        let slept = Slept {
+            from_ms: NOW - HOUR + 1,
+            until_ms: NOW - MINUTE,
+            slept_ms: 49 * MINUTE,
+        };
+        assert_eq!(shown.slept, [slept]);
+        assert_eq!(from(&shown.from_there.unwrap().failures), [NOW - 2 * HOUR]);
+        // Which start of the computer it was is nobody else's business.
+        let told = serde_json::to_string(&both.told(NOW)).unwrap();
+        assert!(!told.contains("invented"), "{told}");
+
+        // One from before it kept reasons.
+        let mut old = serde_json::to_value(both.told(NOW)).unwrap();
+        old.as_object_mut().unwrap().remove("gaps");
+        let old: OwnHistory = serde_json::from_value(old).unwrap();
+        both.keep(Ok(old), NOW);
+        assert_eq!(both.shown(NOW).from_there.unwrap().failures, []);
+    }
+
+    #[test]
     fn nothing_counts_twice_however_often_it_tells() {
         let both = Both::new();
         both.measure_here(attempt(NOW - 1000, Some(1000)));
@@ -446,6 +505,7 @@ mod tests {
         both.measure_there(attempt(NOW - 72 * HOUR, Some(9000)));
         let told = both.told(NOW);
         let nothing = OwnHistory {
+            gaps: Gaps::default(),
             now_ms: NOW,
             day: DayHistory::empty(NOW),
             averages: Averages::empty(NOW),

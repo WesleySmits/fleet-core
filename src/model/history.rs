@@ -133,6 +133,11 @@ impl DayHistory {
         [&self.cpu, &self.memory, &self.disk]
     }
 
+    /// Whether an attempt failed in the step of this moment.
+    pub(super) fn has_failed(&self, at: Millis) -> bool {
+        self.step(at).is_some_and(|step| self.failed[step])
+    }
+
     /// The step that this moment is in.
     fn step(&self, at: Millis) -> Option<usize> {
         let step = usize::try_from(at.checked_sub(self.start_ms)? / STEP_MS).ok()?;

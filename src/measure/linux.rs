@@ -14,6 +14,19 @@ pub fn memory() -> Result<Usage, Error> {
     parse_meminfo(&read("/proc/meminfo")?)
 }
 
+/// One clock goes on during sleep and the other does not. Both begin when the computer starts,
+/// and nobody can set them.
+#[cfg(target_os = "linux")]
+pub fn slept() -> Result<std::time::Duration, Error> {
+    use rustix::time::{ClockId, clock_gettime};
+    let read = |clock| {
+        std::time::Duration::try_from(clock_gettime(clock))
+            .map_err(|_| failed("Linux does not say how long this computer slept"))
+    };
+    let awake = read(ClockId::Monotonic)?;
+    Ok(read(ClockId::Boottime)?.saturating_sub(awake))
+}
+
 #[cfg(target_os = "linux")]
 fn read(path: &str) -> Result<String, Error> {
     std::fs::read_to_string(path).map_err(|e| failed(format!("{path}: {e}")))

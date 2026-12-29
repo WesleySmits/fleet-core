@@ -7,6 +7,7 @@ mod desired;
 mod devtool;
 mod digest;
 mod folder;
+mod gaps;
 mod grant;
 mod history;
 mod id;
@@ -43,6 +44,7 @@ pub use devtool::{
 };
 pub use digest::Digest;
 pub use folder::FolderTask;
+pub use gaps::{Failed, Gaps, Sleep, Slept};
 pub use grant::{
     Action, Grant, MAX_CLOCK_SKEW_MS, MAX_GRANT_MS, Request, Resource, ResourceKind, authorize,
 };

@@ -3,12 +3,12 @@ use std::path::Path;
 
 use fleet::error::Error;
 use fleet::measure::clock;
-use fleet::model::{Averages, DayHistory, Millis, Series, TargetId, Track};
+use fleet::model::{Averages, DayHistory, Failed, Millis, Series, Slept, TargetId, Track};
 use fleet::status::{self, FromThere, StatusHistory};
 use fleet::store::Store;
 
 use super::Reply;
-use super::status::{ago, percentage};
+use super::status::{ago, percentage, span};
 
 /// `fleet status --history`, which only reads what is stored. `other` is `None` for
 /// this computer, whatever its `name` is.
@@ -31,6 +31,13 @@ pub fn reply(
     if let (Some(name), Some(there)) = (name, &known.from_there) {
         text += &from_there(name, there, known.now_ms);
     }
+    text += &failed("Failed measurements", &known.failures, known.now_ms);
+    if let (Some(name), Some(there)) = (name, &known.from_there) {
+        let title = format!("Failed measurements by {name} itself");
+        text += &failed(&title, &there.failures, known.now_ms);
+    }
+    let name = name.map_or("This computer", |name| name.as_str());
+    text += &slept(name, &known.slept, known.now_ms);
     Reply::new(&known, text)
 }
 
@@ -50,6 +57,51 @@ fn from_there(name: &TargetId, there: &FromThere, now: Millis) -> String {
         let _ = writeln!(text, "What else {name} measured itself is unknown: {error}");
     }
     text
+}
+
+/// One line for each reason in the last day, however often it was in the way.
+fn failed(title: &str, failures: &[Failed], now: Millis) -> String {
+    let what = |one: &Failed| [one.cpu, one.memory, one.disk];
+    let mut told: Vec<Failed> = Vec::new();
+    for one in failures {
+        let is_same =
+            |known: &&mut Failed| known.error.code == one.error.code && what(known) == what(one);
+        match told.iter_mut().find(is_same) {
+            // They come from old to new.
+            Some(known) => {
+                known.first_ms = known.first_ms.min(one.first_ms);
+                (known.last_ms, known.error) = (one.last_ms, one.error.clone());
+            }
+            None => told.push(one.clone()),
+        }
+    }
+    let mut text = String::new();
+    for one in &told {
+        let names = ["CPU", "memory", "disk"].into_iter().zip(what(one));
+        let names: Vec<_> = names.filter_map(|(name, is)| is.then_some(name)).collect();
+        let when = match (
+            ago(now.checked_sub(one.first_ms)),
+            ago(now.checked_sub(one.last_ms)),
+        ) {
+            (first, last) if first == last => last,
+            (first, last) => format!("first {first}, last {last}"),
+        };
+        let _ = writeln!(text, "  {}, {when}: {}", names.join(", "), one.error);
+    }
+    match text.is_empty() {
+        true => text,
+        false => format!("{title}\n{text}"),
+    }
+}
+
+fn slept(name: &str, slept: &[Slept], now: Millis) -> String {
+    let (Some(first), Some(last)) = (slept.first(), slept.last()) else {
+        return String::new();
+    };
+    let all = span(slept.iter().map(|one| one.slept_ms).sum());
+    let from = ago(now.checked_sub(first.from_ms));
+    let until = ago(now.checked_sub(last.until_ms));
+    format!("{name} slept {all} in all between {from} and {until}.\n")
 }
 
 fn block(title: &str, series: &Series, now: Millis) -> String {
@@ -82,6 +134,42 @@ fn line(track: &Track, now: Millis) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const HOUR: Millis = 60 * 60 * 1000;
+
+    #[test]
+    fn a_reason_is_told_once_and_sleep_in_all() {
+        let failure = |ago: Millis, code, cpu| Failed {
+            first_ms: 10 * HOUR - ago,
+            last_ms: 10 * HOUR - ago,
+            cpu,
+            memory: true,
+            disk: false,
+            error: Error::new(code, format!("since {ago}")),
+        };
+        let failures = [
+            failure(2 * HOUR, ErrorCode::Internal, true),
+            failure(HOUR, ErrorCode::Internal, false),
+            failure(0, ErrorCode::Internal, true),
+        ];
+        let text = failed("Failed", &failures, 10 * HOUR);
+        let says = "Failed\n  CPU, memory, first 2 h ago, last 0 s ago: since 0\n  \
+                    memory, 1 h ago: since 3600000\n";
+        assert_eq!(text, says);
+        assert_eq!(failed("Failed", &[], 0), "");
+
+        let sleep = |from, until| Slept {
+            from_ms: from * HOUR,
+            until_ms: until * HOUR,
+            slept_ms: HOUR,
+        };
+        let text = slept("laptop", &[sleep(1, 3), sleep(5, 6)], 10 * HOUR);
+        assert_eq!(
+            text,
+            "laptop slept 2 h in all between 9 h ago and 4 h ago.\n"
+        );
+        assert_eq!(slept("laptop", &[], 0), "");
+    }
     use fleet::error::ErrorCode;
 
     fn told(read_ms: Option<Millis>, since_ms: Option<Millis>, error: Option<Error>) -> String {
@@ -89,6 +177,7 @@ mod tests {
             read_ms,
             since_ms,
             error,
+            failures: Vec::new(),
         };
         from_there(&"laptop".parse().unwrap(), &there, 200_000)
     }

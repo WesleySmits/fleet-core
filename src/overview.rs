@@ -352,12 +352,12 @@ fn ask(
 }
 
 /// What storing takes if all give up at the same moment. Each waits for the disk
-/// several times, for its values, its history and its averages. On a Mac that is about
-/// 16 ms for each computer, although they wait at the same time. A few fit in what is left
+/// several times, for its values, its history, its averages and why it gave none. On a Mac that
+/// is about 21 ms for each computer, although they wait at the same time. A few fit in what is left
 /// anyway. What a computer measured itself is not among them, because one that is silent
 /// from the start did not tell it.
 fn time_to_store(computers: usize) -> Duration {
-    Duration::from_millis(150) * (computers / 7) as u32
+    Duration::from_millis(200) * (computers / 8) as u32
 }
 
 /// Each conversation has some open files, and a Mac allows a program only 256

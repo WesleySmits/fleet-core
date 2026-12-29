@@ -23,6 +23,8 @@ use support::{code, empty_store, job, process};
 
 const FILE: &str = "history/this-computer.json";
 const AVERAGES: &str = "averages/this-computer.json";
+#[cfg(feature = "crash-test")]
+const GAPS: &str = "gaps/this-computer.json";
 const STEP: Millis = 15 * 60 * 1000;
 const NOW: Millis = 2_000_000 * STEP + 1000;
 
@@ -341,6 +343,78 @@ fn damaged_averages_start_again_and_newer_ones_are_left_alone() {
             .contains("history of the last day was damaged")
     );
     assert_eq!(average(&detailed(&store)), Some((10, 1)));
+}
+
+#[test]
+fn why_a_value_is_missing_stays_known_after_the_next_success() {
+    let (_scratch, root, store) = empty_store();
+    let (now, other) = (clock(), id(1));
+    let silent = Error::new(ErrorCode::NotReachable, "it is off");
+    for (ago, error) in [(3 * STEP, Some(&silent)), (2, Some(&silent)), (1, None)] {
+        let mut attempt = works(now - ago, 1000);
+        if let Some(error) = error {
+            (attempt.cpu, attempt.disk) = (Err(error.clone()), Err(error.clone()));
+        }
+        status::refresh(&store, Some(&other), || attempt, || now).unwrap();
+    }
+    let known = status::stored(&store, Some(&other), || now).unwrap();
+    assert!(!known.has_failure());
+    let all = status::detailed(&store, Some(&other), || now).unwrap();
+    let times: Vec<_> = all.failures.iter().map(|one| now - one.first_ms).collect();
+    assert_eq!(times, [3 * STEP, 2]);
+    let last = all.failures.last().unwrap();
+    assert_eq!((last.cpu, last.memory, last.disk), (true, false, true));
+    assert_eq!(last.error, silent);
+    // This computer has none, and does not get those of another one.
+    refresh(&store, works(NOW, 1));
+    assert_eq!(detailed(&store).failures, []);
+
+    status::refresh(&store, None, || broken(now - 3 * STEP), || now).unwrap();
+    status::refresh(&store, None, || broken(now), || now).unwrap();
+    let shown = text(&fleet(&root, &["--history"]));
+    let says = "Failed measurements\n  CPU, memory, disk, first 45 min ago, last 0 s ago: the sensor \
+                is broken\n";
+    assert!(shown.contains(says), "{shown}");
+}
+
+#[test]
+fn a_damaged_file_with_reasons_starts_again_at_any_attempt() {
+    let (_scratch, root, store) = empty_store();
+    let other = id(1);
+    let file = "gaps/targets/t01.json";
+    let refresh = |attempt: Attempt| {
+        let now = attempt.at_ms;
+        status::refresh(&store, Some(&other), || attempt, || now).unwrap()
+    };
+    // Nothing is missing, so nothing has to be stored.
+    refresh(works(NOW, 1));
+    assert!(!root.join(file).exists());
+    refresh(broken(NOW + 1));
+    let good = fs::read_to_string(root.join(file)).unwrap();
+    assert_eq!(refresh(works(NOW + 2, 1)).history_error, None);
+    assert_eq!(fs::read_to_string(root.join(file)).unwrap(), good);
+
+    fs::write(root.join(file), "nonsense").unwrap();
+    let error = status::detailed(&store, Some(&other), || NOW + 2).unwrap_err();
+    assert_eq!(error.code, ErrorCode::InvalidMessage);
+    let error = refresh(works(NOW + 3, 1)).history_error.unwrap();
+    let says = "the file with what failed in the last day was damaged and starts again: ";
+    assert!(error.to_string().starts_with(says), "{error}");
+    assert_eq!(refresh(works(NOW + 4, 1)).history_error, None);
+    let shown = status::detailed(&store, Some(&other), || NOW + 4).unwrap();
+    assert_eq!(shown.failures, []);
+
+    let newer = good.replace(r#""major":1"#, r#""major":2"#);
+    fs::write(root.join(file), &newer).unwrap();
+    let error = refresh(broken(NOW + 5)).history_error.unwrap();
+    assert_eq!(error.code, ErrorCode::UnsupportedVersion);
+    assert_eq!(fs::read_to_string(root.join(file)).unwrap(), newer);
+
+    // An older version paired again under this name, and forgot only what it knows.
+    fs::write(root.join(file), &good).unwrap();
+    fs::remove_file(root.join("history/targets/t01.json")).unwrap();
+    let shown = status::detailed(&store, Some(&other), || NOW + 6).unwrap();
+    assert_eq!(shown.failures, []);
 }
 
 const UNKEPT: &str = "The history of the last day did not get this measurement: ";
@@ -726,9 +800,12 @@ fn storing_one_computer_does_not_wait_for_another() {
     }
 }
 
-/// The most that the two files of one computer can hold.
+/// The most that these files of one computer can hold. The reasons of one step rarely differ, so
+/// that is with one for each.
 const MOST: usize = 2600;
 const MOST_AVERAGES: usize = 20_000;
+#[cfg(feature = "crash-test")]
+const MOST_GAPS: usize = 20_000;
 
 #[test]
 fn the_files_have_a_fixed_most_size() {
@@ -762,10 +839,10 @@ mod crash_test {
         let (old, new) = (vec![1], vec![1, 2]);
         support::interrupt_at_every_point(
             "once",
-            // Three files. Each one is flushed itself, and so are its folder and the
+            // Four files. Each one is flushed itself, and so are its folder and the
             // one above it.
-            15,
-            9,
+            20,
+            12,
             0,
             |store| {
                 refresh(store, works(NOW - STEP, 1));
@@ -840,6 +917,8 @@ mod crash_test {
         let averages = fs::metadata(root.join(AVERAGES)).unwrap().len();
         assert!(averages <= MOST_AVERAGES as u64, "{averages}");
         let files = |folder: &str| fs::read_dir(root.join(folder)).unwrap().count();
-        assert_eq!(["history", "status", "averages"].map(files), [1; 3]);
+        let gaps = fs::metadata(root.join(GAPS)).unwrap().len();
+        assert!(gaps <= MOST_GAPS as u64, "{gaps}");
+        assert_eq!(["history", "status", "averages", "gaps"].map(files), [1; 4]);
     }
 }

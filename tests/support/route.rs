@@ -305,6 +305,7 @@ impl Two {
             "/fleet/status",
             "/fleet/history",
             "/fleet/averages",
+            "/fleet/gaps",
             ".lock-status",
         ];
         let status = |line: &String| names.iter().any(|name| line.contains(name));
