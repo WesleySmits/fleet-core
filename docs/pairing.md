@@ -205,7 +205,7 @@ Only you can read these files (mode 0600). Fleet changes nothing in `~/.ssh`, op
   - `NoHostAuthenticationForProxyCommand yes`, which the `ssh` of macOS has, skips the check of the host key behind a `ProxyCommand`.
   - A jump host (`ProxyJump`) gets a second `ssh`, and only your configuration decides how that one checks keys. With `StrictHostKeyChecking accept-new` or `no` it accepts an unknown jump host. If it wants to ask you something, the answer is no.
 - **The name of the controller is only a label.** It is the name that this computer has as a target, or else its host name. The target shows it to people.
-- **A lost connection leaves the outcome of `accept` open.** Fleet says `outcome-unknown` and stores nothing on the controller. Run `fleet add` or make a new offer. That replaces whatever the target did.
+- **A lost connection leaves the outcome of `accept` open.** Fleet says `outcome-unknown` and stores nothing on the controller. A program must not repeat it by itself. Look at the target first, and then make a new offer or run `fleet add`. That replaces whatever the target did.
 - **Fleet leaves no process behind when it ends by itself**, also after an error or its time limit. This does not hold for everything:
   - If Fleet is killed from outside, `ssh` sees the end of its input, and then the worker ends too. With a target that is silent, `ssh` gives up after about a minute.
   - A `ProxyCommand` of yours that goes on after its connection was closed is not stopped.
@@ -244,7 +244,7 @@ By hand:
 
 It ends with the exit code of the table if it did not ask at all, because this computer has no pairing with that target or the configuration changed since. If you paired again while it was asking, it stores nothing and ends with `busy`, exit code 5. Ask again.
 
-If `accept` finds that the target is not what the configuration says, or cannot store the pairing here, for example because something is in the way of the folder `status` or `history`, the target has already used up its offer. It then has a pairing that no controller can use. A new offer replaces it, and `fleet pair revoke` there removes it.
+If `accept` finds that the target is not what the configuration says, or cannot store the pairing here, for example because something is in the way of the folder `status` or `history`, the target has already used up its offer. It then has a pairing that no controller can use. A new offer replaces it, and `fleet pair revoke` there removes it. After `not-durable` it is different: this computer can have the pairing too, and a loss of power can take it away.
 
 ## The conversation
 

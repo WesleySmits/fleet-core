@@ -172,7 +172,9 @@ fn added(out: &Output) -> Added {
 }
 
 fn failed(out: &Output) -> Error {
-    let Failure { error, .. } = decode(&out.stdout).unwrap_or_else(|e| panic!("{e}: {out:?}"));
+    let failure: Failure = decode(&out.stdout).unwrap_or_else(|e| panic!("{e}: {out:?}"));
+    is_honest(&failure);
+    let error = failure.error;
     let exit = i32::from(error.code.exit_code());
     assert_eq!(out.status.code(), Some(exit), "{out:?}");
     error
@@ -980,10 +982,10 @@ mod crash_test {
     /// More than there are steps on any side.
     const MOST: usize = 30;
 
-    /// A second try would find the new target and place skills there, and a loss of power can
-    /// still bring back the old file.
+    /// A second try would find the new pairing or the new target and place skills there, and a
+    /// loss of power can still take that away here.
     #[test]
-    fn a_configuration_that_may_not_last_is_not_for_a_second_try() {
+    fn what_may_not_last_is_not_for_a_second_try() {
         fleet::crash::NO_FLUSH.store(true, Ordering::Relaxed);
         let written = Mutex::new(Vec::new());
         let fail = |at: usize| {
@@ -1007,18 +1009,26 @@ mod crash_test {
                 return true;
             };
             let can_repeat = action.unwrap().can_repeat;
-            let is_told = error.to_string().contains("run the same command again");
+            let text = error.to_string();
+            let mut told = ["run the same command again", "'fleet add"].iter();
+            let is_told = told.any(|told| text.contains(told));
             assert!(can_repeat || !is_told, "{at}: {error}");
-            if case.config() != config {
-                written.lock().unwrap().push((error.code, can_repeat));
+            let is_configured = case.config() != config;
+            if is_configured || case.two.paired().is_some() && error.code == ErrorCode::NotDurable {
+                let is_lost = text.contains("may not survive a loss of power");
+                assert!(is_lost && !text.contains("could not be stored"), "{error}");
+                let found = (is_configured, error.code, can_repeat);
+                written.lock().unwrap().push(found);
             }
             true
         };
         let most = 200;
         let count = terminal::until_done(most, fail);
         assert!(count < most, "{count}");
-        let written = written.into_inner().unwrap();
-        assert_eq!(written, [(ErrorCode::NotDurable, false)]);
+        let mut written = written.into_inner().unwrap();
+        written.sort_unstable_by_key(|(is_configured, ..)| *is_configured);
+        let lost = |is_configured| (is_configured, ErrorCode::NotDurable, false);
+        assert_eq!(written, [lost(false), lost(true)]);
     }
 
     #[test]
