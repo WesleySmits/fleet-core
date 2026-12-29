@@ -27,7 +27,7 @@ An agent can [pass on your yes](operations.md#pass-on-a-yes) with `--yes CODE`. 
 | `--ssh-config FILE` | A route with its own SSH configuration. It comes in the configuration as `ssh_config` |
 | `--config PATH` | [Another configuration](configuration.md#which-file-is-used) |
 
-**Run it again whenever you like.** If it stopped halfway, it does what is left. If everything is right, it asks nothing and only syncs. If something is new, such as another tool there, general instructions that this computer has now, or a kind of change that this version of Fleet added, it asks once more. The list then has everything that is placed there, as the first time, and of the configuration and the rights only what is new. So this is also how you allow more to a computer that you paired by hand.
+**Run it again whenever you like**, except [after two errors](#when-it-does-not-work). If it stopped halfway, it does what is left. If everything is right, it asks nothing and only syncs. If something is new, such as another tool there, general instructions that this computer has now, or a kind of change that this version of Fleet added, it asks once more. The list then has everything that is placed there, as the first time, and of the configuration and the rights only what is new. So this is also how you allow more to a computer that you paired by hand.
 
 What it needs:
 
@@ -244,7 +244,7 @@ By hand:
 
 It ends with the exit code of the table if it did not ask at all, because this computer has no pairing with that target or the configuration changed since. If you paired again while it was asking, it stores nothing and ends with `busy`, exit code 5. Ask again.
 
-If `accept` finds that the target is not what the configuration says, or cannot store the pairing here, for example because something is in the way of the folder `status` or `history`, the target has already used up its offer. It then has a pairing that no controller can use. A new offer replaces it, and `fleet pair revoke` there removes it. After `not-durable` it is different: this computer can have the pairing too, and a loss of power can take it away.
+If `accept` finds that the target is not what the configuration says, or cannot store the pairing here, for example because something is in the way of the folder `status` or `history`, the target has already used up its offer. It then has a pairing that no controller can use. A new offer replaces it, and `fleet pair revoke` there removes it. After `not-durable` it is not certain whether this computer has the pairing too, and a loss of power can still take it away.
 
 ## The conversation
 

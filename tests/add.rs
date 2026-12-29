@@ -987,9 +987,12 @@ mod crash_test {
     #[test]
     fn what_may_not_last_is_not_for_a_second_try() {
         fleet::crash::NO_FLUSH.store(true, Ordering::Relaxed);
-        let written = Mutex::new(Vec::new());
+        let lost = Mutex::new(Vec::new());
         let fail = |at: usize| {
             let case = Case::new();
+            // From an earlier pairing. It goes away before the new one is written here.
+            let known = case.two.desk.store();
+            known.replace("status/targets/laptop.json", b"{}").unwrap();
             let config = case.config();
             let yes = code_in(&case.add(&[]));
             let mut command = case.command_for("laptop", &["--json", "--yes", &yes]);
@@ -1013,22 +1016,26 @@ mod crash_test {
             let mut told = ["run the same command again", "'fleet add"].iter();
             let is_told = told.any(|told| text.contains(told));
             assert!(can_repeat || !is_told, "{at}: {error}");
-            let is_configured = case.config() != config;
-            if is_configured || case.two.paired().is_some() && error.code == ErrorCode::NotDurable {
-                let is_lost = text.contains("may not survive a loss of power");
-                assert!(is_lost && !text.contains("could not be stored"), "{error}");
-                let found = (is_configured, error.code, can_repeat);
-                written.lock().unwrap().push(found);
+            let is_there = (case.two.paired().is_some(), case.config() != config);
+            if error.code == ErrorCode::NotDurable {
+                assert!(!can_repeat, "{error}");
+                let state = match is_there {
+                    (true, true) => "laptop is in the configuration.",
+                    _ => "Whether this one has it too, and keeps it, is not certain.",
+                };
+                assert!(text.contains(state), "{at}: {error}");
+                lost.lock().unwrap().push(is_there);
+            } else {
+                assert!(!is_there.1, "{at}: {error}");
             }
             true
         };
         let most = 200;
         let count = terminal::until_done(most, fail);
         assert!(count < most, "{count}");
-        let mut written = written.into_inner().unwrap();
-        written.sort_unstable_by_key(|(is_configured, ..)| *is_configured);
-        let lost = |is_configured| (is_configured, ErrorCode::NotDurable, false);
-        assert_eq!(written, [lost(false), lost(true)]);
+        let mut lost = lost.into_inner().unwrap();
+        lost.sort_unstable();
+        assert_eq!(lost, [(false, false), (true, false), (true, true)]);
     }
 
     #[test]

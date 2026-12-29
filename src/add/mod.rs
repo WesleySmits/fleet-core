@@ -750,11 +750,12 @@ impl Plan {
             // Once more, because from then on every sync places it.
             let saved = now().and_then(|()| draft.save());
             saved.map_err(|e| {
-                let configuration = match e.code {
-                    ErrorCode::NotDurable => "the configuration has it now",
-                    _ => "the configuration is not",
+                let state = match e.code {
+                    ErrorCode::NotDurable => {
+                        format!("The pairing with {id} is right, and {id} is in the configuration.")
+                    }
+                    _ => format!("The pairing with {id} is right, and the configuration is not."),
                 };
-                let state = format!("The pairing with {id} is right, and {configuration}.");
                 changing(stopped(e, &state))
             })?;
             steps.push(Step::Configured);

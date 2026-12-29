@@ -85,10 +85,11 @@ pub fn accept(
         .check(id, &desired.owner, target(desired, id)?);
     let one_sided = |e: Error, here: &str| {
         let next = match e.code {
-            // It can be here already. Then `fleet add` finds it and replaces nothing.
+            // It can be here already, and then `fleet add` finds it and replaces nothing. Or
+            // only what was known of that computer is gone, which comes first.
             ErrorCode::NotDurable => {
-                "That computer has the new pairing, and this one can still lose it. 'fleet pair \
-                 revoke' there ends it"
+                "That computer has the new pairing. Whether this one has it too, and keeps it, is \
+                 not certain. 'fleet pair revoke' there ends it"
                     .to_owned()
             }
             _ => format!(
