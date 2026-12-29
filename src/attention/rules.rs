@@ -390,7 +390,7 @@ impl Sorted {
             self.find(Severity::Information, age_ms, What::Unpushed(found));
         }
         let mut checkouts = projects.iter().flat_map(|project| &project.checkouts);
-        if checkouts.any(is_not_compared) {
+        if checkouts.any(|one| !one.is_gone() && is_not_compared(one)) {
             self.unknown(SourceName::Projects, Reason::NotCompared, age_ms, None);
         }
     }
@@ -453,7 +453,8 @@ fn failed_timers(source: &Source<TimerUnits>, scope: Scope, clock: Clock) -> Vec
     failed.collect()
 }
 
-/// The checkouts of these projects with this reason. `is_cut` says that the scan has
+/// The checkouts of these projects with this reason, without those that Fleet removed after
+/// the scan. `is_cut` says that the scan has
 /// more projects than it could tell.
 fn having(
     projects: &[&Project],
@@ -470,7 +471,7 @@ fn having(
     };
     for project in projects {
         let known = found.checkouts.len();
-        let has_it = |one: &&Checkout| one.attention.contains(&reason);
+        let has_it = |one: &&Checkout| !one.is_gone() && one.attention.contains(&reason);
         let checkouts = project.checkouts.iter().filter(has_it);
         found
             .checkouts
@@ -521,7 +522,8 @@ fn attended(project: &Project, one: &Checkout, clock: Clock) -> AttendedCheckout
 mod tests {
     use super::*;
     use crate::model::{
-        Listing, Observation, Preference, Problems, ProjectId, Usage, invented_checkout,
+        Listing, Observation, Preference, Problems, ProjectId, RunId, SinceScan, SinceState, Usage,
+        invented_checkout,
     };
     use crate::overview::Known;
     use crate::services::{Containers, Service, Timer, Timers};
@@ -1031,6 +1033,30 @@ mod tests {
             one.state.as_mut().unwrap().upstream = None;
         };
         assert_eq!(shop(empty, ProjectState::Active), [], "there is no commit");
+    }
+
+    #[test]
+    fn only_a_checkout_that_is_known_to_be_gone_asks_nothing_any_more() {
+        let judged = |state| {
+            let mut shop = project("shop", &[Attention::Conflicted, Attention::Unpushed]);
+            let one = &mut shop.checkouts[0];
+            one.state.as_mut().unwrap().upstream = None;
+            one.since_scan = Some(SinceScan {
+                state,
+                at_ms: THERE,
+                run: RunId::from_random([1; 16]),
+            });
+            with(|told| scanned(told, Some(whole(listing(vec![shop])))))
+        };
+        let gone = judged(SinceState::Gone);
+        assert!(
+            gone.findings.is_empty() && gone.unknown.is_empty(),
+            "{gone:?}"
+        );
+        for state in [SinceState::Changed, SinceState::Unknown] {
+            let one = judged(state);
+            assert_eq!((one.findings.len(), one.unknown.len()), (2, 1), "{state:?}");
+        }
     }
 
     #[test]

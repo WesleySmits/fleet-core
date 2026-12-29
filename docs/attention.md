@@ -91,6 +91,8 @@ Each computer has:
 
 `left_out` next to a list says how many did not fit in the document. What is least severe is cut first. `can_be_more_projects` and `can_be_more_checkouts` say that the scan itself did not fit, so nobody knows how many there are.
 
+A checkout that Fleet [removed after the scan](operations.md#lists-from-before-an-operation) is not in it.
+
 A checkout has the IDs `project` and `checkout` of [`fleet.projects`](projects.md#json), and the fields that say what is going on there. `not_seen` is `null` if the last scan found it. If not, the rest is from before, and its `age_ms` says when the project was last seen.
 
 | `reason` | Meaning |
