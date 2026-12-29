@@ -78,16 +78,16 @@ pub fn judge(told: Told, preferences: Result<ByProject, Error>, now: Millis) -> 
         }
         Err(e) => sorted.unanswered(SourceName::Services, e, told.is_refused),
     }
-    let wanted = preferences.unwrap_or_else(|e| {
-        sorted.unknown(SourceName::Preferences, Reason::Failed, None, Some((&e, 0)));
-        ByProject::new()
-    });
     match &told.projects.result {
         Ok(projects) => {
             let clock = Clock {
                 theirs: projects.now_ms,
                 since: now.checked_sub(told.projects.at_ms),
             };
+            let wanted = preferences.unwrap_or_else(|e| {
+                sorted.unknown(SourceName::Preferences, Reason::Failed, None, Some((&e, 0)));
+                ByProject::new()
+            });
             sorted.projects(projects, clock, &wanted);
         }
         Err(e) => sorted.unanswered(SourceName::Projects, e, told.is_refused),
@@ -989,6 +989,13 @@ mod tests {
         let one = all(Err(error(ErrorCode::InvalidMessage)));
         assert_eq!(checkouts(&one, 0).projects + checkouts(&one, 1).projects, 4);
         let failed = (SourceName::Preferences, Reason::Failed, None);
+        assert_eq!(unknown(&one), [failed]);
+
+        // Without projects there is nothing to prefer.
+        let mut told = fine();
+        told.projects.result = Err(error(ErrorCode::TimedOut));
+        let one = judge(told, Err(error(ErrorCode::InvalidMessage)), NOW);
+        let failed = (SourceName::Projects, Reason::Failed, None);
         assert_eq!(unknown(&one), [failed]);
     }
 

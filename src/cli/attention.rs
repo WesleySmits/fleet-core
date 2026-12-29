@@ -43,6 +43,9 @@ pub fn run(mut args: lexopt::Parser) -> Result<Reply, Error> {
         return place.find_with_config(|root, _, _, desired| reply(root, About::All(desired)));
     }
     if !place.has_target() {
+        if place.has_config() {
+            return Err(usage("--config is only for --target and --all"));
+        }
         return place.find(|root, _, _| reply(root, About::Here));
     }
     place.find_with_config(|root, spot, _, desired| match name(&spot, desired) {
@@ -282,9 +285,12 @@ fn not_known(one: &Attended) -> String {
     for it in &one.unknown {
         let _ = write!(text, "  {}: {}", title(one), missing(it, one));
         // The same error is often behind several of them, and once is enough.
-        if let Some(error) = it.error.as_ref().filter(|error| !told.contains(error)) {
-            told.push(error);
-            let _ = write!(text, ". {}{}", sentence(error), others(it.other_errors));
+        match &it.error {
+            Some(error) if !told.contains(&error) => {
+                told.push(error);
+                let _ = write!(text, ". {}{}", sentence(error), others(it.other_errors));
+            }
+            _ => text += &others(it.other_errors),
         }
         text.push('\n');
     }
@@ -366,6 +372,11 @@ Run 'fleet status --target laptop --refresh' to look now
   laptop: projects, because it did not answer
 ";
         assert_eq!(text(&seen), expected);
+
+        // Its error is above already, but that there are others is not.
+        seen.computers[1].unknown[1].other_errors = 1;
+        let line = "services, timers and Docker, because it did not answer (and 1 other problem)\n";
+        assert!(text(&seen).contains(line));
 
         for one in &mut seen.computers {
             one.findings.clear();

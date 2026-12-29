@@ -70,7 +70,7 @@ Others mean that the command itself failed, [as always](contracts.md#errors). A 
 
 ## In JSON
 
-`--json` prints a `fleet.attention` document. [An example](../tests/client/attention.json). `verdict` is `clear`, `found` or `unknown`, the same three as the exit codes. `computers` has this one first and then the others by name. `target` is `null` for this computer if nobody asked for it by name.
+`--json` prints a `fleet.attention` document. [An example](../tests/client/attention.json). `verdict` is `clear`, `found` or `unknown`, the same three as the exit codes. `computers` has this one first and then the others by name. `target` is `null` for this computer without an option, and with `--all` if the configuration has no name for it.
 
 **All ages are in milliseconds at `now_ms`,** and already corrected for the clock of the other computer. `null` means that nobody can tell. If you keep the document, add the time since you got it.
 

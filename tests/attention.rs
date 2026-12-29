@@ -232,7 +232,12 @@ fn trouble_with_one_computer_takes_nothing_away_from_the_others() {
     ));
     assert_eq!(why(unpaired, SourceName::Projects), [Reason::NotAsked]);
 
-    for (name, is_here) in [("laptop", false), ("refused", false), ("desk", true)] {
+    for (name, is_here) in [
+        ("laptop", false),
+        ("refused", false),
+        ("unpaired", false),
+        ("desk", true),
+    ] {
         let seen = ask(&["--target", name]);
         let [one] = &seen.computers[..] else {
             panic!("{seen:?}");
@@ -241,6 +246,8 @@ fn trouble_with_one_computer_takes_nothing_away_from_the_others() {
         assert_eq!(one.is_here, is_here);
         let ahead = found(one)[1].len();
         assert_eq!(ahead, usize::from(name == "laptop"));
+        let is_unpaired = |it: &Finding| matches!(it.what, What::ComputerNotPaired(_));
+        assert_eq!(one.findings.iter().any(is_unpaired), name == "unpaired");
     }
     assert_eq!(many.two.desk.state(), state, "it stores nothing");
     many.two.is_quiet();
