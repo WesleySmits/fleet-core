@@ -126,7 +126,8 @@ pub fn operations(store: &Store, now_ms: Millis) -> Result<Operations, Error> {
     // Without its ID nobody can ask about one, so all of those come first.
     let steps = operations.iter_mut().map(|open| mem::take(&mut open.steps));
     let steps: Vec<_> = steps.collect();
-    let omitted = room.fit(&mut operations)? + room.fit(&mut older)?;
+    let omitted = room.fit(&mut operations)?;
+    let omitted = omitted.saturating_add(room.fit(&mut older)?);
     for (open, mut steps) in operations.iter_mut().zip(steps) {
         open.omitted_steps = room.fit(&mut steps)?;
         open.steps = steps;
@@ -160,7 +161,9 @@ fn here_open(store: &Store, run: RunId) -> Option<Open> {
             open.state = match report.outcome {
                 Outcome::Unfinished => State::Unfinished,
                 Outcome::Unknown => State::Unknown,
-                _ => return None,
+                Outcome::NotStarted | Outcome::Done | Outcome::Partly | Outcome::NotDone => {
+                    return None;
+                }
             };
             let course = report.course?;
             open.at_ms = Some(course.started_at_ms);

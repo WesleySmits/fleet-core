@@ -477,7 +477,7 @@ const SLOW_ANSWER: Duration = Duration::from_millis(900);
 /// answers a proof and a question. Or `deaf`: it stays a while after the other
 /// side has gone, and so keeps a connection that nobody ended. Or `chatty`: it says
 /// three times how far it is before it answers a question. Or `endless`: it never
-/// stops saying that. Or `old`: it says that it speaks the protocol from before 0.5.0.
+/// stops saying that.
 ///
 /// Or `held`: it serves by itself, and stops at the first time that it says how far it
 /// is, until there is a file `go`. From then on it says that until nobody listens.
@@ -497,7 +497,6 @@ fn only_first(job: &str) {
     let mut answers = third();
     let waits = match job {
         "slow" => vec![Duration::ZERO, SLOW_PROOF, SLOW_ANSWER],
-        "old" => vec![Duration::ZERO; 3],
         "deaf" | "endless" => vec![Duration::ZERO; 2],
         "chatty" => vec![Duration::ZERO; 3],
         count => vec![Duration::ZERO; count.parse().unwrap()],
@@ -516,13 +515,7 @@ fn only_first(job: &str) {
                 thread::sleep(PACE + Duration::from_millis(50));
             }
         }
-        let mut answer = next(&mut output);
-        if job == "old" && count == 0 {
-            let now = br#""minor":1}"#;
-            let at = answer.windows(now.len()).position(|part| part == now);
-            answer[at.unwrap() + now.len() - 2] = b'0';
-        }
-        answers.write_all(&answer).unwrap();
+        answers.write_all(&next(&mut output)).unwrap();
     }
     while job == "endless" && answers.write_all(&progress).is_ok() {
         thread::sleep(Duration::from_millis(20));

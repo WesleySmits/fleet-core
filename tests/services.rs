@@ -31,7 +31,7 @@ use fleet::model::*;
 use fleet::operations::{Operations, State};
 use fleet::services::{ContainerState, Containers, Services};
 use fleet::worker::{Reply, Request};
-use route::{Two, perform, test_program};
+use route::{Two, perform};
 use talk::*;
 use terminal::*;
 use world::*;
@@ -581,36 +581,26 @@ fn another_computer_stops_its_own_containers() {
     assert_eq!(error(&reconciled()), ErrorCode::DamagedPlan);
     assert_eq!(listed(&two).operations[0].state, State::NoAnswer);
     fs::remove_file(file("courses")).unwrap();
-    // An older Fleet there says the same if it did begin.
-    let link = two.ssh("fleet");
-    let fleet = fs::read_link(&link).unwrap();
-    fs::remove_file(&link).unwrap();
-    let folder = two.ssh("");
-    let line = format!(
-        "TEST_WORKER=old exec {} --skip {}",
-        test_program(),
-        folder.display()
-    );
-    two.script("fleet", &line);
-    assert_eq!(error(&reconciled()), ErrorCode::UnknownRun);
-    assert_eq!(listed(&two).operations[0].state, State::NoAnswer);
-    fs::remove_file(&link).unwrap();
-    std::os::unix::fs::symlink(fleet, &link).unwrap();
-    // With nothing left there it cannot begin any more, so nobody has to ask again.
-    assert_eq!(error(&reconciled()), ErrorCode::UnknownRun);
-    assert!(listed(&two).operations.is_empty());
-
-    // Unless it is known here that it did begin.
-    fs::write(&answer, known.replace("\"done\"", "\"unknown\"")).unwrap();
-    for _ in 0..2 {
-        assert_eq!(listed(&two).operations[0].state, State::Unknown);
-        assert_eq!(error(&reconciled()), ErrorCode::OutcomeUnknown);
+    // With nothing left there nobody can tell whether it began, whatever was heard before.
+    for heard in [&waiting, &known.replace("\"done\"", "\"unknown\"")] {
+        fs::write(&answer, heard).unwrap();
+        let before = listed(&two);
+        assert_eq!(before.operations.len(), 1);
+        for _ in 0..2 {
+            assert_eq!(error(&reconciled()), ErrorCode::OutcomeUnknown);
+            assert_eq!(listed(&two).operations, before.operations);
+        }
     }
     let sent = two.desk.root().join(format!("operations/sent/{run}.json"));
+    let whole = fs::read(&sent).unwrap();
     fs::write(&sent, "{}").unwrap();
     let open = listed(&two).operations.remove(0);
     assert!(open.state == State::Unreadable && open.steps.is_empty());
-    fs::write(&answer, known).unwrap();
+    // Its end is known here, so it is not in the list, and stays known.
+    fs::write(&sent, whole).unwrap();
+    fs::write(&answer, &known).unwrap();
+    assert_eq!(error(&reconciled()), ErrorCode::UnknownRun);
+    assert_eq!(fs::read_to_string(&answer).unwrap(), known);
     assert!(listed(&two).operations.is_empty());
 }
 

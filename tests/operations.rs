@@ -530,6 +530,30 @@ fn steps_make_room_for_every_id() {
     encode(&all).unwrap();
 }
 
+#[test]
+fn what_does_not_fit_is_counted() {
+    let (_scratch, root, store) = empty_store();
+    let folders = ["sent", "answers"].map(|name| root.join("operations").join(name));
+    folders
+        .iter()
+        .for_each(|one| fs::create_dir_all(one).unwrap());
+    const ALL: u32 = 6000;
+    for n in 0..ALL {
+        let run = format!("{n:032x}");
+        let name = format!("{run}.json");
+        fs::write(folders[0].join(&name), "").unwrap();
+        // The rest is of an older Fleet, and comes last.
+        if n < 5000 {
+            fs::write(folders[1].join(&name), "").unwrap();
+        }
+    }
+    let all = operations(&store, NOW).unwrap();
+    let shown = all.operations.len() + all.older.len();
+    assert!(all.omitted > 0 && !all.operations.is_empty());
+    assert_eq!(shown as u32 + all.omitted, ALL);
+    encode(&all).unwrap();
+}
+
 /// It was approved in time, and the next plan is made before it is written down that it began.
 #[test]
 fn a_plan_that_is_about_to_begin_stays() {

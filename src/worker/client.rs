@@ -26,8 +26,6 @@ pub struct Client<R, W> {
     input: R,
     output: W,
     is_over: bool,
-    /// What the worker speaks, once it said welcome.
-    spoken: Option<contract::Version>,
 }
 
 impl<R: Read, W: Write> Client<R, W> {
@@ -75,7 +73,6 @@ impl<R: Read, W: Write> Client<R, W> {
             input,
             output,
             is_over: false,
-            spoken: None,
         };
         let hello = Request::Hello {
             protocol: SPOKEN,
@@ -103,14 +100,7 @@ impl<R: Read, W: Write> Client<R, W> {
             let sides = ["this program", "the worker"];
             return Err(no_agreement(sides, welcome.protocol, &welcome.program));
         }
-        client.spoken = Some(welcome.protocol);
         Ok((client, welcome))
-    }
-
-    /// Whether `UnknownRun` about an operation means that nothing of it is left there.
-    pub(crate) fn tells_what_began(&self) -> bool {
-        self.spoken
-            .is_some_and(|spoken| (spoken.major, spoken.minor) >= (1, 1))
     }
 
     /// Whether an answer was missing or wrong. After an error that the worker gave

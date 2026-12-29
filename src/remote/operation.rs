@@ -45,19 +45,20 @@ pub(crate) fn answer(store: &Store, run: &RunId) -> Result<Option<SentAnswer>, E
     }
 }
 
-/// Writes down how it ended. If that fails, somebody has to ask once more, and gets the same
-/// answer. This gives what is known now, which can be more than this answer tells.
-fn heard(store: &Store, sent: &SentOperation, outcome: Outcome) -> Outcome {
+/// Writes down how it ended. If that does not work, somebody has to ask once more, and gets
+/// the same answer.
+fn heard(store: &Store, sent: &SentOperation, outcome: Outcome) {
     let run = &sent.operation.run;
     // Two commands can hear about the same one.
-    let _lock = store.lock("operation-answers");
+    let Ok(_lock) = store.lock("operation-answers") else {
+        return;
+    };
     let before = answer(store, run).ok().flatten();
-    let known = before.as_ref().and_then(|before| before.outcome);
-    match (known, outcome) {
+    match (before.as_ref().and_then(|before| before.outcome), outcome) {
+        // Nothing takes that back.
+        (Some(Outcome::Done), _) => return,
         // An answer that was on its way for longer knows less.
-        (Some(known), Outcome::Unknown) => return known,
-        // What began did not become one that never did.
-        (Some(Outcome::Unknown), Outcome::NotStarted) => return Outcome::Unknown,
+        (Some(_), Outcome::Unknown | Outcome::NotStarted) => return,
         _ => {}
     }
     let answer = SentAnswer {
@@ -67,7 +68,6 @@ fn heard(store: &Store, sent: &SentOperation, outcome: Outcome) -> Outcome {
         outcome: Some(outcome),
     };
     let _ = encode(&answer).and_then(|bytes| store.replace(&answer_path(run), &bytes));
-    outcome
 }
 
 /// The operation with this ID, if it is about another computer.
@@ -189,56 +189,41 @@ pub fn inspect_operation(
     })
 }
 
-/// Finds out there how it ended, or takes it back if it did not begin. `UnknownRun` means
-/// that nothing of it is left there, so it cannot begin any more.
+/// Finds out there how it ended, or takes it back if it did not begin.
 pub fn settle_operation(
     store: &Store,
     sent: &SentOperation,
     limit: Duration,
 ) -> Result<OperationReport, Error> {
-    let answered = about(store, sent, limit, |talk| {
-        match talk.client.settle_operation(&sent.operation.run) {
-            Ok(report) => {
-                let report = ended(&sent.operation, report)?;
-                heard(store, sent, report.outcome);
-                Ok(Ok(report))
-            }
-            // Unlike other errors of a conversation, this tells something about before.
-            Err(e) if e.code == ErrorCode::UnknownRun => {
-                Ok(Err(gone(store, sent, &e, talk.client.tells_what_began())))
-            }
-            Err(e) => Err(e),
-        }
-    });
-    answered?
+    about(store, sent, limit, |talk| {
+        let report = talk.client.settle_operation(&sent.operation.run);
+        let report = report.map_err(|e| match e.code {
+            ErrorCode::UnknownRun => gone(store, sent, e),
+            _ => e,
+        })?;
+        let report = ended(&sent.operation, report)?;
+        heard(store, sent, report.outcome);
+        Ok(report)
+    })
 }
 
-/// The worker knows nothing about it.
-fn gone(store: &Store, sent: &SentOperation, e: &Error, tells_what_began: bool) -> Error {
+/// Nothing of it is left there. A plan that nobody carried out is removed after a while, but
+/// somebody can also have moved the files of one that did begin.
+fn gone(store: &Store, sent: &SentOperation, e: Error) -> Error {
     let run = &sent.operation.run;
-    let target = &sent.target.id;
-    // Without this nobody may say that it did not begin.
-    if !tells_what_began {
-        let message = format!(
-            "{e}. The Fleet on {target} is too old to tell whether it began. Update it, and give \
-             this command again"
-        );
-        return Error::new(ErrorCode::UnknownRun, message);
-    }
-    if heard(store, sent, Outcome::NotStarted) == Outcome::Unknown {
-        let message = format!(
-            "operation {run} began on {target}, and nothing of it is left there. Look there \
-             yourself what became of it. It stays in the list of 'fleet operations' until you \
-             move {} away",
-            store.at(&path(run))
-        );
-        return Error::new(ErrorCode::OutcomeUnknown, message);
+    let known = answer(store, run).ok().flatten();
+    let known = known.and_then(|known| known.outcome);
+    if known.is_some_and(|known| known != Outcome::Unknown) {
+        return e;
     }
     let message = format!(
-        "{target} knows no operation {run} any more, so it cannot begin any more. It did not \
-         begin before either, unless somebody moved its files away there"
+        "nothing of operation {run} is left on {}, so nobody can tell whether it began. It cannot \
+         begin any more. Look there yourself. It stays in the list of 'fleet operations' until \
+         you move {} away",
+        sent.target.id,
+        store.at(&path(run))
     );
-    Error::new(ErrorCode::UnknownRun, message)
+    Error::new(ErrorCode::OutcomeUnknown, message)
 }
 
 fn about<T>(
@@ -301,9 +286,13 @@ mod tests {
             (Outcome::NotStarted, Outcome::Unknown),
             (Outcome::NotDone, Outcome::NotDone),
             (Outcome::Unknown, Outcome::NotDone),
+            (Outcome::NotStarted, Outcome::NotDone),
+            // A look afterwards can find that a step was done after all.
             (Outcome::Done, Outcome::Done),
+            (Outcome::NotDone, Outcome::Done),
+            (Outcome::Unknown, Outcome::Done),
         ] {
-            assert_eq!(heard(&store, &sent, outcome), expected);
+            heard(&store, &sent, outcome);
             assert_eq!(known(), Some(expected));
         }
     }

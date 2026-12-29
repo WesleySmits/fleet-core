@@ -94,7 +94,7 @@ This shows every operation that began on this computer, or was sent from here to
 
 A plan that was only made and did not begin here is not in it. One that was sent to another computer is, also if it never arrived there: this computer cannot know that.
 
-One of which the end is written down here is not in it either, also if the program that asked for it never got that answer. So a program that lost an answer first makes sure that the `fleet` it started has ended, because until then it can still begin. Then it reads this list. If the operation is not in it, it did not begin or its end is known: look what is there now, as after any change. That only holds if `omitted` is 0 and none is `unreadable` without `steps`, because that can be the one. One that a Fleet from before 0.5.0 sent can also be in `older`.
+One of which the end is written down here is not in it either, also if the program that asked for it never got that answer. So a program that lost an answer first makes sure that the `fleet` it started has ended, because until then it can still begin. Then it reads this list. If the operation is not in it, it did not begin or its end is known: look what is there now, as after any change. That only holds if `omitted` is 0 and none is `unreadable` without `steps`, because that can be the one. If you look for it by what it does, `omitted_steps` has to be 0 too. One that a Fleet from before 0.5.0 sent can also be in `older`.
 
 Then give `fleet reconcile RUN` with an ID from the list. It does nothing again. Once it knows how the operation ended, that one is no longer in the list. If it answers `busy`, an operation still goes on there, so ask again later.
 
@@ -106,7 +106,7 @@ With `--json` it gives `fleet.operations`: `now_ms`, `operations`, `older`, and 
 | `target` | The other computer that it is about, or `null` for this one. Also `null` if it is `unreadable` and nothing can tell which one |
 | `state` | See below |
 | `at_ms` | When it began, or was sent, by the clock of this computer. `null` if nobody can tell |
-| `steps` | What it was going to do: the `task`, as in a plan, and its `state` as in [the steps](#the-steps). Each `state` is `null` for another computer, because the journal is there. The list is empty if the plan cannot be read |
+| `steps` | What it was going to do: the `task`, as in a plan, and its `state` as in [the steps](#the-steps). Each `state` is `null` for another computer, because the journal is there. The list is empty if the plan or the journal cannot be read |
 | `omitted_steps` | How many more steps there are that do not fit in the document |
 | `error` | Why what is stored about it cannot be used, or `null` |
 
@@ -119,7 +119,7 @@ With `--json` it gives `fleet.operations`: `now_ms`, `operations`, `older`, and 
 
 `older` has only IDs. A Fleet from before 0.5.0 sent those to another computer and did not write down what it heard, so most of them ended well. `fleet reconcile RUN` asks, and writes it down.
 
-If `fleet reconcile RUN` answers `unknown-run` for an operation on another computer, nothing of it is left there. It cannot begin any more, so it leaves the list too. It did not begin before either, unless somebody moved its files away there. If this computer had heard that it began, and not how it ended, the answer is `outcome-unknown` and it stays in the list: look there yourself. A Fleet there from before 0.5.0 cannot tell whether it ever began, so then it stays in the list until that Fleet is updated. So a program goes by the list after `unknown-run`, and not by the code.
+If nothing of an operation is left on the other computer, `fleet reconcile RUN` answers `outcome-unknown`, and the operation stays in the list. Fleet there removes [a plan that nobody carried out](#what-you-cannot-rely-on), but somebody can also have moved the files of one that did begin away. It cannot begin any more. Look there yourself, at what is in `steps`, and then move its file in `operations/sent` on this computer away.
 
 ## What you cannot rely on
 

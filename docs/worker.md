@@ -58,8 +58,8 @@ Only `objects` is followed by something else: the contents of the files in its `
 The documents follow [the contracts](contracts.md#json-documents). Requests are `fleet.request` and answers `fleet.reply`. This is a whole conversation, without the first five bytes of each message:
 
 ```json
-{"data":{"hello":{"program":"0.5.0","protocol":{"major":1,"minor":1},"session":{"nonce":"<64 digits>","pairing":"<32 digits>"}}},"schema":"fleet.request","version":{"major":1,"minor":5}}
-{"data":{"welcome":{"now_ms":1767225600000,"nonce":"<64 digits>","paired":{"proof":"<64 digits>","target":{"id":"laptop","instance":"<32 digits>"}},"platform":"macos-arm64","program":"0.5.0","protocol":{"major":1,"minor":1}}},"schema":"fleet.reply","version":{"major":1,"minor":8}}
+{"data":{"hello":{"program":"0.4.0","protocol":{"major":1,"minor":0},"session":{"nonce":"<64 digits>","pairing":"<32 digits>"}}},"schema":"fleet.request","version":{"major":1,"minor":5}}
+{"data":{"welcome":{"now_ms":1767225600000,"nonce":"<64 digits>","paired":{"proof":"<64 digits>","target":{"id":"laptop","instance":"<32 digits>"}},"platform":"macos-arm64","program":"0.4.0","protocol":{"major":1,"minor":0}}},"schema":"fleet.reply","version":{"major":1,"minor":8}}
 {"data":{"authenticate":{"proof":"<64 digits>"}},"schema":"fleet.request","version":{"major":1,"minor":5}}
 {"data":"authenticated","schema":"fleet.reply","version":{"major":1,"minor":8}}
 {"data":"observe","schema":"fleet.request","version":{"major":1,"minor":5}}
@@ -81,7 +81,7 @@ The documents follow [the contracts](contracts.md#json-documents). Requests are 
 - Any request can get `{"error":{"code":"...","message":"..."}}` instead. This is the `code` and the `message` of a `fleet.error`, without its `action`.
 - Answers come in the order of the requests. You may send the next request before you have the answer, but keep reading meanwhile: if nobody reads the answers, the worker stops reading too, and both sides wait forever.
 - An answer does not say which request it is about. If one is missing or not what you asked for, end the conversation and start a new one.
-- `protocol` is about the conversation as a whole, and its `major` has to be the same on both sides. A new request, field or error code gives the document that it is in a higher `minor`. A program that does not know it answers `unsupported-version`. Then update the older of the two programs. Its `minor` is 1 since Fleet 0.5.0. A worker with that says `damaged-plan` about an operation that began and of which the plan is gone. An older one says `unknown-run` for that too, so from that one `unknown-run` does not prove that an operation did not begin.
+- `protocol` is about the conversation as a whole, and its `major` has to be the same on both sides. A new request, field or error code gives the document that it is in a higher `minor`. A program that does not know it answers `unsupported-version`. Then update the older of the two programs.
 
 ## What is refused
 
