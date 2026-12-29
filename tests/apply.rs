@@ -375,8 +375,10 @@ fn a_stored_plan_takes_a_code_too_and_only_in_one_form() {
             .0,
         ErrorCode::Usage
     );
-    // Nobody can pass on a yes to a command that never asks.
-    assert_eq!(world.error(&["rollback", &run, "--yes", &yes]), usage);
+    // It is not a yes to anything else, and a command that never asks takes none.
+    let other = world.error(&["rollback", &run, "--yes", &yes]);
+    assert_eq!(other, (ErrorCode::NotApproved, Some(4)));
+    assert_eq!(world.error(&["plan", "--yes", &yes]), usage);
     let done = answered(applying(&world, &plan.run, &["--yes", &yes, "--json"]), "");
     assert_eq!(done.report().state, Some(RunState::Committed), "{done:?}");
 }
