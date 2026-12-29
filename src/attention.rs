@@ -272,18 +272,14 @@ pub enum About<'a> {
 
 /// Asks these computers at the same time. `limit` is what each gets to connect, and
 /// again to answer. One that gives no answer is a finding, so an error only says that
-/// something is wrong with the command or the state folder here.
+/// something is wrong with the command or the state folder here. `One` is an error if the
+/// configuration does not have it, or calls it local while it is another computer.
 pub fn look(about: About<'_>, here: &Here<'_>, limit: Duration) -> Result<NeedsAttention, Error> {
     let Overview { now_ms, computers } = match about {
         About::Here => overview::stored_here(here.root, here.clock)?,
-        About::One(desired, _) | About::All(desired) => {
-            overview::stored(here.root, desired, here.clock)?
-        }
+        About::One(desired, id) => overview::stored_one(here.root, desired, id, here.clock)?,
+        About::All(desired) => overview::stored(here.root, desired, here.clock)?,
     };
-    let computers = computers.into_iter().filter(|one| match about {
-        About::One(_, id) => one.target.as_ref() == Some(id),
-        _ => true,
-    });
     if matches!(about, About::All(_)) {
         allow_many_files();
     }
@@ -308,6 +304,7 @@ pub fn look(about: About<'_>, here: &Here<'_>, limit: Duration) -> Result<NeedsA
             roots: Vec::new(),
         };
         let asked: Vec<_> = computers
+            .into_iter()
             .map(|one| {
                 let services = ask(&one, Question::Services);
                 (services, ask(&one, projects.clone()), one)

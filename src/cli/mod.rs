@@ -65,7 +65,7 @@ Commands:
   apply RUN [--yes CODE]          Show a stored plan, ask for approval and carry it out
   apply --target ID --select skill:NAME [--product ID] [--config PATH] [--yes CODE]
                                   Plan and apply in one, also on a computer behind SSH
-  attention [--all | --target ID] [--config PATH]
+  attention [(--all | --target ID) [--config PATH]]
                                   Show what needs a person, the worst first, and what nobody knows:
                                   computers, full disks, services, timers, Docker and Git projects.
                                   It never measures or scans. --all: on every computer

@@ -60,7 +60,7 @@ A checkout that the last scan did not find, for example because its disk was not
 | 10 | Something was found, however severe. More can be unknown |
 | 11 | Nothing was found, but something is not known |
 
-Others mean that the command itself failed, [as always](contracts.md#errors). A computer that gives no answer is no failure of the command.
+Others mean that the command itself failed, [as always](contracts.md#errors). A computer that gives no answer is no failure of the command. A `--target` with transport `local` that is another computer than this one is, as for every command: `wrong-target`, with exit code 4. `--all` still answers for the others, so there it is a finding.
 
 ## In JSON
 

@@ -15,7 +15,7 @@ use crate::error::{Error, ErrorCode};
 use crate::model::{
     Attempt, BasisPoints, DayHistory, Desired, Millis, Observation, Reading, TargetId, Usage,
 };
-use crate::plan::is_here;
+use crate::plan::{is_here, target};
 use crate::remote;
 use crate::status::{self, Refreshed};
 use crate::store::Store;
@@ -245,6 +245,27 @@ pub fn stored(
 pub(crate) fn stored_here(root: &Path, clock: impl FnOnce() -> Millis) -> Result<Overview, Error> {
     Store::open_existing(root)?;
     Ok(Overview::new(vec![look(root, Who::here())], clock()))
+}
+
+/// The same about one target. With several local ones, a name says which of them it is.
+pub(crate) fn stored_one(
+    root: &Path,
+    desired: &Desired,
+    id: &TargetId,
+    clock: impl FnOnce() -> Millis,
+) -> Result<Overview, Error> {
+    Store::open_existing(root)?;
+    let is_local = target(desired, id)?.route.is_none();
+    if is_local {
+        is_here(root, desired, id)?;
+    }
+    let who = Who {
+        target: Some(id.clone()),
+        is_here: is_local,
+        is_local,
+        refused: None,
+    };
+    Ok(Overview::new(vec![look(root, who)], clock()))
 }
 
 fn look(root: &Path, who: Who) -> Found {

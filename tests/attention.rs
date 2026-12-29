@@ -34,6 +34,7 @@ use fleet::error::ErrorCode;
 use fleet::measure::clock;
 use fleet::model::*;
 use fleet::projects::Projects;
+use fleet::version::platform;
 use many::Many;
 use repository::{ask, commit, git, printed, repository};
 use route::perform;
@@ -241,6 +242,32 @@ fn trouble_with_one_computer_takes_nothing_away_from_the_others() {
     }
     assert_eq!(many.two.desk.state(), state, "it stores nothing");
     many.two.is_quiet();
+}
+
+/// Before the first plan nothing says which local target this computer is, but a name does.
+#[test]
+fn one_of_several_local_targets_is_the_one_that_was_asked_for() {
+    let world = World::new();
+    let config = fs::read_to_string(world.path("fleet.toml")).unwrap();
+    let own = platform();
+    let other = Platform::ALL.map(Platform::name);
+    let other = other.into_iter().find(|name| *name != own).unwrap();
+    let local = |name: &str, platform: &str| {
+        format!("\n[targets.{name}]\nplatform = \"{platform}\"\ntransport = \"local\"\n")
+    };
+    let more = local("tablet", own) + &local("abroad", other);
+    fs::write(world.path("fleet.toml"), config + &more).unwrap();
+    for name in ["desk", "tablet"] {
+        let seen = read(&world.fleet(&["attention", "--target", name, "--json"]));
+        let [one] = &seen.computers[..] else {
+            panic!("{seen:?}");
+        };
+        let target = one.target.as_ref().map(TargetId::as_str);
+        assert_eq!((target, one.is_here), (Some(name), true));
+        assert_eq!(why(one, SourceName::Projects), [Reason::Missing]);
+    }
+    let abroad = world.error(&["attention", "--target", "abroad"]);
+    assert_eq!(abroad, (ErrorCode::WrongTarget, Some(4)));
 }
 
 #[test]
