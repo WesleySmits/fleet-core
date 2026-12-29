@@ -170,7 +170,7 @@ fleet pair revoke
 
 This removes the pairing and an open offer, also if they are damaged. A conversation that is going on gets no further answers either, also not to a question from before. Only an answer that is being sent at that moment can still arrive.
 
-What stays on the controller is useless for a connection: `paired/laptop.json`, the last measurement in `status/targets/laptop.json` and [the last day](status.md#the-last-day) in `history/targets/laptop.json`, and what the target [measured itself](status.md#what-another-computer-measured-itself) in `theirs/targets/laptop.json`, all in [the state folder](storage.md). You can delete them. The name and owner that the target got stay there in `identity.json`, as after a first plan.
+What stays on the controller is useless for a connection: `paired/laptop.json`, the last measurement in `status/targets/laptop.json` and [the last day](status.md#the-last-day) in `history/targets/laptop.json` with its averages in `averages/targets/laptop.json`, [why values are missing](status.md#why-values-are-missing) in `gaps/targets/laptop.json`, and what the target [measured itself](status.md#what-another-computer-measured-itself) in `theirs/targets/laptop.json`, all in [the state folder](storage.md). You can delete them. Without `paired/laptop.json`, Fleet still shows what was measured from here, but not why values are missing or what the target measured itself: after an older Fleet that could be about another computer. The name and owner that the target got stay there in `identity.json`, as after a first plan.
 
 ## What is stored
 

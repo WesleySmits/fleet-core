@@ -139,9 +139,9 @@ fn beside<T>(
         let Some(theirs) = theirs else {
             return Ok(None);
         };
-        // After the pairing has ended, what is known of that computer can still be shown.
-        let paired = paired()?;
-        let is_same = paired.is_none_or(|paired| paired == theirs.pairing);
+        // An older Fleet that pairs again leaves this file. So after a pairing has ended, nobody
+        // knows whether this was the last one.
+        let is_same = paired()?.as_ref() == Some(&theirs.pairing);
         Ok(is_same.then_some(theirs))
     });
     (known, theirs)
@@ -304,11 +304,34 @@ mod tests {
         fn new() -> Self {
             let folder = tempfile::tempdir().unwrap();
             let path = folder.path().canonicalize().unwrap();
-            Self {
+            let both = Self {
                 here: Store::open(&path.join("here")).unwrap(),
                 there: path.join("there"),
                 _folder: folder,
-            }
+            };
+            both.pair('a');
+            both
+        }
+
+        fn pair(&self, which: char) {
+            let paired = serde_json::json!({
+                "schema": "fleet.paired",
+                "version": {"major": 1, "minor": 2},
+                "data": {
+                    "enrolment": {
+                        "pairing": pairing(which),
+                        "owner": "alice",
+                        "target": {"id": "laptop", "instance": "2".repeat(32)},
+                        "platform": "macos-arm64",
+                        "products": {},
+                    },
+                    "secret": "3".repeat(64),
+                },
+            });
+            let paired = paired.to_string();
+            self.here
+                .replace("paired/laptop.json", paired.as_bytes())
+                .unwrap();
         }
 
         fn measure_there(&self, attempt: Attempt) {
@@ -641,6 +664,7 @@ mod tests {
         let now_paired = |which| move || Ok(Some(pairing(which)));
         let pair_again = || {
             drop(crate::status::forget(&both.here, &id).unwrap());
+            both.pair('b');
             let ours = (&id, &pairing('b'));
             let asked = ask_theirs(&both.here, ours, || Ok(()), || NOW).unwrap();
             both.answer(Ok(both.told(NOW)), (&asked.unwrap(), NOW));
@@ -652,6 +676,9 @@ mod tests {
         assert!(theirs.unwrap().is_none());
         let (_, theirs) = beside(&both.here, &id, || (), now_paired('b'));
         assert!(theirs.unwrap().is_some());
+        // This one ended, and an older Fleet can have paired again after it.
+        let (_, theirs) = beside(&both.here, &id, || (), || Ok(None));
+        assert!(theirs.unwrap().is_none());
     }
 
     #[test]
