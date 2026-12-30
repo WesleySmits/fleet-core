@@ -68,5 +68,6 @@ pub fn remove(path: &Path) -> Task {
         last_change_ms: 1,
         contents: Digest::of(b"contents"),
         has_other_users: false,
+        pull_request: None,
     })
 }

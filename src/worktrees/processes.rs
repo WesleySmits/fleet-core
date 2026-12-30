@@ -6,8 +6,10 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
 use super::look::short;
+use super::machine;
 use crate::error::{Error, ErrorCode};
 use crate::model::Problems;
+use crate::model::worktree::DockerUse;
 
 /// What was seen of the programs on this computer.
 #[derive(Default)]
@@ -16,6 +18,8 @@ pub struct Seen {
     pub count: u32,
     /// How many work in each folder.
     pub inside: BTreeMap<PathBuf, u32>,
+    /// What Docker says about each folder in which its machine has something open.
+    pub docker: BTreeMap<PathBuf, DockerUse>,
     /// Whether all programs of this user could be read. If not, one of the others can
     /// be in any folder.
     pub is_whole: bool,
@@ -26,7 +30,11 @@ pub struct Seen {
 /// Adds up one program after the other.
 struct Folders<'a> {
     folders: &'a BTreeSet<PathBuf>,
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    home: Option<PathBuf>,
     seen: Seen,
+    /// Those that the machine of Docker Desktop works in.
+    by_docker: BTreeSet<PathBuf>,
 }
 
 impl<'a> Folders<'a> {
@@ -69,10 +77,20 @@ fn unread(count: usize) -> Option<String> {
 }
 
 /// Looks once for all these canonical folders, each as [`short`] says it. An error means that nothing is known.
-pub fn read(folders: &BTreeSet<PathBuf>, stop: &AtomicBool) -> Result<Seen, Error> {
-    let seen = Seen::default();
-    let mut all = Folders { folders, seen };
+pub fn read(
+    folders: &BTreeSet<PathBuf>,
+    home: Option<&Path>,
+    stop: &AtomicBool,
+) -> Result<Seen, Error> {
+    let mut all = Folders {
+        folders,
+        home: home.and_then(|home| home.canonicalize().ok()),
+        seen: Seen::default(),
+        by_docker: BTreeSet::new(),
+    };
     system::read(&mut all, stop)?;
+    // Only now, because most of the time there is nothing to ask.
+    all.seen.docker = machine::explain(home, &all.by_docker, stop);
     match all.seen.count {
         // At least this program itself runs.
         0 => Err(Error::new(
@@ -91,6 +109,7 @@ mod system {
     use std::sync::atomic::Ordering;
     use std::time::Duration;
 
+    use super::super::machine::Signs;
     use super::*;
     use crate::tool::Tool;
 
@@ -181,6 +200,9 @@ mod system {
         seen: BTreeSet<u32>,
         /// Those of the last program.
         inside: BTreeSet<&'f PathBuf>,
+        signs: Signs,
+        /// Whether the last file is the program itself, or loaded in it.
+        is_program: bool,
     }
 
     impl<'a, 'f> Answer<'a, 'f> {
@@ -189,6 +211,8 @@ mod system {
                 all,
                 seen: BTreeSet::new(),
                 inside: BTreeSet::new(),
+                signs: Signs::default(),
+                is_program: false,
             }
         }
 
@@ -220,16 +244,25 @@ mod system {
                 [b'n', path @ ..] if path.starts_with(b"/") => {
                     let path = PathBuf::from(plain(path));
                     self.inside.extend(self.all.around(&path));
+                    let home = self.all.home.as_deref();
+                    self.signs.add(home, self.is_program, short(&path));
                 }
-                [b'f' | b'n', ..] => {}
+                [b'f', kind @ ..] => self.is_program = kind == b"txt",
+                [b'n', ..] => {}
                 _ => return Err(odd(LSOF, "a line that Fleet does not know")),
             }
             Ok(())
         }
 
         fn end_program(&mut self) {
+            let (inside, signs) = (mem::take(&mut self.inside), mem::take(&mut self.signs));
+            if signs.is_docker() {
+                self.all
+                    .by_docker
+                    .extend(inside.iter().map(|path| (*path).clone()));
+            }
             if !self.seen.is_empty() {
-                self.all.add(mem::take(&mut self.inside));
+                self.all.add(inside);
             }
         }
 
@@ -501,7 +534,9 @@ mod tests {
         let folders = ["/a/one", "/a/one/in", "/a/two"].map(PathBuf::from).into();
         let mut all = Folders {
             folders: &folders,
+            home: None,
             seen: Seen::default(),
+            by_docker: BTreeSet::new(),
         };
         let mut add = |paths: &[&str]| {
             let inside = paths.iter().flat_map(|path| all.around(Path::new(path)));
@@ -523,7 +558,9 @@ mod tests {
         let finish = |own, others: Option<&str>| {
             let mut all = Folders {
                 folders: &folders,
+                home: None,
                 seen: Seen::default(),
+                by_docker: BTreeSet::new(),
             };
             all.finish(unread(own), others.map(str::to_owned));
             (all.seen.is_whole, all.seen.has_other_users)
@@ -638,7 +675,7 @@ mod tests {
                 });
             }
             let looks: Vec<_> = (0..100)
-                .map(|_| read(&BTreeSet::new(), &AtomicBool::new(false)))
+                .map(|_| read(&BTreeSet::new(), None, &AtomicBool::new(false)))
                 .collect();
             stop.store(true, std::sync::atomic::Ordering::Relaxed);
             let missed = looks.iter().filter(|seen| !seen.as_ref().unwrap().is_whole);
@@ -657,18 +694,48 @@ mod tests {
         }
     }
 
+    #[cfg(target_os = "macos")]
+    type Heard = (BTreeSet<u32>, Seen, BTreeSet<PathBuf>);
+
     /// Runs this script in place of `lsof`.
     #[cfg(target_os = "macos")]
     fn listen(folders: &[&str], script: &str) -> Result<(BTreeSet<u32>, Seen), Error> {
+        hear(folders, script).map(|(ids, seen, _)| (ids, seen))
+    }
+
+    /// The same, with the folders that the machine of Docker Desktop works in.
+    #[cfg(target_os = "macos")]
+    fn hear(folders: &[&str], script: &str) -> Result<Heard, Error> {
         let folders = folders.iter().map(PathBuf::from).collect();
         let mut all = Folders {
             folders: &folders,
+            home: Some("/Users/example".into()),
             seen: Seen::default(),
+            by_docker: BTreeSet::new(),
         };
         let tool = crate::tool::Tool::new("/bin/sh").args(["-c", script]);
         let tool = tool.limit(std::time::Duration::from_secs(60));
         let ids = system::listen(tool, &mut all, &AtomicBool::new(false))?;
-        Ok((ids, all.seen))
+        Ok((ids, all.seen, all.by_docker))
+    }
+
+    /// Its files are read-only and still count, and so does every other program. A machine of
+    /// another app is one of those.
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn the_machine_of_docker_is_found_by_its_program_and_its_disk() {
+        let script = r"
+            machine=/System/Library/Frameworks/Virtualization.framework/Versions/A/XPCServices
+            machine=$machine/com.apple.Virtualization.VirtualMachine.xpc/Contents/MacOS
+            machine=$machine/com.apple.Virtualization.VirtualMachine
+            disk=/Users/example/Library/Containers/com.docker.docker/Data/vms/0/data/Docker.raw
+            printf '%s\n' p1 ftxt n$machine f6 n$disk f7 n/work/one/a f8 n/work/one/b
+            printf '%s\n' p2 fcwd n/work/one p3 ftxt n$machine f7 n/work/two/a
+            printf '%s\n' p4 fcwd n/work/two f6 n$disk";
+        let (_, seen, by_docker) = hear(&["/work/one", "/work/two"], script).unwrap();
+        assert_eq!(by_docker, BTreeSet::from(["/work/one".into()]));
+        let count = |path: &str| seen.inside[Path::new(path)];
+        assert_eq!((count("/work/one"), count("/work/two")), (2, 2));
     }
 
     #[test]

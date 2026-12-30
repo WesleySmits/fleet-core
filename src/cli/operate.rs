@@ -11,6 +11,7 @@ use fleet::error::{Error, ErrorCode, printable, quoted};
 use fleet::hands::System;
 use fleet::inspect::untold;
 use fleet::measure::clock;
+use fleet::model::worktree::PullRequest;
 use fleet::model::{
     Approval, FolderTask, FormulaChange, Millis, Moved, NamedSnapshot, OPERATION_MS, Operation,
     OperationReport, Outcome, Proposal, Recovery, Refused, RestoreTask, RunId, SaveTask,
@@ -196,6 +197,8 @@ struct Review {
 
 impl fleet::contract::Message for Review {
     const SCHEMA: &'static str = "fleet.operation-review";
+    /// 1.1: `pull_request` in the task `remove-worktree`.
+    const VERSION: fleet::contract::Version = fleet::contract::Version { major: 1, minor: 1 };
 }
 
 fn action(operation: &Operation) -> &'static str {
@@ -572,6 +575,29 @@ fn describe_worktree(task: &WorktreeTask, now: Millis) -> Text {
         ("Changed", Text::passing(since(now, task.last_change_ms))),
     ];
     let mut text = table(&lines);
+    let _ = match &task.pull_request {
+        None => Ok(()),
+        Some(PullRequest::Merged {
+            repository,
+            number,
+            into,
+            commit,
+        }) => writeln!(
+            text,
+            "    Git here does not find this work in the default branch. GitHub says that pull\n    \
+             request #{number} in {}, with exactly this commit, was merged into {} as\n    {}.",
+            quoted(repository),
+            quoted(into),
+            quoted(commit)
+        ),
+        Some(PullRequest::Closed { repository, number }) => writeln!(
+            text,
+            "    THIS WORK IS NOT MERGED. Its pull request #{number} in {} was closed without that.\n    \
+             The branch {} there still has this commit.",
+            quoted(repository),
+            quoted(task.branch.as_deref().unwrap_or_default())
+        ),
+    };
     text += "    Everything in it goes: also what Git ignores, such as packages and builds, and what\n    \
              a commit does not keep of a file, such as tags and other extra attributes.\n    \
              What Git keeps for this worktree alone goes too: its log, its own settings, and a\n    \
@@ -929,6 +955,22 @@ mod tests {
         Digest::of(b"other")
     }
 
+    fn merged(into: &str, commit: &str) -> Option<PullRequest> {
+        Some(PullRequest::Merged {
+            repository: "shop/web".into(),
+            number: 7,
+            into: into.into(),
+            commit: commit.into(),
+        })
+    }
+
+    fn closed(repository: &str, number: u64) -> Option<PullRequest> {
+        Some(PullRequest::Closed {
+            repository: repository.into(),
+            number,
+        })
+    }
+
     fn folder() -> FolderTask {
         FolderTask {
             path: "/a/target".into(),
@@ -992,6 +1034,7 @@ mod tests {
             last_change_ms: 8,
             contents: Digest::of(b""),
             has_other_users: true,
+            pull_request: closed("shop/web", 7),
         };
         let others: Changes<'_, WorktreeTask> = &[
             |one| one.worktree = CheckoutId::of("/b/pay"),
@@ -1010,6 +1053,12 @@ mod tests {
             |one| one.last_change_ms = 9,
             |one| one.contents = other(),
             |one| one.has_other_users = false,
+            |one| one.pull_request = None,
+            |one| one.pull_request = closed("shop/other", 7),
+            |one| one.pull_request = closed("shop/web", 8),
+            |one| one.pull_request = merged("main", "c"),
+            |one| one.pull_request = merged("next", "c"),
+            |one| one.pull_request = merged("main", "d"),
         ];
         let passing: Changes<'_, WorktreeTask> = &[
             |one| one.device = 9,

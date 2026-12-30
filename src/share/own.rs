@@ -21,6 +21,7 @@ const RELEASED: &[&str] = &[
     "294d88b8d4289cc92f9b3b17855c35317c90f58576845ca4cbfca070de12dfdf",
     "de7f8b79e65f1f7682310cecd51694ef400409dcb4a4de46fec63c0ac8087807",
     "d706d12e5f774258c072ffef06497ed92aa155d0d9d8685d4e59b4493cba60df",
+    "8fb3e7e9c5d8f4d4348fe4f5fce2b140d19cf08f4a742a5ed10a84897f59c892",
 ];
 
 /// The one file of the skill, with this text.

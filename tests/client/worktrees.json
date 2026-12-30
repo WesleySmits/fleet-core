@@ -1,6 +1,6 @@
 {
   "schema": "fleet.worktrees",
-  "version": {"major": 1, "minor": 1},
+  "version": {"major": 1, "minor": 2},
   "data": {
     "now_ms": 1767225600000,
     "worktrees": {
@@ -65,6 +65,11 @@
               "is_locked": false,
               "tasks": null,
               "processes": {"count": 2, "has_other_users": false},
+              "docker": {
+                "state": "mounted",
+                "running": {"count": 1, "first": ["shop-web-1"]},
+                "stopped": {"count": 0, "first": []}
+              },
               "last_change_ms": 1766000000000,
               "changes": {"changed": 0, "staged": 0, "untracked": 0, "conflicted": 0},
               "operation": {"in": "bisect"},
@@ -85,6 +90,51 @@
             },
             "size": {"disk_bytes": 1048576, "shared_bytes": 0, "is_at_least": true},
             "problems": [{"code": "not-permitted", "message": "a folder cannot be read"}]
+          },
+          {
+            "id": "77ab01c2d3e4",
+            "path": "/home/example/worktrees/shop/try",
+            "project": "4f0c1f9a7be2",
+            "project_name": "shop",
+            "branch": "try",
+            "head": "0123456789abcdef0123456789abcdef01234567",
+            "verdict": {"state": "protected", "reasons": ["in-use", "closed-pull-request", "integrated-pull-request"]},
+            "facts": {
+              "place": "linked",
+              "is_list_whole": true,
+              "is_locked": false,
+              "tasks": {"tasks": 0, "running": 0, "waiting": 0, "last_active_ms": null},
+              "processes": {"count": 1, "has_other_users": false},
+              "docker": {"state": "not-mounted"},
+              "last_change_ms": 1766000000000,
+              "changes": {"changed": 0, "staged": 0, "untracked": 0, "conflicted": 0},
+              "operation": "no",
+              "local_files": {"count": 0, "first": []},
+              "hidden_files": {"count": 0, "first": []},
+              "merge": {
+                "state": "not-merged",
+                "into": "refs/remotes/origin/main",
+                "own_commits": 1,
+                "is_unused": false,
+                "problem": null
+              },
+              "pull_request": {"state": "closed", "repository": "example/shop", "number": 7},
+              "integration": {
+                "repository": "example/shop",
+                "source": 7,
+                "revision": "exact",
+                "aggregate": 9,
+                "into": "main",
+                "commit": "89abcdef0123456789abcdef0123456789abcdef"
+              },
+              "only_here": 0,
+              "submodules": {"count": 0, "first": []},
+              "repositories": {"count": 0, "first": []},
+              "mount_points": {"count": 0, "first": []},
+              "is_whole": true
+            },
+            "size": {"disk_bytes": 1048576, "shared_bytes": 0, "is_at_least": false},
+            "problems": []
           }
         ],
         "left_out": 0,

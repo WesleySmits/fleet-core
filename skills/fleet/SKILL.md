@@ -103,6 +103,8 @@ If they ask for it, `fleet worktrees save ID` moves work that is in no commit to
 
 `worktrees remove ID...`, `disk clean PATH...`, `snapshots delete UUID...`, `snapshots free SIZE` and `tools update [NAME...]`. Each needs [a yes](#a-yes-comes-from-the-user) to its own list. Say which computer it is, that it cannot be undone, and how much space it gives if Fleet says so. For snapshots nobody can tell.
 
+If Git calls work not merged, `fleet worktrees --refresh --pull-requests` asks GitHub. `worktrees remove ID... --merged-pull-request` removes those that GitHub merged. Only if the user says that work that is not merged may go too, `--closed-pull-request` removes those that they choose of which the pull request was closed. Say that this work is not merged. `integrated-pull-request` is only what an author says: show both pull requests, and never call it merged.
+
 It can be silent for minutes. Let it finish. Report what is gone and what is not. If `tools update` says `BROKEN NOW`, say that first.
 
 Removing worktrees and cleaning disks works on a Mac with APFS and on Linux with ext4; snapshots are only for a Mac.

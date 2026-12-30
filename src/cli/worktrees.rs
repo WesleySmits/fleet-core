@@ -3,7 +3,7 @@ use std::str::FromStr;
 
 use fleet::error::{Error, ErrorCode, printable};
 use fleet::look::{Question, Seen, mixed_up};
-use fleet::model::worktree::{Reason, Size, Verdict, Worktree};
+use fleet::model::worktree::{Proof, PullRequest, Reason, Size, Verdict, Worktree};
 use fleet::model::{
     ChangesSinceScan, CheckoutId, Merge, MergeState, SinceScan, SourceState, Staged, Unsaved,
     UnsavedKind, Wish,
@@ -89,6 +89,7 @@ fn changes(mut args: lexopt::Parser, json: bool) -> Result<Reply, Error> {
 /// `fleet worktrees remove`.
 fn remove(mut args: lexopt::Parser, json: bool) -> Result<Reply, Error> {
     let (mut place, mut how, mut worktrees) = (Place::default(), How::default(), Vec::new());
+    let mut proof = None;
     while let Some(arg) = args.next().map_err(usage)? {
         match arg {
             Arg::Long("target") => place.target(&mut args)?,
@@ -96,6 +97,8 @@ fn remove(mut args: lexopt::Parser, json: bool) -> Result<Reply, Error> {
             Arg::Long("dry-run") => how.dry_run()?,
             Arg::Long("review") => how.review(json)?,
             Arg::Long("yes") => how.yes(&mut args)?,
+            Arg::Long("merged-pull-request") if proof.is_none() => proof = Some(Proof::Merged),
+            Arg::Long("closed-pull-request") if proof.is_none() => proof = Some(Proof::Closed),
             Arg::Value(id) => worktrees.push(id.parse().map_err(usage)?),
             other => return Err(usage(other.unexpected())),
         }
@@ -103,13 +106,14 @@ fn remove(mut args: lexopt::Parser, json: bool) -> Result<Reply, Error> {
     if worktrees.is_empty() {
         return Err(usage("expected 'fleet worktrees remove ID...'"));
     }
-    carry_out(place, &Wish::RemoveWorktrees { worktrees }, &how, json)
+    let wish = Wish::RemoveWorktrees { worktrees, proof };
+    carry_out(place, &wish, &how, json)
 }
 
 /// `fleet worktrees` only shows what is stored. With `--refresh` it looks first. The
 /// exit code is 1 if a source as a whole could not be read.
 pub fn run(mut args: lexopt::Parser, json: bool) -> Result<Reply, Error> {
-    let (mut place, mut refresh) = (Place::default(), false);
+    let (mut place, mut refresh, mut pull_requests) = (Place::default(), false, false);
     let mut is_first = true;
     while let Some(arg) = args.next().map_err(usage)? {
         match arg {
@@ -130,11 +134,15 @@ pub fn run(mut args: lexopt::Parser, json: bool) -> Result<Reply, Error> {
                 );
             }
             Arg::Long("refresh") if !refresh => refresh = true,
+            Arg::Long("pull-requests") if !pull_requests => pull_requests = true,
             Arg::Long("target") => place.target(&mut args)?,
             Arg::Long("config") => place.config(&mut args)?,
             other => return Err(usage(other.unexpected())),
         }
         is_first = false;
+    }
+    if pull_requests && !refresh {
+        return Err(usage("--pull-requests is only for --refresh"));
     }
     let mut own = Vec::new();
     if refresh && !place.has_target() {
@@ -149,6 +157,7 @@ pub fn run(mut args: lexopt::Parser, json: bool) -> Result<Reply, Error> {
             (true, Some(target)) => target.projects.clone(),
             _ => own,
         },
+        pull_requests,
     };
     place.find(|root, spot, title| {
         let Seen::Worktrees(seen) = look(root, &spot, question, json)? else {
@@ -373,9 +382,23 @@ fn row(one: &Worktree) -> String {
         (None, Some(_)) => "(detached)".into(),
         (None, None) => "?".into(),
     };
-    let note = match &one.verdict {
-        Verdict::Removable => merged(&one.facts.merge).into(),
-        Verdict::Protected { reasons } => short(reasons),
+    let note = match (&one.verdict, &one.facts.pull_request) {
+        (
+            Verdict::Removable,
+            Some(PullRequest::Merged {
+                repository, number, ..
+            }),
+        ) => format!(
+            "merged on GitHub, #{number} in {}: --merged-pull-request",
+            printable(repository)
+        ),
+        (Verdict::Removable, _) => merged(&one.facts.merge).into(),
+        // The word for the reason does not say that the work is not merged.
+        (Verdict::Protected { reasons }, Some(PullRequest::Closed { repository, number })) => {
+            let repository = printable(repository);
+            format!("{} (not merged, #{number} in {repository})", short(reasons))
+        }
+        (Verdict::Protected { reasons }, _) => short(reasons),
     };
     let line = format!(
         "{:<12}  {bytes:>10}  {}  {}  {note}",
@@ -383,13 +406,18 @@ fn row(one: &Worktree) -> String {
         fit(&printable(&one.project_name), 16),
         fit(&branch, 20),
     );
-    format!(
+    let mut text = format!(
         "{}{}\n{:>14}{}\n",
         line.trim_end(),
         mark(one.since_scan.as_ref()),
         "",
         printable(&one.path)
-    )
+    );
+    let integration = one.facts.integration.as_ref().map(ToString::to_string);
+    for told in one.facts.told_of_use().into_iter().chain(integration) {
+        let _ = writeln!(text, "{:>14}{told}.", "");
+    }
+    text
 }
 
 /// Why it is known that the work is somewhere else.

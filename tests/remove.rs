@@ -233,17 +233,20 @@ fn what_has_to_stay_is_refused_before_any_question() {
 #[cfg(feature = "crash-test")]
 mod crash_test {
     use std::any::Any;
+    use std::os::unix::fs::PermissionsExt as _;
     use std::process::{Child, Output, Stdio};
     #[cfg(target_os = "linux")]
     use std::sync::mpsc::channel;
 
     use super::*;
     use app::App;
+    use fleet::model::worktree::{Reason, Revision, Verdict};
     use fleet::model::{OperationReport, Outcome, Recovery, SinceState, StepState, Task};
     use fleet::worktrees::Worktrees;
     use image::Image;
     use repository::ask;
     use route::Two;
+    use serde_json::{Value, json};
     use terminal::{Done, Terminal, answered, code_in, each, is_no_question, quickly, reviewed};
 
     const DELETING: &str = "before something is deleted";
@@ -395,6 +398,329 @@ mod crash_test {
         let done = ask(&["--yes", &yes, "--json"]);
         let done: OperationReport = decode(&done.stdout).unwrap();
         assert_eq!(done.outcome, Outcome::Done);
+        shop.is_gone(&rest);
+    }
+
+    /// A project on GitHub, as far as Git knows, with a worktree of which the work is not
+    /// merged, and a `gh` that gives this answer.
+    struct Hub {
+        shop: Shop,
+        head: String,
+        programs: tempfile::TempDir,
+    }
+
+    impl Hub {
+        fn new() -> Self {
+            let shop = Shop::seen();
+            write(&shop.side.join("work"), "nobody wants this\n");
+            commit(&shop.side);
+            let url = concat!("https://someone:password", "@github.com/shop/web.git");
+            git(&shop.main, &["remote", "set-url", "origin", url]);
+            let head = git(&shop.side, &["rev-parse", "HEAD"]).trim().to_owned();
+            let hub = Self {
+                shop,
+                head,
+                programs: tempfile::tempdir().unwrap(),
+            };
+            hub.runs(
+                "cd \"${0%/*}\"; printf '%s\\n' \"$@\" >> asked; case \"$*\" in\n\
+                 */compare/*) cat compare ;;\n*number=*) cat source ;;\n*) cat answer ;;\nesac",
+            );
+            hub.put("source", &json!({"data": {"repository": null}}));
+            hub.has(MERGE);
+            hub.says("CLOSED", &hub.head);
+            hub
+        }
+
+        fn runs(&self, script: &str) {
+            let gh = self.programs.path().join("gh");
+            fs::write(&gh, format!("#!/bin/sh\n{script}\n")).unwrap();
+            fs::set_permissions(&gh, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+
+        fn put(&self, name: &str, answer: &Value) {
+            fs::write(self.programs.path().join(name), answer.to_string()).unwrap();
+        }
+
+        /// The state of its pull request, and where the branch on GitHub is.
+        fn says(&self, state: &str, branch: &str) {
+            self.answers(&pull(7, state, &self.head), branch);
+        }
+
+        fn answers(&self, pull: &Value, branch: &str) {
+            let answer = json!({"data": {"repository": {"nameWithOwner": "shop/web",
+                "defaultBranchRef": {"name": "main", "target": {"oid": TIP}},
+                "ref": {"target": {"oid": branch}},
+                "pullRequests": {"pageInfo": {"hasNextPage": false}, "nodes": [pull]}},
+                "search": {"nodes": []}}});
+            self.put("answer", &answer);
+        }
+
+        /// Up to where the default branch on GitHub has the merge commit.
+        fn has(&self, base: &str) {
+            self.put("compare", &json!({"base": base}));
+        }
+
+        fn asked(&self) -> String {
+            fs::read_to_string(self.programs.path().join("asked")).unwrap_or_default()
+        }
+
+        fn command(&self, more: &[&str]) -> Command {
+            let more = [more, &["--json"]].concat();
+            let mut command = later(self.shop.removal(&[&self.shop.id()], &more));
+            command.env("FLEET_STAND_INS", self.programs.path());
+            command
+        }
+
+        fn list(&self, more: &[&str]) -> fleet::model::worktree::Worktree {
+            let args = [&["worktrees", "--json"], more].concat();
+            let mut command = later(self.shop.world.command(&args));
+            command.env("FLEET_STAND_INS", self.programs.path());
+            let out = command.output().unwrap();
+            let seen: Worktrees = decode(&out.stdout).unwrap_or_else(|e| panic!("{e}: {out:?}"));
+            let list = seen.worktrees.as_ref().unwrap().data().unwrap();
+            let mut all = list.worktrees.iter();
+            all.find(|one| one.id == self.shop.id()).unwrap().clone()
+        }
+    }
+
+    const CLOSED: &str = "--closed-pull-request";
+    const MERGED: &str = "--merged-pull-request";
+    const MERGE: &str = "cccccccccccccccccccccccccccccccccccccccc";
+    const TIP: &str = "dddddddddddddddddddddddddddddddddddddddd";
+
+    fn pull(number: u64, state: &str, head: &str) -> Value {
+        let merge = (state == "MERGED").then(|| json!({"oid": MERGE}));
+        json!({"number": number, "state": state, "headRefOid": head, "isCrossRepository": false,
+            "baseRefName": "main", "mergeCommit": merge,
+            "repository": {"nameWithOwner": "shop/web"}})
+    }
+
+    fn reasons(one: fleet::model::worktree::Worktree) -> Vec<Reason> {
+        match one.verdict {
+            Verdict::Protected { reasons } => reasons,
+            Verdict::Removable => Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_squash_merge_that_only_github_knows_goes_if_somebody_asks_for_that() {
+        let hub = Hub::new();
+        hub.says("MERGED", "0123456789012345678901234567890123456789");
+        assert_eq!(reasons(hub.list(&["--refresh"])), [Reason::NotMerged]);
+        refusal(hub.command(&["--dry-run"]));
+        assert_eq!(hub.asked(), "", "GitHub was asked without a reason");
+        assert_eq!(reasons(hub.list(&["--refresh", "--pull-requests"])), []);
+        // What the list says is no permission, and it is not a closed one.
+        for more in [&["--dry-run"][..], &["--dry-run", CLOSED]] {
+            assert_eq!(refusal(hub.command(more)).0, ErrorCode::NotPermitted);
+        }
+        let rest = hub.shop.rest();
+        let done = answered(hub.command(&[MERGED]), "yes\n");
+        assert!(done.screen.contains("#7") && done.screen.contains(MERGE));
+        assert_eq!(report(&done).outcome, Outcome::Done);
+        hub.shop.is_gone(&rest);
+        let branch = git(&hub.shop.main, &["rev-parse", "side"]);
+        assert_eq!(branch.trim(), hub.head);
+    }
+
+    #[test]
+    fn without_a_merge_commit_in_the_default_branch_it_stays() {
+        let hub = Hub::new();
+        let good = pull(7, "MERGED", &hub.head);
+        let with = |at: &str, new: Value| {
+            let mut one = good.clone();
+            *one.pointer_mut(at).unwrap() = new;
+            one
+        };
+        let stays = |why: &str| {
+            let (code, error) = refusal(hub.command(&["--dry-run", MERGED]));
+            assert_eq!(code, ErrorCode::NotPermitted, "{why}: {error}");
+        };
+        for wrong in [
+            with("/state", json!("CLOSED")),
+            with("/headRefOid", json!(TIP)),
+            with("/baseRefName", json!("next")),
+            with("/repository/nameWithOwner", json!("else/web")),
+            with("/mergeCommit", json!(null)),
+        ] {
+            hub.answers(&wrong, &hub.head);
+            stays(&wrong.to_string());
+        }
+        hub.answers(&good, &hub.head);
+        hub.has(TIP);
+        stays("not reachable");
+        hub.has(MERGE);
+        // It is no answer to any other reason.
+        let mine = hub.shop.side.join(".env");
+        write(&mine, "mine\n");
+        stays("local file");
+        fs::remove_file(mine).unwrap();
+
+        // After the plan GitHub is asked again.
+        let terminal = Terminal::start(hub.command(&[MERGED]));
+        assert!(terminal.wait());
+        hub.has(TIP);
+        let all = hub.shop.all();
+        terminal.answer("yes\n");
+        let (state, error) = ended(&report(&terminal.end()));
+        assert_eq!(state, StepState::Blocked, "{error}");
+        same(&hub.shop.all(), &all, "blocked");
+        hub.has(MERGE);
+
+        // Somebody went on after the merge. That is not in it.
+        write(&hub.shop.side.join("work"), "more\n");
+        commit(&hub.shop.side);
+        stays("newer commit");
+    }
+
+    /// A pull request 12 that went on after this commit, or not, and one that lists it.
+    #[test]
+    fn work_in_a_bigger_pull_request_is_only_shown() {
+        let hub = Hub::new();
+        let list: String = (1..=12).map(|number| format!("- #{number}\n")).collect();
+        for (end, revision) in [(TIP, Revision::Earlier), (&hub.head, Revision::Exact)] {
+            let mut source = pull(12, "CLOSED", end);
+            hub.answers(&source, TIP);
+            let mut by = pull(30, "MERGED", TIP);
+            by["body"] = json!(format!("## Integrated pull requests\n\n{list}"));
+            source["commits"] = json!({"nodes": [{"commit": {"oid": hub.head}}]});
+            source["timelineItems"] = json!({"nodes": [{"source": by}]});
+            let source = json!({"data": {"repository": {"pullRequest": source}}});
+            hub.put("source", &source);
+            let one = hub.list(&["--refresh", "--pull-requests"]);
+            let found = one.facts.integration.clone().unwrap();
+            assert_eq!((found.source, found.aggregate), (12, 30));
+            assert_eq!(found.revision, revision);
+            assert_eq!(reasons(one), [Reason::IntegratedPullRequest]);
+            for more in [
+                &["--dry-run"][..],
+                &["--dry-run", CLOSED],
+                &["--dry-run", MERGED],
+            ] {
+                assert_eq!(refusal(hub.command(more)).0, ErrorCode::NotPermitted);
+            }
+        }
+    }
+
+    #[test]
+    fn work_of_a_closed_pull_request_goes_only_if_somebody_asks_for_that() {
+        let hub = Hub::new();
+        assert_eq!(reasons(hub.list(&["--refresh"])), [Reason::NotMerged]);
+        let (code, error) = refusal(hub.command(&["--dry-run"]));
+        assert_eq!(code, ErrorCode::NotPermitted);
+        assert!(error.contains("not merged"), "{error}");
+        assert_eq!(hub.asked(), "", "GitHub was asked without a reason");
+
+        let refresh = ["--refresh", "--pull-requests"];
+        assert_eq!(reasons(hub.list(&refresh)), [Reason::ClosedPullRequest]);
+        let asked = hub.asked();
+        assert!(asked.contains("owner=shop") && asked.contains("branch=side"));
+        assert!(!asked.contains("password"), "{asked}");
+        // What the list says is no permission.
+        assert_eq!(
+            refusal(hub.command(&["--dry-run"])).0,
+            ErrorCode::NotPermitted
+        );
+
+        let rest = hub.shop.rest();
+        let done = answered(hub.command(&[CLOSED]), "yes\n");
+        assert!(done.screen.contains("NOT MERGED"), "{}", done.screen);
+        assert_eq!(report(&done).outcome, Outcome::Done);
+        hub.shop.is_gone(&rest);
+        let branch = git(&hub.shop.main, &["rev-parse", "side"]);
+        assert_eq!(branch.trim(), hub.head);
+    }
+
+    #[test]
+    fn without_proof_from_github_it_stays() {
+        let hub = Hub::new();
+        let all = hub.shop.all();
+        for (state, branch) in [
+            ("OPEN", &*hub.head),
+            ("MERGED", &hub.head),
+            ("CLOSED", "0123456789012345678901234567890123456789"),
+        ] {
+            hub.says(state, branch);
+            let (code, error) = refusal(hub.command(&["--dry-run", CLOSED]));
+            assert_eq!(code, ErrorCode::NotPermitted, "{state}: {error}");
+        }
+        for script in ["echo no login >&2; exit 4", "echo '{}'", "true"] {
+            hub.runs(script);
+            refusal(hub.command(&["--dry-run", CLOSED]));
+        }
+        fs::remove_file(hub.programs.path().join("gh")).unwrap();
+        let (code, _) = refusal(hub.command(&["--dry-run", CLOSED]));
+        assert_eq!(code, ErrorCode::NotInstalled);
+        same(&hub.shop.all(), &all, "refused");
+    }
+
+    #[test]
+    fn a_closed_pull_request_takes_away_no_other_reason() {
+        let hub = Hub::new();
+        write(&hub.shop.side.join(".env"), "mine\n");
+        let (code, error) = refusal(hub.command(&["--dry-run", CLOSED]));
+        assert_eq!(code, ErrorCode::NotPermitted);
+        assert!(error.contains(".env"), "{error}");
+        fs::remove_file(hub.shop.side.join(".env")).unwrap();
+
+        // After the plan GitHub is asked again.
+        for (state, branch) in [
+            ("OPEN", &*hub.head),
+            ("CLOSED", "0123456789012345678901234567890123456789"),
+        ] {
+            hub.says("CLOSED", &hub.head);
+            let terminal = Terminal::start(hub.command(&[CLOSED]));
+            assert!(terminal.wait());
+            hub.says(state, branch);
+            let all = hub.shop.all();
+            terminal.answer("yes\n");
+            let (state, error) = ended(&report(&terminal.end()));
+            assert_eq!(state, StepState::Blocked, "{error}");
+            same(&hub.shop.all(), &all, "blocked");
+        }
+        // This one is merged, so it needs another command.
+        let shop = Shop::seen();
+        let mut command = later(shop.removal(&[&shop.id()], &["--dry-run", CLOSED, "--json"]));
+        command.env("FLEET_STAND_INS", hub.programs.path());
+        refusal(command);
+    }
+
+    /// The owner says what a build writes, and removing checks that again.
+    #[test]
+    fn a_file_that_the_build_does_not_write_keeps_it_after_the_yes_too() {
+        let shop = Shop::seen();
+        write(&shop.main.join(".git/info/exclude"), "/out/\n");
+        write(&shop.side.join("out/app.js"), "made\n");
+        let config = shop.world.path("private/.config/fleet/worktrees.toml");
+        let rule = format!(
+            "schema = 1\n[[outputs]]\nproject = '{}'\nfolder = 'out'\n\
+             from = ['package.json']\nfiles = ['*.js']\n",
+            text(&shop.main)
+        );
+        assert_eq!(refusal(shop.dry_run()).0, ErrorCode::NotPermitted);
+        write(&config, &rule);
+        for (act, why) in [
+            (
+                &(|| write(&shop.side.join("out/mine.md"), "")) as &dyn Fn(),
+                "out/",
+            ),
+            (&|| fs::remove_file(&config).unwrap(), "out/"),
+            (
+                &|| write(&config, "schema = 1\nwhat = 1\n"),
+                "worktrees.toml",
+            ),
+        ] {
+            let done = after_the_question(&shop, act);
+            let (state, error) = ended(&report(&done));
+            assert_eq!(state, StepState::Blocked, "{error}");
+            assert!(error.contains(why), "{why}: {error}");
+            assert!(shop.side.join("out/app.js").exists());
+            let _ = fs::remove_file(shop.side.join("out/mine.md"));
+            write(&config, &rule);
+        }
+        let rest = shop.rest();
+        assert_eq!(report(&shop.removed()).outcome, Outcome::Done);
         shop.is_gone(&rest);
     }
 

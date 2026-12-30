@@ -32,6 +32,7 @@ use crate::model::{ChangesSinceScan, Digest, Later, Millis, Problems, SinceScan,
 use crate::operate;
 use crate::store::Store;
 
+pub(crate) use entry::is_secret;
 pub use find::{Category, WayBack};
 pub use item::{Suggestion, Suggestions};
 #[cfg(target_os = "linux")]

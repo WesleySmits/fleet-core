@@ -18,14 +18,14 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 use super::look::{LIMIT, at, newest_of};
-use super::{FILE, Worktrees, contents, examine};
+use super::{FILE, Worktrees, contents, examine, pull};
 use crate::crash;
 use crate::disk::clean::{self, Contents, NOT_THERE, Places, Whereabouts};
 use crate::disk::is_mount;
 use crate::error::{Error, ErrorCode, quoted};
 use crate::git::{self, Git, PRUNE};
 use crate::look::Here;
-use crate::model::worktree::{Paths, Reason, Verdict, Worktree};
+use crate::model::worktree::{Paths, Proof, PullRequest, Reason, Verdict, Worktree, judge};
 use crate::model::{CheckoutId, Digest, MAX_STEPS, Refused, Source, Task, WorktreeTask};
 use crate::operate::{After, Ask, Found, Tell};
 use crate::projects;
@@ -71,7 +71,14 @@ fn refuse<T>(code: ErrorCode, message: impl Into<String>) -> Result<T, Error> {
 }
 
 /// What each ID means here. It changes nothing.
-pub fn find(here: &Here<'_>, ids: &[CheckoutId], tell: &mut Ask<'_>) -> Result<Found, Error> {
+/// With a `proof` it is only about work that Git here does not call merged, and of which
+/// GitHub proves this.
+pub fn find(
+    here: &Here<'_>,
+    ids: &[CheckoutId],
+    proof: Option<Proof>,
+    tell: &mut Ask<'_>,
+) -> Result<Found, Error> {
     if !(1..=MAX_STEPS).contains(&ids.len()) {
         let message = format!("name at least one worktree, and at most {MAX_STEPS}");
         return refuse(ErrorCode::InvalidValue, message);
@@ -83,7 +90,7 @@ pub fn find(here: &Here<'_>, ids: &[CheckoutId], tell: &mut Ask<'_>) -> Result<F
         }
         // Nobody waits any more, which says nothing about the worktree.
         let mut stopped = None;
-        let planned = plan(here, id, &mut |progress| {
+        let planned = plan(here, id, proof, &mut |progress| {
             tell(progress).inspect_err(|e| stopped = Some(e.clone()))
         });
         if let Some(e) = stopped {
@@ -100,7 +107,12 @@ pub fn find(here: &Here<'_>, ids: &[CheckoutId], tell: &mut Ask<'_>) -> Result<F
     Ok(found)
 }
 
-fn plan(here: &Here<'_>, id: &CheckoutId, tell: &mut Ask<'_>) -> Result<WorktreeTask, Error> {
+fn plan(
+    here: &Here<'_>,
+    id: &CheckoutId,
+    proof: Option<Proof>,
+    tell: &mut Ask<'_>,
+) -> Result<WorktreeTask, Error> {
     let path = path_of(here, id)?;
     if at(Path::new(&path))?.is_none() {
         let is_around = Path::new(&path).parent().is_some_and(Path::is_dir);
@@ -113,14 +125,44 @@ fn plan(here: &Here<'_>, id: &CheckoutId, tell: &mut Ask<'_>) -> Result<Worktree
         };
         return refuse(ErrorCode::MissingFile, message);
     }
-    let found = examine(here, Path::new(&path), tell)?;
+    let mut found = examine(here, Path::new(&path), tell)?;
     if found.id != *id {
         let message = "its path leads over a link to another folder now";
         return refuse(ErrorCode::UnsafePath, message);
     }
+    if let Some(proof) = proof {
+        // Nobody has to ask GitHub about one that stays anyway.
+        let is_unknown = has_only(&found, Reason::MergeUnknown) && proof == Proof::Merged;
+        if !is_unknown && !has_only(&found, Reason::NotMerged) {
+            may_go(&found)?;
+            let message = "Git here knows that it is merged, so it can go as any other one, \
+                           without an option about its pull request";
+            return refuse(ErrorCode::NotPermitted, message);
+        }
+        let work = pull::Work {
+            folder: Path::new(&path),
+            branch: found.branch.as_deref(),
+            head: head(&found)?,
+        };
+        let proven = pull::prove(proof, work, tell)?;
+        add(here, &mut found, proven);
+    }
     may_go(&found)?;
     contents::are_in(here, Path::new(&path), head(&found)?, tell)?;
     hold(here, Path::new(&path), found, tell).map(|(task, _)| task)
+}
+
+fn has_only(found: &Worktree, reason: Reason) -> bool {
+    let Verdict::Protected { reasons } = &found.verdict else {
+        return false;
+    };
+    reasons[..] == [reason]
+}
+
+/// Judges again with what GitHub said just now. All other reasons stay.
+fn add(here: &Here<'_>, found: &mut Worktree, proven: PullRequest) {
+    found.facts.pull_request = Some(proven);
+    found.verdict = judge(&found.facts, (here.clock)());
 }
 
 /// Takes hold of all that goes, and says how it is now.
@@ -214,8 +256,12 @@ fn places<'a>(here: &Here<'a>) -> Places<'a> {
     }
 }
 
-/// An error with all reasons if it has to stay.
+/// An error with all reasons if it has to stay. A look never finds a closed pull request by
+/// itself: that is only here after [`add`], if somebody chose it.
 fn may_go(found: &Worktree) -> Result<(), Error> {
+    if has_only(found, Reason::ClosedPullRequest) {
+        return Ok(());
+    }
     let Verdict::Protected { reasons } = &found.verdict else {
         return Ok(());
     };
@@ -242,6 +288,9 @@ fn may_go(found: &Worktree) -> Result<(), Error> {
         if let Some(problem) = found.problems.first().or(merge) {
             message += &format!("; {problem}");
         }
+    }
+    if let Some(told) = facts.told_of_use() {
+        message += &format!("; {told}");
     }
     let will_pass = |reason| matches!(reason, &(InUse | RecentlyActive | Reason::TaskActive));
     let code = match reasons.iter().all(will_pass) {
@@ -285,6 +334,7 @@ fn task(found: Worktree, contents: Contents) -> Result<WorktreeTask, Error> {
         last_change_ms: found.facts.last_change_ms.ok_or_else(unknown)?,
         contents: contents.contents,
         has_other_users: found.facts.processes.is_some_and(|all| all.has_other_users),
+        pull_request: found.facts.pull_request,
     })
 }
 
@@ -323,7 +373,22 @@ pub fn check(
         let message = "it was moved to another place since this was planned";
         return refuse(ErrorCode::OutdatedPlan, message);
     }
-    let found = examine(here, path, &mut tell)?;
+    // First what GitHub says, so that the look at the files is the last one.
+    let proven = match &planned.pull_request {
+        Some(one) => {
+            let work = pull::Work {
+                folder: path,
+                branch: planned.branch.as_deref(),
+                head: &planned.head,
+            };
+            Some(pull::prove(one.proof(), work, &mut tell)?)
+        }
+        None => None,
+    };
+    let mut found = examine(here, path, &mut tell)?;
+    if let Some(proven) = proven {
+        add(here, &mut found, proven);
+    }
     may_go(&found)?;
     contents::are_in(here, path, head(&found)?, &mut tell)?;
     crash::point("a worktree is judged");

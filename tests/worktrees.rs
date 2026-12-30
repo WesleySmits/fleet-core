@@ -43,7 +43,7 @@ use fleet::measure::clock;
 use fleet::model::worktree::{Paths, Place, Reason, Verdict, Worktree};
 use fleet::model::{CheckoutId, MergeState, Millis, SinceState, SourceState, StepState};
 use fleet::worker::Reply;
-use fleet::worktrees::{List, Worktrees, answer, examine};
+use fleet::worktrees::{List, Refresh, Worktrees, answer, examine};
 use repository::{commit, git, let_go, make_slow, repository};
 use route::{Two, perform};
 use world::*;
@@ -109,8 +109,10 @@ impl Shop {
     }
 
     fn refresh(&self) -> Worktrees {
-        self.with(later, |here| answer(here, true, &[], &mut |_| Ok(())))
-            .unwrap()
+        self.with(later, |here| {
+            answer(here, Some(Refresh::default()), &mut |_| Ok(()))
+        })
+        .unwrap()
     }
 
     fn reasons(&self, path: &Path) -> Vec<Reason> {
@@ -387,6 +389,106 @@ fn what_can_be_made_again_does_not_keep_a_worktree() {
     let found = shop.examine(&side);
     assert_eq!(reasons(&found), [Reason::LocalFiles]);
     assert_eq!(found.facts.local_files.unwrap().first, ["docs/dist/"]);
+}
+
+/// Says in the file of the owner that the build of this project writes `assets/js`.
+fn configure(shop: &Shop, project: &Path, more: &str) {
+    let path = shop.world.path("private/.config/fleet/worktrees.toml");
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let text = format!(
+        "schema = 1\n[[outputs]]\nproject = '{}'\nfolder = 'assets/js'\n\
+         from = ['package.json']\nfiles = ['*.js', 'chunks/*.js']\n{more}",
+        project.display()
+    );
+    fs::write(path, text).unwrap();
+}
+
+/// A worktree with a build in `assets/js`, which Git ignores.
+fn built(shop: &Shop) -> PathBuf {
+    let side = shop.add("side");
+    fs::write(shop.main.join(".git/info/exclude"), "/assets/js/\n").unwrap();
+    fs::create_dir_all(side.join("assets/js/chunks")).unwrap();
+    fs::write(side.join("assets/js/app.js"), "").unwrap();
+    fs::write(side.join("assets/js/chunks/a.js"), "").unwrap();
+    side
+}
+
+#[test]
+fn only_the_owner_of_the_computer_says_what_a_build_writes() {
+    let shop = shop();
+    let side = built(&shop);
+    assert_eq!(shop.reasons(&side), [Reason::LocalFiles]);
+    // A checkout cannot say it about itself.
+    configure(&shop, &shop.main, "");
+    let own = shop.world.path("private/.config");
+    fs::rename(&own, side.join(".config")).unwrap();
+    let found = reasons(&shop.examine(&side));
+    assert!(found.contains(&Reason::LocalFiles), "{found:?}");
+    fs::rename(side.join(".config"), &own).unwrap();
+    assert_eq!(shop.reasons(&side), []);
+
+    configure(&shop, &shop.origin, "");
+    assert_eq!(shop.reasons(&side), [Reason::LocalFiles]);
+    configure(&shop, &shop.world.path("nothing"), "");
+    assert_eq!(shop.reasons(&side), [Reason::LocalFiles]);
+    // It is about each checkout of the project, whichever one it names.
+    configure(&shop, &side, "");
+    assert_eq!(shop.reasons(&side), []);
+
+    // Nobody knows what somebody meant with half a file.
+    configure(&shop, &shop.main, "what = 1\n");
+    let error = shop.try_examine(&side).unwrap_err();
+    assert!(
+        error.to_string().contains("worktrees.toml, line"),
+        "{error}"
+    );
+}
+
+#[test]
+fn anything_that_the_build_does_not_write_keeps_a_worktree() {
+    let shop = shop();
+    let side = built(&shop);
+    configure(&shop, &shop.main, "");
+    let at = |name: &str| side.join("assets/js").join(name);
+    for name in ["notes.md", "deep/er/app.js", ".env.js", "app.js.map"] {
+        fs::create_dir_all(at(name).parent().unwrap()).unwrap();
+        fs::write(at(name), "").unwrap();
+        assert_eq!(shop.reasons(&side), [Reason::LocalFiles], "{name}");
+        fs::remove_file(at(name)).unwrap();
+        assert_eq!(shop.reasons(&side), [], "{name}");
+    }
+    // Neither does a link, whatever its name is.
+    symlink(shop.world.path("origin/a"), at("link.js")).unwrap();
+    assert_eq!(shop.reasons(&side), [Reason::LocalFiles]);
+    fs::remove_file(at("link.js")).unwrap();
+
+    // Git knows this one, so it is work and no build.
+    git(&side, &["add", "--force", "assets/js/app.js"]);
+    assert_eq!(shop.reasons(&side), [Reason::Staged]);
+    git(&side, &["reset", "--quiet"]);
+    assert_eq!(shop.reasons(&side), []);
+
+    // Without what it is made from, nothing can make it again.
+    fs::remove_file(side.join("package.json")).unwrap();
+    let found = shop.reasons(&side);
+    assert!(found.contains(&Reason::LocalFiles), "{found:?}");
+}
+
+#[test]
+fn what_a_build_is_made_from_has_to_be_in_git() {
+    let shop = shop();
+    let side = built(&shop);
+    configure(&shop, &shop.main, "");
+    let text = fs::read_to_string(shop.world.path("private/.config/fleet/worktrees.toml"));
+    let text = text.unwrap().replace("package.json", ".env.build");
+    fs::write(
+        shop.world.path("private/.config/fleet/worktrees.toml"),
+        text,
+    )
+    .unwrap();
+    fs::write(side.join(".env.build"), "").unwrap();
+    let found = shop.examine(&side);
+    assert_eq!(found.facts.local_files.unwrap().count, 2);
 }
 
 #[test]
@@ -973,8 +1075,10 @@ fn a_damaged_or_busy_result_is_told() {
 fn the_list_says_what_fleet_did_after_it() {
     let shop = shop();
     let paths = ["one", "two", "three", "four"].map(|name| shop.add(name));
-    let read = |here: &Here<'_>| answer(here, false, &[], &mut |_| Ok(())).unwrap();
-    let before = shop.with(clock, |here| answer(here, true, &[], &mut |_| Ok(())));
+    let read = |here: &Here<'_>| answer(here, None, &mut |_| Ok(())).unwrap();
+    let before = shop.with(clock, |here| {
+        answer(here, Some(Refresh::default()), &mut |_| Ok(()))
+    });
     let before = before.unwrap();
     let sum = list(&before).changes_since_scan.clone().unwrap();
     assert_eq!((sum.is_changed, sum.error), (false, None));
@@ -1118,7 +1222,7 @@ fn an_older_list_says_nothing_about_what_happened_after_it() {
     store.replace(RESULT, old.to_string().as_bytes()).unwrap();
     let path = Path::new("/home/example/worktrees/shop/pay");
     did(&store, did::remove(path), StepState::Done, clock());
-    let read = |here: &Here<'_>| answer(here, false, &[], &mut |_| Ok(())).unwrap();
+    let read = |here: &Here<'_>| answer(here, None, &mut |_| Ok(())).unwrap();
     let seen = shop.with(clock, read);
     let mark = self::list(&seen).worktrees[0].since_scan.as_ref().unwrap();
     assert_eq!(mark.state, SinceState::Gone);

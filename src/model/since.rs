@@ -311,6 +311,7 @@ mod tests {
             last_change_ms: 0,
             contents: Digest::of(b""),
             has_other_users: false,
+            pull_request: None,
         })
     }
 

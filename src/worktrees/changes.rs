@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 
 use super::look::{LIMIT, Made, at, cannot_read, is_in_made, local_files, quiet};
+use super::made::Rules;
 use super::{FILE, Worktrees};
 use crate::contract::{Message, Room};
 use crate::disk;
@@ -200,6 +201,7 @@ pub fn gather(
     home: Option<&Path>,
     tell: &mut dyn FnMut(Progress) -> Result<(), Error>,
 ) -> Result<Gathered, Error> {
+    let rules = Rules::read(home)?;
     let stop = Arc::new(AtomicBool::new(false));
     let git = Git::find(stop.clone())?;
     let ask = |git: &Git| {
@@ -219,7 +221,7 @@ pub fn gather(
     let mut paths = found.paths;
     let mut ignored = BTreeMap::new();
     let mut made = Made::new();
-    for path in local_files(folder, &found.ignored, &mut made)? {
+    for path in local_files(folder, &found.ignored, &rules, &mut made)? {
         ignored.insert(path.components().collect::<PathBuf>(), Change::default());
     }
     if !made.is_empty() {

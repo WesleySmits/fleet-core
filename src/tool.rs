@@ -135,6 +135,18 @@ impl Tool {
         self.run_while(&mut || Ok(()))
     }
 
+    /// Check before spawning too, since a cancelled scan can have more queries queued.
+    pub fn run_until_stopped(&self, stop: &std::sync::atomic::AtomicBool) -> Result<Told, Error> {
+        let mut check = || {
+            if stop.load(std::sync::atomic::Ordering::Relaxed) {
+                return Err(Error::new(ErrorCode::Internal, "nobody waits for it"));
+            }
+            Ok(())
+        };
+        check()?;
+        self.run_while(&mut check)
+    }
+
     /// The same, and asks about every second whether to go on. An error of
     /// `go_on` stops the program and comes back.
     pub fn run_while(&self, go_on: &mut dyn FnMut() -> Result<(), Error>) -> Result<Told, Error> {
@@ -500,6 +512,13 @@ mod tests {
         assert_eq!(error.code, ErrorCode::TimedOut);
         is_gone(std::fs::read_to_string(&note).unwrap().trim());
         assert!(start.elapsed() < Duration::from_secs(15));
+    }
+
+    #[test]
+    fn cancelled_queries_do_not_start() {
+        let stop = std::sync::atomic::AtomicBool::new(true);
+        let error = shell("exit 0").run_until_stopped(&stop).unwrap_err();
+        assert_eq!(error.code, ErrorCode::Internal);
     }
 
     #[test]
