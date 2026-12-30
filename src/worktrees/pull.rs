@@ -12,7 +12,7 @@ use std::time::Duration;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
-use super::listed::is_listed;
+use super::listed::{is_doubted, is_listed};
 use super::look::LIMIT;
 use crate::crash;
 use crate::error::{Error, ErrorCode, quoted};
@@ -26,6 +26,9 @@ const PROGRAMS: [&str; 3] = ["/opt/homebrew/bin/gh", "/usr/local/bin/gh", "/usr/
 
 /// How many closed pull requests with the same commit are looked at.
 const MAX_SOURCES: usize = 5;
+/// How many commits and mentions [`SOURCE`] asks for. As many of them can be not all.
+const MAX_COMMITS: usize = 100;
+const MAX_MENTIONS: usize = 50;
 
 /// The fields of a [`Pull`].
 const PULL: &str = "fragment pull on PullRequest{number state headRefOid isCrossRepository \
@@ -173,6 +176,13 @@ struct Written {
     body: String,
 }
 
+/// Where a reference is now.
+#[derive(Deserialize)]
+struct Place {
+    name: String,
+    oid: String,
+}
+
 /// Where the history of two commits parts.
 #[derive(Deserialize)]
 struct Compared {
@@ -238,6 +248,7 @@ pub fn prove(
         match proof {
             Proof::Merged => hub.merged(),
             Proof::Closed => hub.closed(),
+            Proof::Integrated => hub.proven_integration(),
         }
     };
     each(&stop, &[proof], ask, |_| tell(Progress::default()))?.remove(0)
@@ -329,13 +340,7 @@ impl<'a> Hub<'a> {
         else {
             return no(format!("GitHub names no merge commit of #{number}"));
         };
-        let path = format!(
-            "repos/{}/{}/compare/{commit}...{}?per_page=1",
-            self.owner, self.name, default.target.oid
-        );
-        let jq = ["--jq", "{base:.merge_base_commit.sha}"];
-        let compared: Compared = run(self.stop, &self.program, &[&[&*path][..], &jq].concat())?;
-        if compared.base != *commit {
+        if !self.is_in(commit, &default.target.oid)? {
             let message = format!("the default branch does not have the merge commit of #{number}");
             return no(message);
         }
@@ -343,6 +348,19 @@ impl<'a> Hub<'a> {
             into: default.name.clone(),
             commit: commit.clone(),
         })
+    }
+
+    /// Whether `commit` is in the history of `tip`, or is it.
+    fn is_in(&self, commit: &str, tip: &str) -> Result<bool, Error> {
+        let path = format!("compare/{commit}...{tip}?per_page=1");
+        let compared: Compared = self.get(&path, "{base:.merge_base_commit.sha}")?;
+        Ok(compared.base == commit)
+    }
+
+    /// Something of this repository, below its own address.
+    fn get<T: DeserializeOwned>(&self, path: &str, jq: &str) -> Result<T, Error> {
+        let path = format!("repos/{}/{}/{path}", self.owner, self.name);
+        run(self.stop, &self.program, &[&path, "--jq", jq])
     }
 
     /// The newest that was merged with exactly this commit as its last one.
@@ -411,11 +429,7 @@ impl<'a> Hub<'a> {
         closed.retain(|pull| pull.state == State::Closed);
         closed.sort_by_key(|pull| pull.head_ref_oid != self.work.head);
         for pull in closed.into_iter().take(MAX_SOURCES) {
-            let texts = [("owner", &*self.owner), ("name", &*self.name)];
-            let number = format!("number={}", pull.number);
-            let second: Second = query(self.stop, &self.program, SOURCE, &texts, &number)?;
-            let source = second.repository.and_then(|holder| holder.pull_request);
-            if let Some(source) = source
+            if let Some(source) = self.source(pull.number)?
                 && let Some(found) = self.integrated(&source)?
             {
                 return Ok(Some(found));
@@ -424,44 +438,169 @@ impl<'a> Hub<'a> {
         Ok(None)
     }
 
+    fn source(&self, number: u64) -> Result<Option<Source>, Error> {
+        let texts = [("owner", &*self.owner), ("name", &*self.name)];
+        let number = format!("number={number}");
+        let second: Second = query(self.stop, &self.program, SOURCE, &texts, &number)?;
+        Ok(second.repository.and_then(|holder| holder.pull_request))
+    }
+
+    /// The same as [`Self::integration`], but only if nothing about it is in doubt: exactly
+    /// one closed pull request has the commit, exactly one merged one lists that, and what
+    /// GitHub keeps of the closed one has the commit now.
+    fn proven_integration(&self) -> Result<PullRequest, Error> {
+        let (source, revision, merged) = self.only_source()?;
+        let number = source.pull.number;
+        let integration = self.only_aggregate(&source, revision)?;
+        if let Some(other) = merged.iter().find(|one| **one != integration.aggregate) {
+            return no(format!("pull request #{other} with it was merged"));
+        }
+        // GitHub keeps this one, also without the branch.
+        let place: Place = self.get(
+            &format!("git/ref/pull/{number}/head"),
+            "{name:.ref,oid:.object.sha}",
+        )?;
+        let is_right = place.name == format!("refs/pull/{number}/head")
+            && is_commit(&place.oid)
+            && place.oid == source.pull.head_ref_oid;
+        if !is_right || !self.is_in(self.work.head, &place.oid)? {
+            let message = format!("GitHub does not prove that #{number} still has this commit");
+            return no(message);
+        }
+        Ok(PullRequest::Integrated {
+            integration: Box::new(integration),
+            tip: place.oid,
+        })
+    }
+
+    /// The closed one with this commit, and the numbers of merged ones that have it too.
+    fn only_source(&self) -> Result<(Source, Revision, Vec<u64>), Error> {
+        if self.pulls.len() > MAX_SOURCES {
+            return no("there are too many pull requests with it to know which one it is about");
+        }
+        let (mut closed, mut merged) = (Vec::new(), Vec::new());
+        for pull in &self.pulls {
+            let number = pull.number;
+            let Some(source) = self.source(number)? else {
+                return no(format!("GitHub does not show pull request #{number}"));
+            };
+            let Some(revision) = source.revision(self.work.head) else {
+                if source.commits.nodes.len() >= MAX_COMMITS {
+                    let message = format!("pull request #{number} has too many commits to know");
+                    return no(message);
+                }
+                continue;
+            };
+            match source.pull.state {
+                State::Open => return no(format!("pull request #{number} with it is open")),
+                State::Merged => merged.push(number),
+                State::Closed => closed.push((source, revision)),
+            }
+        }
+        match (closed.pop(), closed.is_empty()) {
+            (Some((source, revision)), true) => Ok((source, revision, merged)),
+            (Some(_), false) => no("more than one closed pull request has this commit"),
+            (None, _) => no("no pull request with this commit was closed without a merge"),
+        }
+    }
+
+    /// The merged one that lists it.
+    fn only_aggregate(&self, source: &Source, revision: Revision) -> Result<Integration, Error> {
+        let number = source.pull.number;
+        if source.timeline_items.nodes.len() >= MAX_MENTIONS {
+            return no(format!(
+                "too much names pull request #{number} to know it all"
+            ));
+        }
+        let mut why = no(format!("no merged pull request lists #{number}"));
+        let mut found = None::<Integration>;
+        for by in self.listing(source) {
+            let aggregate = by.pull.number;
+            if found.as_ref().is_some_and(|one| one.aggregate == aggregate) {
+                continue;
+            }
+            let landed = match self.landed(&by.pull) {
+                Ok(landed) => landed,
+                Err(e) if e.code == ErrorCode::NotPermitted => {
+                    why = Err(e);
+                    continue;
+                }
+                Err(e) => return Err(e),
+            };
+            if is_doubted(&by.body, number) {
+                let message =
+                    format!("#{aggregate} lists #{number}, and can say that it left it out");
+                return no(message);
+            }
+            if found.is_some() {
+                return no(format!("more than one merged pull request lists #{number}"));
+            }
+            found = Some(self.integration_of(source, revision, by, landed));
+        }
+        found.map_or(why, Ok)
+    }
+
+    /// Those in this repository that list it, the last one first.
+    fn listing<'s>(&self, source: &'s Source) -> impl Iterator<Item = &'s Written> {
+        let repository = self.known.name_with_owner.clone();
+        let mentions = source.timeline_items.nodes.iter().rev();
+        mentions.filter_map(move |mention| {
+            let Mentioner::Pull(by) = &mention.source else {
+                return None;
+            };
+            let is_right = by.pull.repository.name_with_owner == repository
+                && by.pull.number != source.pull.number
+                && is_listed(&by.body, &repository, source.pull.number);
+            is_right.then_some(&**by)
+        })
+    }
+
+    fn integration_of(
+        &self,
+        source: &Source,
+        revision: Revision,
+        by: &Written,
+        Landed { into, commit }: Landed,
+    ) -> Integration {
+        Integration {
+            repository: self.known.name_with_owner.clone(),
+            source: source.pull.number,
+            revision,
+            aggregate: by.pull.number,
+            into,
+            commit,
+        }
+    }
+
     fn integrated(&self, source: &Source) -> Result<Option<Integration>, Error> {
-        let repository = &self.known.name_with_owner;
-        let head = self.work.head;
-        let has = |within: &Within| within.commit.oid == head;
-        let revision = match source.pull.head_ref_oid == head {
-            true => Revision::Exact,
-            false if source.commits.nodes.iter().any(has) => Revision::Earlier,
-            false => return Ok(None),
+        let Some(revision) = source.revision(self.work.head) else {
+            return Ok(None);
         };
         if source.pull.state != State::Closed {
             return Ok(None);
         }
-        for mention in source.timeline_items.nodes.iter().rev() {
-            let Mentioner::Pull(by) = &mention.source else {
-                continue;
-            };
-            let is_right = by.pull.repository.name_with_owner == *repository
-                && by.pull.number != source.pull.number
-                && is_listed(&by.body, repository, source.pull.number);
-            if !is_right {
-                continue;
-            }
+        for by in self.listing(source) {
             match self.landed(&by.pull) {
-                Ok(Landed { into, commit }) => {
-                    return Ok(Some(Integration {
-                        repository: repository.clone(),
-                        source: source.pull.number,
-                        revision,
-                        aggregate: by.pull.number,
-                        into,
-                        commit,
-                    }));
+                Ok(landed) => {
+                    return Ok(Some(self.integration_of(source, revision, by, landed)));
                 }
                 Err(e) if e.code == ErrorCode::NotPermitted => {}
                 Err(e) => return Err(e),
             }
         }
         Ok(None)
+    }
+}
+
+impl Source {
+    /// Which of its commits this is. `None` if it is not one that GitHub told.
+    fn revision(&self, head: &str) -> Option<Revision> {
+        if self.pull.head_ref_oid == head {
+            return Some(Revision::Exact);
+        }
+        let mut commits = self.commits.nodes.iter();
+        let has = commits.any(|within| within.commit.oid == head);
+        has.then_some(Revision::Earlier)
     }
 }
 
@@ -583,8 +722,12 @@ mod tests {
             let put = |name: &str, text: String| fs::write(folder.path().join(name), text).unwrap();
             put("compare", json!({"base": base}).to_string());
             put("source", source.to_string());
-            let script = "#!/bin/sh\ncd \"${0%/*}\"\ncase \"$*\" in\n*/compare/*) cat compare ;;\n\
-                          *number=*) cat source ;;\n*) exit 9 ;;\nesac\n";
+            put("within", json!({"base": HEAD}).to_string());
+            let script = "#!/bin/sh\ncd \"${0%/*}\"\ncase \"$*\" in\n\
+                          */compare/aaaa*) cat within ;;\n*/compare/*) cat compare ;;\n\
+                          */git/ref/pull/12/head*) cat ref ;;\n\
+                          *number=13*) cat source-13 ;;\n*number=*) cat source ;;\n\
+                          *) exit 9 ;;\nesac\n";
             put("gh", script.into());
             let gh = folder.path().join("gh");
             fs::set_permissions(&gh, fs::Permissions::from_mode(0o755)).unwrap();
@@ -745,5 +888,180 @@ mod tests {
             assert_eq!(ask(MERGE, &changed(good.clone(), &at, new)), None, "{at}");
         }
         assert_eq!(ask(OTHER, &good), None);
+    }
+
+    /// What is kept of number 12, and up to where that has the commit here.
+    struct Kept<'a> {
+        name: &'a str,
+        tip: &'a str,
+        within: &'a str,
+    }
+
+    const KEPT: Kept<'static> = Kept {
+        name: "refs/pull/12/head",
+        tip: OTHER,
+        within: HEAD,
+    };
+
+    fn proven(first: &Value, source: &Value, second: &Value, kept: &Kept) -> Result<Value, Error> {
+        let fake = Fake::new(MERGE, source);
+        let put = |name: &str, value: Value| {
+            fs::write(fake.0.path().join(name), value.to_string()).unwrap();
+        };
+        put("ref", json!({"name": kept.name, "oid": kept.tip}));
+        put("within", json!({"base": kept.within}));
+        put("source-13", second.clone());
+        let found = fake.hub(first)?.proven_integration()?;
+        Ok(serde_json::to_value(found).unwrap())
+    }
+
+    fn refused(found: Result<Value, Error>, words: &str) {
+        let error = found.unwrap_err();
+        assert_eq!(error.code, ErrorCode::NotPermitted, "{words}: {error}");
+        assert!(error.to_string().contains(words), "{words}: {error}");
+    }
+
+    #[test]
+    fn an_integration_is_proven_for_the_last_commit_and_for_an_earlier_one() {
+        // No pull request is of the branch here, and that is gone or somewhere else there.
+        let first = changed(
+            first(&[], &[pull(12, "CLOSED", OTHER)]),
+            "/data/repository/ref",
+            json!(null),
+        );
+        for (tip, revision) in [(HEAD, "exact"), (OTHER, "earlier")] {
+            let kept = Kept { tip, ..KEPT };
+            let found = proven(&first, &source(tip, LIST), &json!({}), &kept);
+            let expected = json!({"state": "integrated", "tip": tip, "integration": {
+                "repository": "Shop/web", "source": 12, "revision": revision,
+                "aggregate": 30, "into": "main", "commit": MERGE}});
+            assert_eq!(found, Ok(expected));
+        }
+    }
+
+    #[test]
+    fn an_integration_with_any_doubt_is_no_proof() {
+        let one = first(&[], &[pull(12, "CLOSED", OTHER)]);
+        let good = source(OTHER, LIST);
+        let none = json!({});
+        let of = "/data/repository/pullRequest";
+        let by = format!("{of}/timelineItems/nodes/0/source");
+        let reverted = format!("{LIST}\n#12 was reverted.\n");
+        for (at, new, words) in [
+            (
+                format!("{of}/commits/nodes/0/commit/oid"),
+                json!(OTHER),
+                "no pull request",
+            ),
+            (format!("{of}/state"), json!("OPEN"), "is open"),
+            (format!("{of}/state"), json!("MERGED"), "no pull request"),
+            (of.to_owned(), json!(null), "does not show"),
+            (format!("{by}/state"), json!("OPEN"), "#30 was not merged"),
+            (format!("{by}/state"), json!("CLOSED"), "#30 was not merged"),
+            (
+                format!("{by}/baseRefName"),
+                json!("next"),
+                "#30 was not merged",
+            ),
+            (format!("{by}/mergeCommit"), json!(null), "no merge commit"),
+            (
+                format!("{by}/repository/nameWithOwner"),
+                json!("else/web"),
+                "no merged",
+            ),
+            (format!("{by}/body"), json!("Follows #12."), "no merged"),
+            (format!("{by}/body"), json!(reverted), "left it out"),
+        ] {
+            let source = changed(good.clone(), &at, new);
+            refused(proven(&one, &source, &none, &KEPT), words);
+        }
+        // What GitHub keeps is something else, went on, or does not have the commit.
+        for kept in [
+            Kept {
+                name: "refs/pull/120/head",
+                ..KEPT
+            },
+            Kept { tip: TIP, ..KEPT },
+            Kept {
+                tip: "main",
+                ..KEPT
+            },
+            Kept {
+                within: MERGE,
+                ..KEPT
+            },
+        ] {
+            refused(proven(&one, &good, &none, &kept), "still has this commit");
+        }
+        // Not all commits or mentions are known.
+        let commits = vec![json!({"commit": {"oid": OTHER}}); MAX_COMMITS];
+        let many = changed(good.clone(), &format!("{of}/commits/nodes"), json!(commits));
+        refused(proven(&one, &many, &none, &KEPT), "too many commits");
+        let mentions = vec![json!({"source": {}}); MAX_MENTIONS];
+        let many = changed(
+            good.clone(),
+            &format!("{of}/timelineItems/nodes"),
+            json!(mentions),
+        );
+        refused(proven(&one, &many, &none, &KEPT), "too much names");
+        // The merge commit is not in the default branch now.
+        let fake = Fake::new(OTHER, &good);
+        let found = fake.hub(&one).unwrap().proven_integration();
+        refused(
+            found.map(|_| none.clone()),
+            "does not have the merge commit",
+        );
+        // Nobody answers about the reference.
+        let fake = Fake::new(MERGE, &good);
+        assert!(fake.hub(&one).unwrap().proven_integration().is_err());
+    }
+
+    #[test]
+    fn an_integration_has_one_source_and_one_merged_pull_request() {
+        let good = source(OTHER, LIST);
+        let of = "/data/repository/pullRequest";
+        let two = first(&[], &[pull(12, "CLOSED", OTHER), pull(13, "CLOSED", OTHER)]);
+        let second = |state: &str| {
+            let one = changed(good.clone(), &format!("{of}/number"), json!(13));
+            changed(one, &format!("{of}/state"), json!(state))
+        };
+        for (state, words) in [
+            ("CLOSED", "more than one closed"),
+            ("OPEN", "#13 with it is open"),
+            ("MERGED", "#13 with it was merged"),
+        ] {
+            refused(proven(&two, &good, &second(state), &KEPT), words);
+        }
+        // This one does not have the commit.
+        let commits = format!("{of}/commits/nodes/0/commit/oid");
+        let other = changed(second("OPEN"), &commits, json!(OTHER));
+        assert!(proven(&two, &good, &other, &KEPT).is_ok());
+        let many: Vec<_> = (12..18).map(|n| pull(n, "CLOSED", OTHER)).collect();
+        refused(proven(&first(&[], &many), &good, &other, &KEPT), "too many");
+        refused(
+            proven(&first(&[], &[]), &good, &other, &KEPT),
+            "no pull request",
+        );
+
+        let mentions = format!("{of}/timelineItems/nodes");
+        let by = |number: u64, state: &str| {
+            let mut by = pull(number, state, TIP);
+            by["body"] = json!(LIST);
+            json!({"source": by})
+        };
+        let one = first(&[], &[pull(12, "CLOSED", OTHER)]);
+        for (others, is_good) in [
+            (vec![by(30, "MERGED"), by(31, "MERGED")], false),
+            // The same one twice, and one that never came to something.
+            (vec![by(30, "MERGED"), by(30, "MERGED")], true),
+            (vec![by(30, "MERGED"), by(31, "CLOSED")], true),
+        ] {
+            let source = changed(good.clone(), &mentions, json!(others));
+            let found = proven(&one, &source, &json!({}), &KEPT);
+            match is_good {
+                true => assert!(found.is_ok(), "{found:?}"),
+                false => refused(found, "more than one merged"),
+            }
+        }
     }
 }

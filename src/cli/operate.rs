@@ -197,8 +197,8 @@ struct Review {
 
 impl fleet::contract::Message for Review {
     const SCHEMA: &'static str = "fleet.operation-review";
-    /// 1.1: `pull_request` in the task `remove-worktree`.
-    const VERSION: fleet::contract::Version = fleet::contract::Version { major: 1, minor: 1 };
+    /// 1.1: `pull_request` in the task `remove-worktree`. 1.2: `integrated` in that.
+    const VERSION: fleet::contract::Version = fleet::contract::Version { major: 1, minor: 2 };
 }
 
 fn action(operation: &Operation) -> &'static str {
@@ -597,6 +597,16 @@ fn describe_worktree(task: &WorktreeTask, now: Millis) -> Text {
             quoted(repository),
             quoted(task.branch.as_deref().unwrap_or_default())
         ),
+        Some(PullRequest::Integrated { integration, tip }) => writeln!(
+            text,
+            "    THIS COMMIT IS NOT MERGED ITSELF.\n    {integration}.\n    \
+             The repository is {}, and the merge commit {}.\n    \
+             GitHub still has this commit in refs/pull/{}/head, which is at {}.",
+            quoted(&integration.repository),
+            quoted(&integration.commit),
+            integration.source,
+            quoted(tip)
+        ),
     };
     text += "    Everything in it goes: also what Git ignores, such as packages and builds, and what\n    \
              a commit does not keep of a file, such as tags and other extra attributes.\n    \
@@ -849,6 +859,7 @@ mod tests {
     use std::collections::{BTreeMap, BTreeSet};
 
     use fleet::disk::Category;
+    use fleet::model::worktree::{Integration, Revision};
     use fleet::model::{
         CheckoutId, ContainerTask, Course, Digest, OperationBody, SnapshotTask, ThinTask,
         UnsavedKind,
@@ -971,6 +982,20 @@ mod tests {
         })
     }
 
+    fn integrated(aggregate: u64, tip: &str) -> Option<PullRequest> {
+        Some(PullRequest::Integrated {
+            integration: Box::new(Integration {
+                repository: "shop/web".into(),
+                source: 7,
+                revision: Revision::Earlier,
+                aggregate,
+                into: "main".into(),
+                commit: "c".into(),
+            }),
+            tip: tip.into(),
+        })
+    }
+
     fn folder() -> FolderTask {
         FolderTask {
             path: "/a/target".into(),
@@ -1059,6 +1084,9 @@ mod tests {
             |one| one.pull_request = merged("main", "c"),
             |one| one.pull_request = merged("next", "c"),
             |one| one.pull_request = merged("main", "d"),
+            |one| one.pull_request = integrated(30, "e"),
+            |one| one.pull_request = integrated(31, "e"),
+            |one| one.pull_request = integrated(30, "f"),
         ];
         let passing: Changes<'_, WorktreeTask> = &[
             |one| one.device = 9,

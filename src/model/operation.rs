@@ -480,14 +480,14 @@ pub struct Operation {
 
 impl Message for OperationBody {
     const SCHEMA: &'static str = "fleet.operation-body";
-    /// 1.1: `pull_request` in the task `remove-worktree`.
-    const VERSION: Version = Version { major: 1, minor: 1 };
+    /// 1.1: `pull_request` in the task `remove-worktree`. 1.2: `integrated` in that.
+    const VERSION: Version = Version { major: 1, minor: 2 };
 }
 
 impl Message for Operation {
     const SCHEMA: &'static str = "fleet.operation";
-    /// 1.1: `pull_request` in the task `remove-worktree`.
-    const VERSION: Version = Version { major: 1, minor: 1 };
+    /// 1.1: `pull_request` in the task `remove-worktree`. 1.2: `integrated` in that.
+    const VERSION: Version = Version { major: 1, minor: 2 };
 }
 
 impl Operation {
@@ -540,8 +540,8 @@ pub struct Proposal {
 
 impl Message for Proposal {
     const SCHEMA: &'static str = "fleet.proposal";
-    /// 1.1: `pull_request` in the task `remove-worktree`.
-    const VERSION: Version = Version { major: 1, minor: 1 };
+    /// 1.1: `pull_request` in the task `remove-worktree`. 1.2: `integrated` in that.
+    const VERSION: Version = Version { major: 1, minor: 2 };
 }
 
 /// Permission of the owner for exactly one operation. The operation is on the
@@ -836,8 +836,9 @@ pub struct OperationReport {
 
 impl Message for OperationReport {
     const SCHEMA: &'static str = "fleet.operation-report";
-    /// 1.1: `can_be_partial`. 1.2: `pull_request` in the task `remove-worktree`.
-    const VERSION: Version = Version { major: 1, minor: 2 };
+    /// 1.1: `can_be_partial`. 1.2: `pull_request` in the task `remove-worktree`. 1.3:
+    /// `integrated` in that.
+    const VERSION: Version = Version { major: 1, minor: 3 };
 }
 
 impl OperationReport {
@@ -918,8 +919,8 @@ pub struct SentOperation {
 
 impl Message for SentOperation {
     const SCHEMA: &'static str = "fleet.sent-operation";
-    /// 1.1: `pull_request` in the task `remove-worktree`.
-    const VERSION: Version = Version { major: 1, minor: 1 };
+    /// 1.1: `pull_request` in the task `remove-worktree`. 1.2: `integrated` in that.
+    const VERSION: Version = Version { major: 1, minor: 2 };
 }
 
 /// What this computer heard about such an operation. Stored before it, without an outcome.

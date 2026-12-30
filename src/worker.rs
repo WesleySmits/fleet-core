@@ -146,8 +146,8 @@ impl Message for Request {
     /// and `remove` in a question, which can be about instructions too. 1.3: `same` in a
     /// question. 1.4: the question `placed`. 1.5: the question `history`.
     /// 1.6: `pull_requests` in the question `worktrees`, and `proof` in the wish
-    /// `remove-worktrees`.
-    const VERSION: Version = Version { major: 1, minor: 6 };
+    /// `remove-worktrees`. 1.7: the proof `integrated`.
+    const VERSION: Version = Version { major: 1, minor: 7 };
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -190,10 +190,10 @@ impl Message for Reply {
     /// `projects`. 1.7: the answer `history`. 1.8: `gaps` in that. 1.9: `since_scan` and
     /// `changes_since_scan` in the answers `projects`, `disk` and `worktrees`. 1.10:
     /// `pull_request` in the facts of a worktree and in the task `remove-worktree`, and
-    /// `docker` and `integration` in those facts.
+    /// `docker` and `integration` in those facts. 1.11: `integrated` in `pull_request`.
     const VERSION: Version = Version {
         major: 1,
-        minor: 10,
+        minor: 11,
     };
 }
 

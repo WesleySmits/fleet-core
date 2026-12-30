@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use super::worktree::{Proof, PullRequest, is_commit};
+use super::worktree::{PullRequest, Revision, is_commit};
 use super::{CheckoutId, Digest, Millis};
 use crate::error::{Error, ErrorCode, quoted};
 
@@ -58,7 +58,15 @@ impl WorktreeTask {
             && own.is_some_and(is_name)
             && is_commit(&self.head)
             && self.pull_request.as_ref().is_none_or(|one| {
-                one.is_valid() && (one.proof() == Proof::Merged || self.branch.is_some())
+                let fits = match one {
+                    PullRequest::Merged { .. } => true,
+                    // Nobody knows without it which pull request it is.
+                    PullRequest::Closed { .. } => self.branch.is_some(),
+                    PullRequest::Integrated { integration, tip } => {
+                        (integration.revision == Revision::Exact) == (*tip == self.head)
+                    }
+                };
+                one.is_valid() && fits
             });
         if is_good {
             return Ok(());
@@ -102,6 +110,7 @@ impl WorktreeTask {
 
 #[cfg(test)]
 mod tests {
+    use super::super::worktree::Integration;
     use super::*;
 
     fn closed(repository: &str) -> Option<PullRequest> {
@@ -117,6 +126,21 @@ mod tests {
             number: 7,
             into: "main".into(),
             commit: commit.into(),
+        })
+    }
+
+    /// Only what is after the source can change.
+    fn integrated(revision: Revision, aggregate: u64, tip: &str) -> Option<PullRequest> {
+        Some(PullRequest::Integrated {
+            integration: Box::new(Integration {
+                repository: "shop/web".into(),
+                source: 12,
+                revision,
+                aggregate,
+                into: "main".into(),
+                commit: "c".repeat(40),
+            }),
+            tip: tip.into(),
         })
     }
 
@@ -173,6 +197,41 @@ mod tests {
             change(&mut now);
             assert!(planned().difference(&now).is_some(), "{at}");
         }
+    }
+
+    #[test]
+    fn the_proof_of_an_integration_belongs_to_the_plan() {
+        let (head, later) = ("a".repeat(40), "d".repeat(40));
+        let with = |proof| WorktreeTask {
+            // A detached one has a proof too.
+            branch: None,
+            pull_request: proof,
+            ..planned()
+        };
+        let good = with(integrated(Revision::Earlier, 30, &later));
+        good.check().unwrap();
+        with(integrated(Revision::Exact, 30, &head))
+            .check()
+            .unwrap();
+        for other in [
+            integrated(Revision::Exact, 30, &head),
+            integrated(Revision::Earlier, 31, &later),
+            integrated(Revision::Earlier, 30, &"e".repeat(40)),
+            None,
+        ] {
+            assert!(good.difference(&with(other)).is_some());
+        }
+        for wrong in [
+            integrated(Revision::Exact, 30, &later),
+            integrated(Revision::Earlier, 30, &head),
+            integrated(Revision::Earlier, 12, &later),
+            integrated(Revision::Earlier, 30, "main"),
+        ] {
+            assert!(with(wrong).check().is_err());
+        }
+        let json = serde_json::to_string(&good).unwrap();
+        assert!(json.contains(r#""state":"integrated","integration":{"#));
+        assert_eq!(serde_json::from_str::<WorktreeTask>(&json).unwrap(), good);
     }
 
     #[test]

@@ -75,6 +75,13 @@ pub enum PullRequest {
     /// Closed and not merged. When GitHub was asked, the branch there with the same name was
     /// at that commit.
     Closed { repository: String, number: u64 },
+    /// The work of a closed one that a merged one lists. When GitHub was asked, its reference
+    /// `refs/pull/SOURCE/head` was at `tip`, and that commit has the one of the worktree in its
+    /// history or is it. Here the commit does not have to be the last one of the pull request.
+    Integrated {
+        integration: Box<Integration>,
+        tip: String,
+    },
 }
 
 /// Which of these somebody relies on to remove a worktree.
@@ -83,6 +90,7 @@ pub enum PullRequest {
 pub enum Proof {
     Merged,
     Closed,
+    Integrated,
 }
 
 impl PullRequest {
@@ -90,6 +98,7 @@ impl PullRequest {
         match self {
             Self::Merged { .. } => Proof::Merged,
             Self::Closed { .. } => Proof::Closed,
+            Self::Integrated { .. } => Proof::Integrated,
         }
     }
 
@@ -105,13 +114,16 @@ impl PullRequest {
                 repository,
                 number: _,
             } => is_repository(repository),
+            Self::Integrated { integration, tip } => integration.is_valid() && is_commit(tip),
         }
     }
 
-    /// Whether the work is in the default branch that Git here knows too.
+    /// Whether what was merged went into the default branch that Git here knows too.
     fn is_merged_into(&self, default: Option<&str>) -> bool {
-        let Self::Merged { into, .. } = self else {
-            return false;
+        let into = match self {
+            Self::Merged { into, .. } => into,
+            Self::Integrated { integration, .. } => &integration.into,
+            Self::Closed { .. } => return false,
         };
         default.and_then(|name| name.strip_prefix("refs/remotes/origin/")) == Some(into)
     }
@@ -143,6 +155,15 @@ pub struct Integration {
     pub aggregate: u64,
     pub into: String,
     pub commit: String,
+}
+
+impl Integration {
+    fn is_valid(&self) -> bool {
+        is_repository(&self.repository)
+            && self.source != self.aggregate
+            && !self.into.is_empty()
+            && is_commit(&self.commit)
+    }
 }
 
 /// Which commit of a pull request a worktree has.
@@ -486,24 +507,7 @@ pub fn judge(facts: &Facts, now_ms: Millis) -> Verdict {
         }
     }
     found.when(only_here.is_some_and(|count| count > 0), Reason::OnlyHere);
-    let Merge {
-        state,
-        into,
-        own_commits: _,
-        is_unused: _,
-        problem: _,
-    } = merge;
-    let is_merged = matches!(state, MergeState::Ancestor | MergeState::SameResult);
-    let on_github = pull_request.as_ref();
-    if !is_merged && !on_github.is_some_and(|one| one.is_merged_into(into.as_deref())) {
-        let is_unknown = *state == MergeState::Unknown;
-        let is_closed = on_github.is_some_and(|one| one.proof() == Proof::Closed);
-        found.when(is_unknown, Reason::MergeUnknown);
-        found.when(is_closed && !is_unknown, Reason::ClosedPullRequest);
-        found.when(integration.is_some(), Reason::IntegratedPullRequest);
-        let is_told = is_unknown || is_closed || integration.is_some();
-        found.when(!is_told, Reason::NotMerged);
-    }
+    found.add_merge(merge, pull_request.as_ref(), integration.is_some());
     found.verdict()
 }
 
@@ -533,6 +537,30 @@ impl Reasons {
         self.when(*staged > 0, Reason::Staged);
         self.when(*untracked > 0, Reason::Untracked);
         self.when(*conflicted > 0, Reason::Conflicted);
+    }
+
+    /// `is_listed` if a merged pull request says to have the work, which nobody chose to rely on.
+    fn add_merge(&mut self, merge: &Merge, pull_request: Option<&PullRequest>, is_listed: bool) {
+        let Merge {
+            state,
+            into,
+            own_commits: _,
+            is_unused: _,
+            problem: _,
+        } = merge;
+        let is_merged = matches!(state, MergeState::Ancestor | MergeState::SameResult);
+        let proof = pull_request.map(PullRequest::proof);
+        let is_there = pull_request.is_some_and(|one| one.is_merged_into(into.as_deref()));
+        if !is_merged && !(is_there && proof == Some(Proof::Merged)) {
+            let is_unknown = *state == MergeState::Unknown;
+            let is_closed = proof == Some(Proof::Closed);
+            let is_part = is_listed || is_there && proof == Some(Proof::Integrated);
+            self.when(is_unknown, Reason::MergeUnknown);
+            self.when(is_closed && !is_unknown, Reason::ClosedPullRequest);
+            self.when(is_part, Reason::IntegratedPullRequest);
+            let is_told = is_unknown || is_closed || is_part;
+            self.when(!is_told, Reason::NotMerged);
+        }
     }
 
     fn verdict(self) -> Verdict {
@@ -783,8 +811,28 @@ mod tests {
     }
 
     #[test]
-    fn work_in_the_pull_request_of_somebody_else_always_stays() {
+    fn work_in_the_pull_request_of_somebody_else_is_never_merged() {
         use Reason::*;
+        let proven = |state, into: Option<&str>, is_locked| {
+            with(|facts| {
+                facts.merge.state = state;
+                facts.merge.into = into.map(str::to_owned);
+                facts.is_locked = Some(is_locked);
+                facts.pull_request = integration().map(|integration| PullRequest::Integrated {
+                    integration: Box::new(integration),
+                    tip: "d".repeat(40),
+                });
+            })
+        };
+        let (not, main) = (MergeState::NotMerged, Some("refs/remotes/origin/main"));
+        assert_eq!(proven(not, main, false), [IntegratedPullRequest]);
+        assert_eq!(proven(not, main, true), [Locked, IntegratedPullRequest]);
+        let unknown = proven(MergeState::Unknown, main, false);
+        assert_eq!(unknown, [IntegratedPullRequest, MergeUnknown]);
+        // Git here knows another default branch, or none.
+        let next = Some("refs/remotes/origin/next");
+        assert_eq!(proven(not, next, false), [NotMerged]);
+        assert_eq!(proven(not, None, false), [NotMerged]);
         let both = with(|facts| {
             facts.merge.state = MergeState::NotMerged;
             facts.pull_request = closed();

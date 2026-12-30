@@ -91,6 +91,41 @@ pub fn is_listed(body: &str, repository: &str, number: u64) -> bool {
     false
 }
 
+/// Whether another line about it, or the title above that, can say that it was left out. That
+/// makes a list no proof. Looks everywhere, also where [`is_listed`] does not.
+pub fn is_doubted(body: &str, number: u64) -> bool {
+    let mut exclusion = None;
+    body.lines().any(|line| {
+        let line = line.trim();
+        let doubt = has_doubt(line);
+        let rest = line.trim_start_matches('#');
+        let depth = line.len() - rest.len();
+        let heading = (1..=6).contains(&depth) && rest.starts_with([' ', '\t']);
+        // A child heading or bold label cannot end a parent's exclusion.
+        if heading && exclusion.is_some_and(|level| depth <= level) {
+            exclusion = None;
+        }
+        if doubt && (heading || line.starts_with("**") || line.ends_with(':')) {
+            exclusion.get_or_insert(if heading { depth } else { 7 });
+        }
+        (doubt || exclusion.is_some()) && mentions(line, number)
+    })
+}
+
+fn has_doubt(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    lower.contains("n't")
+        || lower.contains("n’t")
+        || words(text).any(|word| DOUBTS.contains(&&*word))
+}
+
+fn mentions(line: &str, number: u64) -> bool {
+    let is_whole = |rest: &str| !rest.starts_with(|c: char| c.is_ascii_digit());
+    [format!("#{number}"), format!("/pull/{number}")]
+        .iter()
+        .any(|form| line.split(&**form).skip(1).any(is_whole))
+}
+
 fn inline_list(text: &str, number: u64) -> bool {
     let Some((verb, rest)) = text.split_once(' ') else {
         return false;
@@ -98,7 +133,7 @@ fn inline_list(text: &str, number: u64) -> bool {
     if !matches!(
         verb.to_ascii_lowercase().as_str(),
         "integrate" | "combine" | "include" | "consolidate"
-    ) || words(rest).any(|word| DOUBTS.contains(&&*word))
+    ) || has_doubt(rest)
     {
         return false;
     }
@@ -159,10 +194,7 @@ fn names(item: &str, repository: &str, number: u64) -> bool {
         format!("https://github.com/{repository}/pull/{number}"),
     ];
     let rest = forms.iter().find_map(|form| item.strip_prefix(&**form));
-    rest.is_some_and(|rest| {
-        !rest.starts_with(|c: char| c.is_alphanumeric())
-            && !words(rest).any(|word| DOUBTS.contains(&&*word))
-    })
+    rest.is_some_and(|rest| !rest.starts_with(|c: char| c.is_alphanumeric()) && !has_doubt(rest))
 }
 
 #[cfg(test)]
@@ -199,6 +231,30 @@ mod tests {
         assert!(!is_listed(body, "shop/web", 14));
         assert!(!is("- Integrate #11, see #12 and #13"));
         assert!(!is("- Integrate #11 and #12 against main, partly reverted"));
+    }
+
+    #[test]
+    fn a_doubt_anywhere_about_the_same_one_is_seen() {
+        let list = "## Integrated pull requests\n- #11\n- #12\n";
+        for more in [
+            "\n#12 was reverted later.",
+            "\n#12 wasn't included.",
+            "\n#12 isn’t included.",
+            "\n## Not included\n**#12**",
+            "\n## Not included\n### Details\n- #12",
+            "\n## Not in here\n\n- #12\n",
+            "\nLeft out, partly:\n- https://github.com/shop/web/pull/12\n",
+        ] {
+            let body = format!("{list}{more}");
+            assert!(is(&body) && is_doubted(&body, 12), "{body}");
+        }
+        for more in [
+            "",
+            "\n#120 was not.",
+            "\n## Not in here\n- #13\n## See\n- #12",
+        ] {
+            assert!(!is_doubted(&format!("{list}{more}"), 12), "{more}");
+        }
     }
 
     #[test]
