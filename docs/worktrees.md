@@ -91,6 +91,12 @@ What a list says is no permission. The options below ask GitHub again for the pl
 
 GitHub finds a pull request by its commit with its search, which can be behind for a moment or miss one. Then the worktree stays.
 
+### Can go with confirmation
+
+After a refresh with `--pull-requests`, the table groups worktrees whose only reasons to stay are a closed pull request, inclusion in a bigger one, or both. The row shows which option to try with `--dry-run`. If both apply, Fleet suggests `--closed-pull-request`. Any other reason keeps the worktree under `Stays`.
+
+These candidates still have the JSON verdict `protected` and do not count towards the `Can go` total. The plan checks stronger evidence than the list and can still refuse a candidate. Every removal requires confirmation.
+
 ### Work that was merged as one commit
 
 After a squash merge the default branch does not have your commits. Mostly [Git here still sees](#is-the-work-merged) that merging would change nothing. If somebody changed the same lines since, it does not. GitHub knows which pull request it was:
@@ -160,7 +166,7 @@ fleet worktrees remove 1d2e3f405162 --closed-pull-request --dry-run
 fleet worktrees remove 1d2e3f405162 --closed-pull-request
 ```
 
-**This work is not merged, and Fleet never says that it is.** The list shows such a worktree under `Stays`, as `closed pull request`, and it does not count as one that can go. With `--closed-pull-request` you choose to remove it all the same. That is for exactly the worktrees that you name, and only if all of this is so:
+**This work is not merged, and Fleet never says that it is.** With `--closed-pull-request` you choose to remove it all the same. That is for exactly the worktrees that you name, and only if all of this is so:
 
 - the worktree has a branch
 - the branch with the same name on GitHub is at exactly the commit of the worktree **now**. So all commits are still there

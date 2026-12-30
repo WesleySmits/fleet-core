@@ -497,6 +497,11 @@ mod crash_test {
             command
         }
 
+        fn table(&self) -> String {
+            let mut command = later(self.shop.world.command(&["worktrees"]));
+            stdout(&command.output().unwrap())
+        }
+
         fn list(&self, more: &[&str]) -> fleet::model::worktree::Worktree {
             let args = [&["worktrees", "--json"], more].concat();
             let mut command = later(self.shop.world.command(&args));
@@ -613,6 +618,11 @@ mod crash_test {
             assert_eq!((found.source, found.aggregate), (12, 30));
             assert_eq!(found.revision, revision);
             assert_eq!(reasons(one), [Reason::IntegratedPullRequest]);
+            let table = hub.table();
+            assert!(
+                table.contains("Can go with confirmation") && table.contains(INTEGRATED),
+                "{table}"
+            );
             for more in [
                 &["--dry-run"][..],
                 &["--dry-run", CLOSED],
@@ -682,6 +692,12 @@ mod crash_test {
         assert_eq!(code, ErrorCode::NotPermitted);
         assert!(error.contains(".env"), "{error}");
         assert_eq!(hub.asked(), "", "GitHub was asked without a reason");
+        hub.list(&["--refresh", "--pull-requests"]);
+        let table = hub.table();
+        assert!(
+            table.contains("Stays") && !table.contains("Can go with confirmation"),
+            "{table}"
+        );
         fs::remove_file(mine).unwrap();
         // One option at a time.
         for other in [CLOSED, MERGED] {
@@ -711,6 +727,11 @@ mod crash_test {
 
         let refresh = ["--refresh", "--pull-requests"];
         assert_eq!(reasons(hub.list(&refresh)), [Reason::ClosedPullRequest]);
+        let table = hub.table();
+        assert!(
+            table.contains("Can go with confirmation") && table.contains(CLOSED),
+            "{table}"
+        );
         let asked = hub.asked();
         assert!(asked.contains("owner=shop") && asked.contains("branch=side"));
         assert!(!asked.contains("password"), "{asked}");
