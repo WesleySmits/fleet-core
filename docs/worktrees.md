@@ -50,7 +50,7 @@ If none of the reasons below is there. **What Fleet could not find out always ke
 | `only-here` | [Commits that only the worktree knows](#commits-that-only-the-worktree-knows) |
 | `not-merged`, `merge-unknown` | See [Is the work merged?](#is-the-work-merged) |
 | `closed-pull-request` | Not merged either, but [somebody closed its pull request](#work-of-a-closed-pull-request), and GitHub still has the commit. Only if you asked for that |
-| `integrated-pull-request` | Not merged itself, but [a bigger pull request that was merged](#work-in-a-bigger-pull-request) says that it has this work. Only if you asked for that, and it is no way to remove one |
+| `integrated-pull-request` | Not merged itself, but [a bigger pull request that was merged](#work-in-a-bigger-pull-request) says that it has this work. Only if you asked for that |
 | `submodules` | It has submodules, or had them. They can hold work of their own |
 | `nested-repository` | There is another repository or checkout in it, of Git, Mercurial, Jujutsu or Subversion |
 | `other-disk` | Another disk begins in it |
@@ -117,7 +117,7 @@ Sometimes somebody closes a few pull requests and puts their work in a new one. 
 Pull request #12 has this commit, and newer ones after it, and was closed without a merge. #30 lists it, and was merged into 'main'. Fleet did not compare the work.
 ```
 
-**This is only for you to look at. Fleet never calls it merged, and no option removes a worktree because of this.** The list in a pull request is what its author says. The author can have left something out or changed it. The first part tells whether the closed one ends with exactly the commit of the worktree, or went on after it.
+**Fleet never calls this merged, and it does not count as one that can go.** The list in a pull request is what its author says. The author can have left something out or changed it. The first part tells whether the closed one ends with exactly the commit of the worktree, or went on after it.
 
 Fleet also recognizes an explicit list in one bullet such as `- Integrate #11, #12 and #13 against current main`. Only the numbers in the list count. For a multiline list, use a heading such as `## Integrated pull requests`, `**Includes:**` or `Combines the following PRs:`. Each line has to begin with the pull request:
 
@@ -129,6 +129,27 @@ Fleet also recognizes an explicit list in one bullet such as `- Integrate #11, #
 ```
 
 The verbs are integrate, include, combine and consolidate, as in `integrated` or `integrates`. A sentence, a table, a link somewhere else or the name of a branch says nothing. A line with a word such as `not` or `partly` does not count, and neither does an open box. The merged one has to be in the same repository, and in its default branch as [above](#work-that-was-merged-as-one-commit). Fleet looks at 5 closed ones with the commit, at the last 100 commits of each, and at the last 50 places that name it. What somebody removed from a pull request with a forced push is not found.
+
+If that is enough for you, name the worktrees yourself:
+
+```sh
+fleet worktrees remove 1d2e3f405162 --integrated-pull-request --dry-run
+fleet worktrees remove 1d2e3f405162 --integrated-pull-request
+```
+
+This is stricter than the list above, and asks for all of this:
+
+- **exactly one** closed pull request that was not merged has the commit of the worktree, as its last one or an earlier one. Your branch can have any name, also one that GitHub never saw, or none. No open pull request has the commit, and no other merged one
+- **exactly one** merged pull request in the same repository lists that one, as above. Nothing else in its text about that number has a word such as `not` or `reverted`
+- it was merged into the default branch, that is the same one that Git here knows as `refs/remotes/origin/HEAD`, and the default branch on GitHub has the merge commit **now**
+- GitHub still has the commit **now**: `refs/pull/NUMBER/head` of the closed one is there, is at its last commit, and has the commit of the worktree in its history. GitHub keeps that reference also after somebody deletes the branch. You can get it back with `git fetch origin refs/pull/NUMBER/head`
+- there is no other reason to keep it. Changes, local files, programs, tasks and the 24 hours count as always
+
+If there is more than Fleet looks at, such as more than 5 pull requests, 50 places or more that name the closed one, or 100 commits or more without this one, it does not guess and the worktree stays.
+
+Fleet finds the pull requests with the search of GitHub. If that misses another open one with the same commit, Fleet does not know of it. The commit is still on GitHub then.
+
+The question says `THIS COMMIT IS NOT MERGED ITSELF`, both numbers, the merge commit, and where GitHub has the commit. All of that belongs to your yes. If one of them is different after it, also if the new answer would be enough by itself, the step is `blocked`. Your own branch stays.
 
 ### Work of a closed pull request
 

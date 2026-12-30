@@ -169,13 +169,16 @@ Commands:
   worktrees changes ID [--target ID [--config PATH]]
                                   Show what is in this worktree that no commit has, and never
                                   what is in the files
-  worktrees remove ID... [--merged-pull-request|--closed-pull-request]
+  worktrees remove ID... [--merged-pull-request|--closed-pull-request|
+                   --integrated-pull-request]
                    [--target ID [--config PATH]] [--dry-run|--review --json|--yes CODE]
                                   Remove these worktrees, which cannot be undone; the branches
                                   stay. It looks at them again, shows them and asks first.
                                   With --merged-pull-request only those that GitHub merged and
                                   Git here cannot tell, and with --closed-pull-request only
                                   those that are not merged, and of which GitHub still has the
+                                  commit. With --integrated-pull-request only those of a closed
+                                  pull request that a merged one lists, if GitHub still has the
                                   commit
   worktrees saved [--target ID [--config PATH]]
                                   Show the backups of such changes, and where they are

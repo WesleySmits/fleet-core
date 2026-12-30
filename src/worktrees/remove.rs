@@ -257,9 +257,11 @@ fn places<'a>(here: &Here<'a>) -> Places<'a> {
 }
 
 /// An error with all reasons if it has to stay. A look never finds a closed pull request by
-/// itself: that is only here after [`add`], if somebody chose it.
+/// itself, or one that another one lists: that is only here after [`add`], if somebody chose
+/// it.
 fn may_go(found: &Worktree) -> Result<(), Error> {
-    if has_only(found, Reason::ClosedPullRequest) {
+    let chosen = [Reason::ClosedPullRequest, Reason::IntegratedPullRequest];
+    if chosen.into_iter().any(|reason| has_only(found, reason)) {
         return Ok(());
     }
     let Verdict::Protected { reasons } = &found.verdict else {

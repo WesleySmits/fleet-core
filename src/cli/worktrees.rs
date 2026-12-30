@@ -99,6 +99,9 @@ fn remove(mut args: lexopt::Parser, json: bool) -> Result<Reply, Error> {
             Arg::Long("yes") => how.yes(&mut args)?,
             Arg::Long("merged-pull-request") if proof.is_none() => proof = Some(Proof::Merged),
             Arg::Long("closed-pull-request") if proof.is_none() => proof = Some(Proof::Closed),
+            Arg::Long("integrated-pull-request") if proof.is_none() => {
+                proof = Some(Proof::Integrated);
+            }
             Arg::Value(id) => worktrees.push(id.parse().map_err(usage)?),
             other => return Err(usage(other.unexpected())),
         }

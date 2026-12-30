@@ -91,6 +91,29 @@ pub fn is_listed(body: &str, repository: &str, number: u64) -> bool {
     false
 }
 
+/// Whether another line about it, or the title above that, can say that it was left out. That
+/// makes a list no proof. Looks everywhere, also where [`is_listed`] does not.
+pub fn is_doubted(body: &str, number: u64) -> bool {
+    let mut is_below = false;
+    body.lines().any(|line| {
+        let has_doubt = words(line).any(|word| DOUBTS.contains(&&*word));
+        let is_title = line.trim_start_matches('#').starts_with(' ') && line.starts_with('#')
+            || line.starts_with("**")
+            || line.trim_end().ends_with(':');
+        if is_title {
+            is_below = has_doubt;
+        }
+        (has_doubt || is_below) && mentions(line, number)
+    })
+}
+
+fn mentions(line: &str, number: u64) -> bool {
+    let is_whole = |rest: &str| !rest.starts_with(|c: char| c.is_ascii_digit());
+    [format!("#{number}"), format!("/pull/{number}")]
+        .iter()
+        .any(|form| line.split(&**form).skip(1).any(is_whole))
+}
+
 fn inline_list(text: &str, number: u64) -> bool {
     let Some((verb, rest)) = text.split_once(' ') else {
         return false;
@@ -199,6 +222,26 @@ mod tests {
         assert!(!is_listed(body, "shop/web", 14));
         assert!(!is("- Integrate #11, see #12 and #13"));
         assert!(!is("- Integrate #11 and #12 against main, partly reverted"));
+    }
+
+    #[test]
+    fn a_doubt_anywhere_about_the_same_one_is_seen() {
+        let list = "## Integrated pull requests\n- #11\n- #12\n";
+        for more in [
+            "\n#12 was reverted later.",
+            "\n## Not in here\n\n- #12\n",
+            "\nLeft out, partly:\n- https://github.com/shop/web/pull/12\n",
+        ] {
+            let body = format!("{list}{more}");
+            assert!(is(&body) && is_doubted(&body, 12), "{body}");
+        }
+        for more in [
+            "",
+            "\n#120 was not.",
+            "\n## Not in here\n- #13\n## See\n- #12",
+        ] {
+            assert!(!is_doubted(&format!("{list}{more}"), 12), "{more}");
+        }
     }
 
     #[test]

@@ -2,7 +2,7 @@
   "schema": "fleet.operation-review",
   "version": {
     "major": 1,
-    "minor": 1
+    "minor": 2
   },
   "data": {
     "proposal": {

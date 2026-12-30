@@ -424,7 +424,8 @@ mod crash_test {
             };
             hub.runs(
                 "cd \"${0%/*}\"; printf '%s\\n' \"$@\" >> asked; case \"$*\" in\n\
-                 */compare/*) cat compare ;;\n*number=*) cat source ;;\n*) cat answer ;;\nesac",
+                 */compare/cccc*) cat compare ;;\n*/compare/*) cat within ;;\n\
+                 */git/ref/*) cat ref ;;\n*number=*) cat source ;;\n*) cat answer ;;\nesac",
             );
             hub.put("source", &json!({"data": {"repository": null}}));
             hub.has(MERGE);
@@ -461,6 +462,30 @@ mod crash_test {
             self.put("compare", &json!({"base": base}));
         }
 
+        /// A closed pull request 12 that ends with this commit, and a merged one with this text.
+        /// GitHub still has the first.
+        fn is_part(&self, end: &str, body: &str) {
+            let mut source = pull(12, "CLOSED", end);
+            let first = json!({"data": {"repository": {"nameWithOwner": "shop/web",
+                "defaultBranchRef": {"name": "main", "target": {"oid": TIP}}, "ref": null,
+                "pullRequests": {"pageInfo": {"hasNextPage": false}, "nodes": []}},
+                "search": {"nodes": [source]}}});
+            self.put("answer", &first);
+            let mut by = pull(30, "MERGED", TIP);
+            by["body"] = json!(body);
+            source["commits"] = json!({"nodes": [{"commit": {"oid": self.head}}]});
+            source["timelineItems"] = json!({"nodes": [{"source": by}]});
+            let source = json!({"data": {"repository": {"pullRequest": source}}});
+            self.put("source", &source);
+            self.keeps(end, &self.head);
+        }
+
+        /// Where the reference of number 12 is, and up to where that has the commit.
+        fn keeps(&self, tip: &str, base: &str) {
+            self.put("ref", &json!({"name": "refs/pull/12/head", "oid": tip}));
+            self.put("within", &json!({"base": base}));
+        }
+
         fn asked(&self) -> String {
             fs::read_to_string(self.programs.path().join("asked")).unwrap_or_default()
         }
@@ -484,6 +509,7 @@ mod crash_test {
         }
     }
 
+    const INTEGRATED: &str = "--integrated-pull-request";
     const CLOSED: &str = "--closed-pull-request";
     const MERGED: &str = "--merged-pull-request";
     const MERGE: &str = "cccccccccccccccccccccccccccccccccccccccc";
@@ -574,20 +600,14 @@ mod crash_test {
         stays("newer commit");
     }
 
+    const LIST: &str = "## Integrated pull requests\n\n- #11 Cart\n- #12 Pay\n";
+
     /// A pull request 12 that went on after this commit, or not, and one that lists it.
     #[test]
-    fn work_in_a_bigger_pull_request_is_only_shown() {
+    fn work_in_a_bigger_pull_request_goes_only_if_somebody_asks_for_that() {
         let hub = Hub::new();
-        let list: String = (1..=12).map(|number| format!("- #{number}\n")).collect();
         for (end, revision) in [(TIP, Revision::Earlier), (&hub.head, Revision::Exact)] {
-            let mut source = pull(12, "CLOSED", end);
-            hub.answers(&source, TIP);
-            let mut by = pull(30, "MERGED", TIP);
-            by["body"] = json!(format!("## Integrated pull requests\n\n{list}"));
-            source["commits"] = json!({"nodes": [{"commit": {"oid": hub.head}}]});
-            source["timelineItems"] = json!({"nodes": [{"source": by}]});
-            let source = json!({"data": {"repository": {"pullRequest": source}}});
-            hub.put("source", &source);
+            hub.is_part(end, LIST);
             let one = hub.list(&["--refresh", "--pull-requests"]);
             let found = one.facts.integration.clone().unwrap();
             assert_eq!((found.source, found.aggregate), (12, 30));
@@ -600,7 +620,84 @@ mod crash_test {
             ] {
                 assert_eq!(refusal(hub.command(more)).0, ErrorCode::NotPermitted);
             }
+            let out = hub.command(&["--dry-run", INTEGRATED]).output().unwrap();
+            let plan: Proposal = decode(&out.stdout).unwrap();
+            assert!(plan.operation.is_some(), "{:?}", plan.refused);
         }
+        // The branch here has another name than the one of the pull request.
+        hub.is_part(TIP, LIST);
+        let rest = hub.shop.rest();
+        let done = answered(hub.command(&[INTEGRATED]), "yes\n");
+        for part in [
+            "NOT MERGED ITSELF",
+            "#12",
+            "#30",
+            "did not compare",
+            MERGE,
+            TIP,
+        ] {
+            assert!(done.screen.contains(part), "{part}: {}", done.screen);
+        }
+        assert_eq!(report(&done).outcome, Outcome::Done);
+        hub.shop.is_gone(&rest);
+        let branch = git(&hub.shop.main, &["rev-parse", "side"]);
+        assert_eq!(branch.trim(), hub.head);
+    }
+
+    #[test]
+    fn an_integration_that_is_not_as_planned_any_more_removes_nothing() {
+        let hub = Hub::new();
+        let went_on = "e".repeat(40);
+        let changes: [&dyn Fn(); 6] = [
+            // Another list, another default branch, and another commit of the source.
+            &|| hub.is_part(TIP, "Follows #12."),
+            &|| hub.has(TIP),
+            &|| hub.keeps(&went_on, &hub.head),
+            &|| hub.keeps(TIP, MERGE),
+            // This is a good proof too, and not the one that somebody said yes to.
+            &|| hub.is_part(&went_on, LIST),
+            &|| hub.runs("exit 4"),
+        ];
+        for (at, change) in changes.iter().enumerate() {
+            hub.is_part(TIP, LIST);
+            hub.has(MERGE);
+            let terminal = Terminal::start(hub.command(&[INTEGRATED]));
+            assert!(terminal.wait(), "{at}");
+            change();
+            let all = hub.shop.all();
+            terminal.answer("yes\n");
+            let (state, error) = ended(&report(&terminal.end()));
+            assert_eq!(state, StepState::Blocked, "{at}: {error}");
+            same(&hub.shop.all(), &all, "blocked");
+        }
+    }
+
+    #[test]
+    fn an_integration_takes_away_no_other_reason() {
+        let hub = Hub::new();
+        hub.is_part(TIP, LIST);
+        let mine = hub.shop.side.join(".env");
+        write(&mine, "mine\n");
+        let (code, error) = refusal(hub.command(&["--dry-run", INTEGRATED]));
+        assert_eq!(code, ErrorCode::NotPermitted);
+        assert!(error.contains(".env"), "{error}");
+        assert_eq!(hub.asked(), "", "GitHub was asked without a reason");
+        fs::remove_file(mine).unwrap();
+        // One option at a time.
+        for other in [CLOSED, MERGED] {
+            let out = hub.command(&["--dry-run", INTEGRATED, other]).output();
+            assert_eq!(out.unwrap().status.code(), Some(2));
+        }
+        // Somebody went on here, and GitHub does not have that.
+        write(&hub.shop.side.join("work"), "more\n");
+        commit(&hub.shop.side);
+        let (code, _) = refusal(hub.command(&["--dry-run", INTEGRATED]));
+        assert_eq!(code, ErrorCode::NotPermitted);
+        // This one is merged, so it needs no option.
+        let shop = Shop::seen();
+        let mut command = later(shop.removal(&[&shop.id()], &["--dry-run", INTEGRATED, "--json"]));
+        command.env("FLEET_STAND_INS", hub.programs.path());
+        assert_eq!(refusal(command).0, ErrorCode::NotPermitted);
     }
 
     #[test]
