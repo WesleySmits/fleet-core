@@ -307,6 +307,21 @@ fn unsaved_row(one: &Unsaved) -> String {
     format!("{what:<10}  {bytes:>10}  {path}{slash}{staged}\n")
 }
 
+/// A candidate for a fresh proof, never permission to delete.
+fn confirmation_option(one: &Worktree) -> Option<&'static str> {
+    let Verdict::Protected { reasons } = &one.verdict else {
+        return None;
+    };
+    match reasons.as_slice() {
+        [Reason::ClosedPullRequest]
+        | [Reason::ClosedPullRequest, Reason::IntegratedPullRequest] => {
+            Some("--closed-pull-request")
+        }
+        [Reason::IntegratedPullRequest] => Some("--integrated-pull-request"),
+        _ => None,
+    }
+}
+
 fn table(list: &List, now_ms: u64, read_at_ms: u64) -> String {
     let count = list.worktrees.len() + list.left_out as usize;
     let worktrees = if count == 1 { "worktree" } else { "worktrees" };
@@ -321,16 +336,22 @@ fn table(list: &List, now_ms: u64, read_at_ms: u64) -> String {
     // What nobody could read can be about any of them.
     let is_unread = changes.is_some_and(|changes| changes.error.is_some());
     // The verdict is from before that.
-    let is_other =
-        |one: &Worktree| one.since_scan.is_some() || is_unread && one.verdict.is_removable();
+    let is_other = |one: &Worktree| {
+        one.since_scan.is_some()
+            || is_unread && (one.verdict.is_removable() || confirmation_option(one).is_some())
+    };
     let (other, same): (Vec<_>, Vec<_>) = there.into_iter().partition(|one| is_other(one));
     let (free, kept): (Vec<_>, Vec<_>) =
         same.into_iter().partition(|one| one.verdict.is_removable());
-    for (title, rows) in [
-        ("Can go", free),
-        ("Stays", kept),
-        ("Look again", other),
-        ("Gone", gone),
+    let (confirm, kept): (Vec<_>, Vec<_>) = kept
+        .into_iter()
+        .partition(|one| confirmation_option(one).is_some());
+    for (title, rows, needs_proof) in [
+        ("Can go", free, false),
+        ("Can go with confirmation", confirm, true),
+        ("Stays", kept, false),
+        ("Look again", other, false),
+        ("Gone", gone, false),
     ] {
         if rows.is_empty() {
             continue;
@@ -340,7 +361,16 @@ fn table(list: &List, now_ms: u64, read_at_ms: u64) -> String {
             "\n{:<12}  {:>10}  {:<16}  {:<20}  {title}",
             "ID", "Size", "Project", "Branch"
         );
-        rows.iter().for_each(|one| text += &row(one));
+        for one in &rows {
+            text += &row(one, needs_proof);
+        }
+        if needs_proof {
+            let _ = writeln!(
+                text,
+                "\nCandidates: {}. Fleet checks GitHub again. Use the option shown with --dry-run before confirming.",
+                rows.len()
+            );
+        }
     }
     if list.removable > 0 {
         let Size {
@@ -378,7 +408,7 @@ fn table(list: &List, now_ms: u64, read_at_ms: u64) -> String {
     text + &changes_since(list.changes_since_scan.as_ref())
 }
 
-fn row(one: &Worktree) -> String {
+fn row(one: &Worktree, needs_proof: bool) -> String {
     let bytes = one.size.map_or("?".into(), |bytes| size(bytes.disk_bytes));
     let branch = match (&one.branch, &one.head) {
         (Some(branch), _) => printable(branch),
@@ -402,6 +432,10 @@ fn row(one: &Worktree) -> String {
             format!("{} (not merged, #{number} in {repository})", short(reasons))
         }
         (Verdict::Protected { reasons }, _) => short(reasons),
+    };
+    let note = match confirmation_option(one) {
+        Some(option) if needs_proof => format!("{note}: {option}"),
+        _ => note,
     };
     let line = format!(
         "{:<12}  {bytes:>10}  {}  {}  {note}",
