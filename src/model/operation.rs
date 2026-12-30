@@ -6,6 +6,7 @@ use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
 
+use super::worktree::{Proof, PullRequest};
 use super::{
     CheckoutId, DevTool, Digest, FolderTask, MAX_CLOCK_SKEW_MS, Millis, RestoreTask, Route, RunId,
     SaveTask, SnapshotTask, Target, TargetId, ThinTask, UpdateTask, WorktreeTask,
@@ -38,24 +39,21 @@ pub enum Wish {
         snapshots: Vec<String>,
     },
     /// macOS itself chooses which ones of Time Machine go.
-    ThinSnapshots {
-        bytes: u64,
-    },
+    ThinSnapshots { bytes: u64 },
     CleanFolders {
         /// Whole paths.
         paths: Vec<String>,
     },
     RemoveWorktrees {
         worktrees: Vec<CheckoutId>,
+        /// Only those that Git does not call merged, and of which GitHub proves this.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        proof: Option<Proof>,
     },
     /// Moves what no commit has to a backup.
-    SaveWorktree {
-        worktree: CheckoutId,
-    },
+    SaveWorktree { worktree: CheckoutId },
     /// Puts such a backup back.
-    RestoreWorktree {
-        backup: RunId,
-    },
+    RestoreWorktree { backup: RunId },
     /// Lets Homebrew install what is missing and update what is outdated.
     UpdateTools {
         tools: Vec<DevTool>,
@@ -135,10 +133,11 @@ impl Wish {
                 open(snapshots, |snapshots| Self::DeleteSnapshots { snapshots })
             }
             Self::CleanFolders { paths } => open(paths, |paths| Self::CleanFolders { paths }),
-            Self::RemoveWorktrees { worktrees } => {
+            Self::RemoveWorktrees { worktrees, proof } => {
                 let all = worktrees.iter().filter(|one| is_open(one.as_str()));
                 let one = |one: &CheckoutId| Self::RemoveWorktrees {
                     worktrees: vec![one.clone()],
+                    proof: *proof,
                 };
                 all.map(one).collect()
             }
@@ -186,8 +185,9 @@ impl Wish {
                 .any(|what| what.eq_ignore_ascii_case(&task.uuid)),
             (Self::ThinSnapshots { bytes }, Task::ThinSnapshots(task)) => *bytes == task.bytes,
             (Self::CleanFolders { paths }, Task::CleanFolder(task)) => paths.contains(&task.asked),
-            (Self::RemoveWorktrees { worktrees }, Task::RemoveWorktree(task)) => {
+            (Self::RemoveWorktrees { worktrees, proof }, Task::RemoveWorktree(task)) => {
                 worktrees.contains(&task.worktree)
+                    && *proof == task.pull_request.as_ref().map(PullRequest::proof)
             }
             (Self::SaveWorktree { worktree }, Task::SaveWorktree(task)) => {
                 *worktree == task.worktree
@@ -480,10 +480,14 @@ pub struct Operation {
 
 impl Message for OperationBody {
     const SCHEMA: &'static str = "fleet.operation-body";
+    /// 1.1: `pull_request` in the task `remove-worktree`.
+    const VERSION: Version = Version { major: 1, minor: 1 };
 }
 
 impl Message for Operation {
     const SCHEMA: &'static str = "fleet.operation";
+    /// 1.1: `pull_request` in the task `remove-worktree`.
+    const VERSION: Version = Version { major: 1, minor: 1 };
 }
 
 impl Operation {
@@ -536,6 +540,8 @@ pub struct Proposal {
 
 impl Message for Proposal {
     const SCHEMA: &'static str = "fleet.proposal";
+    /// 1.1: `pull_request` in the task `remove-worktree`.
+    const VERSION: Version = Version { major: 1, minor: 1 };
 }
 
 /// Permission of the owner for exactly one operation. The operation is on the
@@ -830,8 +836,8 @@ pub struct OperationReport {
 
 impl Message for OperationReport {
     const SCHEMA: &'static str = "fleet.operation-report";
-    /// 1.1: `can_be_partial`.
-    const VERSION: Version = Version { major: 1, minor: 1 };
+    /// 1.1: `can_be_partial`. 1.2: `pull_request` in the task `remove-worktree`.
+    const VERSION: Version = Version { major: 1, minor: 2 };
 }
 
 impl OperationReport {
@@ -912,6 +918,8 @@ pub struct SentOperation {
 
 impl Message for SentOperation {
     const SCHEMA: &'static str = "fleet.sent-operation";
+    /// 1.1: `pull_request` in the task `remove-worktree`.
+    const VERSION: Version = Version { major: 1, minor: 1 };
 }
 
 /// What this computer heard about such an operation. Stored before it, without an outcome.

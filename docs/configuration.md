@@ -131,6 +131,10 @@ formula = "python@3.13"         # of Homebrew; may be left out if it is the same
 command = "python3"             # what you type; may be left out if it is the same as the name
 ```
 
+### Builds in worktrees
+
+Which ignored folders a build of yours writes is not in `fleet.toml`, but in [`~/.config/fleet/worktrees.toml`](worktrees.md#builds-in-other-places) on each computer. It decides what may be deleted there, so no other computer can send it.
+
 ## fleet.lock
 
 This shows one package. A real file also needs the pin of `example/other`.

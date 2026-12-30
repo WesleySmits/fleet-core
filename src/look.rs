@@ -23,7 +23,7 @@ use crate::status::{self, OwnHistory};
 use crate::tools::{self, Brew, Tools};
 use crate::worktrees::backup::{self, Backups};
 use crate::worktrees::changes::{self, WorktreeChanges};
-use crate::worktrees::{self, Worktrees};
+use crate::worktrees::{self, Refresh, Worktrees};
 
 /// Everything that can be asked. It is a closed list, and none of it holds a
 /// command, a program or an option of one.
@@ -48,8 +48,14 @@ pub enum Question {
     /// How it has these tools, which the owner wants everywhere.
     Tools { tools: Vec<DevTool> },
     /// Which worktrees can go. If the projects are not known yet, `refresh` looks for
-    /// them in these folders first.
-    Worktrees { refresh: bool, roots: Vec<String> },
+    /// them in these folders first. With `pull_requests` it also asks GitHub about work
+    /// that is not merged.
+    Worktrees {
+        refresh: bool,
+        roots: Vec<String>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        pull_requests: bool,
+    },
     /// What is in this worktree that no commit has.
     WorktreeChanges { worktree: CheckoutId },
     /// The backups that Fleet made of such changes.
@@ -173,8 +179,16 @@ pub fn answer(
         Question::Tools { tools } => {
             tools::read(&Brew::default(), tools, here, tell).map(Seen::Tools)
         }
-        Question::Worktrees { refresh, roots } => {
-            worktrees::answer(here, *refresh, roots, tell).map(Seen::Worktrees)
+        Question::Worktrees {
+            refresh,
+            roots,
+            pull_requests,
+        } => {
+            let refresh = refresh.then_some(Refresh {
+                roots,
+                pull_requests: *pull_requests,
+            });
+            worktrees::answer(here, refresh, tell).map(Seen::Worktrees)
         }
         Question::WorktreeChanges { worktree } => {
             changes::answer(here, worktree, tell).map(Seen::WorktreeChanges)

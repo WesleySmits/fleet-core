@@ -1,11 +1,12 @@
 //! What Docker on this computer says, through its own program. Only a Docker that
 //! listens here counts: what another computer runs is not on this one.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::env::var_os;
 use std::ffi::OsStr;
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
@@ -35,6 +36,17 @@ const FIELDS: &str = "[{{json .Id}},{{json .Name}},{{json .Config.Image}},\
                       {{json .State.Status}},{{json .NetworkSettings.Ports}},\
                       {{json .State.Running}},{{json .HostConfig.AutoRemove}},\
                       {{json .HostConfig.RestartPolicy.Name}},{{json (index .Config \"StopTimeout\")}}]";
+
+/// The same for what a container mounts. The settings of a volume can hold a password, so of
+/// those Fleet asks only where it is.
+const MOUNTS: &str = "[{{json .Id}},{{json .Name}},{{json .State.Running}},\
+                      [{{range $i, $m := .Mounts}}{{if $i}},{{end}}\
+                      [{{json $m.Type}},{{json $m.Source}},{{json (index $m \"Name\")}},\
+                      {{json (index $m \"Driver\")}}]{{end}}]]";
+const VOLUME: &str = "[{{json .Name}},{{json (index .Options \"device\")}}]";
+
+/// Where Docker Desktop shows the folders of this computer in its machine.
+const HOST: &str = "/host_mnt";
 
 /// A container as Docker knows it now.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -68,6 +80,22 @@ struct Fields(
     String,
     Option<i64>,
 );
+
+/// Which folders of this computer a container mounts, whether or not it runs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Mounted {
+    pub name: String,
+    pub is_running: bool,
+    /// Absolute. Some can be of the machine that Docker runs in.
+    pub sources: Vec<PathBuf>,
+}
+
+/// ID, name, whether it runs, and of each mount its kind, source, volume and driver.
+#[derive(Deserialize)]
+struct MountFields(String, String, bool, Vec<Mount>);
+
+#[derive(Deserialize)]
+struct Mount(String, Option<String>, Option<String>, Option<String>);
 
 /// By the port in the container, such as `80/tcp`.
 type Ports = BTreeMap<String, Option<Vec<Binding>>>;
@@ -154,12 +182,7 @@ impl Docker {
 
     /// All questions to it together end at that moment.
     pub fn find_by(home: Option<&Path>, end: Option<Instant>) -> Result<Self, Error> {
-        let at_home = home.into_iter();
-        let mut places: Vec<_> = at_home
-            .flat_map(|home| AT_HOME.map(|place| home.join(place)))
-            .collect();
-        places.extend(PLACES.map(PathBuf::from));
-        let program = tool::first(&places)?.to_owned();
+        let program = program(home)?;
         let format = ["--format", "{{json .Endpoints.docker.Host}}"];
         let tool = Tool::new(&program).args(["context", "inspect"]);
         let mut tool = tool.args(format).limit(Duration::from_secs(3));
@@ -177,13 +200,35 @@ impl Docker {
             );
             return Err(Error::new(ErrorCode::WrongTarget, message));
         }
+        Self::reach(program, endpoint, end, &AtomicBool::new(false))
+    }
+
+    /// The Docker Desktop of this user, also if `docker` uses another one now.
+    pub fn desktop(home: Option<&Path>, end: Instant, stop: &AtomicBool) -> Result<Self, Error> {
+        let program = program(home)?;
+        let socket = home.map(|home| home.join(".docker/run/docker.sock"));
+        let socket = socket.as_deref().and_then(Path::to_str).ok_or_else(|| {
+            let message = "nobody knows where Docker Desktop listens";
+            Error::new(ErrorCode::NotReachable, message)
+        })?;
+        Self::reach(program, format!("unix://{socket}"), Some(end), stop)
+    }
+
+    fn reach(
+        program: PathBuf,
+        endpoint: String,
+        end: Option<Instant>,
+        stop: &AtomicBool,
+    ) -> Result<Self, Error> {
         let mut docker = Self {
             program,
             endpoint,
             engine: String::new(),
             end,
         };
-        let told = docker.ask(["info", "--format", "{{json .ID}}"]).run();
+        let told = docker
+            .ask(["info", "--format", "{{json .ID}}"])
+            .run_until_stopped(stop);
         let told = told.map_err(|e| match e.code {
             ErrorCode::TimedOut => Error::new(ErrorCode::NotReachable, e.to_string()),
             _ => e,
@@ -238,22 +283,92 @@ impl Docker {
     }
 
     fn those(&self, filter: &[&str]) -> Result<Vec<Container>, Error> {
-        let ids = self.ids(filter)?;
+        let found = self.inspect(&AtomicBool::new(false), filter, FIELDS, |one: &Fields| {
+            &one.0
+        })?;
+        Ok(found.into_iter().map(Container::from).collect())
+    }
+
+    /// What each container mounts, also those that do not run. An error if that can be a
+    /// folder that Docker does not name.
+    pub fn mounted(&self, stop: &AtomicBool) -> Result<Vec<Mounted>, Error> {
+        let found = self.inspect(stop, &[], MOUNTS, |one: &MountFields| &one.0)?;
+        let mounts = || found.iter().flat_map(|one| &one.3);
+        let volumes = mounts().filter(|mount| mount.0 == "volume");
+        let volumes = volumes.filter_map(|mount| mount.2.as_deref());
+        let devices = self.devices(&volumes.collect(), stop)?;
+        let place = |mount: &Mount| {
+            let source = match (&*mount.0, &mount.1, &mount.2, mount.3.as_deref()) {
+                ("tmpfs", ..) => return Ok(None),
+                ("bind", Some(source), ..) => source,
+                ("volume", _, Some(name), Some("local")) => match devices.get(name) {
+                    Some(None) => return Ok(None),
+                    Some(Some(device)) => device,
+                    None => return Err(unnamed()),
+                },
+                _ => return Err(unnamed()),
+            };
+            let source = Path::new(source);
+            let inside = source.strip_prefix(HOST);
+            let source = inside.map_or(source.to_owned(), |inside| Path::new("/").join(inside));
+            source
+                .is_absolute()
+                .then_some(Some(source))
+                .ok_or_else(unnamed)
+        };
+        let one = |one: &MountFields| {
+            let sources = one.3.iter().filter_map(|mount| place(mount).transpose());
+            Ok(Mounted {
+                name: one.1.trim_start_matches('/').to_owned(),
+                is_running: one.2,
+                sources: sources.collect::<Result<_, _>>()?,
+            })
+        };
+        found.iter().map(one).collect()
+    }
+
+    /// Of each volume the folder that it stands for, or `None` if Docker keeps it itself.
+    fn devices(
+        &self,
+        names: &BTreeSet<&str>,
+        stop: &AtomicBool,
+    ) -> Result<BTreeMap<String, Option<String>>, Error> {
+        if names.is_empty() {
+            return Ok(BTreeMap::new());
+        }
+        let look = self.ask(["volume", "inspect", "--format", VOLUME]);
+        let told = look.args(names).run_until_stopped(stop)?.success()?;
+        let lines = told.split(|byte| *byte == b'\n');
+        let one = |line| {
+            let (name, device) = value::<(String, Option<String>)>(line)?;
+            Ok((name, device.filter(|device| !device.is_empty())))
+        };
+        lines.filter(|line| !line.is_empty()).map(one).collect()
+    }
+
+    /// The answer in this format about each container. `id` finds the ID in it.
+    fn inspect<T: for<'a> Deserialize<'a>>(
+        &self,
+        stop: &AtomicBool,
+        filter: &[&str],
+        format: &str,
+        id: fn(&T) -> &String,
+    ) -> Result<Vec<T>, Error> {
+        let ids = self.ids(filter, stop)?;
         if ids.is_empty() {
             return Ok(Vec::new());
         }
-        let look = self.ask(["inspect", "--type", "container", "--format", FIELDS]);
-        let told = look.args(&ids).run()?;
+        let look = self.ask(["inspect", "--type", "container", "--format", format]);
+        let told = look.args(&ids).run_until_stopped(stop)?;
         let lines = told.output.split(|byte| *byte == b'\n');
         let lines = lines.filter(|line| !line.is_empty());
-        let found = lines.map(|line| value::<Fields>(line).map(Container::from));
-        let found: Vec<_> = found.collect::<Result<_, _>>()?;
+        let found = lines.map(value::<T>).collect::<Result<Vec<_>, _>>()?;
         // One can have gone since it was in the list. Docker then fails, and still gives
         // all others. Every one that it says nothing about has to be gone, also if it
         // says that all went well.
-        let is_lost = |id: &String| !found.iter().any(|one| one.id == *id);
+        let is_lost = |one: &String| !found.iter().any(|found| id(found) == one);
         if ids.iter().any(is_lost) {
-            let still = self.ids(filter)?;
+            let still = self.ids(filter, stop)?;
             if still.iter().any(|id| ids.contains(id) && is_lost(id)) {
                 told.success()?;
                 let message = "Docker says nothing about a container that is there";
@@ -263,9 +378,9 @@ impl Docker {
         Ok(found)
     }
 
-    fn ids(&self, filter: &[&str]) -> Result<Vec<String>, Error> {
+    fn ids(&self, filter: &[&str], stop: &AtomicBool) -> Result<Vec<String>, Error> {
         let list = self.ask(["ps", "--all", "--no-trunc", "--quiet"]);
-        let ids = list.args(filter).run()?.success()?;
+        let ids = list.args(filter).run_until_stopped(stop)?.success()?;
         let ids = String::from_utf8_lossy(&ids);
         Ok(ids.split_whitespace().map(String::from).collect())
     }
@@ -282,6 +397,18 @@ impl Docker {
         })?;
         told.success().map(drop)
     }
+}
+
+fn program(home: Option<&Path>) -> Result<PathBuf, Error> {
+    let at_home = home.into_iter();
+    let at_home = at_home.flat_map(|home| AT_HOME.map(|place| home.join(place)));
+    let places: Vec<_> = at_home.chain(PLACES.map(PathBuf::from)).collect();
+    tool::first(&places).map(Path::to_owned)
+}
+
+fn unnamed() -> Error {
+    let message = "a container mounts something of which Docker does not say where it is";
+    Error::new(ErrorCode::InvalidMessage, message)
 }
 
 fn value<T: for<'a> Deserialize<'a>>(output: &[u8]) -> Result<T, Error> {

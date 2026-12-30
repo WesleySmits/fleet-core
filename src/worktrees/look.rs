@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::Duration;
 
-use super::made::can_be_made_again;
+use super::made::{Rules, can_be_made_again, is_output};
 use super::processes;
 use crate::config::unreadable;
 use crate::disk;
@@ -20,7 +20,7 @@ use crate::git::{self, Git, GitDirs, Quiet};
 use crate::look::{Progress, each};
 use crate::merged::{Head, Work};
 use crate::model::worktree::{
-    Changes, Facts, Halfway, Paths, Place, Processes, Size, Tasks, Verdict, Worktree,
+    Changes, DockerUse, Facts, Halfway, Paths, Place, Processes, Size, Tasks, Verdict, Worktree,
 };
 use crate::model::{CheckoutId, Merge, Millis, Problems, ProjectId, Source};
 use crate::projects::{PATIENCE, is_missing, known_paths, name, tasks};
@@ -38,6 +38,7 @@ pub struct Look<'a> {
     pub git: Git,
     pub store: &'a Store,
     pub home: Option<&'a Path>,
+    pub rules: Rules,
     pub stop: &'a AtomicBool,
 }
 
@@ -79,6 +80,7 @@ pub struct Around {
     pub processes: Source<u32>,
     by_tasks: Option<BTreeMap<PathBuf, Tasks>>,
     by_processes: Option<BTreeMap<PathBuf, u32>>,
+    by_docker: BTreeMap<PathBuf, DockerUse>,
     has_other_users: bool,
 }
 
@@ -187,7 +189,7 @@ impl Look<'_> {
         });
         facts.operation = Some(git::operation(&dirs.own).map_or(Halfway::No, Halfway::In));
         let mut local = Paths::default();
-        for path in local_files(&path, &ignored, made)? {
+        for path in local_files(&path, &ignored, &self.rules, made)? {
             local.add(|| path.to_string_lossy().into_owned());
         }
         facts.local_files = Some(local);
@@ -311,7 +313,7 @@ impl Look<'_> {
         let folders = &folders;
         let ask = |is_tasks: &bool| match is_tasks {
             true => Asked::Tasks(tasks::read(self.home, self.stop)),
-            false => Asked::Processes(processes::read(folders, self.stop)),
+            false => Asked::Processes(processes::read(folders, self.home, self.stop)),
         };
         let asked = each(
             self.stop,
@@ -325,6 +327,7 @@ impl Look<'_> {
             processes: Source::failed(read_at_ms, nobody()),
             by_tasks: None,
             by_processes: None,
+            by_docker: BTreeMap::new(),
             has_other_users: false,
         };
         for asked in asked {
@@ -350,6 +353,7 @@ impl Look<'_> {
                 }
                 Asked::Processes(Ok(seen)) => {
                     around.has_other_users = seen.has_other_users;
+                    around.by_docker = seen.docker;
                     around.by_processes = seen.is_whole.then_some(seen.inside);
                     around.processes = Source::new(read_at_ms, seen.count, seen.problems);
                 }
@@ -374,6 +378,7 @@ impl Around {
             count: all.get(path).copied().unwrap_or_default(),
             has_other_users: self.has_other_users,
         });
+        found.facts.docker = self.by_docker.get(path).cloned();
     }
 }
 
@@ -437,13 +442,16 @@ pub fn quiet(git: &Git, folder: &Path) -> Result<(Paths, Paths), Error> {
     Ok((hidden, submodules))
 }
 
-/// Which ignored files would be lost. A link is not, because what it leads to stays.
+/// Which ignored files would be lost. A link is not, because what it leads to stays. A
+/// list, a removal and a save all decide it here, each time from what is on the disk then.
 /// Adds the folders that can be made again to `made`.
 pub fn local_files<'a>(
     folder: &Path,
     ignored: &'a [PathBuf],
+    rules: &Rules,
     made: &mut Made,
 ) -> Result<Vec<&'a Path>, Error> {
+    let rules = rules.of(&git::dirs(folder)?.shared);
     let mut found = Vec::new();
     for path in ignored {
         // Git ends the name of a folder with a slash.
@@ -451,7 +459,9 @@ pub fn local_files<'a>(
         let Some(stat) = at(&whole)?.filter(|stat| !stat.is_symlink()) else {
             continue;
         };
-        match can_be_made_again(&whole, stat.is_dir()) {
+        let is_made =
+            can_be_made_again(&whole, stat.is_dir()) || is_output(folder, &whole, ignored, &rules);
+        match is_made {
             true => drop(made.insert((stat.dev(), stat.ino()))),
             false => found.push(&**path),
         }

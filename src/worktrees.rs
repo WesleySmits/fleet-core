@@ -4,10 +4,13 @@
 pub mod backup;
 pub mod changes;
 mod contents;
+mod listed;
 mod look;
+mod machine;
 mod made;
 mod names;
 mod processes;
+mod pull;
 pub mod remove;
 pub mod restore;
 pub mod save;
@@ -30,12 +33,13 @@ use crate::error::{Error, ErrorCode};
 use crate::git::{self, Git};
 use crate::look::{Here, Progress, each};
 use crate::model::worktree::{Size, Worktree, judge};
-use crate::model::{ChangesSinceScan, Listing, Millis, Problems, Project, Source};
+use crate::model::{ChangesSinceScan, Listing, MergeState, Millis, Problems, Project, Source};
 use crate::operate;
 use crate::projects;
 use crate::status::{is_damage, load, usable};
 use crate::store::Store;
-use look::{Look, Told};
+use look::{Asked, Look, Told};
+use made::Rules;
 
 const FILE: &str = "worktrees/this-computer.json";
 
@@ -55,8 +59,9 @@ pub struct Worktrees {
 
 impl Message for Worktrees {
     const SCHEMA: &'static str = "fleet.worktrees";
-    /// 1.1: `since_scan` and `changes_since_scan`.
-    const VERSION: Version = Version { major: 1, minor: 1 };
+    /// 1.1: `since_scan` and `changes_since_scan`. 1.2: `docker`, `pull_request` and
+    /// `integration`.
+    const VERSION: Version = Version { major: 1, minor: 2 };
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -78,17 +83,25 @@ pub struct List {
     pub changes_since_scan: Option<ChangesSinceScan>,
 }
 
-/// The stored result, or a new one that is stored. `roots` are only used if nobody
-/// looked for projects yet, see [`projects::answer`].
+/// How to look again.
+#[derive(Clone, Copy, Default)]
+pub struct Refresh<'a> {
+    /// Only used if nobody looked for projects yet, see [`projects::answer`].
+    pub roots: &'a [String],
+    /// Whether to ask GitHub about work that is not merged. Without it no look uses the
+    /// network.
+    pub pull_requests: bool,
+}
+
+/// The stored result, or a new one that is stored.
 pub fn answer(
     here: &Here<'_>,
-    refresh: bool,
-    roots: &[String],
+    refresh: Option<Refresh<'_>>,
     tell: &mut dyn FnMut(Progress) -> Result<(), Error>,
 ) -> Result<Worktrees, Error> {
     let mut known = match refresh {
-        true => self::refresh(here, roots, tell)?,
-        false => stored(here)?,
+        Some(how) => self::refresh(here, how, tell)?,
+        None => stored(here)?,
     };
     mark(here, &mut known);
     known.now_ms = (here.clock)();
@@ -151,6 +164,7 @@ pub fn examine(
         git: Git::find(stop.clone())?,
         store: &store,
         home: here.home,
+        rules: Rules::read(here.home)?,
         stop: &stop,
     };
     let missing = |e| Error::new(ErrorCode::MissingFile, format!("{}: {e}", path.display()));
@@ -182,7 +196,7 @@ pub fn examine(
 
 fn refresh(
     here: &Here<'_>,
-    roots: &[String],
+    how: Refresh<'_>,
     tell: &mut dyn FnMut(Progress) -> Result<(), Error>,
 ) -> Result<Worktrees, Error> {
     let store = Store::open(here.root)?;
@@ -193,9 +207,9 @@ fn refresh(
     })?;
     // A file of a newer Fleet has to stay, so find that out before the work.
     usable(load::<Worktrees>(&store, FILE))?;
-    let mut known = projects::answer(here, false, roots, tell)?;
+    let mut known = projects::answer(here, false, how.roots, tell)?;
     if known.projects.is_none() {
-        known = projects::answer(here, true, roots, tell)?;
+        known = projects::answer(here, true, how.roots, tell)?;
     }
     let (read_at_ms, began) = ((here.clock)(), Instant::now());
     let nothing = |why| Worktrees {
@@ -217,14 +231,17 @@ fn refresh(
         Err(e) => return Ok(nothing(e)),
     };
     store.clear_scratch()?;
+    let mut problems = Problems::default();
     let look = Look {
         git,
         store: &store,
         home: here.home,
+        // Without them more has to stay.
+        rules: problems.keep(Rules::read(here.home)).unwrap_or_default(),
         stop: &stop,
     };
-    let mut problems = Problems::default();
-    let worktrees = look_at_all(&look, listing, read_at_ms, &mut problems, tell)?;
+    let at = (read_at_ms, how.pull_requests);
+    let worktrees = look_at_all(&look, listing, at, &mut problems, tell)?;
     let (worktrees, tasks, processes) = worktrees;
     let mut list = List {
         projects_read_at_ms: projects.map_or(0, Source::read_at_ms),
@@ -260,7 +277,7 @@ type All = (Vec<Worktree>, Source<u32>, Source<u32>);
 fn look_at_all(
     look: &Look<'_>,
     listing: &Listing,
-    read_at_ms: Millis,
+    (read_at_ms, pull_requests): (Millis, bool),
     problems: &mut Problems,
     tell: &mut dyn FnMut(Progress) -> Result<(), Error>,
 ) -> Result<All, Error> {
@@ -325,12 +342,15 @@ fn look_at_all(
     // is slow does not take all places at once.
     work.sort_by_key(|(number, index, _)| (*number, *index));
     let late: Vec<_> = listing.projects.iter().map(|_| AtomicU32::new(0)).collect();
-    let asked = each(
+    let mut asked = each(
         look.stop,
         &work,
         |(_, index, known)| look.ask_git(known, &late[*index]),
         |done| progress(done.map(|(.., known)| known.path.clone())),
     )?;
+    if pull_requests {
+        ask_github(look, &mut asked, problems, &mut progress)?;
+    }
     let (mut items, mut bytes) = (items, 0);
     let mut found = Vec::new();
     for one in asked {
@@ -353,6 +373,47 @@ fn look_at_all(
         found.push(one);
     }
     Ok((found, around.tasks, around.processes))
+}
+
+/// Adds what GitHub says about the work that Git here does not call merged. That nobody could
+/// tell is a problem, and changes no verdict.
+fn ask_github(
+    look: &Look<'_>,
+    asked: &mut [Asked],
+    problems: &mut Problems,
+    progress: &mut dyn FnMut(Option<String>) -> Result<(), Error>,
+) -> Result<(), Error> {
+    let is_open = |one: &&mut Asked| {
+        let state = one.found.facts.merge.state;
+        // One without a commit could not be read.
+        matches!(state, MergeState::NotMerged | MergeState::Unknown) && one.found.head.is_some()
+    };
+    let mut open: Vec<_> = asked.iter_mut().filter(is_open).collect();
+    let ask = |one: &&mut Asked| {
+        let work = pull::Work {
+            folder: Path::new(&one.found.path),
+            branch: one.found.branch.as_deref(),
+            head: one.found.head.as_deref().unwrap_or_default(),
+        };
+        pull::all(&look.git, work, look.stop)
+    };
+    let answers = each(look.stop, &open, ask, |done| {
+        progress(done.map(|one| one.found.path.clone()))
+    })?;
+    for (one, answer) in open.iter_mut().zip(answers) {
+        match answer {
+            Ok(known) => {
+                one.found.facts.pull_request = known.pull_request;
+                one.found.facts.integration = known.integration;
+            }
+            Err(e) => {
+                let name = &one.found.project_name;
+                let message = format!("the pull requests of {name} are not known: {e}");
+                problems.add(Error::new(e.code, message));
+            }
+        }
+    }
+    Ok(())
 }
 
 impl List {

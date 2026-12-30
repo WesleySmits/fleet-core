@@ -67,6 +67,9 @@ pub fn nobody_works_in(
     );
     if stops.contains(&&Reason::InUse) {
         message += ". A terminal that is in the folder counts too";
+        if let Some(told) = found.facts.told_of_use() {
+            message += &format!(". {told}");
+        }
     }
     if let Some(problem) = found.problems.first() {
         message += &format!(". {problem}");

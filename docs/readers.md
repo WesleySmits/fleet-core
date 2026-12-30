@@ -55,7 +55,8 @@ These are the programs:
 | `/bin/ps`, only on macOS | [Processes](processes.md), [which programs use a worktree](worktrees.md#programs) and [which tools cannot be updated](tools.md#what-is-refused) |
 | `/bin/launchctl`, or `systemctl` on Linux | [Services](services.md), and timers on Linux |
 | `/bin/launchctl`, or `systemctl` and `loginctl` on Linux | [Measuring by itself](monitor.md) |
-| `docker` | [Containers](services.md#if-docker-does-not-answer) |
+| `docker` | [Containers](services.md#if-docker-does-not-answer), and on a Mac [which of them mount a worktree](worktrees.md#programs) |
+| `gh` in `/opt/homebrew/bin`, `/usr/local/bin` or `/usr/bin` | [What happened to a pull request](worktrees.md#what-github-knows-about-it), only if you ask for that. It uses the network and its own login |
 | `/usr/bin/git` | [Projects](projects.md#how-it-asks-git) and [whether work is merged](worktrees.md#is-the-work-merged) |
 | `/usr/bin/sqlite3` | [Tasks of the T3 Code app](projects.md#tasks-of-t3-code) |
 | `/usr/sbin/lsof`, on a Mac | [Which programs use a worktree](worktrees.md#programs) |

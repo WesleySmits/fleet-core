@@ -6,6 +6,7 @@
 
 mod extend;
 mod insert;
+mod outputs;
 mod parse;
 mod pin;
 mod reader;
@@ -19,6 +20,7 @@ use serde::{Deserialize, Serialize};
 
 pub use self::extend::{Draft, Drafted, Entry, extend};
 pub(crate) use self::insert::{Line, Setting, insert, listed, written};
+pub(crate) use self::outputs::{Output, fits, outputs};
 pub use self::parse::{absolute_path, host, remote_program};
 pub use self::pin::{Change, PinReport, Pinned, PinnedPackage, pin};
 pub(crate) use self::pin::{Scope, files_in, foresee, pin_if, pin_only, preview, tree, write};

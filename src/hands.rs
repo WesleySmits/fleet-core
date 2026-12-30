@@ -77,7 +77,9 @@ impl Hands for System<'_> {
             Wish::DeleteSnapshots { snapshots } => self.disks.find(snapshots),
             Wish::ThinSnapshots { bytes } => self.disks.find_room(*bytes),
             Wish::CleanFolders { paths } => clean::find(self.places(), paths, tell),
-            Wish::RemoveWorktrees { worktrees } => remove::find(&self.here(), worktrees, tell),
+            Wish::RemoveWorktrees { worktrees, proof } => {
+                remove::find(&self.here(), worktrees, *proof, tell)
+            }
             Wish::SaveWorktree { worktree } => save::find(&self.here(), worktree, tell),
             Wish::RestoreWorktree { backup } => restore::find(&self.here(), backup, tell),
             Wish::UpdateTools { tools, is_all } => {

@@ -49,6 +49,8 @@ If none of the reasons below is there. **What Fleet could not find out always ke
 | `hidden-changes` | Git does not say whether some files changed: it was told not to look at them (`skip-worktree` or `assume-unchanged`), or a [filter](#files-with-a-filter) changes them before it keeps them. Those of a part that is not checked out do not count |
 | `only-here` | [Commits that only the worktree knows](#commits-that-only-the-worktree-knows) |
 | `not-merged`, `merge-unknown` | See [Is the work merged?](#is-the-work-merged) |
+| `closed-pull-request` | Not merged either, but [somebody closed its pull request](#work-of-a-closed-pull-request), and GitHub still has the commit. Only if you asked for that |
+| `integrated-pull-request` | Not merged itself, but [a bigger pull request that was merged](#work-in-a-bigger-pull-request) says that it has this work. Only if you asked for that, and it is no way to remove one |
 | `submodules` | It has submodules, or had them. They can hold work of their own |
 | `nested-repository` | There is another repository or checkout in it, of Git, Mercurial, Jujutsu or Subversion |
 | `other-disk` | Another disk begins in it |
@@ -74,6 +76,78 @@ fleet worktrees remove 9c2b7a10d4e5 --target laptop
 You see each one with its whole path, project, branch, commit and size, and then you have to type `yes`. No option leaves that out. An agent can only [pass on your yes](operations.md#pass-on-a-yes) to exactly this list. `--dry-run` shows the same and removes nothing. The plan with its question and code in one document comes from [`--review --json`](operations.md#in-one-document). You name each one: there is no option for all of them. Something that has to stay is refused with all its reasons, before any question, and then nothing is removed at all.
 
 It is an [operation](operations.md) with one step for each worktree, at most 200. A [paired computer](pairing.md#what-the-target-allows) looks and removes itself, and only if its owner allowed that. **Only on a disk with APFS on a Mac, and only on one with ext4 on Linux.** Fleet refuses every other kind, for the plan too, and [the limits on Linux](disk.md#on-linux) for a folder with two paths and after a crash are the same as there.
+
+### What GitHub knows about it
+
+Git here cannot always tell what happened to work. Fleet can ask GitHub, only if you say so each time:
+
+```sh
+fleet worktrees --refresh --pull-requests
+```
+
+It asks about each worktree that Git here does not call merged. Fleet asks with `gh`, the program of GitHub, and the login that `gh` has there. It never sees or copies that login. GitHub hears the name of the repository, the branch and the commit. It has to be a repository on github.com. Without `gh`, or without a login, the worktree stays as it is, and the list has a problem. With `--target` the other computer asks, so it needs its own `gh`. A Mac can keep that login where a connection over SSH cannot read it.
+
+What a list says is no permission. The options below ask GitHub again for the plan, and once more after your yes. If it gives another answer then, or none, the step is `blocked` and nothing is gone. Without these options nothing here uses the network. So the next `--refresh` without `--pull-requests` says `not-merged` again.
+
+GitHub finds a pull request by its commit with its search, which can be behind for a moment or miss one. Then the worktree stays.
+
+### Work that was merged as one commit
+
+After a squash merge the default branch does not have your commits. Mostly [Git here still sees](#is-the-work-merged) that merging would change nothing. If somebody changed the same lines since, it does not. GitHub knows which pull request it was:
+
+```sh
+fleet worktrees remove 1d2e3f405162 --merged-pull-request --dry-run
+fleet worktrees remove 1d2e3f405162 --merged-pull-request
+```
+
+It counts as merged, and the list shows it under `Can go`, only if all of this is so:
+
+- the last commit of a pull request in this repository is **exactly** the commit of the worktree. One more commit on either side, and it stays
+- GitHub merged it into the default branch, and that is the same one that Git here knows as `refs/remotes/origin/HEAD`
+- the default branch on GitHub has the merge commit **now**
+- there is no other reason to keep it. Changes, local files, programs, tasks and the 24 hours count as always
+
+A worktree that Git here already calls merged is refused with this option, because it needs none.
+
+### Work in a bigger pull request
+
+Sometimes somebody closes a few pull requests and puts their work in a new one. If that one was merged and lists the closed one, the worktree gets the reason `integrated-pull-request`, and the list says which two they are:
+
+```text
+Pull request #12 has this commit, and newer ones after it, and was closed without a merge. #30 lists it, and was merged into 'main'. Fleet did not compare the work.
+```
+
+**This is only for you to look at. Fleet never calls it merged, and no option removes a worktree because of this.** The list in a pull request is what its author says. The author can have left something out or changed it. The first part tells whether the closed one ends with exactly the commit of the worktree, or went on after it.
+
+Fleet also recognizes an explicit list in one bullet such as `- Integrate #11, #12 and #13 against current main`. Only the numbers in the list count. For a multiline list, use a heading such as `## Integrated pull requests`, `**Includes:**` or `Combines the following PRs:`. Each line has to begin with the pull request:
+
+```markdown
+## Integrated pull requests
+
+- #11 Cart
+- #12 Pay
+```
+
+The verbs are integrate, include, combine and consolidate, as in `integrated` or `integrates`. A sentence, a table, a link somewhere else or the name of a branch says nothing. A line with a word such as `not` or `partly` does not count, and neither does an open box. The merged one has to be in the same repository, and in its default branch as [above](#work-that-was-merged-as-one-commit). Fleet looks at 5 closed ones with the commit, at the last 100 commits of each, and at the last 50 places that name it. What somebody removed from a pull request with a forced push is not found.
+
+### Work of a closed pull request
+
+Sometimes work is not merged and never will be: somebody closed its pull request.
+
+```sh
+fleet worktrees remove 1d2e3f405162 --closed-pull-request --dry-run
+fleet worktrees remove 1d2e3f405162 --closed-pull-request
+```
+
+**This work is not merged, and Fleet never says that it is.** The list shows such a worktree under `Stays`, as `closed pull request`, and it does not count as one that can go. With `--closed-pull-request` you choose to remove it all the same. That is for exactly the worktrees that you name, and only if all of this is so:
+
+- the worktree has a branch
+- the branch with the same name on GitHub is at exactly the commit of the worktree **now**. So all commits are still there
+- a pull request of that branch, in the same repository, was closed at that commit and not merged
+- no other pull request of that branch is open, and none was merged at that commit
+- there is no other reason to keep it. Changes, local files, programs, tasks and the 24 hours count as always
+
+A worktree of which the work is merged, or that has to stay for another reason, is refused with this option, so use two commands. If [a bigger one](#work-in-a-bigger-pull-request) lists this one, that changes nothing here: what counts is that GitHub still has the commit. You see `THIS WORK IS NOT MERGED` and the number of the pull request in the question. Your own branch stays too. After that, somebody can still delete the branch on GitHub.
 
 ### What Fleet does after your yes
 
@@ -111,7 +185,7 @@ It is `done` if the folder is not on its disk any more, Git does not know it, an
 - **A program or a task that starts after Fleet looked for those**, and changes nothing yet. It loses its folder. If it writes something, Fleet stops.
 - **There is a moment between the last look at a file and its deletion**, of some microseconds. Another program that puts a new file under the same name exactly then loses it.
 - **An edit that hides itself.** If a file has more than one name, Fleet sees a change by the time that somebody wrote in it. After the comparison with the commit it misses one that puts the old time back.
-- **A file of your own in an ignored folder**, if [these rules](#files-that-git-ignores) say that the folder can be made again.
+- **A file of your own in an ignored folder**, if [these rules](#files-that-git-ignores) say that the folder can be made again, or if it fits a pattern that [you gave for a build](#builds-in-other-places).
 - **Two worktrees that share files** which no other folder has, not even a package manager. When the first one goes, those files change in the second one, so that one is `blocked` and has to be quiet for a day again.
 - **Space that becomes free**: see [the same for folders](disk.md#what-you-cannot-rely-on).
 
@@ -137,6 +211,22 @@ On a Mac Fleet asks `ps` and `lsof`, and on Linux it reads `/proc`. It keeps onl
 The answer of `lsof` can be of any size, because one program that watches many projects has each file of them open. Fleet reads it while it comes and keeps almost nothing of it. If it takes more than 20 seconds, stops in the middle of a line, ends with an error or holds something that Fleet does not know, nothing of it counts, and all worktrees are `activity-unknown`.
 
 On Linux a program can see a folder at another path, such as in a container or after `mount --bind`. Fleet translates the paths of your own programs back to those that you have. Sometimes that cannot be done, such as after `umount --lazy`, or for a program with mounts of its own that also cannot leave a folder (`chroot`). If such a program uses something on a disk with ext4, it counts as one that does not show what it uses.
+
+**Docker Desktop on a Mac.** All its containers run in one virtual machine, and for macOS that is one program. If it has something open in a worktree, the worktree is `in-use`, and Fleet asks that Docker which containers mount it. The list, and each refusal, then says one of these:
+
+| `facts.docker.state` | Meaning |
+|---|---|
+| `mounted` | These containers mount the worktree, a part of it or a folder around it. `running` and `stopped` have their number and the first names |
+| `not-mounted` | No container that Docker shows does that. The machine has files open all the same, and Fleet does not know why |
+| `unknown` | Docker did not answer in 12 seconds, or did not say of each mount where it is. `problem` has the reason |
+
+**This only explains. It never makes a worktree removable.** Files that are only open to read count, and that nothing mounts it now does not prove that nobody uses it. If other programs work in it too, Fleet says how many. What you can do about a `not-mounted` is up to you: Fleet stops nothing and restarts nothing.
+
+Fleet knows this machine by two files that it has open: the program for virtual machines of macOS itself, and the disk of Docker Desktop at its usual place in your `Library`. The name of a program is not enough. It compares the folders themselves and not their text, so a link or other capitals do not matter. Of a container it asks for the name, whether it runs, and its mounts, never the environment or arguments. What it cannot see:
+
+- a machine of another app, such as OrbStack or Colima, or a disk of Docker Desktop that you moved. That is one more program
+- containers that `docker ps` leaves out, such as those of extensions, of Kubernetes itself, or of a Docker in a container
+- a mount without any open file. Then the worktree is not `in-use` because of Docker, and Fleet does not ask
 
 **Your own programs.** If one of them does not show what it uses, it can be in any worktree. Then all of them stay, as `activity-unknown`. On Linux this is so for each program that guards its memory, such as an `ssh-agent` that you started in a shell. Only what belongs to the login itself does not count, because it works in no project: your `systemd` with its helper `(sd-pam)`, the `sshd` of your connection, and the `ssh-agent` and `gpg-agent` that Ubuntu itself starts for you. If you made one of those work in a worktree, Fleet does not see that. A program counts as yours if it has your rights, whoever started it.
 
@@ -174,6 +264,7 @@ Git does not say anything about these when you remove a worktree. An `.env` with
 | `venv`, `.venv` | `pyvenv.cfg` is in it |
 | `__pycache__`, `.pytest_cache`, `.mypy_cache`, `.ruff_cache` | Always |
 | Any folder | It has a valid [`CACHEDIR.TAG`](https://bford.info/cachedir/) |
+| `.phpstan-cache` | Nothing is in it but files that PHPStan makes, under the names that it gives them |
 | `.DS_Store`, `.eslintcache`, `.stylelintcache`, `*.pyc`, `*.pyo`, `*.tsbuildinfo` | Always |
 | A link | Always. What it leads to stays |
 
@@ -182,6 +273,31 @@ This only counts if Git ignores it. A `dist` that is not ignored is `untracked`.
 **Passwords and keys count in these folders too.** A file with the name `.env`, `.env.*`, `*.pem` or `*.key` keeps the worktree, for example `dist/.env`. There are two exceptions: all below a `node_modules`, and the public certificates that come with some packages (`certifi/cacert.pem` and `ca-bundle/res/cacert.pem`). Fleet looks only at the name. If you keep another file of your own in an ignored `dist`, this list is wrong for you.
 
 You see how many files there are and the names of the first five, and never what is in them.
+
+### Builds in other places
+
+Some projects build into a folder that also could have your own work, such as `assets/js`. Only you can say that, in `~/.config/fleet/worktrees.toml` on the computer with the worktrees:
+
+```toml
+schema = 1
+
+[[outputs]]
+project = "/home/example/Projects/shop"
+folder = "assets/js"
+from = ["package.json", "src/main.ts"]
+files = ["*.js", "*.js.map", "chunks/*.js"]
+```
+
+| Field | Meaning |
+|---|---|
+| `project` | The absolute path of a checkout. The rule counts for all worktrees of its repository |
+| `folder` | Where the build writes, from the top of each checkout |
+| `from` | At least one file that it is built from. All of them have to be in the worktree, as files that Git does not ignore |
+| `files` | At least one pattern for what the build writes, from `folder`. A `*` stands for a part of one name, so never for a `/`. `*` alone is not allowed |
+
+**Everything in that folder has to fit.** One other file, a link, a file with a password or key as above, or more than 100,000 files and folders, and the folder keeps the worktree as before. The rule is only about what Git ignores: what is staged, changed or untracked keeps the worktree as always. So choose narrow patterns: your own `notes.js` fits `*.js`.
+
+Fleet reads this file for each look, and again directly before it removes something. A file with the same name in a checkout, or something from another computer, never counts. If anything in it is wrong, none of it counts: the list says so, and `remove` and `save` stop.
 
 ## What is in no commit
 
@@ -329,6 +445,9 @@ This is what [`fleet disk`](disk.md) says about the folder, with [the same limit
 | `removable`, `removable_size` | How many can go, and their sizes added up |
 | `worktrees[].verdict` | `state` is `removable`, or `protected` with all `reasons` |
 | `worktrees[].facts` | What the verdict comes from. `null` means that nobody knows. `is_list_whole` is `false` if Git did not tell all worktrees of the repository |
+| `worktrees[].facts.docker` | What [Docker Desktop](#programs) says if it is one of the programs. Left out if it is not |
+| `worktrees[].facts.pull_request` | [What GitHub says](#what-github-knows-about-it). `state` is `merged` or `closed`, with `repository` and `number`. A merged one also has the branch `into` and the merge `commit`. Left out if nobody asked GitHub, or if there is none |
+| `worktrees[].facts.integration` | [The bigger pull request](#work-in-a-bigger-pull-request): `repository`, the closed `source`, the merged `aggregate`, and its `into` and `commit`. `revision` is `exact`, or `earlier` if the source went on after this commit. Left out like the one above |
 | `worktrees[].size` | `null` if it was not measured |
 | `worktrees[].problems` | What could not be read |
 | `worktrees[].since_scan` | What [Fleet did to it after this look](operations.md#lists-from-before-an-operation). Left out if that is nothing. If it is there, do not use the `verdict` |
@@ -339,7 +458,7 @@ The exit code is 1 if one of the three sources failed completely.
 
 ## Is the work merged?
 
-Fleet looks whether the work is in the default branch of the remote. It asks only the Git on this computer, about what was fetched last. It uses no network and does not ask GitHub, so after a merge you first have to `git fetch`.
+Fleet looks whether the work is in the default branch of the remote. It asks only the Git on this computer, about what was fetched last. It uses no network and does not ask GitHub, except [if you say so](#what-github-knows-about-it). So after a merge you first have to `git fetch`.
 
 The default branch is what `refs/remotes/origin/HEAD` points to, which `git clone` makes. That has to be a branch of `origin` itself. Fleet does not guess a name like `main`. If it is not there, the answer is `unknown`, and `git remote set-head origin --auto` makes it.
 

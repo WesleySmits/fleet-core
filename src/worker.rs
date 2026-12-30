@@ -145,7 +145,9 @@ impl Message for Request {
     /// 1.1: `look`, and four about operations. 1.2: the question `tools`, and `take_over`
     /// and `remove` in a question, which can be about instructions too. 1.3: `same` in a
     /// question. 1.4: the question `placed`. 1.5: the question `history`.
-    const VERSION: Version = Version { major: 1, minor: 5 };
+    /// 1.6: `pull_requests` in the question `worktrees`, and `proof` in the wish
+    /// `remove-worktrees`.
+    const VERSION: Version = Version { major: 1, minor: 6 };
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -186,8 +188,13 @@ impl Message for Reply {
     /// and a report. 1.3: `kept` and `still_kept` in those. 1.4: `timers` in the answer
     /// `services`. 1.5: the answer `placed`. 1.6: `conflicted_files` in the answer
     /// `projects`. 1.7: the answer `history`. 1.8: `gaps` in that. 1.9: `since_scan` and
-    /// `changes_since_scan` in the answers `projects`, `disk` and `worktrees`.
-    const VERSION: Version = Version { major: 1, minor: 9 };
+    /// `changes_since_scan` in the answers `projects`, `disk` and `worktrees`. 1.10:
+    /// `pull_request` in the facts of a worktree and in the task `remove-worktree`, and
+    /// `docker` and `integration` in those facts.
+    const VERSION: Version = Version {
+        major: 1,
+        minor: 10,
+    };
 }
 
 /// The texts come from the other side. Quote them before you show them.

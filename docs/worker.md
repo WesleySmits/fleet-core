@@ -29,7 +29,7 @@ These are all the requests. None of them holds a command or an option, or says w
 
 Everything after `authenticate` works only with it, and only while [the pairing](pairing.md) is there. Without that the worker tells its version, platform and clock, and nothing else. A `hello` with a known pairing also gets the name and random ID of this computer.
 
-The worker opens no port and uses no network. It starts no other program, except for `look` and for operations: some need a program such as `docker`, and those that Fleet starts are [a fixed list](readers.md#programs-that-fleet-starts). A request can never name one. `observe`, `inspect` and `inspect-operation` change no file and hold no lock. `look` changes nothing that it looks at. `pair` uses up an offer and stores the pairing, or counts a wrong code; without an offer it changes nothing. No request makes the state folder. When the worker ends, nothing else stays behind.
+The worker opens no port and uses no network, except that `gh` asks GitHub [if somebody chose that](worktrees.md#what-github-knows-about-it). It starts no other program, except for `look` and for operations: some need a program such as `docker`, and those that Fleet starts are [a fixed list](readers.md#programs-that-fleet-starts). A request can never name one. `observe`, `inspect` and `inspect-operation` change no file and hold no lock. `look` changes nothing that it looks at. `pair` uses up an offer and stores the pairing, or counts a wrong code; without an offer it changes nothing. No request makes the state folder. When the worker ends, nothing else stays behind.
 
 ## What a controller can change
 
@@ -58,16 +58,16 @@ Only `objects` is followed by something else: the contents of the files in its `
 The documents follow [the contracts](contracts.md#json-documents). Requests are `fleet.request` and answers `fleet.reply`. This is a whole conversation, without the first five bytes of each message:
 
 ```json
-{"data":{"hello":{"program":"0.5.0","protocol":{"major":1,"minor":0},"session":{"nonce":"<64 digits>","pairing":"<32 digits>"}}},"schema":"fleet.request","version":{"major":1,"minor":5}}
-{"data":{"welcome":{"now_ms":1767225600000,"nonce":"<64 digits>","paired":{"proof":"<64 digits>","target":{"id":"laptop","instance":"<32 digits>"}},"platform":"macos-arm64","program":"0.5.0","protocol":{"major":1,"minor":0}}},"schema":"fleet.reply","version":{"major":1,"minor":9}}
-{"data":{"authenticate":{"proof":"<64 digits>"}},"schema":"fleet.request","version":{"major":1,"minor":5}}
-{"data":"authenticated","schema":"fleet.reply","version":{"major":1,"minor":9}}
-{"data":"observe","schema":"fleet.request","version":{"major":1,"minor":5}}
-{"data":{"status":{...}},"schema":"fleet.reply","version":{"major":1,"minor":9}}
-{"data":{"look":{"question":"computer"}},"schema":"fleet.request","version":{"major":1,"minor":5}}
-{"data":{"seen":{"computer":{...}}},"schema":"fleet.reply","version":{"major":1,"minor":9}}
-{"data":{"inspect":{"run":"65e814b7c0de4a5f9b1d2e3f40516273"}},"schema":"fleet.request","version":{"major":1,"minor":5}}
-{"data":{"run-report":{...}},"schema":"fleet.reply","version":{"major":1,"minor":9}}
+{"data":{"hello":{"program":"0.5.0","protocol":{"major":1,"minor":0},"session":{"nonce":"<64 digits>","pairing":"<32 digits>"}}},"schema":"fleet.request","version":{"major":1,"minor":6}}
+{"data":{"welcome":{"now_ms":1767225600000,"nonce":"<64 digits>","paired":{"proof":"<64 digits>","target":{"id":"laptop","instance":"<32 digits>"}},"platform":"macos-arm64","program":"0.5.0","protocol":{"major":1,"minor":0}}},"schema":"fleet.reply","version":{"major":1,"minor":10}}
+{"data":{"authenticate":{"proof":"<64 digits>"}},"schema":"fleet.request","version":{"major":1,"minor":6}}
+{"data":"authenticated","schema":"fleet.reply","version":{"major":1,"minor":10}}
+{"data":"observe","schema":"fleet.request","version":{"major":1,"minor":6}}
+{"data":{"status":{...}},"schema":"fleet.reply","version":{"major":1,"minor":10}}
+{"data":{"look":{"question":"computer"}},"schema":"fleet.request","version":{"major":1,"minor":6}}
+{"data":{"seen":{"computer":{...}}},"schema":"fleet.reply","version":{"major":1,"minor":10}}
+{"data":{"inspect":{"run":"65e814b7c0de4a5f9b1d2e3f40516273"}},"schema":"fleet.request","version":{"major":1,"minor":6}}
+{"data":{"run-report":{...}},"schema":"fleet.reply","version":{"major":1,"minor":10}}
 ```
 
 - All these digits are lowercase hexadecimal. [How the proofs are made](pairing.md#the-conversation).

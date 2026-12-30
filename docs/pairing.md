@@ -139,7 +139,7 @@ A folder with an instruction file is not a folder for skills: being allowed to p
 - [remove the local snapshots of Time Machine](snapshots.md#remove-snapshots) that somebody names there. They are gone then
 - [let macOS remove such snapshots](snapshots.md#let-macos-choose-free) to make room. macOS chooses which ones, and they are gone then
 - [delete the build folders and caches](disk.md#delete-some-of-it) that somebody names there, if Fleet on the target finds that they can be made or downloaded again. They are gone then. A Mac does this only on APFS, and Linux only on ext4
-- [remove the Git worktrees](worktrees.md#remove-one) that somebody names there, if Fleet on the target finds that nothing in them is lost. The branches stay, and the worktrees are gone then. A Mac does this only on APFS, and Linux only on ext4
+- [remove the Git worktrees](worktrees.md#remove-one) that somebody names there, if Fleet on the target finds that nothing in them is lost, or that GitHub proves [a squash merge](worktrees.md#work-that-was-merged-as-one-commit) or still has the commit of [a closed pull request](worktrees.md#work-of-a-closed-pull-request) and somebody chose that. The branches stay, and the worktrees are gone then. A Mac does this only on APFS, and Linux only on ext4
 - [move the changes that no commit has from a worktree to a backup](worktrees.md#move-them-to-a-backup) on the target
 - [put such a backup back](worktrees.md#put-a-backup-back). That never overwrites anything
 - [let Homebrew install and update the development tools](tools.md#update-them) that somebody names there, with what those need. Fleet on the target refuses what a database or a service there uses. An old version cannot be put back

@@ -54,6 +54,13 @@ pub fn nanos(seconds: i64, nanos: i64) -> Nanos {
     seconds.saturating_mul(1_000_000_000).saturating_add(nanos)
 }
 
+/// Whether a file with this name has passwords or a private key.
+pub fn is_secret(name: &[u8]) -> bool {
+    let name = name.to_ascii_lowercase();
+    let is_one = name == b".env" || name.starts_with(b".env.");
+    is_one || name.ends_with(b".pem") || name.ends_with(b".key")
+}
+
 impl<'a> Entry<'a> {
     pub fn from_stat(name: &'a [u8], stat: &Stat) -> Self {
         Self {
@@ -92,11 +99,8 @@ impl<'a> Entry<'a> {
         }
     }
 
-    /// Whether it is a file with passwords or a private key, by its name.
     pub fn is_secret(&self) -> bool {
-        let name = self.name.to_ascii_lowercase();
-        let is_one = name == b".env" || name.starts_with(b".env.");
-        self.kind == Kind::File && (is_one || name.ends_with(b".pem") || name.ends_with(b".key"))
+        self.kind == Kind::File && is_secret(self.name)
     }
 
     /// What it adds to everything. A folder has no length of its own.

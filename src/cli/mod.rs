@@ -162,15 +162,21 @@ Commands:
   version                         Show the program version, protocol version and platform
   worker                          Answer another Fleet program over standard input and output.
                                   It has no --json: every answer is a document already
-  worktrees [--refresh] [--target ID [--config PATH]]
+  worktrees [--refresh [--pull-requests]] [--target ID [--config PATH]]
                                   Show which worktrees can go and why others stay, with their
-                                  size; --refresh looks first
+                                  size; --refresh looks first, and --pull-requests also asks
+                                  GitHub about work that is not merged
   worktrees changes ID [--target ID [--config PATH]]
                                   Show what is in this worktree that no commit has, and never
                                   what is in the files
-  worktrees remove ID... [--target ID [--config PATH]] [--dry-run|--review --json|--yes CODE]
+  worktrees remove ID... [--merged-pull-request|--closed-pull-request]
+                   [--target ID [--config PATH]] [--dry-run|--review --json|--yes CODE]
                                   Remove these worktrees, which cannot be undone; the branches
-                                  stay. It looks at them again, shows them and asks first
+                                  stay. It looks at them again, shows them and asks first.
+                                  With --merged-pull-request only those that GitHub merged and
+                                  Git here cannot tell, and with --closed-pull-request only
+                                  those that are not merged, and of which GitHub still has the
+                                  commit
   worktrees saved [--target ID [--config PATH]]
                                   Show the backups of such changes, and where they are
   worktrees save ID [--target ID [--config PATH]] [--dry-run|--review --json|--yes CODE]

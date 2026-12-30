@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 
+use super::worktree::{Proof, PullRequest, is_commit};
 use super::{CheckoutId, Digest, Millis};
 use crate::error::{Error, ErrorCode, quoted};
 
@@ -40,6 +41,10 @@ pub struct WorktreeTask {
     pub contents: Digest,
     /// Whether the programs of other users were seen. A Mac tells only root about them.
     pub has_other_users: bool,
+    /// Git here does not call the work merged. Somebody chose to rely on this instead, and it
+    /// can say that it was never merged. `None` for any other one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pull_request: Option<PullRequest>,
 }
 
 impl WorktreeTask {
@@ -51,8 +56,10 @@ impl WorktreeTask {
             && !self.path.contains('\0')
             && self.worktree == CheckoutId::of(&self.path)
             && own.is_some_and(is_name)
-            && self.head.len() >= 40
-            && self.head.bytes().all(|b| b.is_ascii_hexdigit());
+            && is_commit(&self.head)
+            && self.pull_request.as_ref().is_none_or(|one| {
+                one.is_valid() && (one.proof() == Proof::Merged || self.branch.is_some())
+            });
         if is_good {
             return Ok(());
         }
@@ -75,6 +82,10 @@ impl WorktreeTask {
             (a.branch == b.branch, "it got another branch"),
             (a.head == b.head, "it got another commit"),
             (
+                a.pull_request == b.pull_request,
+                "something happened to its pull request",
+            ),
+            (
                 a.git_changed_at_ms == b.git_changed_at_ms,
                 "Git did something in it",
             ),
@@ -92,6 +103,22 @@ impl WorktreeTask {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn closed(repository: &str) -> Option<PullRequest> {
+        Some(PullRequest::Closed {
+            repository: repository.into(),
+            number: 7,
+        })
+    }
+
+    fn merged(commit: &str) -> Option<PullRequest> {
+        Some(PullRequest::Merged {
+            repository: "shop/web".into(),
+            number: 7,
+            into: "main".into(),
+            commit: commit.into(),
+        })
+    }
 
     fn planned() -> WorktreeTask {
         WorktreeTask {
@@ -115,13 +142,14 @@ mod tests {
             last_change_ms: 8,
             contents: Digest::of(b"a"),
             has_other_users: false,
+            pull_request: closed("shop/web"),
         }
     }
 
     #[test]
     fn only_a_worktree_that_is_exactly_as_planned_can_go() {
         assert_eq!(planned().difference(&planned()), None);
-        let changes: [fn(&mut WorktreeTask); 14] = [
+        let changes: [fn(&mut WorktreeTask); 17] = [
             |one| one.path = "/b/pay".into(),
             |one| one.volume = "1".into(),
             |one| one.device = 9,
@@ -136,6 +164,9 @@ mod tests {
             |one| one.folders = 9,
             |one| one.disk_bytes = 9,
             |one| one.contents = Digest::of(b"b"),
+            |one| one.pull_request = None,
+            |one| one.pull_request = closed("shop/other"),
+            |one| one.pull_request = merged(&"c".repeat(40)),
         ];
         for (at, change) in changes.iter().enumerate() {
             let mut now = planned();
@@ -147,13 +178,17 @@ mod tests {
     #[test]
     fn another_computer_cannot_plan_something_that_is_no_worktree() {
         planned().check().unwrap();
-        let changes: [fn(&mut WorktreeTask); 6] = [
+        let changes: [fn(&mut WorktreeTask); 9] = [
             |one| one.path = "/b/pay".into(),
             |one| one.path = "a/pay".into(),
             |one| one.own_dir = "/shop/.git".into(),
             |one| one.own_dir = "/shop/.git/worktrees/..".into(),
             |one| one.own_dir = "/else/worktrees/pay".into(),
             |one| one.head = "main".into(),
+            |one| one.pull_request = closed("shop"),
+            |one| one.pull_request = merged("main"),
+            // Then nobody knows which pull request it is.
+            |one| one.branch = None,
         ];
         for (at, change) in changes.iter().enumerate() {
             let mut wrong = planned();
